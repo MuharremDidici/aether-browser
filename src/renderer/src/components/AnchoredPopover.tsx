@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 
 function useOptionalCloseLabel(): string {
   try {
@@ -81,7 +81,7 @@ export function computeAnchoredPosition(params: {
     resolvedSide = 'bottom';
   }
 
-  const availableSpace = Math.max(120, resolvedSide === 'bottom' ? spaceBelow : spaceAbove);
+  const availableSpace = Math.max(80, resolvedSide === 'bottom' ? spaceBelow : spaceAbove);
   const clampedHeight = Math.min(panelHeight, availableSpace);
 
   let top =
@@ -92,15 +92,17 @@ export function computeAnchoredPosition(params: {
   const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - clampedHeight - VIEWPORT_MARGIN);
   top = Math.max(VIEWPORT_MARGIN, Math.min(maxTop, top));
 
+  const maxViewportFit = Math.max(80, viewportHeight - top - VIEWPORT_MARGIN);
   const computedMaxHeight =
     resolvedSide === 'bottom'
-      ? Math.min(viewportHeight - VIEWPORT_MARGIN * 2, viewportHeight - top - VIEWPORT_MARGIN)
-      : Math.min(availableSpace, viewportHeight - top - VIEWPORT_MARGIN);
+      ? Math.min(viewportHeight - VIEWPORT_MARGIN * 2, maxViewportFit)
+      : Math.min(availableSpace, maxViewportFit);
+  const minFloor = Math.min(160, availableSpace, maxViewportFit);
 
   return {
     top: Math.round(top),
     left: Math.round(left),
-    maxHeight: Math.round(Math.max(160, computedMaxHeight)),
+    maxHeight: Math.round(Math.max(minFloor, computedMaxHeight)),
   };
 }
 
@@ -130,6 +132,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   const defaultCloseLabel = useOptionalCloseLabel();
   const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
   const panelRef = useRef<HTMLDivElement>(null);
+  const lastCoordsRef = useRef<{ top: number; left: number; maxHeight: number } | null>(null);
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
     null
   );
@@ -150,6 +153,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
   useLayoutEffect(() => {
     if (!isOpen || typeof window === 'undefined') {
+      lastCoordsRef.current = null;
       setCoords(null);
       return;
     }
@@ -165,6 +169,21 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         }
       : null;
 
+    const commitCoords = (next: { top: number; left: number; maxHeight: number }) => {
+      const prev = lastCoordsRef.current;
+      if (
+        prev &&
+        prev.top === next.top &&
+        prev.left === next.left &&
+        prev.maxHeight === next.maxHeight
+      ) {
+        return;
+      }
+      lastCoordsRef.current = next;
+      setCoords(next);
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
+
     const updatePosition = () => {
       const panel = panelRef.current;
       const rect = stableAnchorRect ?? anchorRef?.current?.getBoundingClientRect() ?? null;
@@ -174,10 +193,10 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       if (!rect || !panel) {
         const panelW = panel?.offsetWidth || 320;
         const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
-        setCoords({
-          top: clampedFallbackTop,
-          left: Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight),
-          maxHeight: Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN),
+        commitCoords({
+          top: Math.round(clampedFallbackTop),
+          left: Math.round(Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight)),
+          maxHeight: Math.round(Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN)),
         });
         return;
       }
@@ -193,8 +212,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         side,
         offset,
       });
-      setCoords(next);
-      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+      commitCoords(next);
     };
 
     updatePosition();
@@ -274,7 +292,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 maxHeight: 'calc(100vh - 16px)',
               }
         }
-        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong outline-none ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
@@ -316,11 +334,5 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     </div>
   );
 
-  if (typeof document !== 'undefined') {
-    const floatingLayer = document.getElementById('aether-floating-layer');
-    if (floatingLayer) {
-      return createPortal(content, floatingLayer);
-    }
-  }
-  return content;
+  return <FloatingLayerPortal>{content}</FloatingLayerPortal>;
 };

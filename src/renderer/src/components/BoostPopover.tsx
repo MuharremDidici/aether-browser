@@ -174,40 +174,40 @@ export const BoostPopover: React.FC = () => {
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('dark')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
                 current.forceDark && !current.sepiaTint
                   ? 'border-accent bg-accent-soft text-accent'
                   : 'border-chrome bg-chrome-bg text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
               }`}
             >
-              <Moon className="w-3.5 h-3.5" />
-              {t('boost.presetDark')}
+              <Moon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('boost.presetDark')}</span>
             </button>
             <button
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('warm')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
                 current.sepiaTint && !current.forceDark
                   ? 'border-accent bg-accent-soft text-accent'
                   : 'border-chrome bg-chrome-bg text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
               }`}
             >
-              <Sun className="w-3.5 h-3.5" />
-              {t('boost.presetWarm')}
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('boost.presetWarm')}</span>
             </button>
             <button
               type="button"
               disabled={isDisabled}
               onClick={() => applyPreset('focus')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+              className={`min-w-0 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
                 current.grayscale && current.hideImages
                   ? 'border-accent bg-accent-soft text-accent'
                   : 'border-chrome bg-chrome-bg text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
               }`}
             >
-              <EyeOff className="w-3.5 h-3.5" />
-              {t('boost.presetFocus')}
+              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('boost.presetFocus')}</span>
             </button>
           </div>
         </div>

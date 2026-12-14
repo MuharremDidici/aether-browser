@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowLeftRight, Columns2, X } from 'lucide-react';
 import { useApi, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { getDisplayTabTitle } from '../utils/format';
 
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
@@ -12,6 +13,8 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   const leftTab = tabs.find((t) => t.id === splitView.leftTabId);
   const rightTab = tabs.find((t) => t.id === splitView.rightTabId);
+  const leftTitle = leftTab ? getDisplayTabTitle(leftTab, t) : '—';
+  const rightTitle = rightTab ? getDisplayTabTitle(rightTab, t) : '—';
 
   return (
     <div className="px-2 pt-1 shrink-0">
@@ -24,14 +27,14 @@ export const SplitViewBar: React.FC = React.memo(() => {
             type="button"
             aria-pressed={splitView.activePane === 'left'}
             onClick={() => api.splitView.setActivePane('left')}
-            title={`${t('split.left')}: ${leftTab?.title || '—'}`}
+            title={`${t('split.left')}: ${leftTitle}`}
             className={`min-w-0 flex-1 max-w-[210px] px-2 py-0.5 rounded-lg truncate border transition-colors text-left ${
               splitView.activePane === 'left'
                 ? 'bg-accent text-[var(--aether-accent-fg)] border-transparent font-semibold shadow-sm'
                 : 'bg-chrome-bg border-chrome text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
             }`}
           >
-            {t('split.left')}: {leftTab?.title || '—'}
+            {t('split.left')}: {leftTitle}
           </button>
           <button
             type="button"
@@ -46,14 +49,14 @@ export const SplitViewBar: React.FC = React.memo(() => {
             type="button"
             aria-pressed={splitView.activePane === 'right'}
             onClick={() => api.splitView.setActivePane('right')}
-            title={`${t('split.right')}: ${rightTab?.title || '—'}`}
+            title={`${t('split.right')}: ${rightTitle}`}
             className={`min-w-0 flex-1 max-w-[210px] px-2 py-0.5 rounded-lg truncate border transition-colors text-left ${
               splitView.activePane === 'right'
                 ? 'bg-accent text-[var(--aether-accent-fg)] border-transparent font-semibold shadow-sm'
                 : 'bg-chrome-bg border-chrome text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
             }`}
           >
-            {t('split.right')}: {rightTab?.title || '—'}
+            {t('split.right')}: {rightTitle}
           </button>
         </div>
 

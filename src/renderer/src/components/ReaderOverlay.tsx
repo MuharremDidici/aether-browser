@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useApi, useOverlayCore, useSettingsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
 
 type ReaderTheme = 'dark' | 'light' | 'sepia';
@@ -425,6 +426,13 @@ export const ReaderOverlay: React.FC = () => {
     ttsIndexRef.current = 0;
   }, [ttsSupported]);
 
+  useFocusTrap(Boolean(readerContent), dialogRef, {
+    onEscape: () => {
+      stopTts();
+      setReaderContent(null);
+    },
+  });
+
   useEffect(() => {
     if (readerContent) {
       dialogRef.current?.focus({ preventScroll: true });
@@ -526,6 +534,12 @@ export const ReaderOverlay: React.FC = () => {
           '--reader-border': 'rgba(255,255,255,0.45)',
           '--reader-hover': '#1b1f2a',
           '--reader-pill': '#11131a',
+          '--aether-accent': '#4f46e5',
+          '--aether-accent-text': '#c7d2fe',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(165, 180, 252, 0.45)',
+          '--aether-warning-fg': '#fef08a',
+          '--aether-success-fg': '#a7f3d0',
         } as React.CSSProperties)
       : ({
           '--reader-bg': '#0e1117',
@@ -533,6 +547,12 @@ export const ReaderOverlay: React.FC = () => {
           '--reader-border': 'rgba(255,255,255,0.1)',
           '--reader-hover': '#1c212c',
           '--reader-pill': '#161b24',
+          '--aether-accent': '#4f46e5',
+          '--aether-accent-text': '#a5b4fc',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(129, 140, 248, 0.36)',
+          '--aether-warning-fg': '#fbbf24',
+          '--aether-success-fg': '#34d399',
         } as React.CSSProperties),
     light: settings.highContrast
       ? ({
@@ -541,6 +561,12 @@ export const ReaderOverlay: React.FC = () => {
           '--reader-border': '#0f172a',
           '--reader-hover': '#e2e8f0',
           '--reader-pill': '#f1f5f9',
+          '--aether-accent': '#3730a3',
+          '--aether-accent-text': '#312e81',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(49, 46, 129, 0.35)',
+          '--aether-warning-fg': '#713f12',
+          '--aether-success-fg': '#064e3b',
         } as React.CSSProperties)
       : ({
           '--reader-bg': '#fafafa',
@@ -548,14 +574,40 @@ export const ReaderOverlay: React.FC = () => {
           '--reader-border': 'rgba(15,23,42,0.12)',
           '--reader-hover': '#eef1f6',
           '--reader-pill': '#f1f5f9',
+          '--aether-accent': '#4338ca',
+          '--aether-accent-text': '#3730a3',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(67, 56, 202, 0.28)',
+          '--aether-warning-fg': '#92400e',
+          '--aether-success-fg': '#065f46',
         } as React.CSSProperties),
-    sepia: {
-      '--reader-bg': settings.highContrast ? '#faf4e8' : '#f5ecd7',
-      '--reader-fg': settings.highContrast ? '#1a140d' : '#3b2f20',
-      '--reader-border': 'rgba(59,47,32,0.16)',
-      '--reader-hover': '#eadcc0',
-      '--reader-pill': '#eee2c7',
-    } as React.CSSProperties,
+    sepia: settings.highContrast
+      ? ({
+          '--reader-bg': '#faf4e8',
+          '--reader-fg': '#1a140d',
+          '--reader-border': 'rgba(26,20,13,0.45)',
+          '--reader-hover': '#eadcc0',
+          '--reader-pill': '#eee2c7',
+          '--aether-accent': '#3730a3',
+          '--aether-accent-text': '#312e81',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(49, 46, 129, 0.35)',
+          '--aether-warning-fg': '#78350f',
+          '--aether-success-fg': '#064e3b',
+        } as React.CSSProperties)
+      : ({
+          '--reader-bg': '#f5ecd7',
+          '--reader-fg': '#3b2f20',
+          '--reader-border': 'rgba(59,47,32,0.16)',
+          '--reader-hover': '#eadcc0',
+          '--reader-pill': '#eee2c7',
+          '--aether-accent': '#4338ca',
+          '--aether-accent-text': '#312e81',
+          '--aether-accent-fg': '#ffffff',
+          '--aether-accent-ring': 'rgba(67, 56, 202, 0.28)',
+          '--aether-warning-fg': '#78350f',
+          '--aether-success-fg': '#064e3b',
+        } as React.CSSProperties),
   };
 
   const widthClass: Record<ColumnWidth, string> = {
@@ -595,15 +647,8 @@ export const ReaderOverlay: React.FC = () => {
       ref={dialogRef}
       tabIndex={-1}
       role="dialog"
+      aria-modal="true"
       aria-label={t('reader.title')}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          stopTts();
-          setReaderContent(null);
-        }
-      }}
       style={readerThemeVars[theme]}
       className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-[var(--reader-bg)] text-[var(--reader-fg)]"
     >
@@ -811,8 +856,8 @@ export const ReaderOverlay: React.FC = () => {
         className="h-[3px] w-full bg-[var(--reader-pill)] shrink-0"
       >
         <div
-          className="h-full bg-accent transition-[width] duration-150"
-          style={{ width: `${readProgress}%` }}
+          className="h-full w-full origin-left bg-accent transition-transform duration-150"
+          style={{ transform: `scaleX(${readProgress / 100})` }}
         />
       </div>
 

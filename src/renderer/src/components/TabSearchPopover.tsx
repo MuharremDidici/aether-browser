@@ -3,8 +3,9 @@ import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } fr
 import type { ClosedTabEntry } from '@shared/types';
 import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-import { formatRelativeTime, fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { formatRelativeTime, fuzzyMatch, isInternalUrl } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
+import { SiteFavicon } from './chrome/SiteFavicon';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
 import { getLocalizedWorkspaceName } from './TabItem';
 
@@ -13,30 +14,21 @@ const TabSearchFavicon: React.FC<{
   url: string;
   fallback: React.ReactNode;
 }> = ({ src, url, fallback }) => {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
   if (isInternalUrl(url)) {
     return <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />;
   }
-  if (isSafeChromeImageSrc(src) && !failed) {
-    return (
-      <img
-        src={src}
-        alt=""
-        className="w-3.5 h-3.5 rounded-sm object-contain shrink-0"
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return <>{fallback}</>;
+  return (
+    <SiteFavicon
+      src={src}
+      className="w-3.5 h-3.5 rounded-sm object-contain shrink-0"
+      fallback={fallback}
+    />
+  );
 };
 
 export const TabSearchPopover: React.FC = () => {
   const api = useApi();
-  const { tabs, activeTabId, workspaces, activeWorkspaceId } = useTabsCore();
+  const { tabs, activeTab, activeTabId, workspaces, activeWorkspace, activeWorkspaceId } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -67,16 +59,38 @@ export const TabSearchPopover: React.FC = () => {
       .catch(() => setClosedTabs([]));
   }, [isOpen, api]);
 
+  const workspaceMap = useMemo(() => {
+    const m = new Map<string, (typeof workspaces)[number]>();
+    workspaces.forEach((w) => m.set(w.id, w));
+    return m;
+  }, [workspaces]);
+
   const wsMap = useMemo(() => {
     const m = new Map<string, string>();
     workspaces.forEach((w) => m.set(w.id, getLocalizedWorkspaceName(w, t)));
     return m;
   }, [workspaces, t]);
 
+  const isStrictContext = Boolean(
+    activeWorkspace?.strictIsolation || activeWorkspace?.isPrivate || activeTab?.isPrivate
+  );
+
+  const isolatedTabs = useMemo(() => {
+    return tabs.filter((tab) => {
+      if (tab.isPrivate && !isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      if (isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      const tabWs = workspaceMap.get(tab.workspaceId);
+      if ((tabWs?.strictIsolation || tabWs?.isPrivate) && tab.workspaceId !== activeWorkspaceId) {
+        return false;
+      }
+      return true;
+    });
+  }, [tabs, workspaceMap, isStrictContext, activeWorkspaceId]);
+
   const filteredOpen = useMemo(() => {
     const q = query.trim();
-    if (!q) return tabs;
-    return tabs
+    if (!q) return isolatedTabs;
+    return isolatedTabs
       .map((tab) => ({
         tab,
         score: Math.max(fuzzyMatch(q, tab.title), fuzzyMatch(q, tab.url)),
@@ -84,15 +98,24 @@ export const TabSearchPopover: React.FC = () => {
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((x) => x.tab);
-  }, [tabs, query]);
+  }, [isolatedTabs, query]);
 
   const filteredClosed = useMemo(() => {
+    const isolatedClosed = closedTabs.filter((c) => {
+      if (activeWorkspace?.isPrivate || activeTab?.isPrivate) return false;
+      if (isStrictContext && c.workspaceId !== activeWorkspaceId) return false;
+      const cWs = workspaceMap.get(c.workspaceId);
+      if ((cWs?.strictIsolation || cWs?.isPrivate) && c.workspaceId !== activeWorkspaceId) {
+        return false;
+      }
+      return true;
+    });
     const q = query.trim();
-    if (!q) return closedTabs.slice(0, 12);
-    return closedTabs
+    if (!q) return isolatedClosed.slice(0, 12);
+    return isolatedClosed
       .filter((c) => fuzzyMatch(q, c.title) > 0 || fuzzyMatch(q, c.url) > 0)
       .slice(0, 12);
-  }, [closedTabs, query]);
+  }, [closedTabs, query, activeWorkspace?.isPrivate, activeTab?.isPrivate, isStrictContext, activeWorkspaceId, workspaceMap]);
 
   const totalCount = filteredOpen.length + filteredClosed.length;
 
@@ -208,14 +231,19 @@ export const TabSearchPopover: React.FC = () => {
           </button>
         </div>
 
-        <div id="aether-tabsearch-listbox" role="listbox" className="flex-1 overflow-y-auto p-2 space-y-3">
+        <div
+          id="aether-tabsearch-listbox"
+          role="grid"
+          aria-label={t('tabs.searchTabs')}
+          className="flex-1 overflow-y-auto p-2 space-y-3"
+        >
           {/* Open Tabs */}
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <div role="rowgroup" aria-label={t('tabs.openTabs')} className="space-y-1">
+            <div role="presentation" className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.openTabs')} ({filteredOpen.length})
             </div>
             {filteredOpen.length === 0 ? (
-              <div className="px-2 py-3 text-[12px] text-chrome-muted">
+              <div role="presentation" className="px-2 py-3 text-[12px] text-chrome-muted">
                 {t('tabs.noMatchingTabs')}
               </div>
             ) : (
@@ -225,6 +253,8 @@ export const TabSearchPopover: React.FC = () => {
                 return (
                   <div
                     key={tab.id}
+                    role="row"
+                    aria-selected={isSelected}
                     onMouseEnter={() => setSelectedIdx(idx)}
                     className={`group flex items-center gap-1 px-2.5 py-2 rounded-xl transition-colors ${
                       isSelected
@@ -234,41 +264,41 @@ export const TabSearchPopover: React.FC = () => {
                           : 'hover:bg-chrome-hover'
                     }`}
                   >
-                    <button
-                      id={`aether-tabsearch-opt-${idx}`}
-                      ref={(el) => {
-                        itemRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      tabIndex={isSelected ? 0 : -1}
-                      onFocus={() => setSelectedIdx(idx)}
-                      onClick={() => void activateSelected(idx)}
-                      onKeyDown={(e) => handleOptionKeyDown(e, idx)}
-                      className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none"
-                    >
-                      {tab.isHibernated ? (
-                        <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-                      ) : (
-                        <TabSearchFavicon
-                          src={tab.favicon}
-                          url={tab.url}
-                          fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
-                        />
-                      )}
-                      <span className="flex-1 min-w-0">
-                        <span className="block text-[12px] font-medium truncate">
-                          {tab.title || tab.url}
+                    <div role="gridcell" className="flex-1 min-w-0">
+                      <button
+                        id={`aether-tabsearch-opt-${idx}`}
+                        ref={(el) => {
+                          itemRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        tabIndex={isSelected ? 0 : -1}
+                        onFocus={() => setSelectedIdx(idx)}
+                        onClick={() => void activateSelected(idx)}
+                        onKeyDown={(e) => handleOptionKeyDown(e, idx)}
+                        className="w-full flex items-center gap-2 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+                      >
+                        {tab.isHibernated ? (
+                          <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
+                        ) : (
+                          <TabSearchFavicon
+                            src={tab.favicon}
+                            url={tab.url}
+                            fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
+                          />
+                        )}
+                        <span className="flex-1 min-w-0">
+                          <span className="block text-[12px] font-medium truncate">
+                            {tab.title || tab.url}
+                          </span>
+                          <span className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
+                            <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
+                            <span>•</span>
+                            <span className="truncate">{tab.url}</span>
+                          </span>
                         </span>
-                        <span className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
-                          <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
-                          <span>•</span>
-                          <span className="truncate">{tab.url}</span>
-                        </span>
-                      </span>
-                    </button>
-                    <div className="flex items-center gap-0.5 shrink-0">
+                      </button>
+                    </div>
+                    <div role="gridcell" className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
                         aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
@@ -282,7 +312,7 @@ export const TabSearchPopover: React.FC = () => {
                         className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isAudible || tab.isMuted
                             ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
                         } ${
                           tab.isMuted
                             ? 'text-[var(--aether-danger-fg)]'
@@ -311,7 +341,7 @@ export const TabSearchPopover: React.FC = () => {
                         className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isHibernated
                             ? 'opacity-100 text-[var(--aether-warning-fg)]'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted hover:text-chrome'
+                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-chrome-muted hover:text-chrome'
                         }`}
                       >
                         {tab.isHibernated ? (
@@ -331,7 +361,7 @@ export const TabSearchPopover: React.FC = () => {
                               showToast(t('common.actionFailed'), 'error')
                             );
                           }}
-                          className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
+                          className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -344,12 +374,12 @@ export const TabSearchPopover: React.FC = () => {
           </div>
 
           {/* Recently Closed Tabs */}
-          <div className="space-y-1 pt-2 border-t border-chrome">
-            <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <div role="rowgroup" aria-label={t('tabs.recentlyClosed')} className="space-y-1 pt-2 border-t border-chrome">
+            <div role="presentation" className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.recentlyClosed')} ({filteredClosed.length})
             </div>
             {filteredClosed.length === 0 ? (
-              <div className="px-2 py-2 text-[12px] text-chrome-muted">
+              <div role="presentation" className="px-2 py-2 text-[12px] text-chrome-muted">
                 {t('tabs.noClosedTabs')}
               </div>
             ) : (
@@ -357,41 +387,46 @@ export const TabSearchPopover: React.FC = () => {
                 const flatIdx = filteredOpen.length + i;
                 const isSelected = flatIdx === selectedIdx;
                 return (
-                  <button
-                    id={`aether-tabsearch-opt-${flatIdx}`}
+                  <div
                     key={`${entry.url}-${entry.closedAt}-${i}`}
-                    ref={(el) => {
-                      itemRefs.current[flatIdx] = el;
-                    }}
-                    type="button"
-                    role="option"
+                    role="row"
                     aria-selected={isSelected}
-                    tabIndex={isSelected ? 0 : -1}
-                    onFocus={() => setSelectedIdx(flatIdx)}
-                    onMouseEnter={() => setSelectedIdx(flatIdx)}
-                    onClick={() => void activateSelected(flatIdx)}
-                    onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
-                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
-                      isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
-                    }`}
                   >
-                    <TabSearchFavicon
-                      src={entry.favicon}
-                      url={entry.url}
-                      fallback={<RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
-                      <div className="text-[10px] text-chrome-muted truncate">
-                        {formatRelativeTime(entry.closedAt, {
-                          justNow: t('time.justNow'),
-                          minutesAgo: (count) => t('time.minutesAgo', { count }),
-                          hoursAgo: (count) => t('time.hoursAgo', { count }),
-                        })}{' '}
-                        • {entry.url}
-                      </div>
+                    <div role="gridcell" className="w-full">
+                      <button
+                        id={`aether-tabsearch-opt-${flatIdx}`}
+                        ref={(el) => {
+                          itemRefs.current[flatIdx] = el;
+                        }}
+                        type="button"
+                        tabIndex={isSelected ? 0 : -1}
+                        onFocus={() => setSelectedIdx(flatIdx)}
+                        onMouseEnter={() => setSelectedIdx(flatIdx)}
+                        onClick={() => void activateSelected(flatIdx)}
+                        onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
+                        className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
+                        }`}
+                      >
+                        <TabSearchFavicon
+                          src={entry.favicon}
+                          url={entry.url}
+                          fallback={<RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
+                          <div className="text-[10px] text-chrome-muted truncate">
+                            {formatRelativeTime(entry.closedAt, {
+                              justNow: t('time.justNow'),
+                              minutesAgo: (count) => t('time.minutesAgo', { count }),
+                              hoursAgo: (count) => t('time.hoursAgo', { count }),
+                            })}{' '}
+                            • {entry.url}
+                          </div>
+                        </div>
+                      </button>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}

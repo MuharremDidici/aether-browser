@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 import {
   Columns2,
   Globe,
@@ -397,7 +397,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     type="button"
                     tabIndex={selected ? 0 : -1}
                     onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                    className="w-full text-left cursor-pointer focus-visible:outline-none"
+                    className="w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
                   >
                     <div className="flex items-start gap-2.5 pt-0.5">
                       <SwitcherCardIcon
@@ -530,9 +530,5 @@ export const VisualTabSwitcher: React.FC = () => {
     </div>
   );
 
-  if (typeof document !== 'undefined') {
-    const host = document.getElementById('aether-floating-layer');
-    if (host) return createPortal(modalNode, host);
-  }
-  return modalNode;
+  return <FloatingLayerPortal>{modalNode}</FloatingLayerPortal>;
 };

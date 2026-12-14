@@ -358,7 +358,7 @@ export const Sidebar: React.FC = React.memo(() => {
               }
             }}
             onPointerDown={handleResizePointerDown}
-            className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:bg-accent/55 transition-colors"
+            className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">

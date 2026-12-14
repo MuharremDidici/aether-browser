@@ -43,8 +43,9 @@ import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
-import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { getHostname, isInternalUrl } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { SiteFavicon } from './chrome/SiteFavicon';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
@@ -353,6 +354,13 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     () => [...pinnedIds, ...visibleUnpinnedIds],
     [pinnedIds, visibleUnpinnedIds]
   );
+  const focusableTabId = useMemo(
+    () =>
+      activeTabId && allVisibleTabIds.includes(activeTabId)
+        ? activeTabId
+        : (allVisibleTabIds[0] ?? null),
+    [activeTabId, allVisibleTabIds]
+  );
 
   const selectedSet = useMemo(() => new Set(selectedTabIds), [selectedTabIds]);
 
@@ -599,7 +607,10 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           )}
           <button
             type="button"
-            aria-label={verticalTabsCollapsed ? t('toolbar.verticalTabs') : t('common.close')}
+            title={verticalTabsCollapsed ? t('tabs.expandVertical') : t('tabs.collapseVertical')}
+            aria-label={
+              verticalTabsCollapsed ? t('tabs.expandVertical') : t('tabs.collapseVertical')
+            }
             aria-expanded={!verticalTabsCollapsed}
             onClick={() => {
               userToggledRef.current = true;
@@ -741,7 +752,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 tab={tab}
                 isActive={tab.id === activeTabId}
                 isSelected={selectedSet.has(tab.id)}
-                tabIndex={tab.id === activeTabId ? 0 : -1}
+                tabIndex={tab.id === focusableTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -793,6 +804,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   type="button"
                   title={`${group.name} (${groupTabs.length})`}
                   aria-label={`${group.name} (${groupTabs.length})`}
+                  aria-expanded={!isGroupCollapsed}
                   onClick={() => api.groups.update(group.id, { collapsed: !group.collapsed })}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -813,6 +825,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               ) : (
                 <button
                   type="button"
+                  aria-expanded={!isGroupCollapsed}
                   onClick={() => api.groups.update(group.id, { collapsed: !group.collapsed })}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -839,7 +852,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     tab={tab}
                     isActive={tab.id === activeTabId}
                     isSelected={selectedSet.has(tab.id)}
-                    tabIndex={tab.id === activeTabId ? 0 : -1}
+                    tabIndex={tab.id === focusableTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
                       (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -905,7 +918,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 tab={tab}
                 isActive={tab.id === activeTabId}
                 isSelected={selectedSet.has(tab.id)}
-                tabIndex={tab.id === activeTabId ? 0 : -1}
+                tabIndex={tab.id === focusableTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -962,6 +975,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 <div className="flex items-center gap-1 px-1.5 py-0.5">
                   <button
                     type="button"
+                    aria-expanded={!isCollapsed}
                     title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${seg.key} (${seg.tabs.length})`}
                     onClick={() => toggleIslandCollapsed(seg.key)}
                     className="flex items-center gap-1.5 flex-1 min-w-0 text-left text-[11px] font-semibold text-chrome hover:text-accent"
@@ -1002,7 +1016,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     tab={tab}
                     isActive={tab.id === activeTabId}
                     isSelected={selectedSet.has(tab.id)}
-                    tabIndex={tab.id === activeTabId ? 0 : -1}
+                    tabIndex={tab.id === focusableTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
                       (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -1073,6 +1087,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             <button
               type="button"
               aria-label={t('media.title')}
+              aria-expanded={activePopover === 'media'}
               title={`${nowPlayingTab.title || nowPlayingTab.url} — ${t('media.title')}`}
               onClick={() => setActivePopover(activePopover === 'media' ? 'none' : 'media')}
               className="btn-ghost w-9 h-8 bg-accent-soft text-accent"
@@ -1087,15 +1102,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 className="flex items-center gap-2 flex-1 min-w-0 text-left"
               >
                 <span className="w-7 h-7 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
-                  {isSafeChromeImageSrc(nowPlayingTab.favicon) ? (
-                    <img
-                      src={nowPlayingTab.favicon}
-                      alt=""
-                      className="w-3.5 h-3.5 rounded-sm object-contain"
-                    />
-                  ) : (
-                    <Globe className="w-3.5 h-3.5 text-accent" />
-                  )}
+                  <SiteFavicon
+                    src={nowPlayingTab.favicon}
+                    className="w-3.5 h-3.5 rounded-sm object-contain"
+                    fallback={<Globe className="w-3.5 h-3.5 text-accent" />}
+                  />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-[11px] font-semibold text-chrome truncate">
@@ -1427,7 +1438,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             invalidateCutouts?.();
           }}
           onPointerDown={handleResizePointerDown}
-          className={`absolute top-2 bottom-2 -right-[3px] w-[6px] rounded-full cursor-col-resize z-20 transition-colors focus-visible:outline-none focus-visible:bg-accent/65 ${
+          className={`absolute top-2 bottom-2 -right-[3px] w-[6px] rounded-full cursor-col-resize z-20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/65 ${
             isResizing ? 'bg-accent/65' : 'hover:bg-accent/40'
           }`}
         />

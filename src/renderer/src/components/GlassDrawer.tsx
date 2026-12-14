@@ -19,8 +19,9 @@ import {
   useTabsCore,
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
+import { SiteFavicon } from './chrome/SiteFavicon';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
-import { getDisplayTabTitle, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const GlassDrawer: React.FC = React.memo(() => {
@@ -32,8 +33,10 @@ export const GlassDrawer: React.FC = React.memo(() => {
     workspaceTabs,
     activeTabId,
     workspaces,
+    activeWorkspace,
     activeWorkspaceId,
   } = useTabsCore();
+  const isPrivateWorkspace = Boolean(activeWorkspace?.isPrivate);
   const { setGlassDrawerOpen, focusOmnibox } = useOverlayCore();
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
@@ -110,6 +113,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                 <button
                   key={ws.id}
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => {
                     void api.workspaces.switch(ws.id);
                   }}
@@ -145,7 +149,11 @@ export const GlassDrawer: React.FC = React.memo(() => {
             <button
               type="button"
               onClick={async () => {
-                await api.tabs.create({ workspaceId: activeWorkspaceId });
+                await api.tabs.create({
+                  workspaceId: activeWorkspaceId,
+                  isPrivate: isPrivateWorkspace,
+                  activate: true,
+                });
                 focusOmnibox();
               }}
               aria-label={t('tabs.newTab')}
@@ -158,7 +166,6 @@ export const GlassDrawer: React.FC = React.memo(() => {
           <div className="space-y-1">
             {workspaceTabs.map((tab) => {
               const isActive = tab.id === activeTabId;
-              const safeFavicon = isSafeChromeImageSrc(tab.favicon) ? tab.favicon : undefined;
               const displayTitle = getDisplayTabTitle(tab, t);
               const host = getHostname(tab.url);
               const subtitle = isInternalUrl(tab.url)
@@ -183,15 +190,11 @@ export const GlassDrawer: React.FC = React.memo(() => {
                     className="flex items-center gap-2 min-w-0 flex-1 text-left"
                   >
                     <span className="w-4 h-4 rounded-sm flex items-center justify-center shrink-0">
-                      {safeFavicon ? (
-                        <img
-                          src={safeFavicon}
-                          alt=""
-                          className="w-3.5 h-3.5 rounded-sm object-contain"
-                        />
-                      ) : (
-                        <Globe className="w-3.5 h-3.5 text-chrome-muted" />
-                      )}
+                      <SiteFavicon
+                        src={tab.favicon}
+                        className="w-3.5 h-3.5 rounded-sm object-contain"
+                        fallback={<Globe className="w-3.5 h-3.5 text-chrome-muted" />}
+                      />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[12px] font-medium truncate text-chrome">
@@ -239,7 +242,12 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    void api.tabs.create({ url: item.url, workspaceId: activeWorkspaceId });
+                    void api.tabs.create({
+                      url: item.url,
+                      workspaceId: activeWorkspaceId,
+                      isPrivate: isPrivateWorkspace,
+                      activate: true,
+                    });
                   }}
                   className="w-full flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-chrome-hover text-left transition-colors"
                 >

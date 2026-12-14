@@ -8,6 +8,17 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getGroupColorHex } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 
+const GROUP_COLOR_I18N_KEYS: Record<TabGroupColor, string> = {
+  indigo: 'groups.colorIndigo',
+  emerald: 'groups.colorEmerald',
+  amber: 'groups.colorAmber',
+  rose: 'groups.colorRose',
+  cyan: 'groups.colorCyan',
+  violet: 'groups.colorViolet',
+  orange: 'groups.colorOrange',
+  slate: 'groups.colorSlate',
+};
+
 export interface GroupContextMenuState {
   group: TabGroup;
   x: number;
@@ -143,7 +154,7 @@ export const TabGroupContextMenu: React.FC<{
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             <button
               type="submit"
@@ -157,12 +168,13 @@ export const TabGroupContextMenu: React.FC<{
         <div className="flex items-center gap-1.5 flex-wrap">
           {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
             const hex = getGroupColorHex(c);
-            const label = TAB_GROUP_COLORS[c]?.label ?? c;
+            const label = t(GROUP_COLOR_I18N_KEYS[c]) || TAB_GROUP_COLORS[c]?.label || c;
             return (
               <button
                 key={c}
                 type="button"
                 aria-label={label}
+                aria-pressed={group.color === c}
                 title={label}
                 onClick={() => void handleRecolor(c)}
                 className={`w-4 h-4 rounded-full transition-transform ${

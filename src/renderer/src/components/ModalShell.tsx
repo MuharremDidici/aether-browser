@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 
 function useOptionalCloseLabel(): string {
   try {
@@ -23,6 +23,7 @@ export interface ModalShellProps {
   headerExtra?: React.ReactNode;
   footer?: React.ReactNode;
   closeLabel?: string;
+  closeDisabled?: boolean;
   maxWidthClassName?: string;
   className?: string;
   scrim?: boolean;
@@ -41,6 +42,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   headerExtra,
   footer,
   closeLabel,
+  closeDisabled = false,
   maxWidthClassName = 'max-w-md',
   className = '',
   scrim = false,
@@ -53,7 +55,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(isOpen, dialogRef, {
-    onEscape: onClose,
+    onEscape: closeDisabled ? undefined : onClose,
     initialFocusRef,
     autoFocus,
   });
@@ -76,7 +78,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         scrim ? 'bg-black/50' : ''
       }`}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!closeDisabled && e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -88,7 +90,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
-        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong outline-none ${className}`}
+        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-chrome shrink-0">
@@ -110,8 +112,9 @@ export const ModalShell: React.FC<ModalShellProps> = ({
               <button
                 type="button"
                 aria-label={resolvedCloseLabel}
+                disabled={closeDisabled}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7"
+                className="btn-ghost w-7 h-7 disabled:opacity-40 disabled:pointer-events-none"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -128,11 +131,5 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     </div>
   );
 
-  if (typeof document !== 'undefined') {
-    const floatingLayer = document.getElementById('aether-floating-layer');
-    if (floatingLayer) {
-      return createPortal(modalNode, floatingLayer);
-    }
-  }
-  return modalNode;
+  return <FloatingLayerPortal>{modalNode}</FloatingLayerPortal>;
 };

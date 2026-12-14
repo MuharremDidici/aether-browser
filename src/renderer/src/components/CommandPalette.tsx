@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Activity,
   AppWindow,
@@ -52,8 +51,10 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { fuzzyMatch, isInternalUrl } from '../utils/format';
 import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
+import { SiteFavicon } from './chrome/SiteFavicon';
 
 interface PaletteAction {
   id: string;
@@ -68,24 +69,13 @@ interface PaletteAction {
 const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
   src,
   fallback,
-}) => {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (isSafeChromeImageSrc(src) && !failed) {
-    return (
-      <img
-        src={src}
-        alt=""
-        className="w-4 h-4 rounded-sm object-contain"
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return <>{fallback}</>;
-};
+}) => (
+  <SiteFavicon
+    src={src}
+    className="w-4 h-4 rounded-sm object-contain"
+    fallback={fallback}
+  />
+);
 
 export const CommandPalette: React.FC = () => {
   const api = useApi();
@@ -94,6 +84,8 @@ export const CommandPalette: React.FC = () => {
     tabs,
     activeTab,
     activeTabId,
+    workspaces,
+    activeWorkspace,
     activeWorkspaceId,
     splitView,
     toggleReaderMode,
@@ -127,6 +119,9 @@ export const CommandPalette: React.FC = () => {
     onEscape: () => setCommandPaletteOpen(false),
   });
 
+  const isPrivateContext = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
+  const isStrictContext = Boolean(activeWorkspace?.strictIsolation || isPrivateContext);
+
   useEffect(() => {
     if (!commandPaletteOpen) {
       setQuery('');
@@ -134,11 +129,16 @@ export const CommandPalette: React.FC = () => {
       return;
     }
     inputRef.current?.focus();
+    if (isPrivateContext) {
+      setHistoryItems([]);
+      return;
+    }
+    const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
     api.history
-      .query('', 25)
+      .query('', 25, wsFilter)
       .then(setHistoryItems)
       .catch(() => setHistoryItems([]));
-  }, [commandPaletteOpen, api]);
+  }, [commandPaletteOpen, api, isPrivateContext, activeWorkspace?.strictIsolation, activeWorkspaceId]);
 
   const effectiveTheme = settings.themeScheduleEnabled
     ? resolveScheduledTheme(settings)
@@ -197,14 +197,14 @@ export const CommandPalette: React.FC = () => {
         label: t('private.newWindow'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+N',
-        icon: <VenetianMask className="w-4 h-4 text-violet-300" />,
+        icon: <VenetianMask className="w-4 h-4 text-[var(--aether-private-fg)]" />,
         run: () => api.window.newWindow({ isPrivate: true }),
       },
       {
         id: 'cmd-private-tab',
         label: t('private.newPrivateTab'),
         category: cmdCat,
-        icon: <EyeOff className="w-4 h-4 text-violet-300" />,
+        icon: <EyeOff className="w-4 h-4 text-[var(--aether-private-fg)]" />,
         run: async () => {
           await api.tabs.create({ isPrivate: true, activate: true });
           focusOmnibox();
@@ -582,7 +582,18 @@ export const CommandPalette: React.FC = () => {
       })),
     ];
 
-    const tabActions: PaletteAction[] = tabs.map((tab) => ({
+    const workspaceMap = new Map(workspaces.map((w) => [w.id, w]));
+    const visibleTabs = tabs.filter((tab) => {
+      if (tab.isPrivate && !isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      if (isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      const tabWs = workspaceMap.get(tab.workspaceId);
+      if ((tabWs?.strictIsolation || tabWs?.isPrivate) && tab.workspaceId !== activeWorkspaceId) {
+        return false;
+      }
+      return true;
+    });
+
+    const tabActions: PaletteAction[] = visibleTabs.map((tab) => ({
       id: `tab-${tab.id}`,
       label: tab.title || tab.url,
       subtitle: tab.isHibernated ? `${t('tabs.hibernated')} • ${tab.url}` : tab.url,
@@ -651,9 +662,11 @@ export const CommandPalette: React.FC = () => {
   }, [
     api,
     tabs,
+    workspaces,
     activeTab,
     activeTabId,
     activeWorkspaceId,
+    isStrictContext,
     bookmarks,
     historyItems,
     settings.tabLayout,
@@ -832,9 +845,5 @@ export const CommandPalette: React.FC = () => {
     </div>
   );
 
-  if (typeof document !== 'undefined') {
-    const host = document.getElementById('aether-floating-layer');
-    if (host) return createPortal(modalNode, host);
-  }
-  return modalNode;
+  return <FloatingLayerPortal>{modalNode}</FloatingLayerPortal>;
 };

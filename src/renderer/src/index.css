@@ -51,6 +51,14 @@
   --aether-success-border: rgba(5, 150, 105, 0.28);
   --aether-info-fg: #4338ca;
   --aether-info-bg: rgba(79, 70, 229, 0.1);
+  --aether-info-border: rgba(79, 70, 229, 0.3);
+  --aether-private-fg: #5b21b6;
+  --aether-private-bg: rgba(109, 40, 217, 0.1);
+  --aether-private-bg-hover: rgba(109, 40, 217, 0.17);
+  --aether-private-bg-active: rgba(109, 40, 217, 0.16);
+  --aether-private-border: rgba(109, 40, 217, 0.3);
+  --aether-private-badge-bg: rgba(109, 40, 217, 0.16);
+  --aether-private-accent: #6d28d9;
   --aether-switch-track-off: #cfd6e4;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #ffffff;
@@ -119,6 +127,14 @@
   --aether-success-border: rgba(21, 128, 61, 0.28);
   --aether-info-fg: #3730a3;
   --aether-info-bg: rgba(67, 56, 202, 0.1);
+  --aether-info-border: rgba(67, 56, 202, 0.3);
+  --aether-private-fg: #5b21b6;
+  --aether-private-bg: rgba(109, 40, 217, 0.1);
+  --aether-private-bg-hover: rgba(109, 40, 217, 0.17);
+  --aether-private-bg-active: rgba(109, 40, 217, 0.16);
+  --aether-private-border: rgba(109, 40, 217, 0.3);
+  --aether-private-badge-bg: rgba(109, 40, 217, 0.16);
+  --aether-private-accent: #6d28d9;
   --aether-switch-track-off: #d5cbb8;
   --aether-switch-thumb-off: #fdfaf3;
   --reader-bg: #fbf6eb;
@@ -177,6 +193,14 @@
   --aether-success-border: rgba(16, 185, 129, 0.34);
   --aether-info-fg: #c4b5fd;
   --aether-info-bg: rgba(139, 92, 246, 0.16);
+  --aether-info-border: rgba(167, 139, 250, 0.36);
+  --aether-private-fg: #ddd6fe;
+  --aether-private-bg: rgba(139, 92, 246, 0.14);
+  --aether-private-bg-hover: rgba(139, 92, 246, 0.24);
+  --aether-private-bg-active: rgba(139, 92, 246, 0.22);
+  --aether-private-border: rgba(167, 139, 250, 0.34);
+  --aether-private-badge-bg: rgba(167, 139, 250, 0.25);
+  --aether-private-accent: #a78bfa;
   --aether-switch-track-off: #2c3347;
   --aether-switch-thumb-off: #e2e8f0;
   --reader-bg: #13161f;
@@ -397,6 +421,14 @@
   --aether-success-border: #065f46;
   --aether-info-fg: #1e1b4b;
   --aether-info-bg: rgba(49, 46, 129, 0.14);
+  --aether-info-border: #3730a3;
+  --aether-private-fg: #3b0764;
+  --aether-private-bg: rgba(109, 40, 217, 0.14);
+  --aether-private-bg-hover: rgba(109, 40, 217, 0.22);
+  --aether-private-bg-active: rgba(109, 40, 217, 0.2);
+  --aether-private-border: #5b21b6;
+  --aether-private-badge-bg: rgba(109, 40, 217, 0.22);
+  --aether-private-accent: #4c1d95;
   --aether-switch-track-off: #cbd5e1;
   --aether-switch-thumb-off: #0f172a;
   --reader-bg: #ffffff;
@@ -445,6 +477,14 @@
   --aether-success-border: rgba(110, 231, 183, 0.75);
   --aether-info-fg: #ddd6fe;
   --aether-info-bg: rgba(139, 92, 246, 0.24);
+  --aether-info-border: rgba(221, 214, 254, 0.72);
+  --aether-private-fg: #ede9fe;
+  --aether-private-bg: rgba(139, 92, 246, 0.22);
+  --aether-private-bg-hover: rgba(139, 92, 246, 0.32);
+  --aether-private-bg-active: rgba(139, 92, 246, 0.3);
+  --aether-private-border: rgba(221, 214, 254, 0.72);
+  --aether-private-badge-bg: rgba(167, 139, 250, 0.32);
+  --aether-private-accent: #c4b5fd;
   --aether-switch-track-off: #334155;
   --aether-switch-thumb-off: #ffffff;
   --reader-bg: #000000;
@@ -503,6 +543,14 @@ html.aether-private-mode {
   --aether-success-border: rgba(16, 185, 129, 0.34);
   --aether-info-fg: #c4b5fd;
   --aether-info-bg: rgba(139, 92, 246, 0.22);
+  --aether-info-border: rgba(167, 139, 250, 0.38);
+  --aether-private-fg: #ddd6fe;
+  --aether-private-bg: rgba(139, 92, 246, 0.16);
+  --aether-private-bg-hover: rgba(139, 92, 246, 0.26);
+  --aether-private-bg-active: rgba(139, 92, 246, 0.24);
+  --aether-private-border: rgba(167, 139, 250, 0.36);
+  --aether-private-badge-bg: rgba(167, 139, 250, 0.26);
+  --aether-private-accent: #a78bfa;
   --aether-switch-track-off: #352b54;
   --aether-switch-thumb-off: #f3f0ff;
   --reader-bg: #151122;
@@ -543,6 +591,14 @@ html.aether-private-mode.high-contrast {
   --aether-accent-text: #ede9fe !important;
   --aether-info-fg: #ddd6fe;
   --aether-info-bg: rgba(139, 92, 246, 0.28);
+  --aether-info-border: rgba(221, 214, 254, 0.72);
+  --aether-private-fg: #ede9fe;
+  --aether-private-bg: rgba(139, 92, 246, 0.24);
+  --aether-private-bg-hover: rgba(139, 92, 246, 0.34);
+  --aether-private-bg-active: rgba(139, 92, 246, 0.32);
+  --aether-private-border: rgba(221, 214, 254, 0.75);
+  --aether-private-badge-bg: rgba(167, 139, 250, 0.34);
+  --aether-private-accent: #c4b5fd;
 }
 
 * {
@@ -579,21 +635,12 @@ body,
     outline: 2px solid var(--aether-accent);
     outline-offset: 2px;
   }
+}
 
-  .high-contrast *:focus-visible {
-    outline: 3px solid var(--aether-text);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 5px var(--aether-accent);
-  }
-
-  /* Smooth 140ms transitions for interactive elements (composited/visual properties only) */
-  button,
-  input,
-  select {
-    transition-property: color, background-color, border-color, opacity, transform;
-    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
-    transition-duration: 140ms;
-  }
+.high-contrast *:focus-visible {
+  outline: 3px solid var(--aether-text) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--aether-accent) !important;
 }
 
 /* Compact Mode density class */
@@ -611,7 +658,7 @@ body,
   height: 38px;
 }
 
-.compact-mode .aether-omnibox {
+.compact-mode .aether-omnibox:not([data-caption-inline="true"]) {
   height: 29px;
 }
 
@@ -671,10 +718,6 @@ body,
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
 }
 
-.bg-chrome-input {
-  background-color: var(--aether-input);
-}
-
 .ambient-newtab {
   background-image: var(--aether-ambient);
 }
@@ -729,6 +772,12 @@ body,
 }
 
 @layer components {
+  .aether-transition {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition-duration: 140ms;
+  }
+
   .btn-ghost {
     display: inline-flex;
     align-items: center;
@@ -837,8 +886,6 @@ html.aether-private-mode.high-contrast .unified-frame {
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
 
@@ -1180,16 +1227,6 @@ html.aether-private-mode .aether-stage-frame {
 .eco-reduced-motion .aether-glass-capsule,
 .eco-reduced-motion .aether-rail-card,
 .eco-reduced-motion .surface-popover,
-html.aether-reduced-motion .aether-glass,
-html.aether-reduced-motion .aether-glass-popover,
-html.aether-reduced-motion .aether-glass-capsule,
-html.aether-reduced-motion .aether-rail-card,
-html.aether-reduced-motion .surface-popover,
-html.aether-eco .aether-glass,
-html.aether-eco .aether-glass-popover,
-html.aether-eco .aether-glass-capsule,
-html.aether-eco .aether-rail-card,
-html.aether-eco .surface-popover,
 .high-contrast .aether-glass,
 .high-contrast .aether-glass-popover,
 .high-contrast .aether-glass-capsule,
@@ -1201,18 +1238,12 @@ html.aether-eco .surface-popover,
 
 .eco-reduced-motion .aether-glass,
 .eco-reduced-motion .aether-glass-popover,
-html.aether-reduced-motion .aether-glass,
-html.aether-reduced-motion .aether-glass-popover,
-html.aether-eco .aether-glass,
-html.aether-eco .aether-glass-popover,
 .high-contrast .aether-glass,
 .high-contrast .aether-glass-popover {
   background-color: var(--aether-surface);
 }
 
 .eco-reduced-motion .aether-glass-capsule,
-html.aether-reduced-motion .aether-glass-capsule,
-html.aether-eco .aether-glass-capsule,
 .high-contrast .aether-glass-capsule {
   background-color: var(--aether-elevated);
 }
@@ -1232,10 +1263,27 @@ html.aether-eco .aether-glass-capsule,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+
   .aether-pop-in,
   .aether-loading-bar,
+  .download-pulse,
+  .animate-spin,
+  .animate-pulse {
+    animation: none !important;
+  }
+
+  .aether-loading-bar {
+    transform: translateX(0%);
+  }
+
   .download-pulse {
-    animation: none;
+    transform: none;
   }
 
   .aether-glass,
@@ -1245,5 +1293,14 @@ html.aether-eco .aether-glass-capsule,
   .surface-popover {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
+  }
+
+  .aether-glass,
+  .aether-glass-popover {
+    background-color: var(--aether-surface);
+  }
+
+  .aether-glass-capsule {
+    background-color: var(--aether-elevated);
   }
 }

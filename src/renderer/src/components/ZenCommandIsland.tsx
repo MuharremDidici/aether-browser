@@ -28,6 +28,7 @@ import {
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
@@ -52,6 +53,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     setSidebarPanel,
     activePopover,
     setActivePopover,
+    registerDismissHandler,
   } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -59,7 +61,6 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
   const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(false);
   const collapseTimerRef = useRef<number | null>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const clearCollapseTimer = useCallback(() => {
     if (collapseTimerRef.current !== null) {
@@ -68,12 +69,21 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     }
   }, []);
 
+  useEffect(() => clearCollapseTimer, [clearCollapseTimer]);
+
   useEffect(() => {
-    return () => {
+    if (!registerDismissHandler) return;
+    return registerDismissHandler(() => {
       clearCollapseTimer();
-      dragCleanupRef.current?.();
-    };
-  }, [clearCollapseTimer]);
+      setPinned(false);
+      setExpanded(false);
+    });
+  }, [registerDismissHandler, clearCollapseTimer]);
+
+  const handleIslandMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+    tabId: activeTabId ?? undefined,
+  });
 
   const isExpanded = expanded || pinned;
 
@@ -139,49 +149,6 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     }, 350);
   };
 
-  const handleIslandMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, .app-no-drag')) return;
-
-    if (e.detail >= 2) {
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      void api.window.toggleMaximize();
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    dragCleanupRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-
-    const onMove = (ev: MouseEvent) => {
-      if ((ev.buttons & 1) !== 1) {
-        cleanup();
-        return;
-      }
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-        cleanup();
-        api.window.startDrag();
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', cleanup);
-    window.addEventListener('blur', cleanup);
-  };
-
   const switchRelativeTab = (delta: number) => {
     if (workspaceTabs.length < 2 || activeIdx === -1) return;
     const next = workspaceTabs[(activeIdx + delta + workspaceTabs.length) % workspaceTabs.length];
@@ -213,6 +180,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           )}
           <button
             type="button"
+            aria-expanded={false}
             onClick={() => setExpanded(true)}
             title={t('zen.hoverHint')}
             className="flex items-center gap-2 text-[11.5px] font-medium text-chrome max-w-[260px]"
@@ -355,6 +323,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             <button
               type="button"
               aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+              aria-pressed={splitView.enabled}
               title={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
               onClick={() => {
                 const op = splitView.enabled
@@ -369,6 +338,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             <button
               type="button"
               aria-label={t('ai.title')}
+              aria-pressed={sidebarPanel === 'ai'}
               title={t('ai.title')}
               onClick={() => setSidebarPanel(sidebarPanel === 'ai' ? 'none' : 'ai')}
               className={`btn-ghost w-7 h-7 ${sidebarPanel === 'ai' ? 'bg-accent-soft text-accent' : ''}`}

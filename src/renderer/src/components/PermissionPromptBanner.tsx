@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
 import {
   Bell,
   Camera,
@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PermissionDecision, PermissionType } from '@shared/security-types';
-import { usePermissionPrompt } from '../store/useBrowserStore';
+import { useOverlayCore, usePermissionPrompt } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Checkbox } from './Checkbox';
 
@@ -60,37 +60,56 @@ function getPermissionMeta(
 
 export const PermissionPromptBanner: React.FC = () => {
   const { currentPrompt, pendingCount, respondPermissionPrompt } = usePermissionPrompt();
+  const { activePopover } = useOverlayCore();
   const { t } = useI18n();
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
+  const titleId = useId();
+  const descId = useId();
 
   useEffect(() => {
     setRemember(true);
     setBusy(false);
   }, [currentPrompt?.requestId]);
 
+  const handleRespond = useCallback(
+    async (decision: PermissionDecision, rememberChoice: boolean) => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        await respondPermissionPrompt(decision, rememberChoice);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, respondPermissionPrompt]
+  );
+
+  useEffect(() => {
+    if (!currentPrompt || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && activePopover === 'none' && !busy) {
+        e.preventDefault();
+        void handleRespond('deny', false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentPrompt, activePopover, busy, handleRespond]);
+
   if (!currentPrompt) return null;
 
   const { label, icon } = getPermissionMeta(currentPrompt.permission, t);
 
-  const handleRespond = async (decision: PermissionDecision, rememberChoice: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await respondPermissionPrompt(decision, rememberChoice);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div
-      role="dialog"
-      aria-label={t('permissions.promptTitle')}
+      role="alertdialog"
+      aria-labelledby={titleId}
+      aria-describedby={descId}
       data-aether-permission-banner="true"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-4 z-40 w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-[calc(var(--aether-left-offset,0px)+16px)] z-40 w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
         <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
@@ -98,7 +117,7 @@ export const PermissionPromptBanner: React.FC = () => {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="text-[13px] font-semibold truncate">
+            <span id={titleId} className="text-[13px] font-semibold truncate">
               {t('permissions.promptTitle')}
             </span>
             {pendingCount > 1 && (
@@ -110,8 +129,8 @@ export const PermissionPromptBanner: React.FC = () => {
               </span>
             )}
           </div>
-          <div className="text-[11px] text-chrome-muted font-mono truncate">
-            {currentPrompt.origin}
+          <div id={descId} className="text-[11px] text-chrome-muted font-mono truncate">
+            {currentPrompt.origin} — {label}
           </div>
         </div>
         <button

@@ -202,7 +202,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('button, .tab-action-btn')) return;
+      if (target?.closest('.tab-action-btn')) return;
       if ((e.ctrlKey || e.metaKey || e.shiftKey) && onMultiSelect) {
         e.preventDefault();
         onMultiSelect(e, tab);
@@ -232,8 +232,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       onHoverEnd?.(tab.id);
     };
 
-    const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (e.target !== e.currentTarget) return;
+    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         onActivate(tab.id);
@@ -318,50 +317,45 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     if (variant === 'horizontal') {
       return (
         <div
-          role="tab"
-          tabIndex={tabIndex}
-          aria-selected={isActive}
           data-selected={isSelected ? 'true' : undefined}
-          aria-label={title}
           data-tab-id={tab.id}
           data-tab-pinned={tab.isPinned ? 'true' : 'false'}
           data-tab-private={tab.isPrivate ? 'true' : undefined}
-          onKeyDown={handleKeyDown}
           onPointerDown={handlePointerDown}
           onAuxClick={handleAuxClick}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
-          className={`app-no-drag group relative flex items-center gap-2 cursor-pointer transition-colors shrink-0 overflow-hidden ${
+          className={`app-no-drag group relative flex items-center gap-1 cursor-pointer transition-colors shrink-0 overflow-hidden ${
             tab.isPinned
               ? capsule
                 ? 'w-8 justify-center px-0'
                 : 'w-9 justify-center px-0'
               : capsule
-                ? 'px-2.5 min-w-[88px] max-w-[216px] flex-1'
-                : 'px-3 min-w-[96px] max-w-[232px] flex-1'
+                ? 'px-2 min-w-[104px] max-w-[216px] flex-1'
+                : 'px-2.5 min-w-[108px] max-w-[232px] flex-1'
           } ${
             capsule
               ? isActive
                 ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] text-chrome ${
-                    tab.isPrivate ? 'border border-violet-400/30 bg-violet-500/15' : ''
+                    tab.isPrivate ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]' : ''
                   }`
                 : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-[10px] ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
-                        ? 'border border-violet-400/30 bg-violet-500/10 text-violet-100 hover:bg-violet-500/20'
+                        ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
                         : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`
               : isActive
                 ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[11px] text-chrome ${
-                    tab.isPrivate ? 'border border-violet-400/30 bg-violet-500/15' : ''
+                    tab.isPrivate ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]' : ''
                   }`
                 : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-lg ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
-                        ? 'border border-violet-400/30 bg-violet-500/10 text-violet-100 hover:bg-violet-500/20'
+                        ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
                         : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`
           } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
@@ -393,22 +387,57 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {/* Crisp top accent hairline on active tab (container / group / island aware) */}
           {isActive && (
             <span
-              className="absolute top-0 left-3 right-3 h-[2px] rounded-b-full"
+              className="pointer-events-none absolute top-0 left-3 right-3 h-[2px] rounded-b-full"
               style={{
                 backgroundColor: tab.isPrivate
-                  ? '#a78bfa'
+                  ? 'var(--aether-private-accent)'
                   : accentLineColor || 'var(--aether-accent)',
               }}
             />
           )}
 
-          {/* Favicon / Loader / Hibernation / Suspended dot / Letter fallback */}
-          {renderStatusIconSlot('w-4 h-4')}
+          <button
+            type="button"
+            role="tab"
+            tabIndex={tabIndex}
+            aria-selected={isActive}
+            aria-label={title}
+            onKeyDown={handleTriggerKeyDown}
+            onClick={() => {
+              if (!isActive) onActivate(tab.id);
+            }}
+            className={`flex items-center gap-1.5 min-w-0 h-full text-left cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+              tab.isPinned ? 'w-full justify-center' : 'flex-1'
+            }`}
+          >
+            {/* Favicon / Loader / Hibernation / Suspended dot / Letter fallback */}
+            {renderStatusIconSlot('w-4 h-4')}
+
+            {!tab.isPinned && (
+              <>
+                {tab.isPrivate && (
+                  <span
+                    title={t('private.badge')}
+                    className="inline-flex items-center shrink-0 text-[var(--aether-private-fg)]"
+                  >
+                    <EyeOff className="w-3 h-3" />
+                  </span>
+                )}
+                <span
+                  className={`truncate min-w-0 text-[12px] flex-1 leading-[1.35] py-[1px] ${
+                    isActive ? 'font-semibold text-chrome' : 'font-medium'
+                  }`}
+                >
+                  {title}
+                </span>
+              </>
+            )}
+          </button>
 
           {tab.isPinned && tab.isPrivate && (
             <span
               title={t('private.badge')}
-              className="pointer-events-none absolute top-0.5 right-0.5 text-violet-300"
+              className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
             >
               <EyeOff className="w-2.5 h-2.5" />
             </span>
@@ -416,68 +445,48 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
 
           {tab.isPinned && renderCornerAudioBadge('bottom-0.5 right-0.5')}
 
-          {/* Title */}
+          {/* Non-overlapping inline action slot for Mute & Close */}
           {!tab.isPinned && (
-            <>
-              {tab.isPrivate && (
-                <span
-                  title={t('private.badge')}
-                  className="inline-flex items-center shrink-0 text-violet-300"
+            <div className="flex items-center gap-0.5 shrink-0">
+              {(tab.isAudible || tab.isMuted) && (
+                <button
+                  type="button"
+                  aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                  title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleMute(tab.id);
+                  }}
+                  className="tab-action-btn w-[18px] h-[18px] flex items-center justify-center rounded-full hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                 >
-                  <EyeOff className="w-3 h-3" />
-                </span>
+                  {tab.isMuted ? (
+                    <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                  ) : (
+                    <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                  )}
+                </button>
               )}
-              <span
-                className={`truncate text-[12px] flex-1 leading-[1.35] py-[1px] ${
-                  isActive ? 'font-semibold text-chrome' : 'font-medium'
+
+              <button
+                type="button"
+                aria-label={`${t('tabs.closeTab')}: ${title}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose(tab.id);
+                }}
+                className={`tab-action-btn w-[18px] h-[18px] flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-bg shrink-0 transition-opacity ${
+                  isActive
+                    ? 'opacity-80 hover:opacity-100 focus-visible:opacity-100'
+                    : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
                 }`}
               >
-                {title}
-              </span>
-            </>
-          )}
-
-          {/* Audio / Mute indicator */}
-          {!tab.isPinned && (tab.isAudible || tab.isMuted) && (
-            <button
-              type="button"
-              aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
-              title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
-              onPointerDown={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleMute(tab.id);
-              }}
-              className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
-            >
-              {tab.isMuted ? (
-                <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
-              ) : (
-                <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
-              )}
-            </button>
-          )}
-
-          {/* Close button: active tab inline, inactive tab overlaid on right edge to prevent hover jitter */}
-          {!tab.isPinned && (
-            <button
-              type="button"
-              aria-label={`${t('tabs.closeTab')}: ${title}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose(tab.id);
-              }}
-              className={`tab-action-btn w-5 h-5 flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome shrink-0 transition-opacity ${
-                isActive
-                  ? 'opacity-80 hover:opacity-100 focus:opacity-100 hover:bg-chrome-bg'
-                  : 'absolute right-1 top-1/2 -translate-y-1/2 bg-chrome-hover hover:bg-chrome-elevated opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto z-10 shadow-sm'
-              }`}
-            >
-              <X className="w-3 h-3" />
-            </button>
+                <X className="w-3 h-3" />
+              </button>
+            </div>
           )}
         </div>
       );
@@ -487,15 +496,10 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     if (favoriteTile) {
       return (
         <div
-          role="tab"
-          tabIndex={tabIndex}
-          aria-selected={isActive}
           data-selected={isSelected ? 'true' : undefined}
-          aria-label={title}
           data-tab-id={tab.id}
           data-tab-pinned="true"
           data-tab-private={tab.isPrivate ? 'true' : undefined}
-          onKeyDown={handleKeyDown}
           onPointerDown={handlePointerDown}
           onAuxClick={handleAuxClick}
           onMouseEnter={handleMouseEnter}
@@ -504,10 +508,10 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           className={`relative flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors border ${
             tab.isPrivate
               ? isActive
-                ? 'bg-violet-500/20 border-violet-400/50 surface-specular'
+                ? 'bg-[var(--aether-private-bg-active)] border-[var(--aether-private-border)] surface-specular'
                 : isSelected
                   ? 'bg-accent-soft/40 border-accent/70'
-                  : 'bg-violet-500/10 border-violet-400/30 hover:bg-violet-500/20'
+                  : 'bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
               : isActive
                 ? 'bg-chrome-elevated border-accent surface-specular'
                 : isSelected
@@ -521,24 +525,37 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {dropIndicator === 'before' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-1.5 right-1.5 h-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
             />
           )}
           {dropIndicator === 'after' && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-0 left-1.5 right-1.5 h-[2px] rounded-full bg-accent z-20"
+              className="pointer-events-none absolute right-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-accent z-20"
             />
           )}
+          <button
+            type="button"
+            role="tab"
+            tabIndex={tabIndex}
+            aria-selected={isActive}
+            aria-label={title}
+            onKeyDown={handleTriggerKeyDown}
+            onClick={() => {
+              if (!isActive) onActivate(tab.id);
+            }}
+            className="w-full h-full flex items-center justify-center rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            {renderStatusIconSlot('w-5 h-5')}
+          </button>
           {tab.isPrivate && (
             <span
               title={t('private.badge')}
-              className="pointer-events-none absolute top-1 left-1 text-violet-300"
+              className="pointer-events-none absolute top-1 left-1 text-[var(--aether-private-fg)]"
             >
               <EyeOff className="w-2.5 h-2.5" />
             </span>
           )}
-          {renderStatusIconSlot('w-5 h-5')}
           {renderCornerAudioBadge('bottom-0.5 right-0.5')}
         </div>
       );
@@ -547,29 +564,24 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     // Vertical variant
     return (
       <div
-        role="tab"
-        tabIndex={tabIndex}
-        aria-selected={isActive}
         data-selected={isSelected ? 'true' : undefined}
-        aria-label={title}
         data-tab-id={tab.id}
         data-tab-pinned={tab.isPinned ? 'true' : 'false'}
         data-tab-private={tab.isPrivate ? 'true' : undefined}
-        onKeyDown={handleKeyDown}
         onPointerDown={handlePointerDown}
         onAuxClick={handleAuxClick}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`group relative flex items-center gap-2.5 h-9 rounded-xl cursor-pointer transition-colors overflow-hidden ${
+        className={`group relative flex items-center gap-1.5 h-9 rounded-xl cursor-pointer transition-colors overflow-hidden ${
           collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full px-2.5'
         } ${
           tab.isPrivate
             ? isActive
-              ? 'bg-violet-500/20 text-chrome surface-specular border border-violet-400/30'
+              ? 'bg-[var(--aether-private-bg-active)] text-chrome surface-specular border border-[var(--aether-private-border)]'
               : isSelected
                 ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
-                : 'bg-violet-500/10 border border-violet-400/30 text-violet-100 hover:bg-violet-500/20'
+                : 'bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
             : isActive
               ? 'bg-chrome-elevated text-chrome surface-specular ring-1 ring-inset ring-[var(--aether-border-strong)]'
               : isSelected
@@ -586,7 +598,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               : isActive && !collapsed
                 ? {
                     borderLeft: `3px solid ${
-                      tab.isPrivate ? '#a78bfa' : workspaceColorHex || 'var(--aether-accent)'
+                      tab.isPrivate
+                        ? 'var(--aether-private-accent)'
+                        : workspaceColorHex || 'var(--aether-accent)'
                     }`,
                   }
                 : undefined),
@@ -605,12 +619,47 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
           />
         )}
-        {renderStatusIconSlot('w-4 h-4')}
+
+        <button
+          type="button"
+          role="tab"
+          tabIndex={tabIndex}
+          aria-selected={isActive}
+          aria-label={title}
+          onKeyDown={handleTriggerKeyDown}
+          onClick={() => {
+            if (!isActive) onActivate(tab.id);
+          }}
+          className={`flex items-center gap-2.5 min-w-0 h-full text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            collapsed ? 'w-full justify-center' : 'flex-1'
+          }`}
+        >
+          {renderStatusIconSlot('w-4 h-4')}
+
+          {!collapsed && (
+            <>
+              <span className="truncate min-w-0 text-[12px] font-medium flex-1 leading-[1.35] py-[1px]">
+                {title}
+              </span>
+
+              {tab.isPrivate && (
+                <span
+                  title={t('private.badge')}
+                  className="inline-flex items-center shrink-0 text-[var(--aether-private-fg)]"
+                >
+                  <EyeOff className="w-3 h-3" />
+                </span>
+              )}
+
+              {tab.isPinned && <Pin className="w-3 h-3 text-chrome-muted shrink-0" />}
+            </>
+          )}
+        </button>
 
         {collapsed && tab.isPrivate && (
           <span
             title={t('private.badge')}
-            className="pointer-events-none absolute top-0.5 right-0.5 text-violet-300"
+            className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
           >
             <EyeOff className="w-2.5 h-2.5" />
           </span>
@@ -619,22 +668,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         {collapsed && renderCornerAudioBadge('bottom-0.5 right-0.5')}
 
         {!collapsed && (
-          <>
-            <span className="truncate text-[12px] font-medium flex-1 leading-[1.35] py-[1px]">
-              {title}
-            </span>
-
-            {tab.isPrivate && (
-              <span
-                title={t('private.badge')}
-                className="inline-flex items-center shrink-0 text-violet-300"
-              >
-                <EyeOff className="w-3 h-3" />
-              </span>
-            )}
-
-            {tab.isPinned && <Pin className="w-3 h-3 text-chrome-muted shrink-0" />}
-
+          <div className="flex items-center gap-0.5 shrink-0">
             {(tab.isAudible || tab.isMuted) && (
               <button
                 type="button"
@@ -666,12 +700,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto hover:bg-chrome-bg text-chrome-muted hover:text-chrome transition-opacity shrink-0"
+                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-chrome-bg text-chrome-muted hover:text-chrome transition-opacity shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>
             )}
-          </>
+          </div>
         )}
       </div>
     );
