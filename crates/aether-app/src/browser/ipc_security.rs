@@ -10,7 +10,7 @@ use aether_core::models::{
     SiteShieldOverride, SplitViewState,
 };
 use aether_core::storage::StorageManager;
-use aether_shield::{FilterUpdateResult, ShieldEngine};
+use aether_shield::FilterUpdateResult;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -47,7 +47,7 @@ pub fn spawn_unmounted_partition_wipes(data_dir: &std::path::Path, partitions: &
 /// Compiles newly downloaded filter lists on a worker thread, persists the binary snapshot,
 /// and notifies UI windows via `UserEvent::FilterListsUpdated` without blocking the UI thread.
 pub fn apply_downloaded_filters_and_notify(
-    shield: &Arc<Mutex<ShieldEngine>>,
+    shield: &Arc<crate::app_runtime::SharedShield>,
     filters_dir: &std::path::Path,
     res: FilterUpdateResult,
     ipc_id: Option<String>,
@@ -246,7 +246,7 @@ pub(crate) fn apply_permission_prompt_response(
 /// Toggles a domain in `settings.shield.forgetful_domains`, syncs `ShieldEngine`, and persists settings.
 pub(crate) fn toggle_forgetful_domain_and_persist(
     storage: &mut StorageManager,
-    shield: &Arc<Mutex<ShieldEngine>>,
+    shield: &Arc<crate::app_runtime::SharedShield>,
     raw_domain: &str,
 ) -> (String, bool, aether_core::models::BrowserSettings) {
     let mut settings = storage.settings();

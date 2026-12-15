@@ -80,6 +80,19 @@ fn is_vite_hashed_asset(lookup: &str) -> bool {
     false
 }
 
+/// Computes a deterministic weak ETag (`W/"<hash>"`) for embedded static assets.
+fn compute_weak_etag(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    let digest = Sha256::digest(data);
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("W/\"{hex}\"")
+}
+
 /// Serves embedded React Chrome UI assets over the custom `aether://localhost/...` protocol.
 pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [u8]>> {
     if !is_allowed_chrome_uri(uri) {
@@ -120,21 +133,30 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
         ),
     };
 
+    let is_index_html = lookup == "index.html" || (!is_asset_request && !found_in_bundle);
     let cache_control = if found_in_bundle && is_vite_hashed_asset(&lookup) {
         "public, max-age=31536000, immutable"
+    } else if is_index_html {
+        "private, max-age=0, must-revalidate"
     } else {
         "no-store"
     };
 
     match asset {
-        Some(file) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CACHE_CONTROL, cache_control)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", CHROME_CSP)
-            .body(file.data)
-            .unwrap_or_else(|_| internal_error_response()),
+        Some(file) => {
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CACHE_CONTROL, cache_control)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", CHROME_CSP);
+            if is_index_html {
+                builder = builder.header(header::ETAG, compute_weak_etag(file.data.as_ref()));
+            }
+            builder
+                .body(file.data)
+                .unwrap_or_else(|_| internal_error_response())
+        }
         None => {
             let body: &'static [u8] = if is_asset_request {
                 b"Asset not found"
@@ -220,8 +242,15 @@ mod tests {
                 .headers()
                 .get(header::CACHE_CONTROL)
                 .and_then(|v| v.to_str().ok()),
-            Some("no-store")
+            Some("private, max-age=0, must-revalidate")
         );
+        let index_etag = index_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("index.html must include deterministic ETag");
+        assert!(index_etag.starts_with("W/\""));
+        assert!(index_etag.ends_with('"'));
 
         let spa_resp = handle_aether_protocol("aether://localhost/settings");
         assert_eq!(spa_resp.status(), StatusCode::OK);
@@ -230,7 +259,14 @@ mod tests {
                 .headers()
                 .get(header::CACHE_CONTROL)
                 .and_then(|v| v.to_str().ok()),
-            Some("no-store")
+            Some("private, max-age=0, must-revalidate")
+        );
+        assert_eq!(
+            spa_resp
+                .headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some(index_etag)
         );
 
         let missing_asset = handle_aether_protocol("aether://localhost/assets/missing-Abc12345.js");
@@ -288,5 +324,39 @@ mod tests {
             "https://aether-chrome.localhost:8443/"
         ));
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
+    }
+
+    #[test]
+    fn index_html_uses_revalidating_cache_and_deterministic_weak_etag() {
+        let first = handle_aether_protocol("aether://localhost/index.html");
+        let second = handle_aether_protocol("aether://localhost/");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(
+            first
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=0, must-revalidate")
+        );
+        let etag1 = first
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("first index.html response has ETag");
+        let etag2 = second
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("second index.html response has ETag");
+        assert_eq!(etag1, etag2);
+        assert_eq!(
+            super::compute_weak_etag(b"abc"),
+            super::compute_weak_etag(b"abc")
+        );
+        assert_ne!(
+            super::compute_weak_etag(b"abc"),
+            super::compute_weak_etag(b"abd")
+        );
     }
 }

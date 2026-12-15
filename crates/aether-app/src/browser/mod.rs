@@ -43,7 +43,6 @@ use aether_core::models::{
     APP_VERSION, INTERNAL_PROTOCOL,
 };
 use aether_core::storage::StorageManager;
-use aether_shield::ShieldEngine;
 use aether_tunnel::TunnelManager;
 use aether_vault::PasswordVault;
 use serde_json::{json, Value};
@@ -318,7 +317,7 @@ pub(crate) fn check_chrome_theme_transition(
 
 pub struct BrowserEngine {
     pub runtime: Arc<AppRuntime>,
-    pub shield: Arc<Mutex<ShieldEngine>>,
+    pub shield: Arc<crate::app_runtime::SharedShield>,
     pub tunnel: Option<Arc<TunnelManager>>,
 
     pub tabs: Vec<Tab>,

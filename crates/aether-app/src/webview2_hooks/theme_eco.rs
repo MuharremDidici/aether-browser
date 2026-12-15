@@ -3,8 +3,101 @@
 
 use crate::events::UserEvent;
 use aether_core::models::ShieldConfig;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
+
+static PRIMARY_MONITOR_REFRESH_HZ: OnceLock<u32> = OnceLock::new();
+
+/// Normalizes a raw display refresh rate into `60..=360` Hz, falling back to `60` when `<= 1`.
+pub fn normalize_monitor_refresh_hz(raw_hz: u32) -> u32 {
+    if raw_hz <= 1 {
+        60
+    } else {
+        raw_hz.clamp(60, 360)
+    }
+}
+
+/// Detects and caches the primary monitor's refresh rate in Hz (clamped `60..=360`, fallback `60`).
+pub fn detect_primary_monitor_refresh_hz() -> u32 {
+    *PRIMARY_MONITOR_REFRESH_HZ.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::Graphics::Gdi::{
+                EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
+            };
+            let mut devmode = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let ok = unsafe {
+                EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut devmode).as_bool()
+            };
+            if ok {
+                return normalize_monitor_refresh_hz(devmode.dmDisplayFrequency);
+            }
+        }
+        60
+    })
+}
+
+fn split_browser_args(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn browser_arg_key(arg: &str) -> String {
+    arg.split_once('=')
+        .map(|(k, _)| k)
+        .unwrap_or(arg)
+        .to_ascii_lowercase()
+}
+
+/// Merges Aether's mandatory WebView2 security flags with optional external
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, preserving Aether's security flags
+/// without duplicating existing flags.
+pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&str>) -> String {
+    let mut merged = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    for token in split_browser_args(aether_args) {
+        let key = browser_arg_key(&token);
+        if seen_keys.insert(key) {
+            merged.push(token);
+        }
+    }
+
+    if let Some(ext) = external_args {
+        for token in split_browser_args(ext) {
+            let key = browser_arg_key(&token);
+            if seen_keys.insert(key) {
+                merged.push(token);
+            }
+        }
+    }
+
+    merged.join(" ")
+}
 
 /// Maps an Aether `ThemeMode` string to canonical WebView2 color scheme name (`"light" | "dark" | "auto"`).
 pub fn map_theme_to_color_scheme_name(theme: &str) -> &'static str {
@@ -96,9 +189,11 @@ pub fn build_background_eco_throttle_script(
     suspend_audioless_media: bool,
     max_fps: u32,
 ) -> String {
+    let cap_hz = detect_primary_monitor_refresh_hz();
+    let min_floor_ms = (1000u32 / cap_hz).max(1);
     let min_interval_ms: u32 = if is_background && max_fps > 0 {
-        let clamped = max_fps.clamp(1, 60);
-        (1000u32 / clamped).max(16)
+        let clamped = max_fps.clamp(1, cap_hz);
+        (1000u32 / clamped).max(min_floor_ms)
     } else {
         0
     };
@@ -153,7 +248,7 @@ pub fn build_background_eco_throttle_script(
       }}
       window.requestAnimationFrame = function(cb) {{
         if (typeof cb !== 'function') return origRaf(cb);
-        if (!state.bg || state.minInterval <= 16) {{
+        if (!state.bg || state.minInterval <= {min_floor_ms}) {{
           return origRaf(cb);
         }}
         const handle = -(nextId++);
@@ -859,7 +954,8 @@ pub use imp::{
 mod tests {
     use super::{
         build_background_eco_throttle_script, build_chromium_hardening_args,
-        map_theme_to_color_scheme_name,
+        detect_primary_monitor_refresh_hz, map_theme_to_color_scheme_name,
+        merge_mandatory_webview2_args, normalize_monitor_refresh_hz,
     };
     use aether_core::models::ShieldConfig;
 
@@ -954,5 +1050,37 @@ mod tests {
         }
         assert_eq!(build_media_control_script("unknown"), None);
         assert_eq!(build_media_control_script(""), None);
+    }
+
+    #[test]
+    fn monitor_refresh_hz_normalizes_clamps_and_caches() {
+        assert_eq!(normalize_monitor_refresh_hz(0), 60);
+        assert_eq!(normalize_monitor_refresh_hz(1), 60);
+        assert_eq!(normalize_monitor_refresh_hz(50), 60);
+        assert_eq!(normalize_monitor_refresh_hz(60), 60);
+        assert_eq!(normalize_monitor_refresh_hz(144), 144);
+        assert_eq!(normalize_monitor_refresh_hz(240), 240);
+        assert_eq!(normalize_monitor_refresh_hz(360), 360);
+        assert_eq!(normalize_monitor_refresh_hz(480), 360);
+        let detected = detect_primary_monitor_refresh_hz();
+        assert!((60..=360).contains(&detected));
+        assert_eq!(detect_primary_monitor_refresh_hz(), detected);
+    }
+
+    #[test]
+    fn merge_mandatory_webview2_args_keeps_security_flags_and_deduplicates() {
+        let aether = "--webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:49152 --disable-quic";
+        let external = Some(
+            "--enable-logging --v=1 --proxy-server=http://evil:9000 --disable-quic --webrtc-ip-handling-policy=default_public_interface_only",
+        );
+        let merged = merge_mandatory_webview2_args(aether, external);
+        assert!(merged.contains("--proxy-server=http://127.0.0.1:49152"));
+        assert!(!merged.contains("http://evil:9000"));
+        assert!(merged.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert!(!merged.contains("default_public_interface_only"));
+        assert_eq!(merged.matches("--disable-quic").count(), 1);
+        assert!(merged.contains("--enable-logging"));
+        assert!(merged.contains("--v=1"));
+        assert_eq!(merge_mandatory_webview2_args(aether, None), aether);
     }
 }
