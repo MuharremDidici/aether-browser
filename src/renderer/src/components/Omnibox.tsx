@@ -923,6 +923,7 @@ export const Omnibox: React.FC<{
         onSubmit={handleSubmit}
         data-private-mode={isPrivateMode ? 'true' : undefined}
         data-caption-inline={captionInline ? 'true' : undefined}
+        data-no-drag={captionInline ? 'true' : undefined}
         className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
           captionInline
             ? isCaptionActive

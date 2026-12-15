@@ -29,6 +29,7 @@ import {
   getTabDragTransformStyle,
   useTabDrag,
 } from '../src/renderer/src/hooks/useTabDrag';
+import { useWindowDragHandle } from '../src/renderer/src/hooks/useWindowDragHandle';
 import { ReaderOverlay, parseSafeReaderBlocks } from '../src/renderer/src/components/ReaderOverlay';
 import { RegionCaptureOverlay } from '../src/renderer/src/components/RegionCaptureOverlay';
 
@@ -562,6 +563,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
       const base = createPreviewFallbackAPI();
       const setOverlayCutouts = vi.fn(async () => {});
+      const toggleMaximize = vi.fn(async () => windowState);
       const goBack = vi.fn(async () => {});
 
       const api: AetherAPI = {
@@ -597,6 +599,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
         window: {
           ...base.window,
           setOverlayCutouts,
+          toggleMaximize,
         },
         on: {
           ...base.on,
@@ -632,6 +635,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
         emit,
         goBack,
         setOverlayCutouts,
+        toggleMaximize,
         setWindowState: (next: Partial<WindowState>) => {
           windowState = { ...windowState, ...next };
           emit('windowStateUpdated', windowState);
@@ -706,6 +710,66 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       const ev2 = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
       window.dispatchEvent(ev2);
       expect(ev2.defaultPrevented).toBe(false);
+    });
+
+    it('toggles maximize on double-clicking empty AuraCaptionBar flex-1 space without triggering inside Omnibox', async () => {
+      const harness = setupAppHarness({ tabLayout: 'vertical', chromeStyle: 'spatial' });
+      const { container } = render(<App />);
+
+      await waitFor(() => {
+        expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();
+      });
+
+      const header = container.querySelector('header.app-drag');
+      expect(header).toBeTruthy();
+      const form = header?.querySelector('form.aether-omnibox[data-caption-inline="true"]');
+      expect(form).toBeTruthy();
+      const slotWrapper = form?.closest('div.flex-1')?.parentElement;
+      expect(slotWrapper).toBeTruthy();
+      expect(slotWrapper?.getAttribute('data-no-drag')).toBeNull();
+      expect(form?.getAttribute('data-no-drag')).toBe('true');
+
+      // Double-clicking inside the Omnibox pill must NOT maximize the window
+      fireEvent.mouseDown(form!, { button: 0, detail: 2, clientX: 120, clientY: 16 });
+      expect(harness.toggleMaximize).not.toHaveBeenCalled();
+
+      // Double-clicking the empty flex-1 caption space outside the Omnibox form MUST toggle maximize
+      fireEvent.mouseDown(slotWrapper!, { button: 0, detail: 2, clientX: 480, clientY: 16 });
+      expect(harness.toggleMaximize).toHaveBeenCalledTimes(1);
+    });
+
+    it('handles rapid consecutive double-clicks and WebView2 detail resets while preventing post-drag toggles', () => {
+      const onToggleMaximize = vi.fn();
+      const dragSpy = vi.spyOn(aetherClient, 'startWindowDrag').mockImplementation(() => {});
+
+      const DragSurface: React.FC = () => {
+        const handleMouseDown = useWindowDragHandle({ onToggleMaximize });
+        return (
+          <div data-testid="drag-surface" onMouseDown={handleMouseDown}>
+            empty
+          </div>
+        );
+      };
+
+      render(<DragSurface />);
+      const surface = screen.getByTestId('drag-surface');
+
+      // First double-click (detail: 2) and rapid follow-up double-click (detail: 4)
+      fireEvent.mouseDown(surface, { button: 0, detail: 2, clientX: 200, clientY: 12 });
+      fireEvent.mouseDown(surface, { button: 0, detail: 4, clientX: 200, clientY: 12 });
+      expect(onToggleMaximize).toHaveBeenCalledTimes(2);
+
+      // WebView2 focus jitter resetting detail back to 1 on rapid 2nd click (<= 450ms, <= 8px)
+      fireEvent.mouseDown(surface, { button: 0, detail: 1, clientX: 240, clientY: 14 });
+      fireEvent.mouseDown(surface, { button: 0, detail: 1, clientX: 242, clientY: 15 });
+      expect(onToggleMaximize).toHaveBeenCalledTimes(3);
+
+      // Dragging >= 4px clears lastClick so an immediate single click does not maximize
+      fireEvent.mouseDown(surface, { button: 0, detail: 1, clientX: 300, clientY: 12 });
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 310, clientY: 12 });
+      expect(dragSpy).toHaveBeenCalledTimes(1);
+      fireEvent.mouseDown(surface, { button: 0, detail: 1, clientX: 302, clientY: 12 });
+      expect(onToggleMaximize).toHaveBeenCalledTimes(3);
     });
   });
 });

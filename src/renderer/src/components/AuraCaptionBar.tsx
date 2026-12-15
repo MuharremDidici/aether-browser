@@ -57,7 +57,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="relative z-30 h-[32px] min-w-0 shrink-0 px-2.5 flex items-center justify-between gap-2 select-none overflow-hidden"
+      className="app-drag relative z-30 h-[32px] min-w-0 shrink-0 px-2.5 flex items-center justify-between gap-2 select-none overflow-hidden"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         {activeWorkspace && (
@@ -84,7 +84,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           </button>
         )}
         {isPrivateMode && <PrivateModeBadge className="h-6" />}
-        <div data-no-drag="true" className="flex-1 min-w-0 flex items-center">
+        <div className="flex-1 min-w-0 flex items-center">
           <Omnibox captionInline />
         </div>
       </div>

@@ -23,12 +23,14 @@ export function useWindowDragHandle({
   disabled = false,
 }: UseWindowDragHandleOptions): (e: React.MouseEvent<HTMLElement>) => void {
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const lastClickRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const optionsRef = useRef({ onToggleMaximize, tabId, interactiveSelector, disabled });
   optionsRef.current = { onToggleMaximize, tabId, interactiveSelector, disabled };
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      lastClickRef.current = null;
     };
   }, []);
 
@@ -38,14 +40,25 @@ export function useWindowDragHandle({
     const target = e.target as HTMLElement | null;
     if (target?.closest(opts.interactiveSelector)) return;
 
-    if (e.detail === 2) {
+    const now = Date.now();
+    const prev = lastClickRef.current;
+    const isRapidSecondClick =
+      prev !== null &&
+      now - prev.time <= 450 &&
+      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 8;
+    const isDoubleClick =
+      e.detail === 2 || (e.detail > 2 && e.detail % 2 === 0) || isRapidSecondClick;
+
+    if (isDoubleClick) {
       e.preventDefault();
+      lastClickRef.current = null;
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
       void opts.onToggleMaximize();
       return;
     }
 
+    lastClickRef.current = { time: now, x: e.clientX, y: e.clientY };
     const startX = e.clientX;
     const startY = e.clientY;
     dragCleanupRef.current?.();
@@ -73,6 +86,7 @@ export function useWindowDragHandle({
         return;
       }
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+        lastClickRef.current = null;
         cleanup();
         startWindowDrag(optionsRef.current.tabId);
       }
