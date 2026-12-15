@@ -65,6 +65,7 @@ pub fn merge_json_object_patch(
 impl BrowserEngine {
     pub fn handle_ipc_raw(&mut self, raw: &str, window: &Window) -> Option<IpcReply> {
         let msg: IpcMessage = serde_json::from_str(raw).ok()?;
+        self.refresh_from_sync_if_dirty();
 
         if let Some(reply) = self.handle_ipc_tabs_deferred(&msg) {
             return Some(reply);
@@ -79,6 +80,9 @@ impl BrowserEngine {
             return Some(reply);
         }
         if let Some(reply) = self.handle_ipc_vault_deferred(&msg) {
+            return Some(reply);
+        }
+        if let Some(reply) = self.handle_ipc_sync_deferred(&msg) {
             return Some(reply);
         }
         if let Some(reply) = self.handle_ipc_data_deferred(&msg, window) {
@@ -117,6 +121,9 @@ impl BrowserEngine {
             return res;
         }
         if let Some(res) = self.handle_ipc_vault(channel, args) {
+            return res;
+        }
+        if let Some(res) = self.handle_ipc_sync(channel, args) {
             return res;
         }
         if let Some(res) = self.handle_ipc_data(channel, args, window) {

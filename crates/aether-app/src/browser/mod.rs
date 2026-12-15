@@ -8,6 +8,7 @@ mod ipc_data;
 mod ipc_media_ai;
 mod ipc_router;
 mod ipc_security;
+mod ipc_sync;
 mod ipc_tab_groups;
 mod ipc_tabs;
 mod ipc_tunnel;

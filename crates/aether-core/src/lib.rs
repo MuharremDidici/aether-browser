@@ -6,4 +6,5 @@ pub mod net;
 pub mod omnibox;
 pub mod secrets;
 pub mod storage;
+pub mod sync;
 pub mod telemetry;

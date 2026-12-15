@@ -339,3 +339,53 @@ export interface TunnelTestResult {
   dohProvider?: string;
   proxyReachable?: boolean;
 }
+
+export interface SyncCollectionsConfig {
+  bookmarks: boolean;
+  settings: boolean;
+  workspaces: boolean;
+  readingList: boolean;
+}
+
+export interface SyncCounts {
+  bookmarks: number;
+  settings: number;
+  workspaces: number;
+  readingList: number;
+}
+
+export interface SyncStatus {
+  configured: boolean;
+  deviceId: string;
+  namespaceId?: string | null;
+  revision: number;
+  collections: SyncCollectionsConfig;
+  endpointUrl?: string | null;
+  hasBearerToken: boolean;
+  lastSyncAt?: number | null;
+  lastError?: string | null;
+  syncing: boolean;
+}
+
+export interface SyncConfigPatch {
+  collections?: Partial<SyncCollectionsConfig>;
+  endpointUrl?: string | null;
+  bearerToken?: string | null;
+}
+
+export interface SyncSetupResult {
+  ok: boolean;
+  status: SyncStatus;
+  recoverySecret?: string;
+  error?: string;
+}
+
+export interface SyncOperationResult {
+  ok: boolean;
+  canceled?: boolean;
+  revision: number;
+  mergedCounts: SyncCounts;
+  filePath?: string;
+  error?: string;
+  status: SyncStatus;
+}

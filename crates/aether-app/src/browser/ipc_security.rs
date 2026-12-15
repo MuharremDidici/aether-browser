@@ -1157,6 +1157,12 @@ impl BrowserEngine {
     ) -> HashSet<String> {
         self.exit_html_fullscreen_if_active(window);
         self.emit("event:vault-status", vault_status_json.clone());
+        let sync_data_dir = self.storage_lock().data_dir().to_path_buf();
+        super::ipc_sync::wipe_sync_state(&sync_data_dir);
+        self.emit(
+            "event:sync-status-updated",
+            json!(aether_core::sync::SyncLocalState::default().to_status(false)),
+        );
         self.clear_pending_password_prompt();
         self.password_form_tabs.clear();
         self.tab_nav_history.clear();
