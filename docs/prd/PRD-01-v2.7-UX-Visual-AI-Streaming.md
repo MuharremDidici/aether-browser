@@ -5,14 +5,14 @@
 **Status:** Proposed Specification  
 **Owner:** UX, Chrome UI & Native Runtime Engineering  
 **Platform:** Windows 10 / 11 (x64) · Native Rust (`aether-browser.exe`) + System WebView2 + React 19 / Vite 6  
-**Prerequisite Baseline:** [docs/PRD.md](file:///docs/PRD.md), [docs/ARCHITECTURE.md](file:///docs/ARCHITECTURE.md), [docs/PERFORMANCE.md](file:///docs/PERFORMANCE.md)
+**Prerequisite Baseline:** [docs/PRD.md](../PRD.md), [docs/ARCHITECTURE.md](../ARCHITECTURE.md), [docs/PERFORMANCE.md](../PERFORMANCE.md)
 
 ---
 
 ## 1. Executive Summary, Problem Statement & Measurable Goals
 
 ### 1.1 Executive Summary
-Aether Browser **v2.6.8** established a lean native Rust + OS-shared WebView2 foundation (`~16.99 MiB` release payload: `17,645,056 B` `aether-browser.exe` + `165,968 B` `WebView2Loader.dll`, `~357 ms` median window visibility in multi-tab restore, `~438 MB` idle total Working Set across `8` processes, `~62.9 MB` host Working Set, and `27` split React contexts).
+Aether Browser **v2.6.8** established a lean native Rust + OS-shared WebView2 foundation (`17.33 MiB` release payload: `18,002,944 B` `aether-browser.exe` + `165,968 B` `WebView2Loader.dll`, `~357 ms` median window visibility in multi-tab restore, `~438 MB` idle total Working Set across `8` processes, `~62.9 MB` host Working Set, and `27` split React contexts).
 
 Milestone **v2.7** converts that underlying runtime efficiency into **immediate user-perceived speed, 120Hz compositor fluidity, and deterministic Win32 UI quality**:
 1. **Token-by-Token AI Assistant Streaming (`FR-1`):** Eliminates the multi-second "blind spinner" wait during Ollama, OpenAI, and Anthropic responses by streaming incremental tokens from Rust (`translator.rs` / `ipc_media_ai.rs`) to `AiAssistantPanel.tsx` with stateful `<think>` filtering and immediate `Arc<AtomicBool>` cancellation.
@@ -26,7 +26,7 @@ Three concrete gaps remain in `v2.6.8` despite its fast native core:
    - `src/renderer/src/components/Omnibox.tsx` (`L914`, `L918`) uses `transition-[max-width] duration-150` and `transition-[width] duration-150`.
    - `src/renderer/src/components/popovers/DownloadsPopover.tsx` (`L432`) and `src/renderer/src/components/pages/DownloadsPage.tsx` (`L243`) animate progress bars with `transition-[width] duration-200` (and other controls in `TunnelPopover.tsx`, `PrivacySecuritySection.tsx`, `StartupUpdaterSection.tsx`, `VaultHealthPanel.tsx` similarly animate `width`), triggering layout recalculations on every tick.
    - `DownloadsPopover` and `DownloadsPage` require extra steps for frequent post-download workflows (one-click URL copy, retry/re-download vs. inline confirmation polish, quick SHA-256 verification status).
-3. **No Automated Real-Window Win32 UI Gate:** Existing verification covers Vitest (`146` tests), `cargo test` (`220` tests), and ad-hoc benchmark scripts, but lacks a repeatable, profile-safe Windows UI E2E gate that exercises the compiled Win32 `HWND` (`window_subclass.rs` `WM_NCHITTEST` / `IsZoomed` / `useWindowDragHandle.ts` / `Sidebar.tsx` bounds) against hard regression ceilings.
+3. **No Automated Real-Window Win32 UI Gate:** Existing verification covers Vitest (`300` tests across `32` files), `cargo test --workspace` (`419` tests), and ad-hoc benchmark scripts, but lacks a repeatable, profile-safe Windows UI E2E gate that exercises the compiled Win32 `HWND` (`window_subclass.rs` `WM_NCHITTEST` / `IsZoomed` / `useWindowDragHandle.ts` / `Sidebar.tsx` bounds) against hard regression ceilings.
 
 ### 1.3 Measurable Goals
 
@@ -310,7 +310,7 @@ where
 | **Process Ceiling** | Idle `aether-browser.exe` + child WebView2 tree | **<= 10** processes (`v2.6.8` baseline: `8`) | `scripts/ui-e2e-gate.ps1` parent-PID tree check |
 | **RAM Ceiling (Idle)** | Host Working Set / Total Tree WS / Private | Host **<= 75 MB** · Total WS **<= 475 MB** · Private **<= 325 MB** | `scripts/ui-e2e-gate.ps1` `Win32_Process` telemetry check |
 | **Security & Privacy** | Private/Forgetful page context & SSRF | **0** external cloud leaks; **0** SSRF bypasses; **0** user profile touches in E2E | `check_ai_page_context_allowed`, `SsrfSafePublicResolver`, `--data-dir "$TempProfileDir"` |
-| **Binary Size** | Release `aether-browser.exe` + `WebView2Loader.dll` | **<= 18.0 MiB** combined (`v2.6.8` baseline: `16.99 MiB`) | `cargo build --release` size check (no new heavy crates) |
+| **Binary Size** | Release `aether-browser.exe` + `WebView2Loader.dll` | **<= 18.0 MiB** combined (`v2.6.8` baseline: `17.33 MiB` / `18,168,912 B`) | `cargo build --release` size check (no new heavy crates) |
 
 ---
 
