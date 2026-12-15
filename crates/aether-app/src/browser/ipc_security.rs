@@ -1159,6 +1159,7 @@ impl BrowserEngine {
         self.emit("event:vault-status", vault_status_json.clone());
         let sync_data_dir = self.storage_lock().data_dir().to_path_buf();
         super::ipc_sync::wipe_sync_state(&sync_data_dir);
+        super::ipc_vault::wipe_vault_hello_state(&sync_data_dir);
         self.emit(
             "event:sync-status-updated",
             json!(aether_core::sync::SyncLocalState::default().to_status(false)),
