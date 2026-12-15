@@ -20,7 +20,6 @@ pub(crate) fn internal_page_default_title(url: &str) -> &'static str {
         "vault" => "Password Vault",
         "performance" => "Performance",
         "workspaces" => "Workspaces",
-        "extensions" => "Extensions",
         "about" => "About Aether",
         "flags" => "Experiments",
         "error" => "Page Error",
@@ -197,6 +196,10 @@ mod tests {
         assert_eq!(
             internal_page_default_title("aether://Settings/privacy#doh"),
             "Settings"
+        );
+        assert_eq!(
+            internal_page_default_title("aether://extensions"),
+            "New Tab"
         );
         assert_eq!(internal_page_default_title("aether://newtab"), "New Tab");
     }

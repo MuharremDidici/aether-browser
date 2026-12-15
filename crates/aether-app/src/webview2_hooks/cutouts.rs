@@ -113,6 +113,73 @@ impl RegionSignature {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CarvedCutoutRect {
+    pub l: i32,
+    pub t: i32,
+    pub r: i32,
+    pub b: i32,
+    pub radius: i32,
+}
+
+/// Converts floating UI `OverlayCutoutRect`s into valid, non-full-viewport physical cutout rects.
+pub(crate) fn collect_carved_cutout_rects(
+    child_phys_x: i32,
+    child_phys_y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    scale_factor: f64,
+    cutouts: &[OverlayCutoutRect],
+) -> Vec<CarvedCutoutRect> {
+    if phys_w <= 0 || phys_h <= 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return Vec::new();
+    }
+    let mut carved = Vec::new();
+    let child_x_f = child_phys_x as f64;
+    let child_y_f = child_phys_y as f64;
+
+    for rect in cutouts {
+        if rect.width <= 0.0
+            || rect.height <= 0.0
+            || !rect.x.is_finite()
+            || !rect.y.is_finite()
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+        {
+            continue;
+        }
+        let l = (((rect.x * scale_factor) - child_x_f).floor() as i32 - 1).clamp(0, phys_w);
+        let t = (((rect.y * scale_factor) - child_y_f).floor() as i32 - 1).clamp(0, phys_h);
+        let r = ((((rect.x + rect.width) * scale_factor) - child_x_f).ceil() as i32 + 1)
+            .clamp(0, phys_w);
+        let b = ((((rect.y + rect.height) * scale_factor) - child_y_f).ceil() as i32 + 1)
+            .clamp(0, phys_h);
+
+        if r <= l || b <= t {
+            continue;
+        }
+        if is_full_viewport_cutout(l, t, r, b, phys_w, phys_h) {
+            continue;
+        }
+        let radius = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
+        carved.push(CarvedCutoutRect { l, t, r, b, radius });
+    }
+    carved
+}
+
+/// Decision produced by the per-HWND zero-cutout MPO fast-path state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZeroCutoutDecision {
+    /// Signature matches cached state; skip all GDI calls.
+    CachedNoop,
+    /// Zero active cutouts and `has_region == false`; skip `SetWindowRgn` so Win11 MPO zero-copy scanout stays active.
+    SkipMpoFastPath,
+    /// Transitioned from active region (`has_region == true`) to zero cutouts; reset once via `SetWindowRgn(hwnd, None, true)`.
+    ResetRegionOnce,
+    /// Active cutouts present; carve GDI region and apply via `SetWindowRgn`.
+    ApplyCarvedRegion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RegionCacheEntry {
     pub sig: RegionSignature,
     pub has_region: bool,
@@ -133,6 +200,26 @@ impl RegionSignatureCache {
 
     pub(crate) fn has_region(&self, hwnd_key: isize) -> bool {
         self.entries.get(&hwnd_key).is_some_and(|e| e.has_region)
+    }
+
+    pub(crate) fn decide_region_action(
+        &self,
+        hwnd_key: isize,
+        sig: &RegionSignature,
+        has_active_cutouts: bool,
+    ) -> ZeroCutoutDecision {
+        if self.matches(hwnd_key, sig) {
+            return ZeroCutoutDecision::CachedNoop;
+        }
+        if !has_active_cutouts {
+            if self.has_region(hwnd_key) {
+                ZeroCutoutDecision::ResetRegionOnce
+            } else {
+                ZeroCutoutDecision::SkipMpoFastPath
+            }
+        } else {
+            ZeroCutoutDecision::ApplyCarvedRegion
+        }
     }
 
     pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature, has_region: bool) {
@@ -192,7 +279,7 @@ impl RegionSignatureCache {
 static REGION_CACHE: LazyLock<Mutex<RegionSignatureCache>> =
     LazyLock::new(|| Mutex::new(RegionSignatureCache::default()));
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 fn region_cache_matches(hwnd_key: isize, sig: &RegionSignature) -> bool {
     REGION_CACHE
         .lock()
@@ -206,6 +293,24 @@ fn region_cache_has_region(hwnd_key: isize) -> bool {
         .lock()
         .map(|c| c.has_region(hwnd_key))
         .unwrap_or(false)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn region_cache_decide(
+    hwnd_key: isize,
+    sig: &RegionSignature,
+    has_active_cutouts: bool,
+) -> ZeroCutoutDecision {
+    REGION_CACHE
+        .lock()
+        .map(|c| c.decide_region_action(hwnd_key, sig, has_active_cutouts))
+        .unwrap_or({
+            if has_active_cutouts {
+                ZeroCutoutDecision::ApplyCarvedRegion
+            } else {
+                ZeroCutoutDecision::ResetRegionOnce
+            }
+        })
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -336,26 +441,41 @@ mod imp {
             scale_factor,
             cutouts,
         ) else {
+            let had_region = super::region_cache_has_region(hwnd_key);
             super::invalidate_hwnd_region_cache(hwnd_key);
-            let _ = SetWindowRgn(hwnd, None, redraw);
+            if had_region {
+                let _ = SetWindowRgn(hwnd, None, redraw);
+            }
             return;
         };
 
-        if super::region_cache_matches(hwnd_key, &sig) {
-            return;
+        let carved = super::collect_carved_cutout_rects(
+            child_phys_x,
+            child_phys_y,
+            phys_w,
+            phys_h,
+            scale_factor,
+            cutouts,
+        );
+        match super::region_cache_decide(hwnd_key, &sig, !carved.is_empty()) {
+            super::ZeroCutoutDecision::CachedNoop => return,
+            super::ZeroCutoutDecision::SkipMpoFastPath => {
+                // Zero active cutouts and no prior region on this HWND: skip SetWindowRgn
+                // completely (even when corner_radius > 0) so Win11 hardware MPO zero-copy
+                // video scanout stays active.
+                super::region_cache_record(hwnd_key, sig, false);
+                return;
+            }
+            super::ZeroCutoutDecision::ResetRegionOnce => {
+                let _ = SetWindowRgn(hwnd, None, true);
+                super::region_cache_record(hwnd_key, sig, false);
+                return;
+            }
+            super::ZeroCutoutDecision::ApplyCarvedRegion => {}
         }
 
         let outer_rad =
             clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
-        let prev_has_region = super::region_cache_has_region(hwnd_key);
-        if cutouts.is_empty() && outer_rad == 0 {
-            if prev_has_region {
-                let _ = SetWindowRgn(hwnd, None, redraw);
-            }
-            super::region_cache_record(hwnd_key, sig, false);
-            return;
-        }
-
         let full_rgn = if outer_rad > 0 {
             CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, outer_rad * 2, outer_rad * 2)
         } else {
@@ -366,32 +486,18 @@ mod imp {
             return;
         }
         let mut carved_any = false;
-        let child_x_f = child_phys_x as f64;
-        let child_y_f = child_phys_y as f64;
-
-        for rect in cutouts {
-            if rect.width <= 0.0 || rect.height <= 0.0 {
-                continue;
-            }
-            let l = (((rect.x * scale_factor) - child_x_f).floor() as i32 - 1).clamp(0, phys_w);
-            let t = (((rect.y * scale_factor) - child_y_f).floor() as i32 - 1).clamp(0, phys_h);
-            let r = ((((rect.x + rect.width) * scale_factor) - child_x_f).ceil() as i32 + 1)
-                .clamp(0, phys_w);
-            let b = ((((rect.y + rect.height) * scale_factor) - child_y_f).ceil() as i32 + 1)
-                .clamp(0, phys_h);
-
-            if r <= l || b <= t {
-                continue;
-            }
-            if super::is_full_viewport_cutout(l, t, r, b, phys_w, phys_h) {
-                continue;
-            }
-
-            let rad = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
-            let hole = if rad > 0 {
-                CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2)
+        for hole_rect in &carved {
+            let hole = if hole_rect.radius > 0 {
+                CreateRoundRectRgn(
+                    hole_rect.l,
+                    hole_rect.t,
+                    hole_rect.r + 1,
+                    hole_rect.b + 1,
+                    hole_rect.radius * 2,
+                    hole_rect.radius * 2,
+                )
             } else {
-                CreateRectRgn(l, t, r, b)
+                CreateRectRgn(hole_rect.l, hole_rect.t, hole_rect.r, hole_rect.b)
             };
             if hole.is_invalid() {
                 continue;
@@ -401,10 +507,11 @@ mod imp {
             carved_any = true;
         }
 
-        if !carved_any && outer_rad == 0 {
+        if !carved_any {
+            let had_region = super::region_cache_has_region(hwnd_key);
             let _ = DeleteObject(full_rgn.into());
-            if prev_has_region {
-                let _ = SetWindowRgn(hwnd, None, redraw);
+            if had_region {
+                let _ = SetWindowRgn(hwnd, None, true);
             }
             super::region_cache_record(hwnd_key, sig, false);
         } else {
@@ -442,8 +549,11 @@ mod imp {
                 || !scale_factor.is_finite()
                 || scale_factor <= 0.0
             {
+                let had_region = super::region_cache_has_region(hwnd.0 as isize);
                 super::invalidate_hwnd_region_cache(hwnd.0 as isize);
-                let _ = SetWindowRgn(hwnd, None, true);
+                if had_region {
+                    let _ = SetWindowRgn(hwnd, None, true);
+                }
                 return;
             }
             let phys_x = (child_logical_x * scale_factor).round() as i32;
@@ -819,5 +929,74 @@ mod tests {
         assert!(cache.matches(1, &make_sig(1001)));
         assert!(cache.matches(3, &make_sig(3)));
         assert!(cache.matches(513, &make_sig(513)));
+    }
+
+    #[test]
+    fn zero_cutout_mpo_fast_path_skips_empty_to_empty_and_resets_once_on_non_empty_to_empty() {
+        use super::{collect_carved_cutout_rects, ZeroCutoutDecision};
+
+        let mut cache = RegionSignatureCache::default();
+        let hwnd: isize = 0x5555_0001;
+
+        // Even with corner_radius = 12 (Spatial framed mode), 0 cutouts must stay on the MPO fast-path.
+        let empty_cutouts: Vec<OverlayCutoutRect> = Vec::new();
+        let carved_empty = collect_carved_cutout_rects(0, 40, 1280, 760, 1.0, &empty_cutouts);
+        assert!(carved_empty.is_empty());
+
+        let sig_empty_1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &empty_cutouts).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_empty_1, !carved_empty.is_empty()),
+            ZeroCutoutDecision::SkipMpoFastPath
+        );
+        cache.record(hwnd, sig_empty_1, false);
+        assert!(!cache.has_region(hwnd));
+
+        // Same empty geometry hits cache -> CachedNoop
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_empty_1, false),
+            ZeroCutoutDecision::CachedNoop
+        );
+
+        // Resized empty -> empty still skips SetWindowRgn (no GDI calls, MPO stays active)
+        let sig_empty_resized =
+            RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &empty_cutouts).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_empty_resized, false),
+            ZeroCutoutDecision::SkipMpoFastPath
+        );
+        cache.record(hwnd, sig_empty_resized, false);
+        assert!(!cache.has_region(hwnd));
+
+        // Degenerate / full-viewport-only cutouts also produce 0 carved rects -> SkipMpoFastPath
+        let full_scrim = vec![sample_cutout(0.0, 40.0, 1440.0, 900.0, 0.0)];
+        let carved_scrim = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &full_scrim);
+        assert!(carved_scrim.is_empty());
+
+        // Transition empty -> non-empty applies GDI region and marks has_region = true
+        let popover = vec![sample_cutout(1080.0, 52.0, 320.0, 400.0, 12.0)];
+        let carved_popover = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &popover);
+        assert_eq!(carved_popover.len(), 1);
+        let sig_popover = RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &popover).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_popover, !carved_popover.is_empty()),
+            ZeroCutoutDecision::ApplyCarvedRegion
+        );
+        cache.record(hwnd, sig_popover, true);
+        assert!(cache.has_region(hwnd));
+
+        // Transition non-empty -> empty resets SetWindowRgn(hwnd, None, true) ONCE and clears has_region
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_empty_resized, false),
+            ZeroCutoutDecision::ResetRegionOnce
+        );
+        cache.record(hwnd, sig_empty_resized, false);
+        assert!(!cache.has_region(hwnd));
+
+        // Subsequent empty -> empty (even after another resize) skips SetWindowRgn again
+        let sig_empty_3 = RegionSignature::new(0, 40, 1600, 900, 12, 1.0, &empty_cutouts).unwrap();
+        assert_eq!(
+            cache.decide_region_action(hwnd, &sig_empty_3, false),
+            ZeroCutoutDecision::SkipMpoFastPath
+        );
     }
 }

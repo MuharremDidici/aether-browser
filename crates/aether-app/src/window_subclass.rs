@@ -71,7 +71,9 @@ pub fn parse_max_button_rect(val: Option<&Value>) -> Option<MaxButtonRect> {
     })
 }
 
-/// Hit-tests a client-relative physical point `(pt_x, pt_y)` against an optional logical `MaxButtonRect`.
+/// Hit-tests a client-relative physical point `(pt_x, pt_y)` against an optional logical `MaxButtonRect`
+/// via `aether_shell_native::ShellRect` as the single source of truth.
+#[allow(dead_code)]
 pub fn hit_test_max_button_rect(
     pt_x: i32,
     pt_y: i32,
@@ -84,11 +86,8 @@ pub fn hit_test_max_button_rect(
     if !scale.is_finite() || scale <= 0.0 {
         return false;
     }
-    let left = (r.x * scale).round() as i32;
-    let top = (r.y * scale).round() as i32;
-    let right = ((r.x + r.width) * scale).round() as i32;
-    let bottom = ((r.y + r.height) * scale).round() as i32;
-    right > left && bottom > top && pt_x >= left && pt_x < right && pt_y >= top && pt_y < bottom
+    aether_shell_native::ShellRect::new(r.x as f32, r.y as f32, r.width as f32, r.height as f32)
+        .contains_physical(pt_x, pt_y, scale as f32)
 }
 
 /// Window style mask stripped during borderless fullscreen (`WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`).
@@ -213,10 +212,9 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsWindowVisible, IsZoomed,
-        PostMessageW, SetWindowLongW, SetWindowPos, GWL_STYLE, GW_CHILD, HTBOTTOM, HTBOTTOMLEFT,
-        HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
+        PostMessageW, SetWindowLongW, SetWindowPos, GWL_STYLE, GW_CHILD, HTCAPTION, HTTRANSPARENT,
+        HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
         WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE,
         WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETFOCUS, WM_WINDOWPOSCHANGING,
         WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
@@ -289,7 +287,8 @@ mod imp {
         max_btn_rect: Option<MaxButtonRect>,
     ) -> Option<isize> {
         unsafe {
-            if IsZoomed(hwnd).as_bool() {
+            let is_maximized = IsZoomed(hwnd).as_bool();
+            if is_maximized {
                 return None;
             }
             let mut pt = POINT { x: sx, y: sy };
@@ -301,32 +300,26 @@ mod imp {
                 return None;
             }
             let dpi = GetDpiForWindow(hwnd);
-            let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
-            let border = (6.0 * scale).round().max(4.0) as i32;
-
-            let left = pt.x < border;
-            let right = pt.x >= rc.right - border;
-            let top = pt.y < border;
-            let bottom = pt.y >= rc.bottom - border;
-
-            let hit = match (left, right, top, bottom) {
-                (true, _, true, _) => Some(HTTOPLEFT as isize),
-                (_, true, true, _) => Some(HTTOPRIGHT as isize),
-                (true, _, _, true) => Some(HTBOTTOMLEFT as isize),
-                (_, true, _, true) => Some(HTBOTTOMRIGHT as isize),
-                (true, _, _, _) => Some(HTLEFT as isize),
-                (_, true, _, _) => Some(HTRIGHT as isize),
-                (_, _, true, _) => Some(HTTOP as isize),
-                (_, _, _, true) => Some(HTBOTTOM as isize),
-                _ => None,
-            };
-            if hit.is_some() {
-                return hit;
-            }
-            if hit_test_max_button_rect(pt.x, pt.y, scale, max_btn_rect) {
-                return Some(HTMAXBUTTON as isize);
-            }
-            None
+            let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+            let max_rect = max_btn_rect.map(|r| {
+                aether_shell_native::ShellRect::new(
+                    r.x as f32,
+                    r.y as f32,
+                    r.width as f32,
+                    r.height as f32,
+                )
+            });
+            aether_shell_native::hit_test_frameless_window(
+                pt.x,
+                pt.y,
+                rc.right,
+                rc.bottom,
+                scale,
+                is_maximized,
+                false,
+                max_rect,
+            )
+            .map(|hit| hit.to_win32_ht())
         }
     }
 
@@ -1101,5 +1094,86 @@ mod tests {
         };
         assert!(super::should_clamp_windowpos_for_monitor(mon1, mon1));
         assert!(!super::should_clamp_windowpos_for_monitor(mon1, mon2));
+    }
+
+    #[test]
+    fn frameless_hit_test_delegates_resize_borders_and_htmaxbutton_to_native_shell() {
+        use aether_shell_native::{
+            hit_test::{
+                HT_BOTTOM, HT_BOTTOMLEFT, HT_BOTTOMRIGHT, HT_CAPTION, HT_CLIENT, HT_LEFT,
+                HT_MAXBUTTON, HT_RIGHT, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT,
+            },
+            hit_test_frameless_window, HitTestResult, ResizeEdge, ShellRect,
+        };
+
+        let max_btn = Some(ShellRect::new(1190.0, 4.0, 32.0, 28.0));
+
+        // 8 resize borders at 100% DPI (border = 6px)
+        assert_eq!(
+            hit_test_frameless_window(2, 2, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::TopLeft))
+        );
+        assert_eq!(
+            hit_test_frameless_window(1278, 2, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::TopRight))
+        );
+        assert_eq!(
+            hit_test_frameless_window(2, 798, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::BottomLeft))
+        );
+        assert_eq!(
+            hit_test_frameless_window(1278, 798, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::BottomRight))
+        );
+        assert_eq!(
+            hit_test_frameless_window(2, 400, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::Left))
+        );
+        assert_eq!(
+            hit_test_frameless_window(1278, 400, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::Right))
+        );
+        assert_eq!(
+            hit_test_frameless_window(640, 2, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::Top))
+        );
+        assert_eq!(
+            hit_test_frameless_window(640, 798, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::ResizeBorder(ResizeEdge::Bottom))
+        );
+
+        // HTMAXBUTTON inside caption area (below top 6px resize border)
+        assert_eq!(
+            hit_test_frameless_window(1205, 18, 1280, 800, 1.0, false, false, max_btn),
+            Some(HitTestResult::MaximizeButton)
+        );
+        // Maximized / fullscreen suppresses frameless border & HTMAXBUTTON hit-test
+        assert_eq!(
+            hit_test_frameless_window(2, 2, 1280, 800, 1.0, true, false, max_btn),
+            None
+        );
+        assert_eq!(
+            hit_test_frameless_window(1205, 18, 1280, 800, 1.0, false, true, max_btn),
+            None
+        );
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
+                HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+            };
+            assert_eq!(HT_CLIENT, HTCLIENT as isize);
+            assert_eq!(HT_CAPTION, HTCAPTION as isize);
+            assert_eq!(HT_MAXBUTTON, HTMAXBUTTON as isize);
+            assert_eq!(HT_LEFT, HTLEFT as isize);
+            assert_eq!(HT_RIGHT, HTRIGHT as isize);
+            assert_eq!(HT_TOP, HTTOP as isize);
+            assert_eq!(HT_TOPLEFT, HTTOPLEFT as isize);
+            assert_eq!(HT_TOPRIGHT, HTTOPRIGHT as isize);
+            assert_eq!(HT_BOTTOM, HTBOTTOM as isize);
+            assert_eq!(HT_BOTTOMLEFT, HTBOTTOMLEFT as isize);
+            assert_eq!(HT_BOTTOMRIGHT, HTBOTTOMRIGHT as isize);
+        }
     }
 }

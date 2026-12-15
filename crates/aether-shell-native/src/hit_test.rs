@@ -4,7 +4,7 @@
 //! resolving resize borders, `HTMAXBUTTON` Snap Layouts, interactive chrome exclusions,
 //! and `HTCAPTION` window drag directly from [`ShellLayout`] in physical pixel space.
 
-use crate::layout::{InteractiveKind, ShellLayout};
+use crate::layout::{InteractiveKind, ShellLayout, ShellRect};
 use serde::{Deserialize, Serialize};
 
 /// Win32 `WM_NCHITTEST` `HTCLIENT` return code (`1`).
@@ -106,6 +106,74 @@ pub fn resize_border_thickness_px(dpi_scale: f32) -> i32 {
     (6.0 * scale).round().max(4.0) as i32
 }
 
+/// Hit-tests the 8 frameless resize borders in physical client coordinates `(phys_x, phys_y)`
+/// for a viewport of `(phys_w, phys_h)` at `dpi_scale`.
+pub fn hit_test_resize_border(
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    dpi_scale: f32,
+) -> Option<ResizeEdge> {
+    if phys_w <= 0
+        || phys_h <= 0
+        || phys_x < 0
+        || phys_y < 0
+        || phys_x >= phys_w
+        || phys_y >= phys_h
+    {
+        return None;
+    }
+
+    let border = resize_border_thickness_px(dpi_scale);
+    let left = phys_x < border;
+    let right = phys_x >= phys_w - border;
+    let top = phys_y < border;
+    let bottom = phys_y >= phys_h - border;
+
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(ResizeEdge::TopLeft),
+        (_, true, true, _) => Some(ResizeEdge::TopRight),
+        (true, _, _, true) => Some(ResizeEdge::BottomLeft),
+        (_, true, _, true) => Some(ResizeEdge::BottomRight),
+        (true, _, _, _) => Some(ResizeEdge::Left),
+        (_, true, _, _) => Some(ResizeEdge::Right),
+        (_, _, true, _) => Some(ResizeEdge::Top),
+        (_, _, _, true) => Some(ResizeEdge::Bottom),
+        _ => None,
+    }
+}
+
+/// Hit-tests a frameless window's resize borders and optional maximize button (`HTMAXBUTTON`)
+/// in physical client coordinates `(phys_x, phys_y)`.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_frameless_window(
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    dpi_scale: f32,
+    is_maximized: bool,
+    is_fullscreen: bool,
+    max_button_rect: Option<ShellRect>,
+) -> Option<HitTestResult> {
+    if is_fullscreen || is_maximized {
+        return None;
+    }
+    if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, dpi_scale) {
+        return Some(HitTestResult::ResizeBorder(edge));
+    }
+    if let Some(rect) = max_button_rect {
+        if dpi_scale.is_finite()
+            && dpi_scale > 0.0
+            && rect.contains_physical(phys_x, phys_y, dpi_scale)
+        {
+            return Some(HitTestResult::MaximizeButton);
+        }
+    }
+    None
+}
+
 /// Synchronously hit-tests a physical client-relative point `(phys_x, phys_y)` against `layout`.
 ///
 /// Order of precedence (zero heap allocations):
@@ -126,24 +194,8 @@ pub fn hit_test_shell(layout: &ShellLayout, phys_x: i32, phys_y: i32) -> HitTest
     }
 
     if !layout.is_maximized && !layout.is_fullscreen {
-        let border = resize_border_thickness_px(layout.dpi_scale);
-        let left = phys_x < border;
-        let right = phys_x >= phys_w - border;
-        let top = phys_y < border;
-        let bottom = phys_y >= phys_h - border;
-
-        let edge = match (left, right, top, bottom) {
-            (true, _, true, _) => Some(ResizeEdge::TopLeft),
-            (_, true, true, _) => Some(ResizeEdge::TopRight),
-            (true, _, _, true) => Some(ResizeEdge::BottomLeft),
-            (_, true, _, true) => Some(ResizeEdge::BottomRight),
-            (true, _, _, _) => Some(ResizeEdge::Left),
-            (_, true, _, _) => Some(ResizeEdge::Right),
-            (_, _, true, _) => Some(ResizeEdge::Top),
-            (_, _, _, true) => Some(ResizeEdge::Bottom),
-            _ => None,
-        };
-        if let Some(edge) = edge {
+        if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, layout.dpi_scale)
+        {
             return HitTestResult::ResizeBorder(edge);
         }
     }

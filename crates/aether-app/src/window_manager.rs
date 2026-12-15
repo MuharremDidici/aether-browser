@@ -83,6 +83,18 @@ pub fn emit_to_chrome(chrome_webview: &WebView, channel: &str, payload: &serde_j
     let _ = webview2_hooks::post_chrome_event(chrome_webview, channel, payload);
 }
 
+/// Resolves the isolated WebView2 UserDataFolder for the privileged Chrome UI (`persist:chrome`),
+/// strictly separate from untrusted `persist:personal` (`WebView2Profile`) and workspace profiles.
+pub(crate) fn chrome_profile_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    browser::partition_profile_dir(data_dir, "persist:chrome")
+}
+
+/// Returns `true` only when an incoming Chrome WebView2 IPC request originates from an allowed
+/// embedded Aether Chrome UI URI.
+pub(crate) fn should_dispatch_chrome_ipc(uri: &str) -> bool {
+    crate::assets::is_allowed_chrome_uri(uri)
+}
+
 fn build_chrome_webview_for_window(
     window: &Window,
     window_id: WindowId,
@@ -112,6 +124,11 @@ fn build_chrome_webview_for_window(
             crate::assets::handle_aether_protocol(&request.uri().to_string())
         })
         .with_ipc_handler(move |req| {
+            let uri = req.uri().to_string();
+            if !should_dispatch_chrome_ipc(&uri) {
+                eprintln!("[aether] dropped IPC message from untrusted URI: {uri}");
+                return;
+            }
             let _ = ipc_proxy.send_event(UserEvent::IpcRequest {
                 window_id,
                 raw: req.body().to_string(),
@@ -140,7 +157,13 @@ impl WindowManagerState {
         proxy: EventLoopProxy<UserEvent>,
         startup_urls: Vec<String>,
     ) -> Self {
-        let chrome_dir = browser::partition_profile_dir(&runtime.data_dir, "persist:personal");
+        // Isolate the privileged Chrome UI in its own `Profiles/persist_chrome` WebView2
+        // UserDataFolder rather than sharing `WebView2Profile` (`persist:personal`) with untrusted
+        // Personal web tabs. `wry` 0.50.5 binds one `UserDataFolder` per `WebContext` (without
+        // exposing `ICoreWebView2ControllerOptions::put_ProfileName`), and all browser windows
+        // share this single `chrome_web_context` instance so secondary windows add zero extra
+        // Chrome WebView2 environments while keeping `aether-chrome://` and session restore intact.
+        let chrome_dir = chrome_profile_dir(&runtime.data_dir);
         let _ = std::fs::create_dir_all(&chrome_dir);
         let prune_data_dir = runtime.data_dir.clone();
         let prune_chrome_dir = chrome_dir.clone();
@@ -791,5 +814,52 @@ mod tests {
             resolve_initial_window_theme(&settings, Some(&private_live)),
             "dark"
         );
+    }
+
+    #[test]
+    fn chrome_profile_dir_is_isolated_from_personal_and_workspace_profiles() {
+        let root = std::path::PathBuf::from("aether-test-data");
+        let chrome = super::chrome_profile_dir(&root);
+        let personal = crate::browser::partition_profile_dir(&root, "persist:personal");
+        let ws_default = crate::browser::partition_profile_dir(&root, "persist:ws-default");
+        let ws_work = crate::browser::partition_profile_dir(&root, "persist:ws-work");
+
+        assert_ne!(chrome, personal);
+        assert_ne!(chrome, ws_default);
+        assert_ne!(chrome, ws_work);
+        assert_eq!(chrome, root.join("Profiles").join("persist_chrome"));
+    }
+
+    #[test]
+    fn chrome_ipc_uri_guard_allows_chrome_and_drops_untrusted_uris() {
+        assert!(super::should_dispatch_chrome_ipc(
+            "aether-chrome://localhost/index.html"
+        ));
+        assert!(super::should_dispatch_chrome_ipc(
+            "https://aether-chrome.localhost/index.html"
+        ));
+        assert!(super::should_dispatch_chrome_ipc(
+            "http://aether-chrome.localhost/settings"
+        ));
+        assert!(super::should_dispatch_chrome_ipc(
+            "aether://localhost/index.html"
+        ));
+        assert!(super::should_dispatch_chrome_ipc(
+            "https://aether.localhost/index.html"
+        ));
+
+        assert!(!super::should_dispatch_chrome_ipc("https://evil.com/"));
+        assert!(!super::should_dispatch_chrome_ipc(
+            "https://aether-chrome.localhost.evil.com/index.html"
+        ));
+        assert!(!super::should_dispatch_chrome_ipc(
+            "http://localhost/index.html"
+        ));
+        assert!(!super::should_dispatch_chrome_ipc(
+            "file:///C:/Windows/win.ini"
+        ));
+        assert!(!super::should_dispatch_chrome_ipc("javascript:alert(1)"));
+        assert!(!super::should_dispatch_chrome_ipc("about:blank"));
+        assert!(!super::should_dispatch_chrome_ipc(""));
     }
 }

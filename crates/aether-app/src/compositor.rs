@@ -1,7 +1,10 @@
 //! Native Windows 11 DWM compositor backdrop, rounded corners, immersive dark mode,
 //! theme-matched GDI background brushes, and initial paint flush.
 
-use crate::webview2_hooks;
+use aether_shell_native::{
+    BackdropMaterial, CornerStyle, DwmWindowPolicy, ThemeModifiers, ThemePreset,
+    WindowGeometryFlags,
+};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
@@ -37,11 +40,11 @@ pub fn clear_window_bg_colorref(raw_hwnd: isize) {
 }
 
 /// Canonical DWM system backdrop value for Mica (`DWMSBT_MAINWINDOW`).
-pub const DWM_BACKDROP_MAINWINDOW: i32 = 2;
+pub const DWM_BACKDROP_MAINWINDOW: i32 = BackdropMaterial::Mica.to_dwm_value();
 /// Canonical DWM window corner preference for square corners (`DWMWCP_DONOTROUND`).
-pub const DWM_CORNER_DONOTROUND: i32 = 1;
+pub const DWM_CORNER_DONOTROUND: i32 = CornerStyle::Square.to_dwm_value();
 /// Canonical DWM window corner preference for rounded corners (`DWMWCP_ROUND`).
-pub const DWM_CORNER_ROUND: i32 = 2;
+pub const DWM_CORNER_ROUND: i32 = CornerStyle::Rounded.to_dwm_value();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeBrushKind {
@@ -61,38 +64,51 @@ pub struct CompositorThemeSpec {
 }
 
 /// Resolves native GDI brush color (`COLORREF` `0x00BBGGRR`), DWM dark-mode flag,
-/// backdrop type, and corner preference for the given Aether theme name.
-pub fn resolve_theme_spec(theme: &str) -> CompositorThemeSpec {
-    if theme.trim().eq_ignore_ascii_case("paper") {
-        CompositorThemeSpec {
-            brush_kind: ThemeBrushKind::Paper,
-            colorref: 0x00E0_EDF3,
-            use_dark_mode: false,
-            backdrop_type: DWM_BACKDROP_MAINWINDOW,
-            corner_preference: DWM_CORNER_ROUND,
-        }
-    } else if webview2_hooks::map_theme_to_color_scheme_name(theme) == "light" {
-        CompositorThemeSpec {
-            brush_kind: ThemeBrushKind::Light,
-            colorref: 0x00F5_EFEC,
-            use_dark_mode: false,
-            backdrop_type: DWM_BACKDROP_MAINWINDOW,
-            corner_preference: DWM_CORNER_ROUND,
-        }
-    } else {
-        CompositorThemeSpec {
-            brush_kind: ThemeBrushKind::Dark,
-            colorref: 0x0016_100E,
-            use_dark_mode: true,
-            backdrop_type: DWM_BACKDROP_MAINWINDOW,
-            corner_preference: DWM_CORNER_ROUND,
-        }
+/// backdrop type, and corner preference for the given Aether theme name and window geometry
+/// using `aether_shell_native` as the single source of truth.
+pub fn resolve_theme_spec_for_geometry(
+    theme: &str,
+    is_maximized: bool,
+    is_fullscreen: bool,
+) -> CompositorThemeSpec {
+    let preset = ThemePreset::from_name(theme);
+    let policy = DwmWindowPolicy::derive(
+        preset,
+        ThemeModifiers::default(),
+        WindowGeometryFlags {
+            is_maximized,
+            is_fullscreen,
+            preferred_backdrop: Some(BackdropMaterial::Mica),
+        },
+    );
+    let brush_kind = match preset {
+        ThemePreset::Paper => ThemeBrushKind::Paper,
+        ThemePreset::Light => ThemeBrushKind::Light,
+        ThemePreset::Dark
+        | ThemePreset::Midnight
+        | ThemePreset::Nord
+        | ThemePreset::RosePine
+        | ThemePreset::Forest => ThemeBrushKind::Dark,
+    };
+    CompositorThemeSpec {
+        brush_kind,
+        colorref: policy.bg_colorref,
+        use_dark_mode: policy.use_dark_mode,
+        backdrop_type: policy.backdrop.to_dwm_value(),
+        corner_preference: policy.corner_style.to_dwm_value(),
     }
+}
+
+/// Resolves native GDI brush color (`COLORREF` `0x00BBGGRR`), DWM dark-mode flag,
+/// backdrop type, and corner preference for the given Aether theme name.
+#[allow(dead_code)]
+pub fn resolve_theme_spec(theme: &str) -> CompositorThemeSpec {
+    resolve_theme_spec_for_geometry(theme, false, false)
 }
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::resolve_theme_spec;
+    use super::resolve_theme_spec_for_geometry;
     use core::ffi::c_void;
     use tao::platform::windows::WindowExtWindows;
     use tao::window::Window;
@@ -110,13 +126,11 @@ mod imp {
         if hwnd.is_invalid() {
             return;
         }
-        let spec = resolve_theme_spec(theme);
+        let is_fullscreen = crate::window_subclass::is_window_fullscreen(window);
+        let is_maximized = window.is_maximized();
+        let spec = resolve_theme_spec_for_geometry(theme, is_maximized, is_fullscreen);
         let use_dark: i32 = i32::from(spec.use_dark_mode);
-        let corner = if crate::window_subclass::is_window_fullscreen(window) {
-            super::DWM_CORNER_DONOTROUND
-        } else {
-            spec.corner_preference
-        };
+        let corner = spec.corner_preference;
         let backdrop = spec.backdrop_type;
         super::set_window_bg_colorref(raw_hwnd, spec.colorref);
         unsafe {
@@ -212,8 +226,8 @@ pub use imp::{
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_theme_spec, ThemeBrushKind, DWM_BACKDROP_MAINWINDOW, DWM_CORNER_DONOTROUND,
-        DWM_CORNER_ROUND,
+        resolve_theme_spec, resolve_theme_spec_for_geometry, ThemeBrushKind,
+        DWM_BACKDROP_MAINWINDOW, DWM_CORNER_DONOTROUND, DWM_CORNER_ROUND,
     };
 
     #[test]
@@ -225,11 +239,21 @@ mod tests {
         assert_eq!(dark.backdrop_type, DWM_BACKDROP_MAINWINDOW);
         assert_eq!(dark.corner_preference, DWM_CORNER_ROUND);
 
-        for name in ["midnight", "nord", "rose-pine", "forest", "auto", "unknown"] {
+        let expected_dark_themes = [
+            ("midnight", 0x0000_0000),
+            ("nord", 0x0032_2823),
+            ("rose-pine", 0x0022_1517),
+            ("forest", 0x0011_150C),
+            ("auto", 0x0016_100E),
+            ("unknown", 0x0016_100E),
+        ];
+        for (name, expected_colorref) in expected_dark_themes {
             let spec = resolve_theme_spec(name);
             assert_eq!(spec.brush_kind, ThemeBrushKind::Dark, "theme={name}");
-            assert_eq!(spec.colorref, 0x0016_100E, "theme={name}");
+            assert_eq!(spec.colorref, expected_colorref, "theme={name}");
             assert!(spec.use_dark_mode, "theme={name}");
+            assert_eq!(spec.backdrop_type, DWM_BACKDROP_MAINWINDOW);
+            assert_eq!(spec.corner_preference, DWM_CORNER_ROUND);
         }
 
         let light = resolve_theme_spec(" Light ");
@@ -243,6 +267,11 @@ mod tests {
         assert_eq!(paper.colorref, 0x00E0_EDF3);
         assert!(!paper.use_dark_mode);
         assert_eq!(paper.backdrop_type, DWM_BACKDROP_MAINWINDOW);
+
+        let fs = resolve_theme_spec_for_geometry("dark", false, true);
+        assert_eq!(fs.corner_preference, DWM_CORNER_DONOTROUND);
+        let max = resolve_theme_spec_for_geometry("light", true, false);
+        assert_eq!(max.corner_preference, DWM_CORNER_DONOTROUND);
     }
 
     #[cfg(target_os = "windows")]

@@ -20,7 +20,10 @@ pub use compositor::{
     BackdropMaterial, CompositorBackend, CornerStyle, DwmWindowPolicy, NoopCompositor,
     RecordingCompositor, WindowGeometryFlags,
 };
-pub use hit_test::{hit_test_shell, hit_test_shell_logical, HitTestResult, ResizeEdge};
+pub use hit_test::{
+    hit_test_frameless_window, hit_test_resize_border, hit_test_shell, hit_test_shell_logical,
+    HitTestResult, ResizeEdge,
+};
 pub use layout::{
     ChromeStyle, InteractiveKind, InteractiveRegion, ShellLayout, ShellLayoutConfig, ShellRect,
     WindowControlRects,
