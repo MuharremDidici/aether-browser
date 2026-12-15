@@ -196,11 +196,12 @@ export const VisualTabSwitcher: React.FC = () => {
         e.preventDefault();
         const cols = getGridCols();
         moveSelection(Math.max(0, selectedIdx - (inSearchInput ? 1 : cols)));
-      } else if (e.key === 'Enter' && currentTabs[selectedIdx]) {
+      } else if (e.key === 'Enter') {
+        const target = currentTabs[selectedIdx];
+        if (!target) return;
         const activeEl = document.activeElement;
         if (activeEl?.tagName === 'BUTTON' || activeEl?.getAttribute('role') === 'button') return;
         e.preventDefault();
-        const target = currentTabs[selectedIdx];
         void activateTabById(target.id, target.workspaceId);
       }
     };

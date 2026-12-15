@@ -332,8 +332,9 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
         const chunk = ids.slice(i, i + CHUNK_SIZE);
         const results = await Promise.allSettled(chunk.map((id) => api.bookmarks.remove(id)));
         results.forEach((res, idx) => {
-          if (res.status === 'rejected' && chunk[idx]) {
-            failedIds.add(chunk[idx]);
+          const failedId = chunk[idx];
+          if (res.status === 'rejected' && failedId) {
+            failedIds.add(failedId);
           }
         });
       }

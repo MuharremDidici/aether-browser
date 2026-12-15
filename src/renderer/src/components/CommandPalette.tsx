@@ -805,9 +805,12 @@ export const CommandPalette: React.FC = () => {
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setSelectedIdx((i) => Math.max(i - 1, 0));
-              } else if (e.key === 'Enter' && actions[selectedIdx]) {
-                e.preventDefault();
-                execute(actions[selectedIdx]);
+              } else if (e.key === 'Enter') {
+                const selectedAction = actions[selectedIdx];
+                if (selectedAction) {
+                  e.preventDefault();
+                  execute(selectedAction);
+                }
               }
             }}
             placeholder={t('palette.placeholder')}
