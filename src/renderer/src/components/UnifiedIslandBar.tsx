@@ -144,7 +144,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         }`}
       >
         <Layers className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden xl:inline">{t('controlCenter.glassDrawer')}</span>
+        <span className="hidden 2xl:inline">{t('controlCenter.glassDrawer')}</span>
       </button>
 
       {/* Workspace Orb Pill (scroll wheel cycles workspaces) */}
@@ -187,7 +187,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <HorizontalTabStrip capsule />
 
       {/* Decluttered Right Utility Cluster */}
-      <div className="app-no-drag relative z-10 flex items-center gap-1 shrink-0">
+      <div className="relative z-10 flex items-center gap-1 shrink-0">
         <FocusTimerPill />
         <button
           type="button"
@@ -299,7 +299,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }`}
           />
           <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">{t('controlCenter.title')}</span>
+          <span className="hidden 2xl:inline">{t('controlCenter.title')}</span>
         </button>
 
         <NavButton
