@@ -362,6 +362,8 @@ export interface SyncStatus {
   collections: SyncCollectionsConfig;
   endpointUrl?: string | null;
   hasBearerToken: boolean;
+  unauthenticatedEndpoint?: boolean;
+  autoSyncEnabled?: boolean;
   lastSyncAt?: number | null;
   lastError?: string | null;
   syncing: boolean;
@@ -371,6 +373,7 @@ export interface SyncConfigPatch {
   collections?: Partial<SyncCollectionsConfig>;
   endpointUrl?: string | null;
   bearerToken?: string | null;
+  autoSyncEnabled?: boolean;
 }
 
 export interface SyncSetupResult {

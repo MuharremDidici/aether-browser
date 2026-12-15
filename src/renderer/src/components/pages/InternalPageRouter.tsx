@@ -22,6 +22,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
   'performance',
   'privacy',
+  'sync',
   'search',
   'ai',
   'import',
