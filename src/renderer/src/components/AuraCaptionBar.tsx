@@ -57,7 +57,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag relative z-30 h-[32px] min-w-0 shrink-0 px-2.5 flex items-center justify-between gap-2 select-none overflow-hidden"
+      className="app-drag aether-mica-header relative z-30 h-[32px] min-w-0 shrink-0 px-2.5 flex items-center justify-between gap-2 select-none overflow-hidden"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         {activeWorkspace && (
@@ -118,7 +118,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
         </button>
 
         <WindowControls
-          buttonClassName="w-7 h-6 rounded-md"
+          buttonClassName="w-8 h-7 rounded-md"
           className="gap-0.5 pl-1 ml-0.5 border-l border-chrome"
           iconColorClassName="text-chrome-muted"
         />

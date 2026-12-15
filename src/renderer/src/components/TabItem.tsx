@@ -460,7 +460,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
 
               <button
                 type="button"
-                tabIndex={isActive ? 0 : -1}
+                tabIndex={0}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -468,7 +468,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className={`tab-action-btn w-[18px] h-[18px] flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-bg shrink-0 transition-opacity ${
+                className={`tab-action-btn w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-bg shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)] ${
                   isActive
                     ? 'opacity-80 hover:opacity-100 focus-visible:opacity-100'
                     : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
@@ -683,7 +683,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {!tab.isPinned && (
               <button
                 type="button"
-                tabIndex={isActive ? 0 : -1}
+                tabIndex={0}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -691,7 +691,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-chrome-bg text-chrome-muted hover:text-chrome transition-opacity shrink-0"
+                className="tab-action-btn w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-chrome-bg text-chrome-muted hover:text-chrome transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)]"
               >
                 <X className="w-3 h-3" />
               </button>

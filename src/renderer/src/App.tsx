@@ -1247,6 +1247,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     const { omniboxDropdownOpen } = useOmniboxOverlay();
     const { cutoutCacheVersion } = useCutoutVersion();
     const lastCutoutSigRef = useRef<string>('');
+    const hadCutoutsRef = useRef(false);
     const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
 
     const stateRef = useRef({
@@ -1345,12 +1346,22 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         return nodes;
       };
 
+      const clearObservedCutouts = () => {
+        if (!ro || observedCutouts.size === 0) return;
+        for (const prevEl of observedCutouts) {
+          ro.unobserve(prevEl);
+        }
+        observedCutouts.clear();
+      };
+
       function syncCutouts() {
         rafId = 0;
         const current = stateRef.current;
         const { isFullScreen } = current;
 
         if (isFullScreen) {
+          clearObservedCutouts();
+          hadCutoutsRef.current = false;
           const preserveChromeFocus = hasChromeEditableFocus();
           const fsSig = `empty-fs#${preserveChromeFocus ? 1 : 0}`;
           if (lastCutoutSigRef.current !== fsSig) {
@@ -1360,9 +1371,15 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           return;
         }
         if (!current.hasVisibleWebTab || current.hasReaderContent || current.hasRegionCapture) {
+          clearObservedCutouts();
+          const hadCutouts = hadCutoutsRef.current;
+          hadCutoutsRef.current = false;
+          if (!hadCutouts && lastCutoutSigRef.current.startsWith('empty#')) {
+            return;
+          }
           const preserveChromeFocus = hasChromeEditableFocus();
           const emptySig = `empty#${preserveChromeFocus ? 1 : 0}`;
-          if (lastCutoutSigRef.current !== emptySig) {
+          if (hadCutouts || lastCutoutSigRef.current !== emptySig) {
             lastCutoutSigRef.current = emptySig;
             api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
           }
@@ -1372,6 +1389,23 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 
         ensureObservers();
         const nodes = collectCutoutNodes(current.showBookmarksBar);
+        // Zero-cutout MPO fast-path: skip ResizeObserver tracking, layout reads, and style recalcs.
+        if (nodes.length === 0) {
+          clearObservedCutouts();
+          const hadCutouts = hadCutoutsRef.current;
+          hadCutoutsRef.current = false;
+          if (!hadCutouts && lastCutoutSigRef.current.startsWith('empty#')) {
+            return;
+          }
+          const preserveChromeFocus = hasChromeEditableFocus();
+          const emptySig = `empty#${preserveChromeFocus ? 1 : 0}`;
+          if (hadCutouts || lastCutoutSigRef.current !== emptySig) {
+            lastCutoutSigRef.current = emptySig;
+            api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
+          }
+          return;
+        }
+
         const activeSet = new Set<HTMLElement>(nodes);
 
         if (ro) {
@@ -1428,6 +1462,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           }
         }
 
+        hadCutoutsRef.current = rects.length > 0;
         const preserveChromeFocus = hasChromeEditableFocus();
         const sig =
           rects.length === 0

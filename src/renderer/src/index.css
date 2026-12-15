@@ -22,6 +22,8 @@
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.78);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.84);
   --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 0 0 1px rgba(255, 255, 255, 0.42);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.72);
+  --aether-mica-top-highlight: linear-gradient(180deg, rgba(255, 255, 255, 0.36) 0%, transparent 100%);
   --aether-shadow-card: 0 2px 8px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04);
   --aether-shadow-popover: 0 16px 38px -8px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.04);
   --aether-text: #0f172a;
@@ -107,6 +109,8 @@
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
   --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px rgba(255, 255, 255, 0.36);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.78);
+  --aether-mica-top-highlight: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, transparent 100%);
   --aether-shadow-card: 0 2px 8px rgba(31, 28, 24, 0.07), 0 0 0 1px rgba(31, 28, 24, 0.04);
   --aether-shadow-popover: 0 16px 38px -8px rgba(31, 28, 24, 0.16), 0 4px 12px rgba(31, 28, 24, 0.07), 0 0 0 1px rgba(31, 28, 24, 0.04);
   --aether-text: #1f1c18;
@@ -167,6 +171,8 @@
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.72);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.80);
   --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.68);
+  --aether-mica-top-highlight: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, transparent 100%);
   --aether-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
   --aether-shadow-popover: 0 18px 42px -8px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.05);
   --aether-text: #f3f5f9;
@@ -517,6 +523,8 @@ html.aether-private-mode {
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.80);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
   --aether-glass-specular: inset 0 1px 0 rgba(221, 214, 254, 0.18), inset 0 0 0 1px rgba(167, 139, 250, 0.12);
+  --aether-mica-top-bg: rgb(var(--aether-bg-rgb) / 0.74);
+  --aether-mica-top-highlight: linear-gradient(180deg, rgba(221, 214, 254, 0.05) 0%, transparent 100%);
   --aether-shadow-card: 0 4px 16px rgba(6, 4, 14, 0.48), 0 1px 2px rgba(6, 4, 14, 0.32);
   --aether-shadow-popover: 0 18px 44px -8px rgba(6, 4, 14, 0.72), 0 4px 14px rgba(6, 4, 14, 0.44), 0 0 0 1px rgba(167, 139, 250, 0.14);
   --aether-text: #f3f0ff;
@@ -910,6 +918,13 @@ html.aether-private-mode.high-contrast .unified-frame {
   background-color: var(--aether-glass-elevated, var(--aether-elevated));
   background-clip: padding-box;
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 8px 26px rgba(15, 23, 42, 0.10);
+}
+
+/* Mica-compatible translucent top chrome header (zero-blur, disabled in Eco & High-Contrast) */
+.aether-mica-header {
+  background-color: var(--aether-mica-top-bg, var(--aether-bg));
+  background-image: var(--aether-mica-top-highlight, none);
+  background-clip: padding-box;
 }
 
 .dark .aether-glass-capsule {
@@ -1308,6 +1323,13 @@ html.aether-eco .aether-glass-popover,
   background-image: none;
 }
 
+.eco-reduced-motion .aether-mica-header,
+html.aether-eco .aether-mica-header,
+.high-contrast .aether-mica-header {
+  background-color: var(--aether-bg);
+  background-image: none;
+}
+
 .high-contrast .aether-card {
   background-color: var(--aether-surface);
   box-shadow: none;
@@ -1374,6 +1396,11 @@ html.aether-eco .aether-glass-capsule,
   .aether-glass,
   .aether-glass-popover {
     background-color: var(--aether-surface);
+    background-image: none;
+  }
+
+  .aether-mica-header {
+    background-color: var(--aether-bg);
     background-image: none;
   }
 
