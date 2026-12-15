@@ -1,0 +1,10 @@
+[package]
+name = "aether-shell-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Phase 3.0 pure-Rust native browser chrome shell layout, hit-testing, theme tokens, DWM policy, and frame benchmark foundation."
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+serde.workspace = true

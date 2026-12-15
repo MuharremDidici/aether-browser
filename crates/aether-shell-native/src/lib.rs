@@ -1,0 +1,28 @@
+//! Native Rust Chrome Shell foundation for Aether Browser v3.0.
+//!
+//! This crate provides deterministic, pure-Rust browser chrome geometry,
+//! Win32-aligned `WM_NCHITTEST` hit-testing, theme token resolution (including
+//! AAA high-contrast and Eco reduced-motion modes), DWM compositor policy
+//! derivation, and a sub-millisecond frame-budget benchmark harness.
+//!
+//! Geometry, borders, and color tokens align 1:1 with `aether-core`,
+//! `aether-app` (`compositor.rs`, `window_subclass.rs`), and
+//! `src/renderer/src/index.css`.
+
+pub mod bench;
+pub mod compositor;
+pub mod hit_test;
+pub mod layout;
+pub mod theme;
+
+pub use bench::{benchmark_shell_frames, run_shell_frame_pass, FrameBenchMetrics, FramePassOutput};
+pub use compositor::{
+    BackdropMaterial, CompositorBackend, CornerStyle, DwmWindowPolicy, NoopCompositor,
+    RecordingCompositor, WindowGeometryFlags,
+};
+pub use hit_test::{hit_test_shell, hit_test_shell_logical, HitTestResult, ResizeEdge};
+pub use layout::{
+    ChromeStyle, InteractiveKind, InteractiveRegion, ShellLayout, ShellLayoutConfig, ShellRect,
+    WindowControlRects,
+};
+pub use theme::{PrivateOverride, Rgba8, ShellThemeTokens, ThemeModifiers, ThemePreset};
