@@ -161,6 +161,21 @@ export type VaultEntrySummary = Omit<VaultEntry, 'password' | 'totpSecret'> & {
   hasTotp?: boolean;
 };
 
+export type VaultHelloUnavailableReason =
+  | 'unsupported-os'
+  | 'not-configured'
+  | 'vault-uninitialized'
+  | 'vault-v1-migration-required'
+  | 'locked-out';
+
+export interface VaultHelloStatus {
+  available: boolean;
+  enabled: boolean;
+  biometricType?: 'windows-hello' | 'pin-or-credential' | 'none';
+  unavailableReason?: VaultHelloUnavailableReason;
+  clearOnLock?: boolean;
+}
+
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
@@ -169,6 +184,8 @@ export interface VaultStatus {
   autoLockMinutes: number;
   failedAttempts?: number;
   lockedUntil?: number | null;
+  helloAvailable?: boolean;
+  helloEnabled?: boolean;
 }
 
 export interface VaultPasswordPromptPayload {

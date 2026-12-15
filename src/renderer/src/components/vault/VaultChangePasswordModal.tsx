@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, Fingerprint, KeyRound, Loader2, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useApi, useToast } from '../../store/useBrowserStore';
 import { ModalShell } from '../ModalShell';
@@ -9,11 +9,15 @@ import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils'
 export interface VaultChangePasswordModalProps {
   open: boolean;
   onClose: () => void;
+  helloEnabled?: boolean;
+  onPasswordChanged?: () => void;
 }
 
 export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> = ({
   open,
   onClose,
+  helloEnabled = false,
+  onPasswordChanged,
 }) => {
   const api = useApi();
   const { showToast } = useToast();
@@ -74,8 +78,12 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
         setCurrentMasterInput('');
         setNewMasterInput('');
         setConfirmNewMasterInput('');
+        onPasswordChanged?.();
         onClose();
-        showToast(t('vault.masterChangedToast'), 'success');
+        showToast(
+          helloEnabled ? t('vault.helloClearedOnPasswordChange') : t('vault.masterChangedToast'),
+          'success'
+        );
       } else {
         setChangeMasterError(res.error || t('vault.changeMasterError'));
       }
@@ -163,6 +171,13 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
         {hasMismatch && (
           <div className="text-[11px] text-[var(--aether-danger-fg)] px-1">
             {t('vault.mismatch')}
+          </div>
+        )}
+
+        {helloEnabled && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[11.5px] text-chrome-secondary">
+            <Fingerprint className="w-4 h-4 shrink-0 text-accent" />
+            <span>{t('vault.helloClearedOnPasswordChange')}</span>
           </div>
         )}
 

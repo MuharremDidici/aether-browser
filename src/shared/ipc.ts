@@ -70,6 +70,7 @@ import type {
   VaultEntry,
   VaultEntrySummary,
   VaultHealthReport,
+  VaultHelloStatus,
   VaultPasswordPromptPayload,
   VaultStatus,
 } from './security-types';
@@ -246,6 +247,10 @@ export const IPC_INVOKE = {
   VAULT_DISMISS_PROMPT: 'vault:dismiss-prompt',
   VAULT_FILL_TAB: 'vault:fill-tab',
   VAULT_AUTOFILL_STATE: 'vault:autofill-state',
+  VAULT_HELLO_STATUS: 'vault:hello-status',
+  VAULT_HELLO_ENABLE: 'vault:hello-enable',
+  VAULT_HELLO_DISABLE: 'vault:hello-disable',
+  VAULT_UNLOCK_HELLO: 'vault:unlock-hello',
 
   // Boosts, Reading List, Notes & Sessions
   BOOSTS_LIST: 'boosts:list',
@@ -594,6 +599,10 @@ export interface AetherAPI {
     dismissPrompt(): Promise<void>;
     fillTab(tabId: string, entryId: string): Promise<{ ok: boolean }>;
     getAutofillState(tabId?: string): Promise<VaultAutofillStatePayload>;
+    helloStatus(): Promise<VaultHelloStatus>;
+    helloEnable(masterPassword?: string, clearOnLock?: boolean): Promise<VaultHelloStatus>;
+    helloDisable(): Promise<VaultHelloStatus>;
+    unlockHello(): Promise<boolean>;
   };
   boosts: {
     list(): Promise<Record<string, SiteBoostConfig>>;
