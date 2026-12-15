@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Link2,
   Pause,
   Play,
   RotateCw,
@@ -19,6 +20,7 @@ import {
 import type { DownloadItem } from '@shared/types';
 import { useApi, useDownloads, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { clipboardAutoClear } from '../../utils/clipboard';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import { formatBytes, formatSpeed, isSafeNavigationUrl } from '../../utils/format';
@@ -35,6 +37,7 @@ interface DownloadRowProps {
   dl: DownloadItem;
   compact: boolean;
   isCopiedSha: boolean;
+  isCopiedUrl: boolean;
   isConfirmingDelete: boolean;
   onPause: (id: string) => void;
   onResume: (id: string) => void;
@@ -42,10 +45,33 @@ interface DownloadRowProps {
   onRetry: (id: string, url: string) => void;
   onOpen: (dl: DownloadItem) => void;
   onShowInFolder: (id: string) => void;
+  onCopyUrl: (id: string, url: string) => void;
   onRequestDelete: (id: string) => void;
   onCancelDelete: () => void;
   onConfirmDelete: (id: string) => void;
   onCopySha: (id: string, sha: string) => void;
+}
+
+function isCopyableDownloadUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl || !isSafeNavigationUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function copyDownloadUrlToClipboard(url: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      // Fall back to native clipboard bridge
+    }
+  }
+  return clipboardAutoClear(url, 0);
 }
 
 const DownloadRow: React.FC<DownloadRowProps> = React.memo(
@@ -53,6 +79,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
     dl,
     compact,
     isCopiedSha,
+    isCopiedUrl,
     isConfirmingDelete,
     onPause,
     onResume,
@@ -60,6 +87,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
     onRetry,
     onOpen,
     onShowInFolder,
+    onCopyUrl,
     onRequestDelete,
     onCancelDelete,
     onConfirmDelete,
@@ -68,15 +96,16 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
     const { t } = useI18n();
     const { hasKnownTotal, percent: pct } = computeItemDownloadProgress(dl);
     const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
+    const canCopyUrl = isCopyableDownloadUrl(dl.url);
 
     return (
       <div
-        className={`surface-specular p-3.5 rounded-2xl bg-chrome-surface border space-y-2 ${
+        className={`surface-specular p-3.5 rounded-2xl bg-chrome-surface border space-y-2 transition-[border-color,background-color] duration-150 ${
           dl.isDangerous
             ? 'border-[var(--aether-warning-border)]'
             : isFailed
               ? 'border-[var(--aether-danger-border)]'
-              : 'border-chrome'
+              : 'border-chrome hover:border-chrome-strong'
         }`}
       >
         <div className="flex items-start justify-between gap-2">
@@ -88,17 +117,30 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 {dl.isDangerous && (
                   <span
                     title={dl.dangerReason || t('downloads.execRisk')}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-semibold shrink-0"
+                    className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0"
                   >
                     <AlertTriangle className="w-3 h-3" />
                     {t('downloads.execRisk')}
                   </span>
                 )}
+                {dl.state === 'progressing' && (
+                  <span className="aether-badge bg-accent-soft text-accent shrink-0">
+                    {t('downloads.filterInProgress')}
+                  </span>
+                )}
+                {dl.state === 'paused' && (
+                  <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                    {t('downloads.paused')}
+                  </span>
+                )}
                 {dl.state === 'completed' && !dl.isDangerous && (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                  <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+                    <CheckCircle2 className="w-3 h-3" />
+                    {t('downloads.filterCompleted')}
+                  </span>
                 )}
                 {isFailed && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold shrink-0">
+                  <span className="aether-badge bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] shrink-0">
                     <ShieldAlert className="w-3 h-3" />
                     {t('downloads.failed')}
                   </span>
@@ -121,7 +163,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('downloads.pause')}
                   title={t('downloads.pause')}
                   onClick={() => onPause(dl.id)}
-                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                  className="btn-ghost w-7 h-7"
                 >
                   <Pause className="w-3.5 h-3.5" />
                 </button>
@@ -130,7 +172,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('common.cancel')}
                   title={t('common.cancel')}
                   onClick={() => onCancel(dl.id)}
-                  className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                  className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -143,7 +185,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('downloads.resume')}
                   title={t('downloads.resume')}
                   onClick={() => onResume(dl.id)}
-                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-[var(--aether-success-fg)]"
+                  className="btn-ghost w-7 h-7 text-[var(--aether-success-fg)]"
                 >
                   <Play className="w-3.5 h-3.5" />
                 </button>
@@ -152,7 +194,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('common.cancel')}
                   title={t('common.cancel')}
                   onClick={() => onCancel(dl.id)}
-                  className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                  className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -163,7 +205,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 type="button"
                 title={t('downloads.retry')}
                 onClick={() => onRetry(dl.id, dl.url)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-medium"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 active:scale-95 transition-[opacity,transform] duration-150 text-[11px] font-medium"
               >
                 <RotateCw className="w-3 h-3" />
                 {t('downloads.retry')}
@@ -176,7 +218,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('downloads.openFile')}
                   title={t('downloads.openFile')}
                   onClick={() => onOpen(dl)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome text-[11px]"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome active:scale-95 transition-[background-color,color,transform] duration-150 text-[11px]"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   {!compact && <span>{t('common.open')}</span>}
@@ -186,18 +228,31 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                   aria-label={t('downloads.showInFolder')}
                   title={t('downloads.showInFolder')}
                   onClick={() => onShowInFolder(dl.id)}
-                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                  className="btn-ghost w-7 h-7"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                 </button>
               </>
+            )}
+            {canCopyUrl && (
+              <button
+                type="button"
+                aria-label={t('downloads.copyUrl')}
+                title={t('downloads.copyUrl')}
+                onClick={() => onCopyUrl(dl.id, dl.url)}
+                className={`btn-ghost w-7 h-7 ${
+                  isCopiedUrl ? 'text-[var(--aether-success-fg)]' : ''
+                }`}
+              >
+                {isCopiedUrl ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+              </button>
             )}
             <button
               type="button"
               aria-label={`${t('common.delete')} ${dl.filename}`}
               title={t('common.delete')}
               onClick={() => onRequestDelete(dl.id)}
-              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+              className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -240,15 +295,15 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
             >
               {hasKnownTotal ? (
                 <div
-                  className={`h-full transition-[width] duration-200 ${
-                    dl.state === 'paused' ? 'bg-chrome-muted' : 'bg-accent'
+                  className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
+                    dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-accent'
                   }`}
-                  style={{ width: `${pct}%` }}
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(100, pct)) / 100})` }}
                 />
               ) : dl.state === 'paused' ? (
-                <div className="h-full w-1/3 bg-chrome-muted opacity-60" />
+                <div className="h-full w-1/3 rounded-full bg-chrome-muted opacity-60" />
               ) : (
-                <div className="h-full bg-accent aether-loading-bar" />
+                <div className="h-full rounded-full bg-accent aether-loading-bar" />
               )}
             </div>
             <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
@@ -261,7 +316,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                         : t('downloads.indeterminate')
                     }`}
               </span>
-              <span>
+              <span className="tabular-nums">
                 {dl.state === 'paused'
                   ? t('downloads.paused')
                   : (() => {
@@ -342,7 +397,9 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDangerousItem, setConfirmDangerousItem] = useState<DownloadItem | null>(null);
   const [copiedShaId, setCopiedShaId] = useState<string | null>(null);
+  const [copiedUrlId, setCopiedUrlId] = useState<string | null>(null);
   const shaTimerRef = useRef<number | null>(null);
+  const urlTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     clearUnreadDownload();
@@ -352,6 +409,9 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     return () => {
       if (shaTimerRef.current !== null) {
         window.clearTimeout(shaTimerRef.current);
+      }
+      if (urlTimerRef.current !== null) {
+        window.clearTimeout(urlTimerRef.current);
       }
     };
   }, []);
@@ -491,6 +551,29 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     [showToast, t]
   );
 
+  const copyUrl = useCallback(
+    async (id: string, url: string) => {
+      if (!isCopyableDownloadUrl(url)) return;
+      try {
+        const ok = await copyDownloadUrlToClipboard(url.trim());
+        if (!ok) {
+          showToast(t('common.actionFailed'), 'error');
+          return;
+        }
+        setCopiedUrlId(id);
+        if (urlTimerRef.current !== null) window.clearTimeout(urlTimerRef.current);
+        urlTimerRef.current = window.setTimeout(() => {
+          setCopiedUrlId(null);
+          urlTimerRef.current = null;
+        }, 1600);
+        showToast(t('tabs.copiedUrl'), 'success');
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [showToast, t]
+  );
+
   const handleRetry = useCallback(
     async (id: string, url: string) => {
       try {
@@ -536,6 +619,12 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
       void copySha(id, sha);
     },
     [copySha]
+  );
+  const handleCopyUrlRow = useCallback(
+    (id: string, url: string) => {
+      void copyUrl(id, url);
+    },
+    [copyUrl]
   );
 
   return (
@@ -679,6 +768,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                       dl={dl}
                       compact={compact}
                       isCopiedSha={copiedShaId === dl.id}
+                      isCopiedUrl={copiedUrlId === dl.id}
                       isConfirmingDelete={confirmDeleteId === dl.id}
                       onPause={handlePause}
                       onResume={handleResume}
@@ -686,6 +776,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                       onRetry={handleRetryRow}
                       onOpen={handleOpenDownload}
                       onShowInFolder={handleShowInFolder}
+                      onCopyUrl={handleCopyUrlRow}
                       onRequestDelete={handleRequestDelete}
                       onCancelDelete={handleCancelDelete}
                       onConfirmDelete={handleConfirmDelete}

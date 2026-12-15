@@ -1196,6 +1196,7 @@ const de: TranslationDictionary = {
   "bookmarks.barProtected": "Lesezeichenleiste kann nicht umbenannt werden",
   "importer.partialError": "Mit Warnungen abgeschlossen: {error}",
   "importer.passwordsNeedCsv": "Verschlüsselte Browser-Passwörter erfordern einen CSV-Export/-Import.",
+  "downloads.copyUrl": "Download-URL kopieren",
 };
 
 export default de;
