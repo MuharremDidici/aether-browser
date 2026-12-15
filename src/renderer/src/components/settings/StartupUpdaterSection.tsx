@@ -488,6 +488,10 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
   const { showToast } = useToast();
   const { updateState, checkForUpdates, downloadUpdate, installAndRestart } = useAppUpdate();
   const { t, lang } = useI18n();
+  const tl = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
 
   const [installStatus, setInstallStatus] = useState<AppInstallStatus | null>(null);
   const [desktopShortcut, setDesktopShortcut] = useState(true);
@@ -717,9 +721,46 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
           </div>
         )}
 
-        {updateState.error && (
-          <div className="px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
-            {updateState.error}
+        {(updateState.status === 'error' || Boolean(updateState.error)) && (
+          <div className="p-3 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] space-y-2">
+            <div>{updateState.error || t('common.actionFailed')}</div>
+            <p className="text-[11px] opacity-90">
+              {tl(
+                'updater.errorRecoveryHint',
+                'Automatic update failed. Try again or download the latest release directly from GitHub.'
+              )}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={
+                  checkingBusy ||
+                  downloadingBusy ||
+                  updateState.status === 'checking' ||
+                  updateState.status === 'downloading'
+                }
+                onClick={() => void handleCheckUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingBusy ? 'animate-spin' : ''}`} />
+                {t('error.retry')}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void api.tabs
+                    .create({
+                      url: 'https://github.com/MuharremDidici/aether-browser/releases/latest',
+                      activate: true,
+                    })
+                    .catch(() => showToast(t('common.actionFailed'), 'error'))
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-chrome text-[12px] font-medium"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
+              </button>
+            </div>
           </div>
         )}
 

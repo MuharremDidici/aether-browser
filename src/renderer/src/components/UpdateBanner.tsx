@@ -1,7 +1,22 @@
 import React, { useContext, useLayoutEffect, useState } from 'react';
-import { AlertCircle, ArrowDownToLine, CheckCircle2, RefreshCw, Sparkles, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDownToLine,
+  CheckCircle2,
+  ExternalLink,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  ApiContext,
+  SettingsContext,
+  ToastActionsContext,
+} from '../store/contexts';
 import { PermissionPromptContext, useAppUpdate } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+
+const GITHUB_RELEASES_LATEST_URL = 'https://github.com/MuharremDidici/aether-browser/releases/latest';
 
 export const UpdateBanner: React.FC = () => {
   const {
@@ -13,17 +28,26 @@ export const UpdateBanner: React.FC = () => {
     installAndRestart,
   } = useAppUpdate();
   const permCtx = useContext(PermissionPromptContext);
+  const legacySettings = useContext(SettingsContext);
+  const apiCtx = useContext(ApiContext);
+  const toastCtx = useContext(ToastActionsContext);
+  const api = legacySettings?.api ?? apiCtx;
   const hasPermissionBanner = Boolean(permCtx?.currentPrompt);
   const { t } = useI18n();
+  const tl = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
   const [busy, setBusy] = useState(false);
   const [stackedTopPx, setStackedTopPx] = useState<number | null>(null);
 
+  const hasError = updateState.status === 'error' || Boolean(updateState.error);
   const visible =
     !bannerDismissed &&
     (updateState.status === 'available' ||
       updateState.status === 'downloading' ||
       updateState.status === 'ready' ||
-      updateState.status === 'error');
+      hasError);
 
   useLayoutEffect(() => {
     if (!visible || !hasPermissionBanner || typeof window === 'undefined') {
@@ -77,7 +101,7 @@ export const UpdateBanner: React.FC = () => {
 
   const ver = updateState.latestVersion ?? '';
   const percent = Math.min(100, Math.max(0, Math.round(updateState.percent)));
-  const isError = updateState.status === 'error';
+  const isError = hasError;
 
   const handleDownload = async () => {
     if (busy) return;
@@ -107,6 +131,13 @@ export const UpdateBanner: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleOpenReleases = () => {
+    if (!api?.tabs?.create) return;
+    void api.tabs
+      .create({ url: GITHUB_RELEASES_LATEST_URL, activate: true })
+      .catch(() => toastCtx?.showToast(t('common.actionFailed'), 'error'));
   };
 
   const announcedPercent = Math.floor(percent / 25) * 25;
@@ -200,7 +231,7 @@ export const UpdateBanner: React.FC = () => {
         </div>
       )}
 
-      {updateState.status === 'available' && (
+      {!isError && updateState.status === 'available' && (
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
@@ -222,7 +253,7 @@ export const UpdateBanner: React.FC = () => {
         </div>
       )}
 
-      {updateState.status === 'ready' && (
+      {!isError && updateState.status === 'ready' && (
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
@@ -245,24 +276,32 @@ export const UpdateBanner: React.FC = () => {
       )}
 
       {isError && (
-        <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome disabled:opacity-45"
-          >
-            {t('common.close')}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleRetryCheck()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-            {t('error.retry')}
-          </button>
+        <div className="space-y-2">
+          <p className="text-[11px] text-chrome-muted leading-snug">
+            {tl(
+              'updater.errorRecoveryHint',
+              'Automatic update failed. Try again or download the latest release directly from GitHub.'
+            )}
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleOpenReleases}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRetryCheck()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              {t('error.retry')}
+            </button>
+          </div>
         </div>
       )}
     </div>

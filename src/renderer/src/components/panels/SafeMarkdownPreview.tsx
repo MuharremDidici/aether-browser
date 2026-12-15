@@ -299,6 +299,81 @@ const FencedCodeBlock: React.FC<{
   );
 };
 
+type TableAlign = 'left' | 'center' | 'right';
+
+function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) {
+    s = s.slice(1);
+  }
+  if (s.endsWith('|') && (s.length < 2 || s[s.length - 2] !== '\\')) {
+    s = s.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  let inCode = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+      current += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      current += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableSeparator(line: string): TableAlign[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return null;
+  const cells = splitTableRow(trimmed);
+  if (cells.length === 0) return null;
+  const alignments: TableAlign[] = [];
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) return null;
+    if (cell.startsWith(':') && cell.endsWith(':')) {
+      alignments.push('center');
+    } else if (cell.endsWith(':')) {
+      alignments.push('right');
+    } else {
+      alignments.push('left');
+    }
+  }
+  return alignments;
+}
+
+function parseTableHeader(lines: string[], idx: number): { headers: string[]; alignments: TableAlign[] } | null {
+  if (idx + 1 >= lines.length) return null;
+  const headerLine = (lines[idx] ?? '').trim();
+  const sepLine = (lines[idx + 1] ?? '').trim();
+  if (!headerLine.includes('|')) return null;
+  const alignments = parseTableSeparator(sepLine);
+  if (!alignments) return null;
+  const headers = splitTableRow(headerLine);
+  if (headers.length !== alignments.length) return null;
+  return { headers, alignments };
+}
+
+function getAlignClass(align: TableAlign | undefined): string {
+  if (align === 'center') return 'text-center';
+  if (align === 'right') return 'text-right';
+  return 'text-left';
+}
+
 export interface SafeMarkdownPreviewProps {
   content: string;
   emptyPlaceholder?: string;
@@ -486,6 +561,66 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         continue;
       }
 
+      const tableHeader = parseTableHeader(lines, i);
+      if (tableHeader) {
+        const { headers, alignments } = tableHeader;
+        i += 2;
+        const bodyRows: string[][] = [];
+        while (i < lines.length) {
+          const rowLine = (lines[i] ?? '').trim();
+          if (
+            !rowLine ||
+            !rowLine.includes('|') ||
+            /^(#{1,6}\s+|```|>(?:\s|$)|-{3,}$|\*{3,}$)/.test(rowLine)
+          ) {
+            break;
+          }
+          const rawCells = splitTableRow(rowLine);
+          const normalized = Array.from({ length: headers.length }, (_, colIdx) => rawCells[colIdx] ?? '');
+          bodyRows.push(normalized);
+          i++;
+        }
+        out.push(
+          <div
+            key={`tbl-${key++}`}
+            className="overflow-x-auto rounded-xl border border-chrome bg-chrome-bg/60"
+          >
+            <table className="w-full border-collapse text-[11.5px]">
+              <thead className="bg-chrome-elevated/70 border-b border-chrome">
+                <tr>
+                  {headers.map((cell, cIdx) => (
+                    <th
+                      key={cIdx}
+                      className={`px-2.5 py-1.5 font-semibold text-chrome border-r last:border-r-0 border-chrome ${getAlignClass(alignments[cIdx])}`}
+                    >
+                      {renderInlineMarkdown(cell, onOpenLink)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, rIdx) => (
+                  <tr
+                    key={rIdx}
+                    className="border-b last:border-b-0 border-chrome/70 odd:bg-chrome-surface/40"
+                  >
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={cIdx}
+                        className={`px-2.5 py-1.5 text-chrome-secondary border-r last:border-r-0 border-chrome/70 ${getAlignClass(alignments[cIdx])}`}
+                      >
+                        {renderInlineMarkdown(cell, onOpenLink)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
+
       const paraLines: string[] = [trimmed];
       i++;
       while (
@@ -493,7 +628,8 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         (lines[i] ?? '').trim() !== '' &&
         !/^(#{1,6}\s+|```|>(?:\s|$)|[-*+]\s+|\d+\.\s+|-{3,}$|\*{3,}$)/.test(
           (lines[i] ?? '').trim()
-        )
+        ) &&
+        !parseTableHeader(lines, i)
       ) {
         paraLines.push((lines[i] ?? '').trim());
         i++;

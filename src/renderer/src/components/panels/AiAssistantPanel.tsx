@@ -3,9 +3,13 @@ import {
   AlertCircle,
   Bot,
   Check,
+  ChevronDown,
   Copy,
+  Database,
+  EyeOff,
   FileText,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Send,
   Settings,
@@ -27,8 +31,22 @@ import { isSafeHttpUrl } from '../../utils/navigation';
 import { Checkbox } from '../Checkbox';
 import { SafeMarkdownPreview } from './SafeMarkdownPreview';
 
-const AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
+const AI_CHAT_STORAGE_KEY = 'aether:ai-chat-history:v1';
+const LEGACY_AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
+const AI_CHAT_MAX_MESSAGES = 80;
 const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
+
+const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
+  ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
+  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-latest' },
+  custom: { endpoint: '', model: '' },
+};
+
+const QUICK_PROVIDER_MODELS: Record<string, string[]> = {
+  openai: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],
+  anthropic: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
+};
 
 let privatePendingPrompt: { text: string; tabId?: string | null } | null = null;
 
@@ -93,30 +111,66 @@ function normalizeChatHistoryForApi(history: PanelChatMessage[]): AiChatMessage[
   return out;
 }
 
+function parseStoredMessages(raw: string | null): PanelChatMessage[] {
+  if (!raw) return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((item): item is PanelChatMessage => {
+      if (!item || typeof item !== 'object') return false;
+      const candidate = item as Record<string, unknown>;
+      if (candidate.role !== 'user' && candidate.role !== 'assistant') return false;
+      if (typeof candidate.content !== 'string') return false;
+      if (
+        candidate.timestamp !== undefined &&
+        (typeof candidate.timestamp !== 'number' || !Number.isFinite(candidate.timestamp))
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .slice(-AI_CHAT_MAX_MESSAGES);
+}
+
 function loadSavedMessages(): PanelChatMessage[] {
   try {
-    const raw = sessionStorage.getItem(AI_CHAT_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is PanelChatMessage => {
-        if (!item || typeof item !== 'object') return false;
-        const candidate = item as Record<string, unknown>;
-        if (candidate.role !== 'user' && candidate.role !== 'assistant') return false;
-        if (typeof candidate.content !== 'string') return false;
-        if (
-          candidate.timestamp !== undefined &&
-          (typeof candidate.timestamp !== 'number' || !Number.isFinite(candidate.timestamp))
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .slice(-50);
+    const localRaw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(AI_CHAT_STORAGE_KEY) : null;
+    if (localRaw !== null) {
+      return parseStoredMessages(localRaw);
+    }
   } catch {
     return [];
   }
+
+  try {
+    const legacyRaw =
+      typeof sessionStorage !== 'undefined'
+        ? sessionStorage.getItem(LEGACY_AI_CHAT_STORAGE_KEY)
+        : null;
+    if (legacyRaw !== null) {
+      const migrated = parseStoredMessages(legacyRaw);
+      try {
+        if (typeof localStorage !== 'undefined' && migrated.length > 0) {
+          localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(migrated));
+        }
+      } catch {
+        // ignore storage write errors
+      }
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem(LEGACY_AI_CHAT_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage remove errors
+      }
+      return migrated;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return [];
 }
 
 export const AiAssistantPanel: React.FC = () => {
@@ -125,6 +179,13 @@ export const AiAssistantPanel: React.FC = () => {
   const { showToast } = useToast();
   const { activeTab, activeTabId, activeWorkspace, openInternalPage } = useTabsCore();
   const { t, lang } = useI18n();
+  const tl = useCallback(
+    (key: string, fallback: string) => {
+      const val = t(key);
+      return val === key ? fallback : val;
+    },
+    [t]
+  );
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const privateSessionKey = activeWorkspace?.isPrivate
@@ -138,7 +199,11 @@ export const AiAssistantPanel: React.FC = () => {
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
 
-  const [normalMessages, setNormalMessages] = useState<PanelChatMessage[]>(() => loadSavedMessages());
+  const normalHydratedRef = useRef(!isPrivateMode);
+  const hasPersistedOnceRef = useRef(false);
+  const [normalMessages, setNormalMessages] = useState<PanelChatMessage[]>(() =>
+    isPrivateMode ? [] : loadSavedMessages()
+  );
   const [privateChats, setPrivateChats] = useState<Record<string, PanelChatMessage[]>>({});
   const messages = isPrivateMode ? (privateChats[privateSessionKey] ?? []) : normalMessages;
 
@@ -170,12 +235,19 @@ export const AiAssistantPanel: React.FC = () => {
   const [stoppedNotice, setStoppedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [updatingModel, setUpdatingModel] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const autoScrollPausedRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const modelsReqSeqRef = useRef(0);
   const requestSeqBySessionRef = useRef<Record<string, number>>({});
   const activeRequestIdBySessionRef = useRef<Record<string, string | undefined>>({});
   const streamMetaByRequestIdRef = useRef<Record<string, ActiveStreamMeta>>({});
@@ -186,26 +258,42 @@ export const AiAssistantPanel: React.FC = () => {
     setStoppedNotice(false);
     setConfirmClear(false);
     setCopiedIdx(null);
+    setSwitcherOpen(false);
     autoScrollPausedRef.current = false;
     if (isPrivateMode) {
       const pending = consumePrivatePendingAiPrompt(activeTabId);
       if (pending) {
         setInput(pending);
       }
+    } else if (!normalHydratedRef.current) {
+      normalHydratedRef.current = true;
+      const saved = loadSavedMessages();
+      if (saved.length > 0) {
+        setNormalMessages(saved);
+      }
     }
   }, [sessionKey, isPrivateMode, activeTabId]);
 
   useEffect(() => {
+    if (isPrivateMode || !normalHydratedRef.current) return;
+    if (normalMessages.length === 0 && !hasPersistedOnceRef.current) return;
     try {
-      const serializable = normalMessages
-        .filter((m) => !(m.isStreaming && !m.content))
-        .map(({ isStreaming: _s, requestId: _r, ...rest }) => rest)
-        .slice(-50);
-      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(serializable));
+      if (typeof localStorage !== 'undefined') {
+        if (normalMessages.length === 0) {
+          localStorage.removeItem(AI_CHAT_STORAGE_KEY);
+        } else {
+          const serializable = normalMessages
+            .filter((m) => !(m.isStreaming && !m.content))
+            .map(({ isStreaming: _s, requestId: _r, ...rest }) => rest)
+            .slice(-AI_CHAT_MAX_MESSAGES);
+          localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(serializable));
+          hasPersistedOnceRef.current = true;
+        }
+      }
     } catch {
       // ignore storage errors
     }
-  }, [normalMessages]);
+  }, [normalMessages, isPrivateMode]);
 
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
@@ -303,6 +391,114 @@ export const AiAssistantPanel: React.FC = () => {
         : provider === 'custom'
           ? t('doh.custom')
           : t('ai.providerOllama');
+
+  const fetchOllamaModels = useCallback(async () => {
+    const seq = ++modelsReqSeqRef.current;
+    const ep = settings.aiEndpoint?.trim() || undefined;
+    setLoadingModels(true);
+    setModelsError(null);
+    try {
+      const res = await api.ai.listModels(ep);
+      if (modelsReqSeqRef.current !== seq) return;
+      if (res.ok) {
+        setOllamaModels(res.models ?? []);
+      } else {
+        setOllamaModels([]);
+        setModelsError(res.error || t('ai.connectionFailed'));
+      }
+    } catch (err) {
+      if (modelsReqSeqRef.current !== seq) return;
+      setOllamaModels([]);
+      setModelsError(err instanceof Error ? err.message : t('ai.connectionFailed'));
+    } finally {
+      if (modelsReqSeqRef.current === seq) {
+        setLoadingModels(false);
+      }
+    }
+  }, [api, settings.aiEndpoint, t]);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    if (provider === 'ollama') {
+      void fetchOllamaModels();
+    }
+    const onMouseDown = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSwitcherOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [switcherOpen, provider, fetchOllamaModels]);
+
+  const handleSelectProvider = async (
+    nextProvider: 'ollama' | 'openai' | 'anthropic' | 'custom'
+  ) => {
+    if (updatingModel) return;
+    const preset = AI_PROVIDER_DEFAULTS[nextProvider];
+    const patch: Partial<typeof settings> = { aiProvider: nextProvider };
+    const currentEndpoint = (settings.aiEndpoint ?? '').trim();
+    const currentModel = (settings.aiModel ?? '').trim();
+    const isKnownDefaultEndpoint =
+      !currentEndpoint ||
+      Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.endpoint && d.endpoint === currentEndpoint);
+    const isKnownDefaultModel =
+      !currentModel ||
+      Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.model && d.model === currentModel);
+
+    if (preset) {
+      if (nextProvider === 'ollama') {
+        const isLocalOllama = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
+          currentEndpoint
+        );
+        if (isKnownDefaultEndpoint || !isLocalOllama) {
+          patch.aiEndpoint = preset.endpoint;
+        }
+      } else if (isKnownDefaultEndpoint) {
+        patch.aiEndpoint = preset.endpoint;
+      }
+      if (isKnownDefaultModel && preset.model) {
+        patch.aiModel = preset.model;
+      }
+    }
+
+    setUpdatingModel(true);
+    try {
+      await api.settings.update(patch);
+      if (nextProvider !== 'ollama') {
+        setSwitcherOpen(false);
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setUpdatingModel(false);
+    }
+  };
+
+  const handleSelectModel = async (nextModel: string, nextProvider?: string) => {
+    if (updatingModel) return;
+    setUpdatingModel(true);
+    try {
+      await api.settings.update({
+        ...(nextProvider ? { aiProvider: nextProvider } : {}),
+        aiModel: nextModel,
+      });
+      setSwitcherOpen(false);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setUpdatingModel(false);
+    }
+  };
 
   useEffect(() => {
     const unsubChunk = api.on?.aiStreamChunk?.((payload) => {
@@ -839,6 +1035,22 @@ export const AiAssistantPanel: React.FC = () => {
                 onClick={() => {
                   handleStop(false);
                   setSessionMessages(sessionKey, []);
+                  if (!isPrivateMode) {
+                    try {
+                      if (typeof localStorage !== 'undefined') {
+                        localStorage.removeItem(AI_CHAT_STORAGE_KEY);
+                      }
+                    } catch {
+                      // ignore storage errors
+                    }
+                    try {
+                      if (typeof sessionStorage !== 'undefined') {
+                        sessionStorage.removeItem(LEGACY_AI_CHAT_STORAGE_KEY);
+                      }
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }
                   setErrorBanner(null);
                   setStoppedNotice(false);
                   setConfirmClear(false);
@@ -859,12 +1071,165 @@ export const AiAssistantPanel: React.FC = () => {
         )}
 
         <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span
-            title={`${providerLabel} · ${model}`}
-            className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] truncate max-w-[180px]"
-          >
-            {providerLabel} · {model}
-          </span>
+          <div ref={switcherRef} className="relative min-w-0">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={switcherOpen}
+              aria-label={`${tl('ai.switchModel', 'Switch model')}: ${providerLabel} · ${model}`}
+              title={`${providerLabel} · ${model}`}
+              onClick={() => setSwitcherOpen((prev) => !prev)}
+              className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 transition-opacity inline-flex items-center gap-1 max-w-[185px] cursor-pointer"
+            >
+              <span className="truncate">
+                {providerLabel} · {model}
+              </span>
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform ${switcherOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {switcherOpen && (
+              <div
+                role="menu"
+                aria-label={tl('ai.switchModel', 'Switch model')}
+                className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-xl bg-chrome-surface border border-chrome-strong shadow-lg p-2 space-y-2 text-[11px]"
+              >
+                <div className="space-y-1">
+                  <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                    {t('ai.provider')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'ollama', label: t('ai.providerOllama') },
+                        { id: 'openai', label: t('ai.providerOpenAi') },
+                        { id: 'anthropic', label: t('ai.providerAnthropic') },
+                        { id: 'custom', label: t('doh.custom') },
+                      ] as const
+                    ).map((opt) => {
+                      const active = provider === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          disabled={updatingModel}
+                          onClick={() => void handleSelectProvider(opt.id)}
+                          className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg border text-left transition-colors ${
+                            active
+                              ? 'bg-accent-soft border-accent text-accent font-semibold'
+                              : 'bg-chrome-bg border-chrome hover:bg-chrome-hover text-chrome'
+                          }`}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          {active && <Check className="w-3 h-3 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {provider === 'ollama' && (
+                  <div className="space-y-1 pt-1 border-t border-chrome">
+                    <div className="flex items-center justify-between gap-2 px-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                        {t('ai.localModels')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={loadingModels}
+                        aria-label={tl('ai.refreshModels', 'Refresh models')}
+                        title={tl('ai.refreshModels', 'Refresh models')}
+                        onClick={() => void fetchOllamaModels()}
+                        className="p-1 rounded-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome disabled:opacity-45"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+                    {ollamaModels.length > 0 ? (
+                      <div className="max-h-32 overflow-y-auto space-y-0.5">
+                        {ollamaModels.map((mName) => {
+                          const active = mName === model;
+                          return (
+                            <button
+                              key={mName}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              disabled={updatingModel}
+                              onClick={() => void handleSelectModel(mName, 'ollama')}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left font-mono transition-colors ${
+                                active
+                                  ? 'bg-accent-soft text-accent font-semibold'
+                                  : 'hover:bg-chrome-hover text-chrome'
+                              }`}
+                            >
+                              <span className="truncate">{mName}</span>
+                              {active && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="px-2 py-1 text-[10.5px] text-chrome-muted">
+                        {loadingModels
+                          ? `${t('ai.model')}...`
+                          : modelsError || t('ai.noLocalModels')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {QUICK_PROVIDER_MODELS[provider] && (
+                  <div className="space-y-1 pt-1 border-t border-chrome">
+                    <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                      {t('ai.model')}
+                    </div>
+                    <div className="space-y-0.5">
+                      {QUICK_PROVIDER_MODELS[provider]!.map((mName) => {
+                        const active = mName === model;
+                        return (
+                          <button
+                            key={mName}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            disabled={updatingModel}
+                            onClick={() => void handleSelectModel(mName)}
+                            className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left font-mono transition-colors ${
+                              active
+                                ? 'bg-accent-soft text-accent font-semibold'
+                                : 'hover:bg-chrome-hover text-chrome'
+                            }`}
+                          >
+                            <span className="truncate">{mName}</span>
+                            {active && <Check className="w-3 h-3 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1 border-t border-chrome">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      void openInternalPage('settings?section=ai');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium text-accent hover:bg-chrome-hover transition-colors"
+                  >
+                    <span>{t('settings.title')}</span>
+                    <Settings className="w-3 h-3 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             disabled={!canUsePageContext || loading || configIncomplete}
@@ -875,6 +1240,28 @@ export const AiAssistantPanel: React.FC = () => {
             <Sparkles className="w-3 h-3" />
             {t('ai.summarizePage')}
           </button>
+        </div>
+
+        <div className="flex items-center">
+          <span
+            data-testid="ai-persistence-indicator"
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+              isPrivateMode
+                ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]'
+                : 'bg-chrome-bg text-chrome-muted border border-chrome'
+            }`}
+          >
+            {isPrivateMode ? (
+              <EyeOff className="w-3 h-3 shrink-0" />
+            ) : (
+              <Database className="w-3 h-3 shrink-0" />
+            )}
+            <span>
+              {isPrivateMode
+                ? tl('ai.privateMemoryOnly', 'Private mode — not saved')
+                : tl('ai.historyPersisted', 'History saved locally')}
+            </span>
+          </span>
         </div>
 
         {needsKey && (
