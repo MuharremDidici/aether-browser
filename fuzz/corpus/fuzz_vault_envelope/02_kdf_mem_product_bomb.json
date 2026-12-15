@@ -1,0 +1,1 @@
+{"version":2,"kdf":{"algorithm":"scrypt","salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","logN":18,"r":8,"p":4,"keyLen":32},"verifier":{"iv":"AAAAAAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"entries":[],"updatedAt":1700000000000,"integrityMac":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}

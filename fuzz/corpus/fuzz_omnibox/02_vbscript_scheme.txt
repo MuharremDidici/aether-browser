@@ -1,0 +1,1 @@
+vbscript:MsgBox(1)

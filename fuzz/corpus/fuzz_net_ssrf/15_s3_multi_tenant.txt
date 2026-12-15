@@ -1,0 +1,1 @@
+bucket.s3.dualstack.us-east-1.amazonaws.com

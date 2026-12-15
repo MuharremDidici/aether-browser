@@ -1,0 +1,46 @@
+[package]
+name = "aether-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+aether-core = { path = "../crates/aether-core" }
+aether-shield = { path = "../crates/aether-shield" }
+aether-tunnel = { path = "../crates/aether-tunnel" }
+aether-vault = { path = "../crates/aether-vault" }
+
+[[bin]]
+name = "fuzz_omnibox"
+path = "fuzz_targets/fuzz_omnibox.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_net_ssrf"
+path = "fuzz_targets/fuzz_net_ssrf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shield_threat"
+path = "fuzz_targets/fuzz_shield_threat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_vault_envelope"
+path = "fuzz_targets/fuzz_vault_envelope.rs"
+test = false
+doc = false
+bench = false

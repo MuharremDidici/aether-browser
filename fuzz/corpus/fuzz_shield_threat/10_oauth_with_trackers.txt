@@ -1,0 +1,1 @@
+https://app.example.com/callback?code=auth123&state=xyz&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&utm_source=newsletter&fbclid=IwAR0123&gclid=abc
