@@ -73,6 +73,10 @@ import type {
   VaultHealthReport,
   VaultPasswordPromptPayload,
   VaultStatus,
+  SyncConfigPatch,
+  SyncOperationResult,
+  SyncSetupResult,
+  SyncStatus,
 } from '@shared/security-types';
 import { registerNativeClipboardBridge } from '../utils/clipboard';
 import { hasUnsafeUrlScheme } from '../utils/format';
@@ -82,7 +86,11 @@ const RPC_TIMEOUT_DEFAULT_MS = 30_000;
 const RPC_TIMEOUT_LONG_MS = 120_000;
 
 export function getChannelTimeoutMs(channel: string): number {
-  if (channel === IPC_INVOKE.DIALOG_PICK_FOLDER) {
+  if (
+    channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
+    channel === IPC_INVOKE.SYNC_EXPORT_BUNDLE ||
+    channel === IPC_INVOKE.SYNC_IMPORT_BUNDLE
+  ) {
     return 0;
   }
   if (
@@ -96,7 +104,9 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.TAB_TRANSLATE_IN_PLACE ||
     channel === IPC_INVOKE.TRANSLATE_TEXT ||
     channel === IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA ||
-    channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION
+    channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION ||
+    channel === IPC_INVOKE.SYNC_SETUP_KEY ||
+    channel === IPC_INVOKE.SYNC_RUN_NOW
   ) {
     return RPC_TIMEOUT_LONG_MS;
   }
@@ -1270,6 +1280,27 @@ export function createNativeRustAPI(
       },
     },
     clipboard: clipboardApi,
+    sync: {
+      getStatus: () => invoke<SyncStatus>(IPC_INVOKE.SYNC_GET_STATUS),
+      setupKey: (passphraseOrSecret: string, isRecoverySecret = false) =>
+        invoke<SyncSetupResult>(IPC_INVOKE.SYNC_SETUP_KEY, passphraseOrSecret, isRecoverySecret),
+      configure: (config: SyncConfigPatch) => invoke<SyncStatus>(IPC_INVOKE.SYNC_CONFIGURE, config),
+      exportBundle: (filePath: string, passphrase?: string) =>
+        invoke<SyncOperationResult>(
+          IPC_INVOKE.SYNC_EXPORT_BUNDLE,
+          filePath,
+          ...(passphrase !== undefined ? [passphrase] : [])
+        ),
+      importBundle: (filePath: string, passphrase?: string) =>
+        invoke<SyncOperationResult>(
+          IPC_INVOKE.SYNC_IMPORT_BUNDLE,
+          filePath,
+          ...(passphrase !== undefined ? [passphrase] : [])
+        ),
+      runNow: () => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_RUN_NOW),
+      disconnect: (wipeLocalState = false) =>
+        invoke<SyncStatus>(IPC_INVOKE.SYNC_DISCONNECT, wipeLocalState),
+    },
     on: {
       tabsUpdated: (cb) =>
         subscribe<{ tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }>(
@@ -1320,6 +1351,7 @@ export function createNativeRustAPI(
         subscribe<{ tabId: string; unresponsive?: boolean }>(IPC_EVENTS.TAB_UNRESPONSIVE, cb),
       aiStreamChunk: (cb) => subscribe<AiStreamChunkPayload>(IPC_EVENTS.AI_STREAM_CHUNK, cb),
       aiStreamDone: (cb) => subscribe<AiStreamDonePayload>(IPC_EVENTS.AI_STREAM_DONE, cb),
+      syncStatusUpdated: (cb) => subscribe<SyncStatus>(IPC_EVENTS.SYNC_STATUS_UPDATED, cb),
     },
   };
 }

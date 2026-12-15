@@ -25,9 +25,14 @@ mime_guess = { version = "2", default-features = false }
 tao = "0.32"
 wry = { version = "0.50", default-features = false, features = ["protocol", "os-webview"] }
 sha2 = "0.10"
+hmac = "0.12"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+scrypt = "0.11"
+rand = "0.8"
 base64 = "0.22"
 zeroize = "1"
 ureq = { version = "2", default-features = false }
+proptest = "1"
 
 [profile.release]
 opt-level = "z"

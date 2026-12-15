@@ -72,6 +72,10 @@ import type {
   VaultHealthReport,
   VaultPasswordPromptPayload,
   VaultStatus,
+  SyncConfigPatch,
+  SyncOperationResult,
+  SyncSetupResult,
+  SyncStatus,
 } from './security-types';
 
 /**
@@ -299,6 +303,15 @@ export const IPC_INVOKE = {
   // Sensitive Clipboard
   CLIPBOARD_WRITE_SENSITIVE: 'clipboard:write-sensitive',
   CLIPBOARD_CLEAR_IF_MATCHES: 'clipboard:clear-if-matches',
+
+  // Zero-Knowledge E2EE Sync
+  SYNC_GET_STATUS: 'sync:get-status',
+  SYNC_SETUP_KEY: 'sync:setup-key',
+  SYNC_CONFIGURE: 'sync:configure',
+  SYNC_EXPORT_BUNDLE: 'sync:export-bundle',
+  SYNC_IMPORT_BUNDLE: 'sync:import-bundle',
+  SYNC_RUN_NOW: 'sync:run-now',
+  SYNC_DISCONNECT: 'sync:disconnect',
 } as const;
 
 export const IPC_EVENTS = {
@@ -327,6 +340,7 @@ export const IPC_EVENTS = {
   TAB_UNRESPONSIVE: 'event:tab-unresponsive',
   AI_STREAM_CHUNK: 'event:ai-stream-chunk',
   AI_STREAM_DONE: 'event:ai-stream-done',
+  SYNC_STATUS_UPDATED: 'event:sync-status-updated',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -673,6 +687,15 @@ export interface AetherAPI {
     writeSensitive(text: string): Promise<boolean>;
     clearIfMatches(expected: string): Promise<boolean>;
   };
+  sync: {
+    getStatus(): Promise<SyncStatus>;
+    setupKey(passphraseOrSecret: string, isRecoverySecret?: boolean): Promise<SyncSetupResult>;
+    configure(config: SyncConfigPatch): Promise<SyncStatus>;
+    exportBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult>;
+    importBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult>;
+    runNow(): Promise<SyncOperationResult>;
+    disconnect(wipeLocalState?: boolean): Promise<SyncStatus>;
+  };
   on: {
     tabsUpdated(
       cb: (payload: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void
@@ -703,5 +726,6 @@ export interface AetherAPI {
     tabUnresponsive(cb: (payload: { tabId: string; unresponsive?: boolean }) => void): () => void;
     aiStreamChunk(cb: (payload: AiStreamChunkPayload) => void): () => void;
     aiStreamDone(cb: (payload: AiStreamDonePayload) => void): () => void;
+    syncStatusUpdated(cb: (status: SyncStatus) => void): () => void;
   };
 }

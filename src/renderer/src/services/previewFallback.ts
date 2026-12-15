@@ -69,6 +69,10 @@ import type {
   VaultHealthIssue,
   VaultHealthReport,
   VaultStatus,
+  SyncConfigPatch,
+  SyncOperationResult,
+  SyncSetupResult,
+  SyncStatus,
 } from '@shared/security-types';
 import { getHostname, hasUnsafeUrlScheme, isSafeNavigationUrl } from '../utils/format';
 import { normalizeBoostConfig } from './boostUtils';
@@ -392,7 +396,26 @@ export function createPreviewFallbackAPI(): AetherAPI {
     vaultStatus: new Set<(s: VaultStatus) => void>(),
     aiStreamChunk: new Set<(p: AiStreamChunkPayload) => void>(),
     aiStreamDone: new Set<(p: AiStreamDonePayload) => void>(),
+    syncStatus: new Set<(s: SyncStatus) => void>(),
   };
+  let syncStatus: SyncStatus = {
+    configured: false,
+    deviceId: 'preview-device-1',
+    namespaceId: null,
+    revision: 0,
+    collections: {
+      bookmarks: true,
+      settings: true,
+      workspaces: true,
+      readingList: true,
+    },
+    endpointUrl: null,
+    hasBearerToken: false,
+    lastSyncAt: null,
+    lastError: null,
+    syncing: false,
+  };
+  const emitSyncStatus = () => listeners.syncStatus.forEach((cb) => cb({ ...syncStatus }));
   const activeAiStreams = new Map<
     string,
     {
@@ -2583,6 +2606,166 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
       },
     },
+    sync: {
+      async getStatus(): Promise<SyncStatus> {
+        return { ...syncStatus };
+      },
+      async setupKey(passphraseOrSecret: string, isRecoverySecret = false): Promise<SyncSetupResult> {
+        const trimmed = passphraseOrSecret.trim();
+        if (!isRecoverySecret && passphraseOrSecret.length < 12) {
+          return {
+            ok: false,
+            status: { ...syncStatus },
+            error: 'Sync passphrase must be at least 12 characters',
+          };
+        }
+        const generated =
+          isRecoverySecret && !trimmed
+            ? 'AETHER-11223344-55667788-99AABBCC-DDEEFF00-11223344-55667788-99AABBCC-DDEEFF00-A1B2'
+            : undefined;
+        syncStatus = {
+          ...syncStatus,
+          configured: true,
+          namespaceId: '0123456789abcdef0123456789abcdef',
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          status: { ...syncStatus },
+          ...(generated ? { recoverySecret: generated } : {}),
+        };
+      },
+      async configure(config: SyncConfigPatch): Promise<SyncStatus> {
+        if (config.endpointUrl !== undefined) {
+          const ep = config.endpointUrl?.trim() ?? '';
+          if (ep && !ep.toLowerCase().startsWith('https://')) {
+            throw new Error('Sync endpoint URL must use https://');
+          }
+          syncStatus = { ...syncStatus, endpointUrl: ep || null };
+        }
+        if (config.bearerToken !== undefined) {
+          syncStatus = {
+            ...syncStatus,
+            hasBearerToken: Boolean(config.bearerToken && config.bearerToken.trim().length > 0),
+          };
+        }
+        if (config.collections) {
+          syncStatus = {
+            ...syncStatus,
+            collections: { ...syncStatus.collections, ...config.collections },
+          };
+        }
+        emitSyncStatus();
+        return { ...syncStatus };
+      },
+      async exportBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult> {
+        if (!syncStatus.configured && (!passphrase || passphrase.length < 12)) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Configure a Sync Passphrase or provide an export passphrase',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: {
+            bookmarks: syncStatus.collections.bookmarks ? bookmarks.length : 0,
+            settings: syncStatus.collections.settings ? 1 : 0,
+            workspaces: syncStatus.collections.workspaces
+              ? workspaces.filter((w) => !w.isPrivate).length
+              : 0,
+            readingList: syncStatus.collections.readingList ? readingList.length : 0,
+          },
+          filePath: filePath || 'aether-sync-backup.aethersync',
+          status: { ...syncStatus },
+        };
+      },
+      async importBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult> {
+        if (!syncStatus.configured && (!passphrase || passphrase.length < 12)) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Provide the bundle passphrase or configure sync first',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: {
+            bookmarks: bookmarks.length,
+            settings: 1,
+            workspaces: workspaces.filter((w) => !w.isPrivate).length,
+            readingList: readingList.length,
+          },
+          filePath: filePath || 'aether-sync-backup.aethersync',
+          status: { ...syncStatus },
+        };
+      },
+      async runNow(): Promise<SyncOperationResult> {
+        if (!syncStatus.configured || !syncStatus.endpointUrl) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Configure sync key and HTTPS endpoint first',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: {
+            bookmarks: bookmarks.length,
+            settings: 1,
+            workspaces: workspaces.filter((w) => !w.isPrivate).length,
+            readingList: readingList.length,
+          },
+          status: { ...syncStatus },
+        };
+      },
+      async disconnect(_wipeLocalState = false): Promise<SyncStatus> {
+        syncStatus = {
+          ...syncStatus,
+          configured: false,
+          namespaceId: null,
+          revision: 0,
+          endpointUrl: null,
+          hasBearerToken: false,
+          lastSyncAt: null,
+          lastError: null,
+          syncing: false,
+        };
+        emitSyncStatus();
+        return { ...syncStatus };
+      },
+    },
     on: {
       tabsUpdated(cb) {
         listeners.tabs.add(cb);
@@ -2647,6 +2830,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
       aiStreamDone(cb) {
         listeners.aiStreamDone.add(cb);
         return () => listeners.aiStreamDone.delete(cb);
+      },
+      syncStatusUpdated(cb) {
+        listeners.syncStatus.add(cb);
+        return () => listeners.syncStatus.delete(cb);
       },
     },
   };

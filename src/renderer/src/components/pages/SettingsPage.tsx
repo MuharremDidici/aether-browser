@@ -10,6 +10,7 @@ import {
   Palette,
   Plus,
   Power,
+  RefreshCw,
   Search,
   Settings,
   Shield,
@@ -66,6 +67,11 @@ const ShortcutsSection = lazy(() =>
     default: m.ShortcutsSection,
   }))
 );
+const SyncSection = lazy(() =>
+  import('../settings/SyncSection').then((m) => ({
+    default: m.SyncSection,
+  }))
+);
 
 const SectionFallback: React.FC = () => (
   <div className="py-12 flex items-center justify-center">
@@ -77,6 +83,7 @@ export type SettingsSection =
   | 'appearance'
   | 'performance'
   | 'privacy'
+  | 'sync'
   | 'search'
   | 'ai'
   | 'import'
@@ -88,6 +95,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
   'performance',
   'privacy',
+  'sync',
   'search',
   'ai',
   'import',
@@ -245,6 +253,18 @@ export const SettingsPage: React.FC<{
           t('privacy.forgetfulTitle'),
           t('settings.customBlocklist'),
           'tor dpi dns shield ads trackers cookies fingerprint easylist',
+        ].join(' '),
+      },
+      {
+        id: 'sync',
+        label: t('settings.sync'),
+        icon: <RefreshCw className="w-4 h-4" />,
+        keywords: [
+          t('sync.title'),
+          t('sync.desc'),
+          t('sync.bundleCardTitle'),
+          t('sync.byosCardTitle'),
+          'sync e2ee zero-knowledge passphrase recovery aethersync byos bookmarks workspaces',
         ].join(' '),
       },
       {
@@ -825,6 +845,12 @@ export const SettingsPage: React.FC<{
           {section === 'ai' && (
             <Suspense fallback={<SectionFallback />}>
               <AiAssistantSection compact={compact} onSettingSaved={flashSaved} />
+            </Suspense>
+          )}
+
+          {section === 'sync' && (
+            <Suspense fallback={<SectionFallback />}>
+              <SyncSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
