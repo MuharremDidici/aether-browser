@@ -932,7 +932,7 @@ export const Omnibox: React.FC<{
                 : 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
               : isPrivateMode
                 ? 'group h-[26px] px-2 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
-                : 'group h-[26px] px-2 gap-1.5 border-transparent bg-transparent hover:bg-chrome-hover/70'
+                : 'group h-[26px] px-2 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
             : `h-[34px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode

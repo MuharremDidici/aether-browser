@@ -791,8 +791,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-5">
-        <div className="max-w-4xl w-full mx-auto space-y-6 my-auto py-2">
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-3 sm:py-4">
+        <div className="max-w-4xl w-full mx-auto space-y-3.5 sm:space-y-4 my-auto py-1">
           {/* Top Floating Shell Switcher & Workspace Pill */}
           <div className="flex flex-wrap items-center justify-center gap-2 select-none">
             <button
@@ -847,11 +847,11 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
           {/* Centered Incognito Hero or Liquid Glass Clock & Greeting Hero */}
           {isPrivateMode ? (
-            <div className="text-center space-y-3 select-none pt-1">
-              <div className="w-16 h-16 mx-auto rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 flex items-center justify-center shadow-[0_0_40px_rgba(139,92,246,0.28)]">
-                <VenetianMask className="w-8 h-8 text-violet-200" />
+            <div className="text-center space-y-2.5 select-none">
+              <div className="w-14 h-14 mx-auto rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 flex items-center justify-center shadow-[0_0_40px_rgba(139,92,246,0.28)]">
+                <VenetianMask className="w-7 h-7 text-violet-200" />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                   {t('private.ntpTitle')}
                 </h1>
@@ -862,8 +862,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             </div>
           ) : (
             widgets.showClock && (
-              <div className="text-center space-y-1.5 select-none pt-1">
-                <div className="text-6xl sm:text-7xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
+              <div className="text-center space-y-1 select-none">
+                <div className="text-5xl sm:text-6xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
                   {timeStr}
                 </div>
                 <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-medium tracking-tight">
@@ -878,7 +878,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           )}
 
           {/* Centered Multi-Mode Command Nexus */}
-          <div className="max-w-2xl mx-auto space-y-2.5">
+          <div className="max-w-2xl mx-auto space-y-2">
             <div className="flex items-center justify-center gap-1.5 flex-wrap">
               {(
                 [
@@ -936,7 +936,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
             <form onSubmit={handleSearch} className="relative">
               <div
-                className={`aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border transition-[border-color,box-shadow,background-color] ${
+                className={`aether-glass-capsule flex items-center gap-2 h-[50px] px-4 rounded-2xl border transition-[border-color,box-shadow,background-color] ${
                   isPrivateMode
                     ? 'border-violet-400/35 bg-violet-950/35 focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-500/30'
                     : 'border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
@@ -1058,7 +1058,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                 query.trim().length > 0 &&
                 ntpSuggestions.length > 0 && (
                   <OmniboxSuggestions
-                    topClassName="top-[62px]"
+                    topClassName="top-[56px]"
                     suggestions={ntpSuggestions}
                     selectedIndex={safeSelectedIndex}
                     inputValue={query}
@@ -1149,10 +1149,10 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           </div>
 
           {isPrivateMode ? (
-            <div className="max-w-3xl mx-auto space-y-4">
+            <div className="max-w-3xl mx-auto space-y-3">
               {/* 2-Column Private Browsing Transparency Card */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-5 space-y-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
                     <ShieldCheck className="w-4 h-4 text-violet-300 shrink-0" />
                     <span>{t('private.wontSaveTitle')}</span>
@@ -1177,8 +1177,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                   </ul>
                 </section>
 
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-5 flex flex-col justify-between gap-3.5">
-                  <div className="space-y-3.5">
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-4 flex flex-col justify-between gap-2.5">
+                  <div className="space-y-2.5">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
                       <Eye className="w-4 h-4 text-amber-300 shrink-0" />
                       <span>{t('private.stillVisibleTitle')}</span>
@@ -1216,7 +1216,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               </div>
 
               {/* Integrated Ephemeral Session & Active Shield Bar */}
-              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[13px] font-bold text-white">
@@ -1244,10 +1244,10 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               </div>
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {/* Centered Quick Dials */}
               {widgets.showSpeedDial && (
-                <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5">
+                <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4">
                   <QuickDialGrid
                     dials={dials}
                     onChangeDials={handleChangeDials}
@@ -1257,7 +1257,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               )}
 
               {/* 3-Column Jump Back In Cards */}
-              <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5 space-y-3">
+              <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-tight text-chrome">
                     <History className="w-3.5 h-3.5 text-accent" />
@@ -1299,7 +1299,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                         key={entry.id}
                         type="button"
                         onClick={() => openUrl(entry.url)}
-                        className="surface-specular flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-chrome-surface/70 hover:bg-chrome-hover hover:border-chrome-strong border border-chrome text-left transition-[background-color,border-color,transform] active:scale-[0.985]"
+                        className="surface-specular flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface/70 hover:bg-chrome-hover hover:border-chrome-strong border border-chrome text-left transition-[background-color,border-color,transform] active:scale-[0.985]"
                       >
                         {isSafeChromeImageSrc(entry.favicon) && !failedFavicons[`hist-${entry.id}`] ? (
                           <img
@@ -1335,7 +1335,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
               {/* Scratchpad Quick Notes Card */}
               {widgets.showNotes && activeNote && (
-                <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5 space-y-2.5">
+                <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2 text-[12.5px]">
                     <span className="font-semibold tracking-tight flex items-center gap-2 text-chrome">
                       <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
@@ -1364,7 +1364,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                     </div>
                   </div>
                   <textarea
-                    rows={3}
+                    rows={2}
                     aria-label={t('notes.title')}
                     readOnly={!notesLoaded}
                     value={activeNote.content}
@@ -1386,7 +1386,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
         <div
           data-ntp-dock="true"
-          className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2"
+          className="relative z-10 max-w-4xl w-full mx-auto pt-2.5 pb-0.5 flex flex-wrap items-center justify-center gap-2"
         >
           {!isPrivateMode && (
             <div className="aether-ntp-surface inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
