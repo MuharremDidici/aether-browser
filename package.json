@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e:win": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ui-e2e-gate.ps1"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",
