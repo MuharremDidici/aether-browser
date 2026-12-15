@@ -46,17 +46,14 @@ fn is_vite_hashed_asset(lookup: &str) -> bool {
         .map(|(s, _)| s)
         .unwrap_or(file_name);
 
-    // Vite/Rollup default base64url 8-char hash (`<name>-<8chars>`, where hash may include `-` or `_`)
+    // Vite/Rollup default base64url 8-char hash (`<name>-<8chars>`, where hash may include `-` or `_`
+    // and can occasionally consist solely of lowercase base64url letters + `-`/`_`, e.g. `albrrb-x`).
     if stem.len() >= 10 && stem.as_bytes()[stem.len() - 9] == b'-' {
         let hash = &stem[stem.len() - 8..];
         let valid_chars = hash
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        let looks_like_hash = hash
-            .bytes()
-            .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-            || hash.bytes().all(|b| b.is_ascii_hexdigit());
-        if valid_chars && looks_like_hash {
+        if valid_chars {
             return true;
         }
     }
@@ -230,6 +227,7 @@ mod tests {
         assert!(is_vite_hashed_asset("assets/index-B6vSPn-W.js"));
         assert!(is_vite_hashed_asset("assets/index-DGSTEyNb.css"));
         assert!(is_vite_hashed_asset("assets/react-vendor-DxjxL5Y6.js"));
+        assert!(is_vite_hashed_asset("assets/WorkspacePopover-albrrb-x.js"));
         assert!(is_vite_hashed_asset("assets/chunk-deadbeef.js"));
         assert!(!is_vite_hashed_asset("index.html"));
         assert!(!is_vite_hashed_asset("assets/plain.js"));
