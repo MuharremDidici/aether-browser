@@ -1196,6 +1196,7 @@ const es: TranslationDictionary = {
   "bookmarks.barProtected": "La barra de marcadores no se puede renombrar",
   "importer.partialError": "Completado con advertencias: {error}",
   "importer.passwordsNeedCsv": "Las contraseñas cifradas del navegador requieren exportar/importar CSV.",
+  "downloads.copyUrl": "Copiar URL de descarga",
 };
 
 export default es;

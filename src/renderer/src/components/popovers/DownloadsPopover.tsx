@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
   FolderOpen,
+  Link2,
   Pause,
   Play,
   RotateCw,
@@ -20,6 +22,7 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { clipboardAutoClear } from '../../utils/clipboard';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import {
@@ -35,6 +38,47 @@ import {
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 
+function isCopyableDownloadUrl(rawUrl?: string | null): rawUrl is string {
+  if (!rawUrl || !isSafeNavigationUrl(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function copyDownloadUrlToClipboard(url: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      // Fall back to native clipboard bridge
+    }
+  }
+  return clipboardAutoClear(url, 0);
+}
+
+function formatEtaSeconds(
+  remainingBytes: number,
+  speedBytesPerSec: number,
+  units: { sec: string; min: string; hour: string }
+): string | null {
+  if (remainingBytes <= 0 || speedBytesPerSec <= 0) return null;
+  const secs = Math.ceil(remainingBytes / speedBytesPerSec);
+  if (!Number.isFinite(secs) || secs <= 0) return null;
+  if (secs < 60) return `${secs}${units.sec}`;
+  const mins = Math.floor(secs / 60);
+  const remSecs = secs % 60;
+  if (mins < 60) {
+    return remSecs > 0 ? `${mins}${units.min} ${remSecs}${units.sec}` : `${mins}${units.min}`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}${units.hour} ${remMins}${units.min}` : `${hrs}${units.hour}`;
+}
+
 export const DownloadsPopover: React.FC = () => {
   const api = useApi();
   const { downloads, clearUnreadDownload } = useDownloads();
@@ -46,6 +90,8 @@ export const DownloadsPopover: React.FC = () => {
   const [confirmOpenId, setConfirmOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
+  const [copiedUrlId, setCopiedUrlId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const isOpen = activePopover === 'downloads';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -62,8 +108,17 @@ export const DownloadsPopover: React.FC = () => {
       setConfirmOpenId(null);
       setConfirmDeleteId(null);
       setConfirmClearCompleted(false);
+      setCopiedUrlId(null);
     }
   }, [isOpen, clearUnreadDownload]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const recentDownloads = useMemo(() => downloads.slice(0, 10), [downloads]);
   const overflowCount = Math.max(0, downloads.length - recentDownloads.length);
@@ -113,6 +168,26 @@ export const DownloadsPopover: React.FC = () => {
       return;
     }
     runAction(() => api.downloads.open(id));
+  };
+
+  const handleCopyUrl = async (id: string, url: string) => {
+    if (!isCopyableDownloadUrl(url)) return;
+    try {
+      const ok = await copyDownloadUrlToClipboard(url.trim());
+      if (!ok) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      setCopiedUrlId(id);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedUrlId(null);
+        copyTimerRef.current = null;
+      }, 1600);
+      showToast(t('tabs.copiedUrl'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
@@ -208,11 +283,13 @@ export const DownloadsPopover: React.FC = () => {
             const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
             const isActiveOrPaused = dl.state === 'progressing' || dl.state === 'paused';
             const isConfirmingDangerous = confirmOpenId === dl.id;
+            const canCopyUrl = isCopyableDownloadUrl(dl.url);
+            const isCopiedUrl = copiedUrlId === dl.id;
 
             return (
               <div
                 key={dl.id}
-                className={`p-2.5 rounded-xl bg-chrome-bg border space-y-2 transition-colors ${
+                className={`p-2.5 rounded-xl bg-chrome-bg border space-y-2 transition-[border-color,background-color] duration-150 ${
                   dl.isDangerous
                     ? 'border-[var(--aether-warning-border)]'
                     : isFailed
@@ -226,7 +303,7 @@ export const DownloadsPopover: React.FC = () => {
                       {renderDownloadFileIcon(dl.filename, dl.mimeType, 'icon')}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="text-[12px] font-semibold truncate text-chrome" title={dl.filename}>
                           {dl.filename}
                         </span>
@@ -239,8 +316,21 @@ export const DownloadsPopover: React.FC = () => {
                             {t('downloads.execRisk')}
                           </span>
                         )}
+                        {dl.state === 'progressing' && (
+                          <span className="aether-badge bg-accent-soft text-accent shrink-0">
+                            {t('downloads.filterInProgress')}
+                          </span>
+                        )}
+                        {dl.state === 'paused' && (
+                          <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                            {t('downloads.paused')}
+                          </span>
+                        )}
                         {dl.state === 'completed' && !dl.isDangerous && (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                          <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {t('downloads.filterCompleted')}
+                          </span>
                         )}
                         {isFailed && (
                           <span className="aether-badge bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] shrink-0">
@@ -257,16 +347,30 @@ export const DownloadsPopover: React.FC = () => {
                                 ? `${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)} (${percent}%)`
                                 : `${formatBytes(dl.receivedBytes)} · ${dl.state === 'paused' ? t('downloads.paused') : t('downloads.indeterminate')}`}
                             </span>
-                            <span className="shrink-0">
+                            <span className="shrink-0 tabular-nums">
                               {dl.state === 'paused'
                                 ? t('downloads.paused')
                                 : dl.speedBytesPerSec > 0
-                                  ? formatSpeed(dl.speedBytesPerSec)
+                                  ? (() => {
+                                      const speed = formatSpeed(dl.speedBytesPerSec);
+                                      const eta = hasKnownTotal
+                                        ? formatEtaSeconds(
+                                            Math.max(0, dl.totalBytes - dl.receivedBytes),
+                                            dl.speedBytesPerSec,
+                                            {
+                                              sec: t('common.unitSecShort'),
+                                              min: t('common.unitMinShort'),
+                                              hour: t('common.unitHourShort'),
+                                            }
+                                          )
+                                        : null;
+                                      return eta ? `${speed} · ~${eta}` : speed;
+                                    })()
                                   : ''}
                             </span>
                           </>
                         ) : (
-                          <span className="truncate">
+                          <span className="truncate tabular-nums">
                             {formatBytes(dl.totalBytes || dl.receivedBytes)}
                           </span>
                         )}
@@ -352,6 +456,23 @@ export const DownloadsPopover: React.FC = () => {
                         </button>
                       </>
                     )}
+                    {canCopyUrl && (
+                      <button
+                        type="button"
+                        aria-label={t('downloads.copyUrl')}
+                        title={t('downloads.copyUrl')}
+                        onClick={() => void handleCopyUrl(dl.id, dl.url)}
+                        className={`btn-ghost w-7 h-7 ${
+                          isCopiedUrl ? 'text-[var(--aether-success-fg)]' : ''
+                        }`}
+                      >
+                        {isCopiedUrl ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Link2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label={`${t('common.delete')} ${dl.filename}`}
@@ -429,10 +550,10 @@ export const DownloadsPopover: React.FC = () => {
                   >
                     {hasKnownTotal ? (
                       <div
-                        className={`h-full rounded-full transition-[width] duration-200 ${
+                        className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
                           dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-accent'
                         }`}
-                        style={{ width: `${percent}%` }}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }}
                       />
                     ) : dl.state === 'progressing' ? (
                       <div className="h-full rounded-full aether-loading-bar bg-accent" />

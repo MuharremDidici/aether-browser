@@ -1196,6 +1196,7 @@ const en: TranslationDictionary = {
   "bookmarks.barProtected": "Bookmarks Bar cannot be renamed",
   "importer.partialError": "Completed with warnings: {error}",
   "importer.passwordsNeedCsv": "Encrypted browser passwords require CSV export/import.",
+  "downloads.copyUrl": "Copy download URL",
 };
 
 export default en;

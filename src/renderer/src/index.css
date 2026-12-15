@@ -68,6 +68,9 @@
   --reader-pill: #eef2f7;
   --aether-chrome-top: 84px;
   --aether-tab-h: 34px;
+  --aether-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --aether-dur-micro: 110ms;
+  --aether-dur-state: 140ms;
 
   /* Semantic Aliases for Unified Cross-Module Consumption */
   --bg-app: var(--aether-bg);
@@ -790,9 +793,9 @@ body,
     justify-content: center;
     border-radius: 0.5rem;
     color: var(--aether-text-muted);
-    transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      transform 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 110ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .btn-ghost:hover:not(:disabled) {
@@ -891,6 +894,7 @@ html.aether-private-mode.high-contrast .unified-frame {
 /* Spatial Studio & Liquid Glass Framed Stage + Floating Surface Primitives */
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0%, transparent 44%);
   background-clip: padding-box;
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
@@ -1001,16 +1005,18 @@ html.aether-private-mode .aether-stage-frame {
   /* Reusable Design-System Component Primitives (GPU-composited transitions only) */
   .aether-card {
     background-color: rgb(var(--aether-surface-rgb) / 0.92);
+    background-clip: padding-box;
     border: 1px solid var(--aether-border);
     box-shadow: var(--aether-specular), var(--aether-shadow-card);
-    transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      opacity 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: border-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      opacity var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-card:hover {
     border-color: var(--aether-border-strong);
+    background-color: rgb(var(--aether-surface-rgb) / 0.97);
   }
 
   .aether-input {
@@ -1022,7 +1028,9 @@ html.aether-private-mode .aether-stage-frame {
     font-size: 12.5px;
     padding: 0.4375rem 0.75rem;
     outline: none;
-    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+    transition: border-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      box-shadow var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-input::placeholder {
@@ -1050,7 +1058,9 @@ html.aether-private-mode .aether-stage-frame {
     color: var(--aether-accent-fg);
     font-size: 12px;
     font-weight: 600;
-    transition: background-color 140ms ease, opacity 140ms ease, transform 110ms ease;
+    transition: background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      opacity var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 110ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-btn-primary:hover:not(:disabled) {
@@ -1078,7 +1088,9 @@ html.aether-private-mode .aether-stage-frame {
     color: var(--aether-text);
     font-size: 12px;
     font-weight: 500;
-    transition: background-color 140ms ease, border-color 140ms ease, transform 110ms ease;
+    transition: background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      border-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 110ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-btn-secondary:hover:not(:disabled) {
@@ -1107,11 +1119,17 @@ html.aether-private-mode .aether-stage-frame {
     color: var(--aether-danger-fg);
     font-size: 12px;
     font-weight: 600;
-    transition: opacity 140ms ease, transform 110ms ease;
+    transition: opacity var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      background-color var(--aether-dur-state, 140ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      transform var(--aether-dur-micro, 110ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-btn-danger:hover:not(:disabled) {
     opacity: 0.9;
+  }
+
+  .aether-btn-danger:active:not(:disabled) {
+    transform: scale(0.97);
   }
 
   .aether-btn-danger:disabled {
@@ -1149,7 +1167,8 @@ html.aether-private-mode .aether-stage-frame {
     font-size: 12.5px;
     color: var(--aether-text);
     text-align: left;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: background-color 120ms var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)),
+      color 120ms var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
   .aether-menu-item:hover:not(:disabled) {
@@ -1207,10 +1226,27 @@ html.aether-private-mode .aether-stage-frame {
   animation: aether-download-pulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes aether-cursor-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.aether-streaming-cursor {
+  animation: aether-cursor-blink 900ms steps(2, end) infinite;
+}
+
 /* Eco mode disables animations/transitions to keep GPU near 0% */
 .eco-reduced-motion *,
 .eco-reduced-motion *::before,
-.eco-reduced-motion *::after {
+.eco-reduced-motion *::after,
+html.aether-eco *,
+html.aether-eco *::before,
+html.aether-eco *::after {
   animation-duration: 0.001ms !important;
   transition-duration: 0.001ms !important;
 }
@@ -1221,12 +1257,24 @@ html.aether-private-mode .aether-stage-frame {
   animation: none !important;
 }
 
-.eco-reduced-motion .aether-loading-bar {
+html.aether-eco .aether-pop-in,
+html.aether-eco .animate-spin,
+html.aether-eco .animate-pulse,
+.eco-reduced-motion .aether-streaming-cursor,
+html.aether-eco .aether-streaming-cursor,
+.high-contrast .aether-streaming-cursor {
+  animation: none !important;
+  opacity: 1;
+}
+
+.eco-reduced-motion .aether-loading-bar,
+html.aether-eco .aether-loading-bar {
   animation: none !important;
   transform: translateX(0%);
 }
 
-.eco-reduced-motion .download-pulse {
+.eco-reduced-motion .download-pulse,
+html.aether-eco .download-pulse {
   animation: none !important;
   transform: none;
 }
@@ -1236,6 +1284,11 @@ html.aether-private-mode .aether-stage-frame {
 .eco-reduced-motion .aether-glass-capsule,
 .eco-reduced-motion .aether-rail-card,
 .eco-reduced-motion .surface-popover,
+html.aether-eco .aether-glass,
+html.aether-eco .aether-glass-popover,
+html.aether-eco .aether-glass-capsule,
+html.aether-eco .aether-rail-card,
+html.aether-eco .surface-popover,
 .high-contrast .aether-glass,
 .high-contrast .aether-glass-popover,
 .high-contrast .aether-glass-capsule,
@@ -1247,12 +1300,21 @@ html.aether-private-mode .aether-stage-frame {
 
 .eco-reduced-motion .aether-glass,
 .eco-reduced-motion .aether-glass-popover,
+html.aether-eco .aether-glass,
+html.aether-eco .aether-glass-popover,
 .high-contrast .aether-glass,
 .high-contrast .aether-glass-popover {
   background-color: var(--aether-surface);
+  background-image: none;
+}
+
+.high-contrast .aether-card {
+  background-color: var(--aether-surface);
+  box-shadow: none;
 }
 
 .eco-reduced-motion .aether-glass-capsule,
+html.aether-eco .aether-glass-capsule,
 .high-contrast .aether-glass-capsule {
   background-color: var(--aether-elevated);
 }
@@ -1268,7 +1330,7 @@ html.aether-private-mode .aether-stage-frame {
 }
 
 .aether-pop-in {
-  animation: aether-pop-in 110ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: aether-pop-in var(--aether-dur-micro, 110ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1)) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1282,9 +1344,14 @@ html.aether-private-mode .aether-stage-frame {
   .aether-pop-in,
   .aether-loading-bar,
   .download-pulse,
+  .aether-streaming-cursor,
   .animate-spin,
   .animate-pulse {
     animation: none !important;
+  }
+
+  .aether-streaming-cursor {
+    opacity: 1;
   }
 
   .aether-loading-bar {
@@ -1307,6 +1374,7 @@ html.aether-private-mode .aether-stage-frame {
   .aether-glass,
   .aether-glass-popover {
     background-color: var(--aether-surface);
+    background-image: none;
   }
 
   .aether-glass-capsule {

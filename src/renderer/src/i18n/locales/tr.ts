@@ -1196,6 +1196,7 @@ const tr: TranslationDictionary = {
   "bookmarks.barProtected": "Yer İmleri Çubuğu yeniden adlandırılamaz",
   "importer.partialError": "Uyarılarla tamamlandı: {error}",
   "importer.passwordsNeedCsv": "Şifreli tarayıcı parolaları için CSV dışa/içe aktarımı gerekir.",
+  "downloads.copyUrl": "İndirme URL'sini kopyala",
 };
 
 export default tr;

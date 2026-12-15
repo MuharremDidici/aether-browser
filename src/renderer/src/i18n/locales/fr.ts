@@ -1196,6 +1196,7 @@ const fr: TranslationDictionary = {
   "bookmarks.barProtected": "La barre de favoris ne peut pas être renommée",
   "importer.partialError": "Terminé avec des avertissements : {error}",
   "importer.passwordsNeedCsv": "Les mots de passe chiffrés du navigateur nécessitent un export/import CSV.",
+  "downloads.copyUrl": "Copier l’URL du téléchargement",
 };
 
 export default fr;
