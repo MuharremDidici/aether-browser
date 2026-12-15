@@ -128,3 +128,18 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | **v1.0 (Archived / Purged)** | Legacy Electron + TypeScript prototype; fully removed in v2.0. | Replaced by Pure Vite + Native Rust. |
 | **v2.0-Wave 1: Core, Shield, Vault & Pure Vite** | MSVC Cargo workspace (`stable-x86_64-pc-windows-msvc`), `aether-core` (models, hibernation, importer, omnibox, async storage, scoped telemetry), `aether-shield` (4-engine, surrogates, 37+ scriptlets, IDN/Safe Browsing, snapshot cache), `aether-vault` (`scrypt N=2^17`, AAD + HMAC-SHA256, lockout, TOTP, Health), Pure Vite + split React contexts + 5-locale i18n + Vitest suite. | `cargo test` & `cargo clippy -D warnings` green; `pnpm typecheck`, `pnpm test`, `pnpm build:renderer` green. |
 | **v2.6.8: Native App, Tunnel, Spatial Studio & Security Audit** | `aether-tunnel` (DoH, DPI bypass, embedded Arti/Tor, custom upstream proxy, SSRF/Teredo defense), `aether-app` (`limiter.rs`, `webview2_hooks/` security/cutouts/CDP/media/Reader, `updater.rs`, `installer.rs`, `browser/` Containers/AI/Importer/Permissions/Panic Burn), DPAPI `aiApiKey`, HIBP breach checks, Spatial Studio / Unified Island / Zen Mode UI, 27 split React contexts, and hardened CI/CD & Inno Setup installer. | Full workspace `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm build:renderer`, `pnpm test`, and release packaging green. |
+
+---
+
+## 7. Next-Generation Roadmap (`v2.7` → `v2.8` → `v3.0`)
+
+Following the verified **v2.6.8** baseline, Aether Browser's forward engineering roadmap is split into three milestone PRDs under `docs/prd/`:
+
+| Milestone | PRD Document | Core Scope |
+| :--- | :--- | :--- |
+| **v2.7** | [docs/prd/PRD-01-v2.7-UX-Visual-AI-Streaming.md](prd/PRD-01-v2.7-UX-Visual-AI-Streaming.md) | Real-time AI token streaming, enhanced visual/UX ergonomics, tab & workspace workflow refinements, and zero-regression Eco UI polish. |
+| **v2.8** | [docs/prd/PRD-02-v2.8-Security-Vault-Hello-Sync.md](prd/PRD-02-v2.8-Security-Vault-Hello-Sync.md) | Windows Hello biometric/PIN Vault unlock, zero-knowledge E2EE Sync (`aether-core::sync`), and workspace-integrated adversarial fuzzing & property-based security tests. |
+| **v3.0** | [docs/prd/PRD-03-v3.0-Native-Rust-Chrome-Shell.md](prd/PRD-03-v3.0-Native-Rust-Chrome-Shell.md) | Hybrid transition to a native Rust Direct2D/DirectComposition chrome shell (`crates/aether-shell-native`) eliminating the permanent Chrome UI WebView2, `HRGN` cutout complexity, and focus/Z-order latency (`< 150 ms` cold window, `~80–120 MB` idle RAM, `120/144 FPS`, `0` cutout glitches) while retaining OS WebView2 for web content. |
+
+> **Scope Deferral Note:** **Windows Code Signing Certificate / Authenticode SmartScreen signing** is explicitly **deferred / out of scope** across `v2.7`, `v2.8`, and `v3.0` per product owner decision and is not part of upcoming implementation waves.
+
