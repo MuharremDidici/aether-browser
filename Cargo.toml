@@ -6,6 +6,7 @@ members = [
   "crates/aether-vault",
   "crates/aether-tunnel",
   "crates/aether-app",
+  "crates/aether-shell-native",
 ]
 
 [workspace.package]
