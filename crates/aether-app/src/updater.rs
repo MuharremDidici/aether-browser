@@ -3,6 +3,7 @@
 
 use aether_core::models::{now_millis, AppUpdateState};
 use aether_core::storage::StorageManager;
+use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -819,6 +820,651 @@ pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Resul
     verify_open_staged_binary(&mut file, expected_sha256)
 }
 
+/// Optional 32-byte Ed25519 release signing public key for `SHA256SUMS.txt.sig`.
+/// When all zeros, detached signature verification is unconfigured (skipped) while
+/// `SHA256SUMS.txt` checksum verification remains enforced in strict mode.
+pub const RELEASE_SIGNING_ED25519_PUBLIC_KEY: [u8; 32] = [0u8; 32];
+
+/// Returns `true` when a non-zero release signing public key is configured.
+pub fn has_configured_release_signing_key(public_key: &[u8; 32]) -> bool {
+    public_key.iter().any(|&b| b != 0)
+}
+
+/// Returns `true` only when `strict_signature` is enabled AND the currently running
+/// host executable carries a valid Authenticode signature (preventing `WinVerifyTrust`
+/// `0x800B0100` from blocking unsigned community updates while preserving downgrade
+/// protection for signed builds).
+pub fn should_require_authenticode(strict_signature: bool, current_exe_signed: bool) -> bool {
+    strict_signature && current_exe_signed
+}
+
+/// Checks whether the currently running executable passes Authenticode verification.
+pub fn is_current_exe_authenticode_signed() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| verify_authenticode_signature(&exe).is_ok())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Hook interface for verifying detached `SHA256SUMS.txt.sig` signatures.
+pub trait ReleaseSignatureVerifier {
+    fn verify(&self, message: &[u8], sig_bytes: &[u8], public_key: &[u8; 32])
+        -> Result<(), String>;
+}
+
+/// Default Ed25519 / minisign detached signature verifier (pure Rust over `sha2::Sha512`).
+pub struct Ed25519ReleaseVerifier;
+
+impl ReleaseSignatureVerifier for Ed25519ReleaseVerifier {
+    fn verify(
+        &self,
+        message: &[u8],
+        sig_bytes: &[u8],
+        public_key: &[u8; 32],
+    ) -> Result<(), String> {
+        verify_sha256_sums_detached_sig(message, sig_bytes, public_key)
+    }
+}
+
+/// Derives the detached `.sig` URL for a trusted `SHA256SUMS.txt` release URL.
+pub fn derive_sha256_sig_url(sha256_url: &str) -> Option<String> {
+    let trimmed = sha256_url.trim();
+    if trimmed.is_empty() || !is_allowed_release_url(trimmed) {
+        return None;
+    }
+    let sig_url = format!("{trimmed}.sig");
+    is_allowed_release_url(&sig_url).then_some(sig_url)
+}
+
+/// Parses a detached `SHA256SUMS.txt.sig` payload into a 64-byte Ed25519 signature.
+/// Supports raw 64-byte signatures, base64-encoded 64-byte signatures, 128-char hex,
+/// and minisign pure-Ed25519 (`Ed`) detached signature files.
+pub fn parse_detached_ed25519_signature(sig_bytes: &[u8]) -> Result<[u8; 64], String> {
+    if sig_bytes.len() == 64 {
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(sig_bytes);
+        return Ok(sig);
+    }
+
+    let text = std::str::from_utf8(sig_bytes)
+        .map_err(|_| "Detached signature is neither 64 raw bytes nor valid UTF-8".to_string())?
+        .trim();
+    if text.is_empty() {
+        return Err("Detached signature file is empty".into());
+    }
+
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() >= 2 && lines[0].starts_with("untrusted comment:") {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(lines[1])
+            .map_err(|e| format!("Invalid minisign base64 signature payload: {e}"))?;
+        if decoded.len() != 74 {
+            return Err(format!(
+                "Unexpected minisign binary signature length: {}",
+                decoded.len()
+            ));
+        }
+        if &decoded[0..2] != b"Ed" {
+            return Err(
+                "Unsupported minisign signature algorithm (expected pure Ed25519 'Ed')".into(),
+            );
+        }
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(&decoded[10..74]);
+        return Ok(sig);
+    }
+
+    if text.len() == 128 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut sig = [0u8; 64];
+        for (i, slot) in sig.iter_mut().enumerate() {
+            let byte_hex = &text[i * 2..i * 2 + 2];
+            *slot = u8::from_str_radix(byte_hex, 16)
+                .map_err(|_| "Invalid hex character in detached signature".to_string())?;
+        }
+        return Ok(sig);
+    }
+
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|_| "Unsupported detached signature encoding".to_string())?;
+    if decoded.len() == 64 {
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(&decoded);
+        return Ok(sig);
+    }
+    if decoded.len() == 74 && &decoded[0..2] == b"Ed" {
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(&decoded[10..74]);
+        return Ok(sig);
+    }
+    Err("Detached signature payload has invalid length".into())
+}
+
+mod ed25519_pure {
+    use sha2::{Digest, Sha512};
+
+    const MASK51: u64 = (1u64 << 51) - 1;
+    // L = 2^252 + 27742317777372353535851937790883648493 (little-endian 64-bit limbs)
+    const L_LE: [u64; 4] = [
+        0x5812_631a_5cf5_d3ed,
+        0x14de_f9de_a2f7_9cd6,
+        0x0000_0000_0000_0000,
+        0x1000_0000_0000_0000,
+    ];
+    // p = 2^255 - 19 (little-endian 64-bit limbs)
+    const P_LE: [u64; 4] = [
+        0xffff_ffff_ffff_ffed,
+        0xffff_ffff_ffff_ffff,
+        0xffff_ffff_ffff_ffff,
+        0x7fff_ffff_ffff_ffff,
+    ];
+
+    #[derive(Clone, Copy)]
+    struct Fe([u64; 5]);
+
+    impl Fe {
+        const ZERO: Self = Self([0, 0, 0, 0, 0]);
+        const ONE: Self = Self([1, 0, 0, 0, 0]);
+
+        const fn from_u64(v: u64) -> Self {
+            Self([v & MASK51, v >> 51, 0, 0, 0])
+        }
+
+        fn reduce_weak(mut c: [u128; 5]) -> Self {
+            for _ in 0..2 {
+                let carry0 = c[0] >> 51;
+                c[0] &= MASK51 as u128;
+                c[1] += carry0;
+                let carry1 = c[1] >> 51;
+                c[1] &= MASK51 as u128;
+                c[2] += carry1;
+                let carry2 = c[2] >> 51;
+                c[2] &= MASK51 as u128;
+                c[3] += carry2;
+                let carry3 = c[3] >> 51;
+                c[3] &= MASK51 as u128;
+                c[4] += carry3;
+                let carry4 = c[4] >> 51;
+                c[4] &= MASK51 as u128;
+                c[0] += carry4 * 19;
+            }
+            Self([
+                c[0] as u64,
+                c[1] as u64,
+                c[2] as u64,
+                c[3] as u64,
+                c[4] as u64,
+            ])
+        }
+
+        fn add(self, rhs: Self) -> Self {
+            Self::reduce_weak([
+                (self.0[0] + rhs.0[0]) as u128,
+                (self.0[1] + rhs.0[1]) as u128,
+                (self.0[2] + rhs.0[2]) as u128,
+                (self.0[3] + rhs.0[3]) as u128,
+                (self.0[4] + rhs.0[4]) as u128,
+            ])
+        }
+
+        fn sub(self, rhs: Self) -> Self {
+            let r = rhs.normalize();
+            // Add 2p so every limb subtraction is guaranteed positive
+            let two_p0 = (1u64 << 52) - 38;
+            let two_pn = (1u64 << 52) - 2;
+            Self::reduce_weak([
+                (self.0[0] + two_p0 - r.0[0]) as u128,
+                (self.0[1] + two_pn - r.0[1]) as u128,
+                (self.0[2] + two_pn - r.0[2]) as u128,
+                (self.0[3] + two_pn - r.0[3]) as u128,
+                (self.0[4] + two_pn - r.0[4]) as u128,
+            ])
+        }
+
+        fn neg(self) -> Self {
+            Self::ZERO.sub(self)
+        }
+
+        fn mul(self, rhs: Self) -> Self {
+            let a = [
+                self.0[0] as u128,
+                self.0[1] as u128,
+                self.0[2] as u128,
+                self.0[3] as u128,
+                self.0[4] as u128,
+            ];
+            let b = [
+                rhs.0[0] as u128,
+                rhs.0[1] as u128,
+                rhs.0[2] as u128,
+                rhs.0[3] as u128,
+                rhs.0[4] as u128,
+            ];
+            let b1_19 = b[1] * 19;
+            let b2_19 = b[2] * 19;
+            let b3_19 = b[3] * 19;
+            let b4_19 = b[4] * 19;
+
+            let c0 = a[0] * b[0] + a[1] * b4_19 + a[2] * b3_19 + a[3] * b2_19 + a[4] * b1_19;
+            let c1 = a[0] * b[1] + a[1] * b[0] + a[2] * b4_19 + a[3] * b3_19 + a[4] * b2_19;
+            let c2 = a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + a[3] * b4_19 + a[4] * b3_19;
+            let c3 = a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + a[4] * b4_19;
+            let c4 = a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0];
+            Self::reduce_weak([c0, c1, c2, c3, c4])
+        }
+
+        fn sq(self) -> Self {
+            self.mul(self)
+        }
+
+        fn normalize(self) -> Self {
+            let mut h = Self::reduce_weak([
+                self.0[0] as u128,
+                self.0[1] as u128,
+                self.0[2] as u128,
+                self.0[3] as u128,
+                self.0[4] as u128,
+            ]);
+            let mut q = (h.0[0] + 19) >> 51;
+            q = (h.0[1] + q) >> 51;
+            q = (h.0[2] + q) >> 51;
+            q = (h.0[3] + q) >> 51;
+            q = (h.0[4] + q) >> 51;
+
+            h.0[0] += 19 * q;
+            let c0 = h.0[0] >> 51;
+            h.0[0] &= MASK51;
+            h.0[1] += c0;
+            let c1 = h.0[1] >> 51;
+            h.0[1] &= MASK51;
+            h.0[2] += c1;
+            let c2 = h.0[2] >> 51;
+            h.0[2] &= MASK51;
+            h.0[3] += c2;
+            let c3 = h.0[3] >> 51;
+            h.0[3] &= MASK51;
+            h.0[4] = (h.0[4] + c3) & MASK51;
+            h
+        }
+
+        fn to_bytes(self) -> [u8; 32] {
+            let h = self.normalize();
+            let mut words = [0u64; 4];
+            words[0] = h.0[0] | (h.0[1] << 51);
+            words[1] = (h.0[1] >> 13) | (h.0[2] << 38);
+            words[2] = (h.0[2] >> 26) | (h.0[3] << 25);
+            words[3] = (h.0[3] >> 39) | (h.0[4] << 12);
+            let mut out = [0u8; 32];
+            for (i, w) in words.iter().enumerate() {
+                out[i * 8..(i + 1) * 8].copy_from_slice(&w.to_le_bytes());
+            }
+            out
+        }
+
+        fn from_bytes_canonical(bytes: &[u8; 32]) -> Option<Self> {
+            let mut words = [0u64; 4];
+            for (i, slot) in words.iter_mut().enumerate() {
+                *slot = u64::from_le_bytes(bytes[i * 8..(i + 1) * 8].try_into().ok()?);
+            }
+            words[3] &= (1u64 << 63) - 1;
+            // Reject non-canonical encodings >= p
+            for idx in (0..4).rev() {
+                if words[idx] < P_LE[idx] {
+                    break;
+                }
+                if words[idx] > P_LE[idx] {
+                    return None;
+                }
+                if idx == 0 {
+                    return None;
+                }
+            }
+            let l0 = words[0] & MASK51;
+            let l1 = ((words[0] >> 51) | (words[1] << 13)) & MASK51;
+            let l2 = ((words[1] >> 38) | (words[2] << 26)) & MASK51;
+            let l3 = ((words[2] >> 25) | (words[3] << 39)) & MASK51;
+            let l4 = words[3] >> 12;
+            Some(Self([l0, l1, l2, l3, l4]))
+        }
+
+        fn pow_sq(self, count: usize) -> Self {
+            let mut r = self;
+            for _ in 0..count {
+                r = r.sq();
+            }
+            r
+        }
+
+        fn pow22523(self) -> Self {
+            let t0 = self.sq();
+            let t1 = t0.pow_sq(2);
+            let t2 = self.mul(t1);
+            let t3 = t0.mul(t2);
+            let t4 = t3.sq();
+            let t5 = t2.mul(t4);
+            let t6 = t5.pow_sq(5);
+            let t7 = t6.mul(t5);
+            let t8 = t7.pow_sq(10);
+            let t9 = t8.mul(t7);
+            let t10 = t9.pow_sq(20);
+            let t11 = t10.mul(t9);
+            let t12 = t11.pow_sq(10);
+            let t13 = t12.mul(t7);
+            let t14 = t13.pow_sq(50);
+            let t15 = t14.mul(t13);
+            let t16 = t15.pow_sq(100);
+            let t17 = t16.mul(t15);
+            let t18 = t17.pow_sq(50);
+            let t19 = t18.mul(t13);
+            let t20 = t19.pow_sq(2);
+            t20.mul(self)
+        }
+
+        fn invert(self) -> Self {
+            let t0 = self.sq();
+            let t1 = t0.pow_sq(2);
+            let t2 = self.mul(t1);
+            let t3 = t0.mul(t2);
+            let t4 = t3.sq();
+            let t5 = t2.mul(t4);
+            let t6 = t5.pow_sq(5);
+            let t7 = t6.mul(t5);
+            let t8 = t7.pow_sq(10);
+            let t9 = t8.mul(t7);
+            let t10 = t9.pow_sq(20);
+            let t11 = t10.mul(t9);
+            let t12 = t11.pow_sq(10);
+            let t13 = t12.mul(t7);
+            let t14 = t13.pow_sq(50);
+            let t15 = t14.mul(t13);
+            let t16 = t15.pow_sq(100);
+            let t17 = t16.mul(t15);
+            let t18 = t17.pow_sq(50);
+            let t19 = t18.mul(t13);
+            let t20 = t19.pow_sq(5);
+            t20.mul(t3)
+        }
+
+        fn eq_field(self, rhs: Self) -> bool {
+            self.sub(rhs).normalize().0 == [0, 0, 0, 0, 0]
+        }
+
+        fn is_zero(self) -> bool {
+            self.normalize().0 == [0, 0, 0, 0, 0]
+        }
+    }
+
+    fn curve_d() -> Fe {
+        // d = -121665 / 121666 mod p
+        Fe::from_u64(121665)
+            .neg()
+            .mul(Fe::from_u64(121666).invert())
+    }
+
+    fn sqrt_m1() -> Fe {
+        // sqrt(-1) = 2^((p - 1) / 4) mod p = 2 * 2^((p - 5) / 4) ?
+        // (p - 1) / 4 = 2^253 - 5 = 2 * (2^252 - 3) + 1 = 2 * ((p-5)/8) + 1
+        // Compute 2^((p-1)/4) = (2^((p-5)/8))^2 * 2 = Fe(2).pow22523().sq().mul(Fe(2))?
+        // Actually (p-5)/8 = 2^252 - 3, so 2^((p-5)/8) * 2 = 2^(2^252 - 2), squared = 2^(2^253 - 4),
+        // wait: (p-1)/4 = (2^255 - 20)/4 = 2^253 - 5 = 2*(2^252 - 3) + 1.
+        // So (2^((p-5)/8))^2 * 2 = 2^(2^253 - 6 + 1) = 2^(2^253 - 5) = 2^((p-1)/4)!
+        let two = Fe::from_u64(2);
+        let root = two.pow22523();
+        root.sq().mul(two)
+    }
+
+    #[derive(Clone, Copy)]
+    struct ExtPoint {
+        x: Fe,
+        y: Fe,
+        z: Fe,
+        t: Fe,
+    }
+
+    impl ExtPoint {
+        const IDENTITY: Self = Self {
+            x: Fe::ZERO,
+            y: Fe::ONE,
+            z: Fe::ONE,
+            t: Fe::ZERO,
+        };
+
+        fn from_bytes(bytes: &[u8; 32]) -> Option<Self> {
+            let y = Fe::from_bytes_canonical(bytes)?;
+            let x_sign = bytes[31] >> 7;
+            let y2 = y.sq();
+            let u = y2.sub(Fe::ONE);
+            let d = curve_d();
+            let v = d.mul(y2).add(Fe::ONE);
+            let v3 = v.sq().mul(v);
+            let v7 = v3.sq().mul(v);
+            let mut x = u.mul(v3).mul(u.mul(v7).pow22523());
+            let vx2 = v.mul(x.sq());
+            if !vx2.eq_field(u) {
+                if vx2.eq_field(u.neg()) {
+                    x = x.mul(sqrt_m1());
+                } else {
+                    return None;
+                }
+            }
+            if x.is_zero() && x_sign == 1 {
+                return None;
+            }
+            if (x.to_bytes()[0] & 1) != x_sign {
+                x = x.neg();
+            }
+            Some(Self {
+                x,
+                y,
+                z: Fe::ONE,
+                t: x.mul(y),
+            })
+        }
+
+        fn basepoint() -> Self {
+            // y = 4 / 5 mod p, x >= 0 (even)
+            let y = Fe::from_u64(4).mul(Fe::from_u64(5).invert());
+            let mut y_bytes = y.to_bytes();
+            y_bytes[31] &= 0x7f;
+            Self::from_bytes(&y_bytes).expect("Ed25519 basepoint is valid")
+        }
+
+        fn add(self, rhs: Self, two_d: Fe) -> Self {
+            let a = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));
+            let b = self.y.add(self.x).mul(rhs.y.add(rhs.x));
+            let c = self.t.mul(two_d).mul(rhs.t);
+            let d = self.z.add(self.z).mul(rhs.z);
+            let e = b.sub(a);
+            let f = d.sub(c);
+            let g = d.add(c);
+            let h = b.add(a);
+            Self {
+                x: e.mul(f),
+                y: g.mul(h),
+                t: e.mul(h),
+                z: f.mul(g),
+            }
+        }
+
+        fn scalar_mul(self, scalar: &[u8; 32], two_d: Fe) -> Self {
+            let mut acc = Self::IDENTITY;
+            for byte_idx in (0..32).rev() {
+                for bit in (0..8).rev() {
+                    acc = acc.add(acc, two_d);
+                    if ((scalar[byte_idx] >> bit) & 1) != 0 {
+                        acc = acc.add(self, two_d);
+                    }
+                }
+            }
+            acc
+        }
+
+        fn eq_proj(self, rhs: Self) -> bool {
+            self.x.mul(rhs.z).eq_field(rhs.x.mul(self.z))
+                && self.y.mul(rhs.z).eq_field(rhs.y.mul(self.z))
+        }
+    }
+
+    fn is_canonical_scalar(s: &[u8; 32]) -> bool {
+        let mut words = [0u64; 4];
+        for (i, slot) in words.iter_mut().enumerate() {
+            *slot = u64::from_le_bytes(s[i * 8..(i + 1) * 8].try_into().unwrap());
+        }
+        for idx in (0..4).rev() {
+            if words[idx] < L_LE[idx] {
+                return true;
+            }
+            if words[idx] > L_LE[idx] {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn reduce_512_mod_l(digest: &[u8; 64]) -> [u8; 32] {
+        // 5-limb 64-bit accumulator (4 limbs hold up to 253 bits, 5th catches carry during shift)
+        let mut rem = [0u64; 5];
+        for bit_idx in (0..512).rev() {
+            let mut carry = ((digest[bit_idx / 8] >> (bit_idx % 8)) & 1) as u64;
+            for word in &mut rem {
+                let next_carry = *word >> 63;
+                *word = (*word << 1) | carry;
+                carry = next_carry;
+            }
+            // Compare rem[0..5] >= L_LE
+            let mut ge = rem[4] > 0;
+            if !ge {
+                ge = true;
+                for idx in (0..4).rev() {
+                    if rem[idx] < L_LE[idx] {
+                        ge = false;
+                        break;
+                    }
+                    if rem[idx] > L_LE[idx] {
+                        break;
+                    }
+                }
+            }
+            if ge {
+                let mut borrow = 0u128;
+                for idx in 0..4 {
+                    let sub = (L_LE[idx] as u128) + borrow;
+                    if (rem[idx] as u128) >= sub {
+                        rem[idx] = ((rem[idx] as u128) - sub) as u64;
+                        borrow = 0;
+                    } else {
+                        rem[idx] = ((1u128 << 64) + (rem[idx] as u128) - sub) as u64;
+                        borrow = 1;
+                    }
+                }
+                rem[4] = rem[4].wrapping_sub(borrow as u64);
+            }
+        }
+        let mut out = [0u8; 32];
+        for i in 0..4 {
+            out[i * 8..(i + 1) * 8].copy_from_slice(&rem[i].to_le_bytes());
+        }
+        out
+    }
+
+    pub(super) fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        let r_bytes: [u8; 32] = match signature[0..32].try_into() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let s_bytes: [u8; 32] = match signature[32..64].try_into() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        if !is_canonical_scalar(&s_bytes) {
+            return false;
+        }
+        let Some(point_a) = ExtPoint::from_bytes(public_key) else {
+            return false;
+        };
+        let Some(point_r) = ExtPoint::from_bytes(&r_bytes) else {
+            return false;
+        };
+
+        let mut hasher = Sha512::new();
+        hasher.update(r_bytes);
+        hasher.update(public_key);
+        hasher.update(message);
+        let digest: [u8; 64] = hasher.finalize().into();
+        let h = reduce_512_mod_l(&digest);
+
+        let d = curve_d();
+        let two_d = d.add(d);
+        let lhs = ExtPoint::basepoint().scalar_mul(&s_bytes, two_d);
+        let rhs = point_r.add(point_a.scalar_mul(&h, two_d), two_d);
+        lhs.eq_proj(rhs)
+    }
+}
+
+/// Verifies a detached `SHA256SUMS.txt.sig` payload against `sums_bytes` when `public_key`
+/// is non-zero; returns `Ok(())` as a no-op when `public_key` is all zeros.
+pub fn verify_sha256_sums_detached_sig(
+    sums_bytes: &[u8],
+    sig_bytes: &[u8],
+    public_key: &[u8; 32],
+) -> Result<(), String> {
+    if !has_configured_release_signing_key(public_key) {
+        return Ok(());
+    }
+    let sig = parse_detached_ed25519_signature(sig_bytes)?;
+    if ed25519_pure::verify(public_key, sums_bytes, &sig) {
+        Ok(())
+    } else {
+        Err("Release SHA256SUMS.txt.sig Ed25519 signature verification failed".into())
+    }
+}
+
+/// Fetches and verifies optional `SHA256SUMS.txt.sig` via `verifier` when `public_key` is
+/// configured (non-zero). Skips signature fetch entirely when `public_key` is all zeros.
+pub fn verify_optional_sha256_sums_signature_with<F>(
+    sha256_url: &str,
+    sums_bytes: &[u8],
+    public_key: &[u8; 32],
+    verifier: &dyn ReleaseSignatureVerifier,
+    fetch_sig_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str) -> Result<Vec<u8>, String>,
+{
+    if !has_configured_release_signing_key(public_key) {
+        return Ok(());
+    }
+    let sig_url = derive_sha256_sig_url(sha256_url)
+        .ok_or_else(|| "Blocked or invalid SHA256SUMS.txt.sig URL".to_string())?;
+    let sig_bytes = fetch_sig_fn(&sig_url)?;
+    verifier.verify(sums_bytes, &sig_bytes, public_key)
+}
+
+fn fetch_detached_sha256_sig(sig_url: &str, ua: &str) -> Result<Vec<u8>, String> {
+    if !is_allowed_release_url(sig_url) {
+        return Err("Blocked untrusted SHA256SUMS.txt.sig URL".into());
+    }
+    let agent = build_metadata_agent();
+    let resp = get_with_validated_redirects(&agent, sig_url, ua, None, true)
+        .map_err(|e| format!("Failed downloading SHA256SUMS.txt.sig: {e}"))?;
+    let mut sig_bytes = Vec::new();
+    resp.into_reader()
+        .take(16 * 1024)
+        .read_to_end(&mut sig_bytes)
+        .map_err(|e| format!("Failed reading SHA256SUMS.txt.sig: {e}"))?;
+    Ok(sig_bytes)
+}
+
 fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result<String, String> {
     if !is_allowed_release_url(sha256_url) {
         return Err("Blocked untrusted SHA256SUMS URL".into());
@@ -839,6 +1485,13 @@ fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result
                     .read_to_string(&mut body)
                 {
                     Ok(_) => {
+                        verify_optional_sha256_sums_signature_with(
+                            sha256_url,
+                            body.as_bytes(),
+                            &RELEASE_SIGNING_ED25519_PUBLIC_KEY,
+                            &Ed25519ReleaseVerifier,
+                            |sig_url| fetch_detached_sha256_sig(sig_url, ua),
+                        )?;
                         return parse_sha256_sums(&body, asset_name).ok_or_else(|| {
                             format!("SHA256SUMS.txt does not contain checksum for {asset_name}")
                         });
@@ -1011,9 +1664,11 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
                 "Strict signature verification requires a verified SHA-256 checksum".into(),
             );
         }
-        if let Err(e) = verify_authenticode_signature(&part_path) {
-            let _ = fs::remove_file(&part_path);
-            return Err(e);
+        if should_require_authenticode(strict_signature, is_current_exe_authenticode_signed()) {
+            if let Err(e) = verify_authenticode_signature(&part_path) {
+                let _ = fs::remove_file(&part_path);
+                return Err(e);
+            }
         }
     }
 
@@ -1530,7 +2185,7 @@ pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
         let strict_sig = StorageManager::new(runtime_data_dir)
             .settings_ref()
             .strict_update_signature;
-        if strict_sig {
+        if should_require_authenticode(strict_sig, is_current_exe_authenticode_signed()) {
             verify_authenticode_signature(&canon_staged)?;
         }
     }
@@ -1557,6 +2212,38 @@ pub fn run_native_apply_update(_args: &ApplyUpdateArgs) -> Result<(), String> {
     Err("Native self-update is only supported on Windows".into())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn validate_staged_update_for_spawn_with(
+    canon_staged: &Path,
+    expected_sha256: Option<&str>,
+    strict_signature: bool,
+    current_exe_signed: bool,
+) -> Result<String, String> {
+    if strict_signature {
+        if expected_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            return Err("Strict update verification requires a verified SHA-256 checksum".into());
+        }
+        if should_require_authenticode(strict_signature, current_exe_signed) {
+            verify_authenticode_signature(canon_staged)?;
+        }
+    }
+    let verified = verify_staged_binary(canon_staged, expected_sha256)?;
+    if strict_signature && !verified {
+        return Err("Pre-elevation SHA-256 verification failed".into());
+    }
+    match expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(exp) => Ok(exp.to_ascii_lowercase()),
+        None if strict_signature => {
+            Err("Strict update verification requires a verified SHA-256 checksum".into())
+        }
+        None => compute_binary_sha256_hex(canon_staged),
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn spawn_windows_self_updater(
     staged_exe: &Path,
@@ -1574,27 +2261,12 @@ pub fn spawn_windows_self_updater(
     let upd_dir = updates_dir(data_dir);
     let canon_staged = validate_staged_path_in_dir(staged_exe, &upd_dir)?;
 
-    if strict_signature {
-        if expected_sha256
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_none()
-        {
-            return Err("Strict update verification requires a verified SHA-256 checksum".into());
-        }
-        verify_authenticode_signature(&canon_staged)?;
-    }
-    let verified = verify_staged_binary(&canon_staged, expected_sha256)?;
-    if strict_signature && !verified {
-        return Err("Pre-elevation SHA-256 verification failed".into());
-    }
-    let sha256 = match expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(exp) => exp.to_ascii_lowercase(),
-        None if strict_signature => {
-            return Err("Strict update verification requires a verified SHA-256 checksum".into());
-        }
-        None => compute_binary_sha256_hex(&canon_staged)?,
-    };
+    let sha256 = validate_staged_update_for_spawn_with(
+        &canon_staged,
+        expected_sha256,
+        strict_signature,
+        is_current_exe_authenticode_signed(),
+    )?;
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed resolving current executable path: {e}"))?;
@@ -2143,7 +2815,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn verify_authenticode_signature_rejects_unsigned_binary_and_strict_spawn_rejects_it() {
+    fn verify_authenticode_signature_rejects_unsigned_binary_and_respects_host_signing_policy() {
         let tmp_dir =
             std::env::temp_dir().join(format!("aether-auth-test-{}", uuid::Uuid::new_v4()));
         let updates = updates_dir(&tmp_dir);
@@ -2152,16 +2824,114 @@ mod tests {
         let payload = b"MZ\x90\x00unsigned-payload";
         fs::write(&unsigned, payload).unwrap();
         let sha = format!("{:x}", Sha256::digest(payload));
+        let canon_staged = validate_staged_path_in_dir(&unsigned, &updates).unwrap();
 
         assert!(verify_authenticode_signature(&unsigned).is_err());
-        let err = spawn_windows_self_updater(&unsigned, Some(&sha), true, Some("2.6.8"), &tmp_dir)
-            .unwrap_err();
-        assert!(err.contains("Authenticode"));
+
+        // Signed host + strict mode => unsigned staged binary MUST be rejected by Authenticode
+        assert!(should_require_authenticode(true, true));
+        let signed_host_err =
+            validate_staged_update_for_spawn_with(&canon_staged, Some(&sha), true, true)
+                .unwrap_err();
+        assert!(signed_host_err.contains("Authenticode"));
+
+        // Unsigned host + strict mode => Authenticode is skipped, SHA-256 is strictly enforced
+        assert!(!should_require_authenticode(true, false));
+        assert!(!should_require_authenticode(false, true));
+        assert!(!should_require_authenticode(false, false));
+        let unsigned_host_ok =
+            validate_staged_update_for_spawn_with(&canon_staged, Some(&sha), true, false).unwrap();
+        assert_eq!(unsigned_host_ok, sha);
+
+        // Tampered or missing SHA-256 MUST still fail in strict mode even on unsigned host
+        let wrong_sha = "0".repeat(64);
+        let bad_sha_err =
+            validate_staged_update_for_spawn_with(&canon_staged, Some(&wrong_sha), true, false)
+                .unwrap_err();
+        assert!(bad_sha_err.contains("SHA-256"));
         let err_missing_sha =
             spawn_windows_self_updater(&unsigned, None, true, Some("2.6.8"), &tmp_dir).unwrap_err();
         assert!(err_missing_sha.contains("SHA-256"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn ed25519_detached_signature_hook_verifies_rfc8032_and_skips_unconfigured_key() {
+        let msg = b"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789  aether.exe\n";
+        let sha_url = "https://github.com/MuharremDidici/aether-browser/releases/download/v2.9.0/SHA256SUMS.txt";
+
+        // Unconfigured zero key => skips signature fetch cleanly
+        assert!(!has_configured_release_signing_key(
+            &RELEASE_SIGNING_ED25519_PUBLIC_KEY
+        ));
+        let mut fetched = false;
+        verify_optional_sha256_sums_signature_with(
+            sha_url,
+            msg,
+            &RELEASE_SIGNING_ED25519_PUBLIC_KEY,
+            &Ed25519ReleaseVerifier,
+            |_| {
+                fetched = true;
+                Err("should not fetch".into())
+            },
+        )
+        .unwrap();
+        assert!(!fetched);
+
+        // RFC 8032 Section 7.1 TEST 1 (empty message) & TEST 2 (1-byte 0x72) & TEST 3 (2-byte 0xaf82)
+        let pk1: [u8; 32] = [
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
+            0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
+            0xf7, 0x07, 0x51, 0x1a,
+        ];
+        let sig1: [u8; 64] = [
+            0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
+            0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
+            0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
+            0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
+            0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        ];
+        verify_optional_sha256_sums_signature_with(
+            sha_url,
+            b"",
+            &pk1,
+            &Ed25519ReleaseVerifier,
+            |url| {
+                assert!(url.ends_with("SHA256SUMS.txt.sig"));
+                Ok(sig1.to_vec())
+            },
+        )
+        .unwrap();
+
+        // Minisign "Ed" formatted signature wrapper around sig1
+        let mut minisign_bin = Vec::with_capacity(74);
+        minisign_bin.extend_from_slice(b"Ed");
+        minisign_bin.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        minisign_bin.extend_from_slice(&sig1);
+        let minisign_txt = format!(
+            "untrusted comment: aether release key\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(&minisign_bin)
+        );
+        verify_sha256_sums_detached_sig(b"", minisign_txt.as_bytes(), &pk1).unwrap();
+
+        // Tampered message MUST fail verification when non-zero key is configured
+        assert!(verify_sha256_sums_detached_sig(b"tampered", &sig1, &pk1).is_err());
+
+        // RFC 8032 TEST 3
+        let pk3: [u8; 32] = [
+            0xfc, 0x51, 0xcd, 0x8e, 0x62, 0x18, 0xa1, 0xa3, 0x8d, 0xa4, 0x7e, 0xd0, 0x02, 0x30,
+            0xf0, 0x58, 0x08, 0x16, 0xed, 0x13, 0xba, 0x33, 0x03, 0xac, 0x5d, 0xeb, 0x91, 0x15,
+            0x48, 0x90, 0x80, 0x25,
+        ];
+        let sig3: [u8; 64] = [
+            0x62, 0x91, 0xd6, 0x57, 0xde, 0xec, 0x24, 0x02, 0x48, 0x27, 0xe6, 0x9c, 0x3a, 0xbe,
+            0x01, 0xa3, 0x0c, 0xe5, 0x48, 0xa2, 0x84, 0x74, 0x3a, 0x44, 0x5e, 0x36, 0x80, 0xd7,
+            0xdb, 0x5a, 0xc3, 0xac, 0x18, 0xff, 0x9b, 0x53, 0x8d, 0x16, 0xf2, 0x90, 0xae, 0x67,
+            0xf7, 0x60, 0x98, 0x4d, 0xc6, 0x59, 0x4a, 0x7c, 0x15, 0xe9, 0x71, 0x6e, 0xd2, 0x8d,
+            0xc0, 0x27, 0xbe, 0xce, 0xea, 0x1e, 0xc4, 0x0a,
+        ];
+        verify_sha256_sums_detached_sig(&[0xaf, 0x82], &sig3, &pk3).unwrap();
     }
 
     #[cfg(target_os = "windows")]

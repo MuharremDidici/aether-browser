@@ -108,6 +108,13 @@ pub fn build_proxy_ureq_agent(
         .build()
 }
 
+/// Clears all cached translations from the in-memory LRU translation cache.
+pub fn clear_translation_cache() {
+    if let Ok(mut map) = TRANSLATION_CACHE.lock() {
+        map.clear();
+    }
+}
+
 fn cache_get(lang: &str, text: &str) -> Option<String> {
     let mut map = TRANSLATION_CACHE.lock().ok()?;
     let entry = map.get_mut(&(lang.to_string(), text.to_string()))?;
@@ -126,6 +133,35 @@ fn cache_put(lang: &str, text: &str, translated: String) {
         }
         let tick = CACHE_CLOCK.fetch_add(1, Ordering::Relaxed);
         map.insert((lang.to_string(), text.to_string()), (translated, tick));
+    }
+}
+
+/// Verifies that all resolved socket addresses for a local/loopback target are strictly
+/// loopback IPs (`IpAddr::is_loopback()`), blocking hosts-file or DNS rebinding to LAN/cloud IPs.
+pub fn validate_loopback_socket_addrs(addrs: Vec<SocketAddr>) -> std::io::Result<Vec<SocketAddr>> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "Loopback host resolved to no IP addresses",
+        ));
+    }
+    for sock in &addrs {
+        if !sock.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Blocked non-loopback destination IP for local endpoint",
+            ));
+        }
+    }
+    Ok(addrs)
+}
+
+struct LoopbackOnlyResolver;
+
+impl ureq::Resolver for LoopbackOnlyResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        let addrs = crate::updater::resolve_netloc_ipv4_first(netloc)?;
+        validate_loopback_socket_addrs(addrs)
     }
 }
 
@@ -197,7 +233,7 @@ fn ai_local_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .resolver(crate::updater::Ipv4FirstResolver)
+            .resolver(LoopbackOnlyResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(115))
@@ -211,7 +247,7 @@ fn ai_tags_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .resolver(crate::updater::Ipv4FirstResolver)
+            .resolver(LoopbackOnlyResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(5))
@@ -304,8 +340,14 @@ fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         )
+        .set("X-Aether-No-Lan", "1")
         .send_form(&[("q", text)])
-        .map_err(|e| format!("Translation request failed: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Translation request failed: {}",
+                format_ureq_error(&endpoint, e)
+            )
+        })?;
 
     let mut body = String::new();
     response
@@ -549,6 +591,22 @@ fn is_loopback_url_host(parsed: &url::Url) -> bool {
     }
 }
 
+fn validate_loopback_url_resolution(parsed: &url::Url) -> Result<(), String> {
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) if v4.is_loopback() => Ok(()),
+        Some(url::Host::Ipv6(v6)) if v6.is_loopback() => Ok(()),
+        Some(url::Host::Domain(dom)) => {
+            let port = parsed.port_or_known_default().unwrap_or(80);
+            let addrs = crate::updater::resolve_host_port_ipv4_first(dom, port)
+                .map_err(|e| format!("Loopback host resolution failed: {e}"))?;
+            validate_loopback_socket_addrs(addrs)
+                .map(|_| ())
+                .map_err(|e| format!("Loopback SSRF validation failed: {e}"))
+        }
+        _ => Err("Endpoint host is not a valid loopback address".into()),
+    }
+}
+
 fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw_url).map_err(|_| "Invalid URL".to_string())?;
     let scheme = parsed.scheme();
@@ -677,6 +735,7 @@ pub fn download_image_to_dir(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             )
+            .set("X-Aether-No-Lan", "1")
             .call()
         {
             Ok(r) => r,
@@ -830,7 +889,9 @@ fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
         .to_string();
     parsed.set_path(&base_path);
     let normalized = parsed.as_str().trim_end_matches('/').to_string();
-    if !is_loopback {
+    if is_loopback {
+        validate_loopback_url_resolution(&parsed)?;
+    } else {
         let _ = validate_public_http_url(&normalized)?;
     }
     Ok((normalized, is_loopback))
@@ -888,7 +949,9 @@ fn normalize_ai_chat_endpoint(provider: &str, endpoint: &str) -> Result<(String,
         parsed.set_path(&new_path);
     }
     let target = parsed.to_string();
-    if !is_local {
+    if is_local {
+        validate_loopback_url_resolution(&parsed)?;
+    } else {
         let _ = validate_public_http_url(&target)?;
     }
     Ok((target, is_local))
@@ -903,60 +966,174 @@ fn read_ureq_status_body(resp: ureq::Response) -> String {
     body
 }
 
+fn sanitize_url_for_error(raw_url: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(raw_url.trim()) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    let no_query = raw_url.split(['?', '#']).next().unwrap_or("").trim();
+    if let Some((scheme, rest)) = no_query.split_once("://") {
+        if let Some((_, host_and_path)) = rest.split_once('@') {
+            return format!("{scheme}://{host_and_path}");
+        }
+    }
+    no_query.to_string()
+}
+
+fn looks_like_html_body(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    (trimmed.starts_with('<') && trimmed.contains('>'))
+        || lower.contains("<!doctype")
+        || lower.contains("<html")
+        || lower.contains("<head")
+        || lower.contains("<body")
+        || lower.contains("<script")
+        || lower.contains("<title")
+}
+
+fn redact_sensitive_error_text(raw: &str) -> String {
+    let mut out = raw.to_string();
+
+    // Redact Bearer tokens and explicit Authorization / x-api-key header echoes
+    for prefix in [
+        "Bearer ",
+        "bearer ",
+        "Authorization:",
+        "authorization:",
+        "x-api-key:",
+        "X-Api-Key:",
+    ] {
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].find(prefix) {
+            let start = search_from + rel + prefix.len();
+            let rest = &out[start..];
+            let trimmed_ws = rest.len() - rest.trim_start().len();
+            let val_start = start + trimmed_ws;
+            let val_end = out[val_start..]
+                .find(['\r', '\n', '"', '\'', ','])
+                .map(|i| val_start + i)
+                .unwrap_or(out.len());
+            out.replace_range(val_start..val_end, "[REDACTED]");
+            search_from = val_start + "[REDACTED]".len();
+        }
+    }
+
+    // Redact query-style secret parameters such as ?key=..., api_key=..., token=..., secret=...
+    for param in [
+        "api_key=",
+        "apikey=",
+        "key=",
+        "token=",
+        "secret=",
+        "password=",
+    ] {
+        let mut search_from = 0usize;
+        while let Some(rel) = out[search_from..].to_ascii_lowercase().find(param) {
+            let abs = search_from + rel;
+            let prev_ok = abs == 0
+                || out[..abs]
+                    .chars()
+                    .last()
+                    .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if !prev_ok {
+                search_from = abs + param.len();
+                continue;
+            }
+            let val_start = abs + param.len();
+            let val_end = out[val_start..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ')' | ']'))
+                .map(|i| val_start + i)
+                .unwrap_or(out.len());
+            out.replace_range(val_start..val_end, "[REDACTED]");
+            search_from = val_start + "[REDACTED]".len();
+        }
+    }
+
+    // Redact sk-... / sk-ant-... API keys
+    let mut search_from = 0usize;
+    while let Some(rel) = out[search_from..].find("sk-") {
+        let start = search_from + rel;
+        let tail = &out[start + 3..];
+        let token_len = tail
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(tail.len());
+        if token_len >= 12 {
+            out.replace_range(start..start + 3 + token_len, "[REDACTED_KEY]");
+            search_from = start + "[REDACTED_KEY]".len();
+        } else {
+            search_from = start + 3;
+        }
+    }
+
+    out
+}
+
 fn extract_error_detail_from_body(body: &str) -> Option<String> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(msg) = v
+        let candidate = v
             .get("error")
             .and_then(|e| e.as_str())
+            .or_else(|| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+            })
+            .or_else(|| v.get("message").and_then(|m| m.as_str()))
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(msg.to_string());
-        }
-        if let Some(msg) = v
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(msg.to_string());
-        }
-        if let Some(msg) = v
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(msg.to_string());
+            .filter(|s| !s.is_empty());
+        if let Some(msg) = candidate {
+            if looks_like_html_body(msg) {
+                return None;
+            }
+            let clean: String = redact_sensitive_error_text(msg).chars().take(240).collect();
+            return (!clean.is_empty()).then_some(clean);
         }
     }
-    let snippet: String = trimmed.chars().take(240).collect();
-    if snippet.is_empty() {
+    if looks_like_html_body(trimmed) {
+        return None;
+    }
+    let clean: String = redact_sensitive_error_text(trimmed)
+        .chars()
+        .take(240)
+        .collect();
+    if clean.is_empty() {
         None
     } else {
-        Some(snippet)
+        Some(clean)
     }
 }
 
-fn format_http_status_error(url: &str, code: u16, body: &str) -> String {
+fn format_http_status_error(url: &str, code: u16, reason: Option<&str>, body: &str) -> String {
+    let safe_url = sanitize_url_for_error(url);
+    let status_part = match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => format!("HTTP {code} {r}"),
+        None => format!("HTTP {code}"),
+    };
     match extract_error_detail_from_body(body) {
-        Some(detail) => format!("AI request to {url} failed (HTTP {code}): {detail}"),
-        None => format!("AI request to {url} failed (HTTP {code})"),
+        Some(detail) => format!("AI request to {safe_url} failed ({status_part}): {detail}"),
+        None => format!("AI request to {safe_url} failed ({status_part})"),
     }
 }
 
 fn format_ureq_error(url: &str, err: ureq::Error) -> String {
+    let safe_url = sanitize_url_for_error(url);
     match err {
         ureq::Error::Status(code, resp) => {
+            let reason = resp.status_text().to_string();
             let body = read_ureq_status_body(resp);
-            format_http_status_error(url, code, &body)
+            format_http_status_error(&safe_url, code, Some(&reason), &body)
         }
-        ureq::Error::Transport(t) => format!("AI request to {url} failed: {t}"),
+        ureq::Error::Transport(t) => {
+            let sanitized = redact_sensitive_error_text(&t.to_string());
+            format!("AI request to {safe_url} failed: {sanitized}")
+        }
     }
 }
 
@@ -1092,6 +1269,14 @@ fn parse_ollama_tags_response(raw: &str) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+fn apply_no_lan_header(req: ureq::Request, is_loopback: bool) -> ureq::Request {
+    if is_loopback {
+        req
+    } else {
+        req.set("X-Aether-No-Lan", "1")
+    }
+}
+
 /// Discovers installed models from a local/remote Ollama instance (`/api/tags`).
 pub fn list_ollama_models_sync(endpoint: &str) -> Result<Vec<String>, String> {
     let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
@@ -1104,8 +1289,7 @@ pub fn list_ollama_models_sync(endpoint: &str) -> Result<Vec<String>, String> {
         ai_public_tags_agent().clone()
     };
 
-    let response = agent
-        .get(&target)
+    let response = apply_no_lan_header(agent.get(&target), is_loopback)
         .call()
         .map_err(|e| format_ureq_error(&target, e))?;
 
@@ -1211,13 +1395,13 @@ fn open_ai_chat_response(
                 "stream": stream,
                 "think": false,
             });
-            match agent
-                .post(&target)
+            match apply_no_lan_header(agent.post(&target), is_loopback)
                 .set("Content-Type", "application/json")
                 .send_json(body_with_think)
             {
                 Ok(resp) => Ok(resp),
                 Err(ureq::Error::Status(400, resp)) => {
+                    let reason = resp.status_text().to_string();
                     let err_body = read_ureq_status_body(resp);
                     if err_body.to_ascii_lowercase().contains("think") {
                         let fallback_body = json!({
@@ -1225,13 +1409,17 @@ fn open_ai_chat_response(
                             "messages": msg_json,
                             "stream": stream,
                         });
-                        agent
-                            .post(&target)
+                        apply_no_lan_header(agent.post(&target), is_loopback)
                             .set("Content-Type", "application/json")
                             .send_json(fallback_body)
                             .map_err(|e| format_ureq_error(&target, e))
                     } else {
-                        Err(format_http_status_error(&target, 400, &err_body))
+                        Err(format_http_status_error(
+                            &target,
+                            400,
+                            Some(&reason),
+                            &err_body,
+                        ))
                     }
                 }
                 Err(e) => Err(format_ureq_error(&target, e)),
@@ -1248,8 +1436,7 @@ fn open_ai_chat_response(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
-            let mut req = active_ai_agent(is_local)
-                .post(&target)
+            let mut req = apply_no_lan_header(active_ai_agent(is_local).post(&target), is_local)
                 .set("Content-Type", "application/json")
                 .set("x-api-key", api_key.trim())
                 .set("anthropic-version", "2023-06-01");
@@ -1272,8 +1459,7 @@ fn open_ai_chat_response(
         }
         _ => {
             let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
-            let mut req = active_ai_agent(is_local)
-                .post(&target)
+            let mut req = apply_no_lan_header(active_ai_agent(is_local).post(&target), is_local)
                 .set("Content-Type", "application/json");
             if stream {
                 req = req.set("Accept", "text/event-stream");
@@ -2373,5 +2559,82 @@ mod tests {
         assert_eq!(out, "Local Ollama");
         assert_eq!(received, "Local Ollama");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn clear_translation_cache_purges_cached_entries() {
+        clear_translation_cache();
+        cache_put("tr", "hello-cache-test", "merhaba".to_string());
+        assert_eq!(
+            cache_get("tr", "hello-cache-test").as_deref(),
+            Some("merhaba")
+        );
+        clear_translation_cache();
+        assert_eq!(cache_get("tr", "hello-cache-test"), None);
+    }
+
+    #[test]
+    fn format_http_status_error_sanitizes_secrets_query_params_and_raw_html() {
+        let html_err = format_http_status_error(
+            "https://user:pass@api.example.com/v1/chat?api_key=sk-secret-1234567890abcdef#frag",
+            502,
+            Some("Bad Gateway"),
+            "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1><p>Authorization: Bearer topsecret</p></body></html>",
+        );
+        assert!(html_err.contains("HTTP 502 Bad Gateway"));
+        assert!(html_err.contains("https://api.example.com/v1/chat"));
+        assert!(!html_err.contains("user:pass"));
+        assert!(!html_err.contains("sk-secret"));
+        assert!(!html_err.contains("<html"));
+        assert!(!html_err.contains("topsecret"));
+
+        let secret_json_err = format_http_status_error(
+            "https://api.openai.com/v1/chat/completions",
+            401,
+            Some("Unauthorized"),
+            r#"{"error":{"message":"Invalid Authorization: Bearer sk-proj-1234567890abcdef1234 with key=mysecret"}}"#,
+        );
+        assert!(secret_json_err.contains("HTTP 401 Unauthorized"));
+        assert!(!secret_json_err.contains("sk-proj-1234567890"));
+        assert!(!secret_json_err.contains("mysecret"));
+        assert!(secret_json_err.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn loopback_ssrf_validation_requires_strictly_loopback_resolved_ips() {
+        use ureq::Resolver;
+
+        let ok_addrs = vec![
+            "127.0.0.1:11434".parse::<SocketAddr>().unwrap(),
+            "[::1]:11434".parse::<SocketAddr>().unwrap(),
+        ];
+        assert!(validate_loopback_socket_addrs(ok_addrs).is_ok());
+
+        for non_loopback in [
+            "192.168.1.10:11434",
+            "169.254.169.254:80",
+            "10.0.0.1:11434",
+            "0.0.0.0:11434",
+            "8.8.8.8:443",
+        ] {
+            let mixed = vec![
+                "127.0.0.1:11434".parse::<SocketAddr>().unwrap(),
+                non_loopback.parse::<SocketAddr>().unwrap(),
+            ];
+            let err = validate_loopback_socket_addrs(mixed).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        let resolver = LoopbackOnlyResolver;
+        assert!(resolver.resolve("127.0.0.1:11434").is_ok());
+        assert!(resolver.resolve("[::1]:11434").is_ok());
+        assert_eq!(
+            resolver.resolve("169.254.169.254:80").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            resolver.resolve("192.168.1.50:11434").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 }

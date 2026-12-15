@@ -59,6 +59,66 @@ impl Drop for ZeroizedKey {
     }
 }
 
+/// Volatile-zeroizes every element of a UTF-16 buffer via `zeroize_bytes`.
+pub fn zeroize_utf16_buf(buf: &mut [u16]) {
+    if buf.is_empty() {
+        return;
+    }
+    // SAFETY: Any `[u16]` slice is valid as a mutable `[u8]` slice of `size_of_val(buf)` bytes.
+    let raw = unsafe {
+        std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(buf))
+    };
+    zeroize_bytes(raw);
+}
+
+/// RAII wrapper for sensitive UTF-16 credential buffers that volatile-zeroizes on `Drop`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) struct ZeroizedUtf16Buf(pub(crate) Vec<u16>);
+
+impl ZeroizedUtf16Buf {
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+    pub(crate) fn new_zeroed(len: usize) -> Self {
+        Self(vec![0u16; len])
+    }
+}
+
+impl Drop for ZeroizedUtf16Buf {
+    fn drop(&mut self) {
+        zeroize_utf16_buf(&mut self.0);
+    }
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn utf16_cstr_is_empty(buf: &[u16]) -> bool {
+    buf.first().copied().unwrap_or(0) == 0
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn should_fallback_to_interactive_logon(win32_err: u32) -> bool {
+    const ERROR_PRIVILEGE_NOT_HELD_CODE: u32 = 1314;
+    const ERROR_LOGON_TYPE_NOT_GRANTED_CODE: u32 = 1385;
+    matches!(
+        win32_err,
+        ERROR_PRIVILEGE_NOT_HELD_CODE | ERROR_LOGON_TYPE_NOT_GRANTED_CODE
+    )
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn map_credui_status_and_logon(
+    credui_status: u32,
+    unpack_ok: bool,
+    logon_ok: bool,
+) -> HelloVerificationOutcome {
+    const ERROR_CANCELLED_CODE: u32 = 1223;
+    if credui_status == ERROR_CANCELLED_CODE {
+        return HelloVerificationOutcome::Canceled;
+    }
+    if credui_status != 0 || !unpack_ok || !logon_ok {
+        return HelloVerificationOutcome::AuthError;
+    }
+    HelloVerificationOutcome::Verified
+}
+
 pub fn hello_file_path(profile_dir: &Path) -> PathBuf {
     profile_dir.join(VAULT_HELLO_FILE)
 }
@@ -337,17 +397,28 @@ pub fn enrich_vault_status(
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{zeroize_bytes, HelloAvailability, HelloVerificationOutcome};
+    use super::{
+        map_credui_status_and_logon, should_fallback_to_interactive_logon, utf16_cstr_is_empty,
+        zeroize_bytes, HelloAvailability, HelloVerificationOutcome, ZeroizedUtf16Buf,
+    };
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
-    use windows::core::{s, w, HSTRING, PCWSTR};
+    use windows::core::{s, w, HSTRING, PCWSTR, PWSTR};
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
-    use windows::Win32::Foundation::{FreeLibrary, ERROR_CANCELLED, HWND, RPC_E_CHANGED_MODE};
+    use windows::Win32::Foundation::{
+        CloseHandle, FreeLibrary, GetLastError, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND,
+        RPC_E_CHANGED_MODE,
+    };
     use windows::Win32::Security::Credentials::{
-        CredUIPromptForWindowsCredentialsW, CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW,
+        CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
+        CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW, CRED_PACK_FLAGS,
+        CRED_PACK_PROTECTED_CREDENTIALS,
+    };
+    use windows::Win32::Security::{
+        LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_LOGON_UNLOCK, LOGON32_PROVIDER_DEFAULT,
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::LibraryLoader::{
@@ -355,6 +426,29 @@ mod platform {
     };
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    struct AuthBufferGuard {
+        ptr: *mut c_void,
+        size: u32,
+    }
+
+    impl Drop for AuthBufferGuard {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                if self.size > 0 {
+                    // SAFETY: `CredUIPromptForWindowsCredentialsW` allocated `size` bytes via CoTaskMemAlloc.
+                    let slice = unsafe {
+                        std::slice::from_raw_parts_mut(self.ptr.cast::<u8>(), self.size as usize)
+                    };
+                    zeroize_bytes(slice);
+                }
+                // SAFETY: Matches `CoTaskMemAlloc` allocation from CredUI.
+                unsafe { CoTaskMemFree(Some(self.ptr)) };
+                self.ptr = ptr::null_mut();
+                self.size = 0;
+            }
+        }
+    }
 
     struct WinRtInitGuard {
         should_uninit: bool,
@@ -430,17 +524,141 @@ mod platform {
         }
     }
 
+    fn try_unpack_auth_buffer_with_flags(
+        flags: CRED_PACK_FLAGS,
+        auth_buf: *const c_void,
+        auth_size: u32,
+    ) -> Option<(ZeroizedUtf16Buf, ZeroizedUtf16Buf, ZeroizedUtf16Buf)> {
+        let mut user_len: u32 = 0;
+        let mut domain_len: u32 = 0;
+        let mut pass_len: u32 = 0;
+
+        // SAFETY: Sizing query passes `None` output buffers to learn required UTF-16 capacities.
+        let size_res = unsafe {
+            CredUnPackAuthenticationBufferW(
+                flags,
+                auth_buf,
+                auth_size,
+                None,
+                &mut user_len,
+                None,
+                Some(&mut domain_len),
+                None,
+                &mut pass_len,
+            )
+        };
+        if let Err(err) = size_res {
+            if err.code() != ERROR_INSUFFICIENT_BUFFER.into() {
+                return None;
+            }
+        }
+        if user_len == 0 || user_len > 4096 || domain_len > 4096 || pass_len > 4096 {
+            return None;
+        }
+
+        let mut user_buf = ZeroizedUtf16Buf::new_zeroed(user_len as usize);
+        let mut domain_buf = ZeroizedUtf16Buf::new_zeroed(domain_len as usize);
+        let mut pass_buf = ZeroizedUtf16Buf::new_zeroed(pass_len.max(1) as usize);
+
+        let domain_ptr = if domain_len > 0 {
+            Some(PWSTR(domain_buf.0.as_mut_ptr()))
+        } else {
+            None
+        };
+        // SAFETY: Output buffers are allocated to the exact UTF-16 character counts reported above
+        // and are wrapped in `ZeroizedUtf16Buf` so they are volatile-zeroized on every exit path.
+        let unpack_res = unsafe {
+            CredUnPackAuthenticationBufferW(
+                flags,
+                auth_buf,
+                auth_size,
+                Some(PWSTR(user_buf.0.as_mut_ptr())),
+                &mut user_len,
+                domain_ptr,
+                Some(&mut domain_len),
+                Some(PWSTR(pass_buf.0.as_mut_ptr())),
+                &mut pass_len,
+            )
+        };
+        if unpack_res.is_err() {
+            return None;
+        }
+        if user_buf.0.last().copied() != Some(0) {
+            user_buf.0.push(0);
+        }
+        if !domain_buf.0.is_empty() && domain_buf.0.last().copied() != Some(0) {
+            domain_buf.0.push(0);
+        }
+        if pass_buf.0.last().copied() != Some(0) {
+            pass_buf.0.push(0);
+        }
+        if utf16_cstr_is_empty(&user_buf.0) {
+            return None;
+        }
+        Some((user_buf, domain_buf, pass_buf))
+    }
+
+    fn verify_unpacked_windows_logon(
+        user_buf: &ZeroizedUtf16Buf,
+        domain_buf: &ZeroizedUtf16Buf,
+        pass_buf: &ZeroizedUtf16Buf,
+    ) -> bool {
+        let user_ptr = PCWSTR(user_buf.0.as_ptr());
+        let domain_ptr = if utf16_cstr_is_empty(&domain_buf.0) {
+            PCWSTR::null()
+        } else {
+            PCWSTR(domain_buf.0.as_ptr())
+        };
+        let pass_ptr = PCWSTR(pass_buf.0.as_ptr());
+
+        let mut token = HANDLE::default();
+        // SAFETY: All UTF-16 credential strings are null-terminated and stay pinned for the call.
+        let mut res = unsafe {
+            LogonUserW(
+                user_ptr,
+                domain_ptr,
+                pass_ptr,
+                LOGON32_LOGON_UNLOCK,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        };
+        if res.is_err() {
+            // SAFETY: Reads thread-local Win32 last-error code from the failed `LogonUserW` call.
+            let win32_err = unsafe { GetLastError().0 };
+            if should_fallback_to_interactive_logon(win32_err) {
+                // SAFETY: Retry with interactive logon only when unlock logon type/privilege is denied.
+                res = unsafe {
+                    LogonUserW(
+                        user_ptr,
+                        domain_ptr,
+                        pass_ptr,
+                        LOGON32_LOGON_INTERACTIVE,
+                        LOGON32_PROVIDER_DEFAULT,
+                        &mut token,
+                    )
+                };
+            }
+        }
+        if !token.is_invalid() && !token.0.is_null() {
+            // SAFETY: Immediately close the verified logon token; we never retain it.
+            let _ = unsafe { CloseHandle(token) };
+        }
+        res.is_ok()
+    }
+
     fn prompt_credui(message: &str) -> HelloVerificationOutcome {
-        let mut caption_utf16: Vec<u16> = "Aether Browser\0".encode_utf16().collect();
-        let mut msg_utf16: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        let caption_utf16 = ZeroizedUtf16Buf("Aether Browser\0".encode_utf16().collect());
+        let msg_utf16 =
+            ZeroizedUtf16Buf(message.encode_utf16().chain(std::iter::once(0)).collect());
         // SAFETY: Queries foreground HWND on Windows; safe fallback to null HWND if none.
         let hwnd: HWND = unsafe { GetForegroundWindow() };
 
         let ui_info = CREDUI_INFOW {
             cbSize: size_of::<CREDUI_INFOW>() as u32,
             hwndParent: hwnd,
-            pszMessageText: PCWSTR(msg_utf16.as_ptr()),
-            pszCaptionText: PCWSTR(caption_utf16.as_ptr()),
+            pszMessageText: PCWSTR(msg_utf16.0.as_ptr()),
+            pszCaptionText: PCWSTR(caption_utf16.0.as_ptr()),
             hbmBanner: Default::default(),
         };
 
@@ -463,31 +681,44 @@ mod platform {
             )
         };
 
-        if !out_auth_buf.is_null() {
-            if out_auth_size > 0 {
-                // SAFETY: `CredUIPromptForWindowsCredentialsW` allocated `out_auth_size` bytes via CoTaskMemAlloc.
-                let slice = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        out_auth_buf.cast::<u8>(),
-                        out_auth_size as usize,
-                    )
-                };
-                zeroize_bytes(slice);
-            }
-            // SAFETY: Matches `CoTaskMemAlloc` allocation from CredUI.
-            unsafe { CoTaskMemFree(Some(out_auth_buf)) };
-        }
-        // Keep buffers alive until after CredUI returns.
-        caption_utf16.clear();
-        msg_utf16.clear();
+        let _auth_guard = AuthBufferGuard {
+            ptr: out_auth_buf,
+            size: out_auth_size,
+        };
+        drop(caption_utf16);
+        drop(msg_utf16);
 
-        if status == 0 {
-            HelloVerificationOutcome::Verified
-        } else if status == ERROR_CANCELLED.0 {
-            HelloVerificationOutcome::Canceled
-        } else {
-            HelloVerificationOutcome::AuthError
+        if status != 0 {
+            return map_credui_status_and_logon(status, false, false);
         }
+        if out_auth_buf.is_null() || out_auth_size == 0 {
+            return HelloVerificationOutcome::AuthError;
+        }
+
+        // Unpack standard or protected CredUI auth buffers; CNG/NGC PIN buffers cannot be
+        // unpacked into plaintext passwords and cleanly fail closed with `AuthError`.
+        let unpacked = try_unpack_auth_buffer_with_flags(
+            CRED_PACK_FLAGS(0),
+            out_auth_buf.cast_const(),
+            out_auth_size,
+        )
+        .or_else(|| {
+            try_unpack_auth_buffer_with_flags(
+                CRED_PACK_PROTECTED_CREDENTIALS,
+                out_auth_buf.cast_const(),
+                out_auth_size,
+            )
+        });
+
+        let Some((user_buf, domain_buf, pass_buf)) = unpacked else {
+            return map_credui_status_and_logon(status, false, false);
+        };
+
+        let logon_ok = verify_unpacked_windows_logon(&user_buf, &domain_buf, &pass_buf);
+        drop(pass_buf);
+        drop(domain_buf);
+        drop(user_buf);
+        map_credui_status_and_logon(status, true, logon_ok)
     }
 
     pub(super) fn request_os_verification(message: &str) -> HelloVerificationOutcome {
@@ -648,5 +879,53 @@ mod tests {
         assert_eq!(st_ready.clear_on_lock, Some(false));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utf16_credential_buffers_zeroize_and_credui_outcome_fails_closed() {
+        let mut secret_utf16: Vec<u16> = "P@ssw0rd!🔑\0".encode_utf16().collect();
+        assert!(secret_utf16.iter().any(|&w| w != 0));
+        zeroize_utf16_buf(&mut secret_utf16);
+        assert!(secret_utf16.iter().all(|&w| w == 0));
+
+        // RAII guard zeroizes buffer contents on drop
+        let mut guard = ZeroizedUtf16Buf("SecretUser\0".encode_utf16().collect());
+        let ptr = guard.0.as_ptr();
+        let len = guard.0.len();
+        assert!(!utf16_cstr_is_empty(&guard.0));
+        zeroize_utf16_buf(&mut guard.0);
+        // SAFETY: `ptr` still points to `len` initialized `u16` elements inside `guard.0`.
+        let inspected = unsafe { std::slice::from_raw_parts(ptr, len) };
+        assert!(inspected.iter().all(|&w| w == 0));
+        assert!(utf16_cstr_is_empty(&guard.0));
+        drop(guard);
+
+        // CredUI status + unpack + LogonUserW mapping MUST fail closed
+        assert_eq!(
+            map_credui_status_and_logon(0, true, true),
+            HelloVerificationOutcome::Verified
+        );
+        assert_eq!(
+            map_credui_status_and_logon(0, false, false),
+            HelloVerificationOutcome::AuthError
+        );
+        assert_eq!(
+            map_credui_status_and_logon(0, true, false),
+            HelloVerificationOutcome::AuthError
+        );
+        assert_eq!(
+            map_credui_status_and_logon(1223, true, true),
+            HelloVerificationOutcome::Canceled
+        );
+        assert_eq!(
+            map_credui_status_and_logon(1326, true, true),
+            HelloVerificationOutcome::AuthError
+        );
+
+        // Logon fallback allowed ONLY for logon-type/privilege errors, never bad password/lockout
+        assert!(should_fallback_to_interactive_logon(1385));
+        assert!(should_fallback_to_interactive_logon(1314));
+        assert!(!should_fallback_to_interactive_logon(1326));
+        assert!(!should_fallback_to_interactive_logon(1909));
     }
 }

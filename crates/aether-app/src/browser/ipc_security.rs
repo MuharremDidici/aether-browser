@@ -599,6 +599,9 @@ impl BrowserEngine {
 
                 let effective_range = opts.effective_range_ms();
                 let effective_storage = opts.effective_local_storage();
+                if opts.cache || opts.history {
+                    crate::translator::clear_translation_cache();
+                }
                 if opts.history {
                     self.storage_lock().clear_history_since(effective_range);
                 }
@@ -1160,6 +1163,7 @@ impl BrowserEngine {
         let sync_data_dir = self.storage_lock().data_dir().to_path_buf();
         super::ipc_sync::wipe_sync_state(&sync_data_dir);
         super::ipc_vault::wipe_vault_hello_state(&sync_data_dir);
+        crate::translator::clear_translation_cache();
         self.emit(
             "event:sync-status-updated",
             json!(aether_core::sync::SyncLocalState::default().to_status(false)),
