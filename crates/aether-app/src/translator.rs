@@ -5,18 +5,23 @@
 use crate::limiter;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_CACHE_ENTRIES: usize = 4000;
 const BATCH_CHAR_LIMIT: usize = 1800;
 const BATCH_DELIM: &str = "\n⟪AETHER_77⟫\n";
 const MAX_IMAGE_BYTES: u64 = 30 * 1024 * 1024;
 const MAX_AI_RESPONSE_BYTES: u64 = 1024 * 1024;
+const MAX_AI_STREAM_LINE_BYTES: usize = 64 * 1024;
+const MAX_AI_STREAM_BYTES: usize = 2 * 1024 * 1024;
+const MAX_THINK_FALLBACK_BYTES: usize = 64 * 1024;
+const AI_STREAM_COALESCE_WINDOW: Duration = Duration::from_millis(16);
+const AI_STREAM_COALESCE_BYTES: usize = 32;
 
 static CACHE_CLOCK: AtomicU64 = AtomicU64::new(1);
 
@@ -1127,6 +1132,689 @@ pub fn ai_chat_sync(
     ai_chat_sync_cancellable(provider, endpoint, model, api_key, messages, None)
 }
 
+/// Resolves the default model name for a provider when `model` is empty.
+pub fn effective_ai_model(provider: &str, model: &str) -> String {
+    let trimmed = model.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "ollama" => "llama3.2".to_string(),
+        "anthropic" => "claude-sonnet-4-20250514".to_string(),
+        _ => "gpt-4o-mini".to_string(),
+    }
+}
+
+/// Validates AI provider, endpoint, API key, and message list before starting a request.
+pub fn validate_ai_chat_preflight(
+    provider: &str,
+    endpoint: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    allow_empty_messages: bool,
+) -> Result<(), String> {
+    if !allow_empty_messages && messages.is_empty() {
+        return Err("No messages provided".into());
+    }
+    let prov = provider.trim().to_ascii_lowercase();
+    let trimmed_ep = endpoint.trim().trim_end_matches('/');
+    match prov.as_str() {
+        "ollama" => {
+            let _ = normalize_ollama_base_url(endpoint)?;
+        }
+        "anthropic" => {
+            let _ = normalize_ai_chat_endpoint("anthropic", trimmed_ep)?;
+            if api_key.trim().is_empty() {
+                return Err("Anthropic API key is required".into());
+            }
+            if !allow_empty_messages && !messages.iter().any(|(r, _)| r != "system") {
+                return Err(
+                    "At least one user or assistant message is required for Anthropic".into(),
+                );
+            }
+        }
+        _ => {
+            let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
+            if !is_local && api_key.trim().is_empty() && target.contains("api.openai.com") {
+                return Err("OpenAI API key is required".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn open_ai_chat_response(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    stream: bool,
+) -> Result<ureq::Response, String> {
+    validate_ai_chat_preflight(provider, endpoint, api_key, messages, false)?;
+    let prov = provider.trim().to_ascii_lowercase();
+    let trimmed_ep = endpoint.trim().trim_end_matches('/');
+    let model_name = effective_ai_model(&prov, model);
+
+    match prov.as_str() {
+        "ollama" => {
+            let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
+            let target = format!("{base}/api/chat");
+            let msg_json: Vec<Value> = messages
+                .iter()
+                .map(|(r, c)| json!({ "role": r, "content": c }))
+                .collect();
+            let agent = active_ai_agent(is_loopback);
+            let body_with_think = json!({
+                "model": model_name,
+                "messages": msg_json,
+                "stream": stream,
+                "think": false,
+            });
+            match agent
+                .post(&target)
+                .set("Content-Type", "application/json")
+                .send_json(body_with_think)
+            {
+                Ok(resp) => Ok(resp),
+                Err(ureq::Error::Status(400, resp)) => {
+                    let err_body = read_ureq_status_body(resp);
+                    if err_body.to_ascii_lowercase().contains("think") {
+                        let fallback_body = json!({
+                            "model": model_name,
+                            "messages": msg_json,
+                            "stream": stream,
+                        });
+                        agent
+                            .post(&target)
+                            .set("Content-Type", "application/json")
+                            .send_json(fallback_body)
+                            .map_err(|e| format_ureq_error(&target, e))
+                    } else {
+                        Err(format_http_status_error(&target, 400, &err_body))
+                    }
+                }
+                Err(e) => Err(format_ureq_error(&target, e)),
+            }
+        }
+        "anthropic" => {
+            let (target, is_local) = normalize_ai_chat_endpoint("anthropic", trimmed_ep)?;
+            let mut system_parts = Vec::new();
+            let mut conv_msgs = Vec::new();
+            for (r, c) in messages {
+                if r == "system" {
+                    system_parts.push(c.as_str());
+                } else {
+                    conv_msgs.push(json!({ "role": r, "content": c }));
+                }
+            }
+            let mut req = active_ai_agent(is_local)
+                .post(&target)
+                .set("Content-Type", "application/json")
+                .set("x-api-key", api_key.trim())
+                .set("anthropic-version", "2023-06-01");
+            if stream {
+                req = req.set("Accept", "text/event-stream");
+            }
+            let mut body = json!({
+                "model": model_name,
+                "max_tokens": 1024,
+                "messages": conv_msgs,
+            });
+            if stream {
+                body["stream"] = json!(true);
+            }
+            if !system_parts.is_empty() {
+                body["system"] = json!(system_parts.join("\n"));
+            }
+            req.send_json(body)
+                .map_err(|e| format_ureq_error(&target, e))
+        }
+        _ => {
+            let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
+            let mut req = active_ai_agent(is_local)
+                .post(&target)
+                .set("Content-Type", "application/json");
+            if stream {
+                req = req.set("Accept", "text/event-stream");
+            }
+            if !api_key.trim().is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+            }
+            let msg_json: Vec<Value> = messages
+                .iter()
+                .map(|(r, c)| json!({ "role": r, "content": c }))
+                .collect();
+            let body = json!({
+                "model": model_name,
+                "messages": msg_json,
+                "stream": stream,
+            });
+            req.send_json(body)
+                .map_err(|e| format_ureq_error(&target, e))
+        }
+    }
+}
+
+/// Stateful streaming sanitizer that suppresses `<think>...</think>` blocks across
+/// arbitrary chunk boundaries while capturing reasoning text for reasoning-only fallback.
+#[derive(Default)]
+pub(crate) struct StreamingThinkFilter {
+    in_think: bool,
+    tag_tail: String,
+    visible: String,
+    thinking: String,
+    trim_next_ws: bool,
+}
+
+impl StreamingThinkFilter {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn push_thinking(&mut self, text: &str) {
+        if text.is_empty() || self.thinking.len() >= MAX_THINK_FALLBACK_BYTES {
+            return;
+        }
+        let remaining = MAX_THINK_FALLBACK_BYTES - self.thinking.len();
+        if text.len() <= remaining {
+            self.thinking.push_str(text);
+        } else {
+            let mut cut = remaining;
+            while cut > 0 && !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.thinking.push_str(&text[..cut]);
+        }
+    }
+
+    fn emit_visible(&mut self, out: &mut String, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.trim_next_ws {
+            let should_trim = self.visible.trim().is_empty()
+                || self
+                    .visible
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_whitespace());
+            if should_trim {
+                let trimmed = text.trim_start();
+                if trimmed.is_empty() {
+                    return;
+                }
+                self.trim_next_ws = false;
+                self.visible.push_str(trimmed);
+                out.push_str(trimmed);
+                return;
+            }
+            self.trim_next_ws = false;
+        }
+        self.visible.push_str(text);
+        out.push_str(text);
+    }
+
+    pub(crate) fn push_reasoning(&mut self, text: &str) {
+        self.push_thinking(text);
+    }
+
+    pub(crate) fn push(&mut self, chunk: &str) -> String {
+        if chunk.is_empty() {
+            return String::new();
+        }
+        self.tag_tail.push_str(chunk);
+        let mut out = String::new();
+
+        while !self.tag_tail.is_empty() {
+            let target_tag = if self.in_think { "</think>" } else { "<think>" };
+            let Some(lt_idx) = self.tag_tail.find('<') else {
+                let rest = std::mem::take(&mut self.tag_tail);
+                if self.in_think {
+                    self.push_thinking(&rest);
+                } else {
+                    self.emit_visible(&mut out, &rest);
+                }
+                break;
+            };
+
+            if lt_idx > 0 {
+                let prefix = self.tag_tail[..lt_idx].to_string();
+                self.tag_tail.drain(..lt_idx);
+                if self.in_think {
+                    self.push_thinking(&prefix);
+                } else {
+                    self.emit_visible(&mut out, &prefix);
+                }
+            }
+
+            if self.tag_tail.len() < target_tag.len() {
+                if target_tag[..self.tag_tail.len()].eq_ignore_ascii_case(&self.tag_tail) {
+                    break;
+                }
+                self.tag_tail.drain(..1);
+                if self.in_think {
+                    self.push_thinking("<");
+                } else {
+                    self.emit_visible(&mut out, "<");
+                }
+            } else if self.tag_tail[..target_tag.len()].eq_ignore_ascii_case(target_tag) {
+                self.tag_tail.drain(..target_tag.len());
+                if self.in_think {
+                    self.in_think = false;
+                    self.trim_next_ws = true;
+                } else {
+                    self.in_think = true;
+                }
+            } else {
+                self.tag_tail.drain(..1);
+                if self.in_think {
+                    self.push_thinking("<");
+                } else {
+                    self.emit_visible(&mut out, "<");
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Flushes any buffered partial tag tail and resolves final text (or reasoning-only fallback).
+    pub(crate) fn finish(mut self) -> Result<(String, String), String> {
+        let mut trailing = String::new();
+        if !self.tag_tail.is_empty() {
+            let tail = std::mem::take(&mut self.tag_tail);
+            if self.in_think {
+                self.push_thinking(&tail);
+            } else {
+                self.emit_visible(&mut trailing, &tail);
+            }
+        }
+        let cleaned = self.visible.trim();
+        if !cleaned.is_empty() {
+            return Ok((trailing, cleaned.to_string()));
+        }
+        let fallback = self.thinking.trim();
+        if !fallback.is_empty() {
+            return Ok((fallback.to_string(), fallback.to_string()));
+        }
+        Err("AI returned an empty response".into())
+    }
+}
+
+struct StreamBatcher<F: FnMut(&str, &str)> {
+    pending_delta: String,
+    full_text: String,
+    last_flush: Instant,
+    emitted_any: bool,
+    on_chunk: F,
+}
+
+impl<F: FnMut(&str, &str)> StreamBatcher<F> {
+    fn new(on_chunk: F) -> Self {
+        Self {
+            pending_delta: String::new(),
+            full_text: String::new(),
+            last_flush: Instant::now(),
+            emitted_any: false,
+            on_chunk,
+        }
+    }
+
+    fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.pending_delta.push_str(delta);
+        self.full_text.push_str(delta);
+        if !self.emitted_any
+            || self.pending_delta.len() >= AI_STREAM_COALESCE_BYTES
+            || self.last_flush.elapsed() >= AI_STREAM_COALESCE_WINDOW
+        {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending_delta.is_empty() {
+            return;
+        }
+        (self.on_chunk)(&self.pending_delta, &self.full_text);
+        self.pending_delta.clear();
+        self.last_flush = Instant::now();
+        self.emitted_any = true;
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_line_bytes: usize,
+    total_bytes: &mut usize,
+    max_total_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| format!("Failed reading AI stream: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take_len = nl_pos + 1;
+            if buf.len() + take_len > max_line_bytes {
+                return Err(format!(
+                    "AI stream line exceeded {} KiB limit",
+                    max_line_bytes / 1024
+                ));
+            }
+            if *total_bytes + take_len > max_total_bytes {
+                return Err(format!(
+                    "AI stream response exceeded {} MiB limit",
+                    max_total_bytes / (1024 * 1024)
+                ));
+            }
+            buf.extend_from_slice(&available[..take_len]);
+            *total_bytes += take_len;
+            reader.consume(take_len);
+            break;
+        } else {
+            let take_len = available.len();
+            if buf.len() + take_len > max_line_bytes {
+                return Err(format!(
+                    "AI stream line exceeded {} KiB limit",
+                    max_line_bytes / 1024
+                ));
+            }
+            if *total_bytes + take_len > max_total_bytes {
+                return Err(format!(
+                    "AI stream response exceeded {} MiB limit",
+                    max_total_bytes / (1024 * 1024)
+                ));
+            }
+            buf.extend_from_slice(available);
+            *total_bytes += take_len;
+            reader.consume(take_len);
+        }
+    }
+    let line = String::from_utf8(buf).map_err(|e| format!("Invalid UTF-8 in AI stream: {e}"))?;
+    Ok(Some(line))
+}
+
+fn extract_stream_error_message(parsed: &Value) -> Option<String> {
+    if let Some(err) = parsed.get("error") {
+        if let Some(msg) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(msg.to_string());
+        }
+        if let Some(msg) = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_string());
+        }
+        return Some("AI provider returned a stream error".to_string());
+    }
+    None
+}
+
+fn parse_ollama_ndjson_stream<R: BufRead, F: FnMut(&str, &str)>(
+    mut reader: R,
+    cancel_flag: Option<&AtomicBool>,
+    on_chunk: F,
+) -> Result<String, String> {
+    let mut filter = StreamingThinkFilter::new();
+    let mut batcher = StreamBatcher::new(on_chunk);
+    let mut total_bytes = 0usize;
+
+    loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let Some(line) = read_bounded_line(
+            &mut reader,
+            MAX_AI_STREAM_LINE_BYTES,
+            &mut total_bytes,
+            MAX_AI_STREAM_BYTES,
+        )?
+        else {
+            break;
+        };
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("Invalid Ollama stream JSON: {e}"))?;
+        if let Some(err) = extract_stream_error_message(&parsed) {
+            return Err(err);
+        }
+        if let Some(thinking) = parsed
+            .get("message")
+            .and_then(|m| m.get("thinking"))
+            .or_else(|| parsed.get("thinking"))
+            .and_then(|t| t.as_str())
+        {
+            filter.push_reasoning(thinking);
+        }
+        if let Some(text) = parsed
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .or_else(|| parsed.get("response"))
+            .and_then(|c| c.as_str())
+        {
+            let visible = filter.push(text);
+            batcher.push(&visible);
+        }
+        if parsed.get("done").and_then(|d| d.as_bool()) == Some(true) {
+            break;
+        }
+    }
+
+    let (trailing, final_text) = filter.finish()?;
+    batcher.push(&trailing);
+    batcher.flush();
+    Ok(final_text)
+}
+
+fn parse_openai_sse_stream<R: BufRead, F: FnMut(&str, &str)>(
+    mut reader: R,
+    cancel_flag: Option<&AtomicBool>,
+    on_chunk: F,
+) -> Result<String, String> {
+    let mut filter = StreamingThinkFilter::new();
+    let mut batcher = StreamBatcher::new(on_chunk);
+    let mut total_bytes = 0usize;
+
+    loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let Some(line) = read_bounded_line(
+            &mut reader,
+            MAX_AI_STREAM_LINE_BYTES,
+            &mut total_bytes,
+            MAX_AI_STREAM_BYTES,
+        )?
+        else {
+            break;
+        };
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = rest.trim();
+        if payload.is_empty() {
+            continue;
+        }
+        if payload == "[DONE]" {
+            break;
+        }
+        let parsed: Value = serde_json::from_str(payload)
+            .map_err(|e| format!("Invalid OpenAI stream JSON: {e}"))?;
+        if let Some(err) = extract_stream_error_message(&parsed) {
+            return Err(err);
+        }
+        if let Some(choice) = parsed.get("choices").and_then(|c| c.get(0)) {
+            if let Some(delta) = choice.get("delta") {
+                if let Some(reasoning) = delta
+                    .get("reasoning_content")
+                    .or_else(|| delta.get("reasoning"))
+                    .and_then(|v| v.as_str())
+                {
+                    filter.push_reasoning(reasoning);
+                }
+                if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+                    let visible = filter.push(text);
+                    batcher.push(&visible);
+                } else if let Some(blocks) = delta.get("content").and_then(|v| v.as_array()) {
+                    for blk in blocks {
+                        let blk_type = blk.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if !blk_type.is_empty() && blk_type != "text" {
+                            continue;
+                        }
+                        if let Some(text) = blk.get("text").and_then(|v| v.as_str()) {
+                            let visible = filter.push(text);
+                            batcher.push(&visible);
+                        }
+                    }
+                }
+            } else if let Some(msg) = choice.get("message") {
+                if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
+                    let visible = filter.push(text);
+                    batcher.push(&visible);
+                }
+            }
+        }
+    }
+
+    let (trailing, final_text) = filter.finish()?;
+    batcher.push(&trailing);
+    batcher.flush();
+    Ok(final_text)
+}
+
+fn parse_anthropic_sse_stream<R: BufRead, F: FnMut(&str, &str)>(
+    mut reader: R,
+    cancel_flag: Option<&AtomicBool>,
+    on_chunk: F,
+) -> Result<String, String> {
+    let mut filter = StreamingThinkFilter::new();
+    let mut batcher = StreamBatcher::new(on_chunk);
+    let mut total_bytes = 0usize;
+    let mut current_event = String::new();
+
+    loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let Some(line) = read_bounded_line(
+            &mut reader,
+            MAX_AI_STREAM_LINE_BYTES,
+            &mut total_bytes,
+            MAX_AI_STREAM_BYTES,
+        )?
+        else {
+            break;
+        };
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            current_event.clear();
+            continue;
+        }
+        if trimmed.starts_with(':') {
+            continue;
+        }
+        if let Some(ev) = trimmed.strip_prefix("event:") {
+            current_event = ev.trim().to_string();
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = rest.trim();
+        if payload.is_empty() {
+            continue;
+        }
+        let parsed: Value = serde_json::from_str(payload)
+            .map_err(|e| format!("Invalid Anthropic stream JSON: {e}"))?;
+        let ev_type = parsed
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or(current_event.as_str());
+        if ev_type == "error" || parsed.get("error").is_some() {
+            let err_msg = extract_stream_error_message(&parsed)
+                .unwrap_or_else(|| "Anthropic stream error".to_string());
+            return Err(err_msg);
+        }
+        if ev_type == "content_block_delta" {
+            if let Some(delta) = parsed.get("delta") {
+                let delta_type = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                if delta_type == "text_delta" {
+                    if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                        let visible = filter.push(text);
+                        batcher.push(&visible);
+                    }
+                } else if delta_type == "thinking_delta" {
+                    if let Some(thinking) = delta.get("thinking").and_then(|t| t.as_str()) {
+                        filter.push_reasoning(thinking);
+                    }
+                }
+            }
+        } else if ev_type == "message_stop" {
+            break;
+        }
+    }
+
+    let (trailing, final_text) = filter.finish()?;
+    batcher.push(&trailing);
+    batcher.flush();
+    Ok(final_text)
+}
+
+/// Streaming variant of [`ai_chat_sync_cancellable`] parsing Ollama NDJSON and
+/// OpenAI/Anthropic SSE line-by-line, filtering `<think>...</think>` blocks safely across
+/// chunk boundaries, coalescing high-frequency tokens, and honoring `cancel_flag`.
+pub fn ai_chat_stream_cancellable<F>(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    cancel_flag: Option<&AtomicBool>,
+    on_chunk: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str, &str),
+{
+    if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err("Request cancelled".into());
+    }
+    let response = open_ai_chat_response(provider, endpoint, model, api_key, messages, true)?;
+    let reader = BufReader::new(response.into_reader());
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "ollama" => parse_ollama_ndjson_stream(reader, cancel_flag, on_chunk),
+        "anthropic" => parse_anthropic_sse_stream(reader, cancel_flag, on_chunk),
+        _ => parse_openai_sse_stream(reader, cancel_flag, on_chunk),
+    }
+}
+
 /// Cancellable variant of [`ai_chat_sync`] checking `cancel_flag` before the HTTP call
 /// and between response body read chunks so `ai:cancel` aborts in-flight requests cleanly.
 pub fn ai_chat_sync_cancellable(
@@ -1137,122 +1825,11 @@ pub fn ai_chat_sync_cancellable(
     messages: &[(String, String)],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
-    if messages.is_empty() {
-        return Err("No messages provided".into());
-    }
     if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
         return Err("Request cancelled".into());
     }
 
-    let prov = provider.trim().to_ascii_lowercase();
-    let trimmed_ep = endpoint.trim().trim_end_matches('/');
-
-    let response = match prov.as_str() {
-        "ollama" => {
-            let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
-            let target = format!("{base}/api/chat");
-            let msg_json: Vec<Value> = messages
-                .iter()
-                .map(|(r, c)| json!({ "role": r, "content": c }))
-                .collect();
-            let model_name = if model.trim().is_empty() {
-                "llama3.2"
-            } else {
-                model.trim()
-            };
-            let agent = active_ai_agent(is_loopback);
-            let body_with_think = json!({
-                "model": model_name,
-                "messages": msg_json,
-                "stream": false,
-                "think": false,
-            });
-            match agent
-                .post(&target)
-                .set("Content-Type", "application/json")
-                .send_json(body_with_think)
-            {
-                Ok(resp) => resp,
-                Err(ureq::Error::Status(400, resp)) => {
-                    let err_body = read_ureq_status_body(resp);
-                    if err_body.to_ascii_lowercase().contains("think") {
-                        let fallback_body = json!({
-                            "model": model_name,
-                            "messages": msg_json,
-                            "stream": false,
-                        });
-                        agent
-                            .post(&target)
-                            .set("Content-Type", "application/json")
-                            .send_json(fallback_body)
-                            .map_err(|e| format_ureq_error(&target, e))?
-                    } else {
-                        return Err(format_http_status_error(&target, 400, &err_body));
-                    }
-                }
-                Err(e) => return Err(format_ureq_error(&target, e)),
-            }
-        }
-        "anthropic" => {
-            let (target, is_local) = normalize_ai_chat_endpoint("anthropic", trimmed_ep)?;
-            if api_key.trim().is_empty() {
-                return Err("Anthropic API key is required".into());
-            }
-            let mut system_parts = Vec::new();
-            let mut conv_msgs = Vec::new();
-            for (r, c) in messages {
-                if r == "system" {
-                    system_parts.push(c.as_str());
-                } else {
-                    conv_msgs.push(json!({ "role": r, "content": c }));
-                }
-            }
-            if conv_msgs.is_empty() {
-                return Err(
-                    "At least one user or assistant message is required for Anthropic".into(),
-                );
-            }
-            let req = active_ai_agent(is_local)
-                .post(&target)
-                .set("Content-Type", "application/json")
-                .set("x-api-key", api_key.trim())
-                .set("anthropic-version", "2023-06-01");
-            let mut body = json!({
-                "model": if model.trim().is_empty() { "claude-sonnet-4-20250514" } else { model.trim() },
-                "max_tokens": 1024,
-                "messages": conv_msgs,
-            });
-            if !system_parts.is_empty() {
-                body["system"] = json!(system_parts.join("\n"));
-            }
-            req.send_json(body)
-                .map_err(|e| format_ureq_error(&target, e))?
-        }
-        _ => {
-            // OpenAI or custom OpenAI-compatible endpoint
-            let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
-            if !is_local && api_key.trim().is_empty() && target.contains("api.openai.com") {
-                return Err("OpenAI API key is required".into());
-            }
-            let mut req = active_ai_agent(is_local)
-                .post(&target)
-                .set("Content-Type", "application/json");
-            if !api_key.trim().is_empty() {
-                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
-            }
-            let msg_json: Vec<Value> = messages
-                .iter()
-                .map(|(r, c)| json!({ "role": r, "content": c }))
-                .collect();
-            let body = json!({
-                "model": if model.trim().is_empty() { "gpt-4o-mini" } else { model.trim() },
-                "messages": msg_json,
-                "stream": false,
-            });
-            req.send_json(body)
-                .map_err(|e| format_ureq_error(&target, e))?
-        }
-    };
+    let response = open_ai_chat_response(provider, endpoint, model, api_key, messages, false)?;
 
     let mut reader = response.into_reader().take(MAX_AI_RESPONSE_BYTES);
     let mut raw_bytes = Vec::new();
@@ -1592,5 +2169,209 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_think_filter_strips_across_chunk_boundaries_and_preserves_fallback() {
+        let mut filter = StreamingThinkFilter::new();
+        let mut visible = String::new();
+        for chunk in [
+            "<Th",
+            "InK>secret ",
+            "thought</th",
+            "ink>\n\nHello ",
+            "<b>world</b>!",
+        ] {
+            visible.push_str(&filter.push(chunk));
+        }
+        let (trailing, final_text) = filter.finish().unwrap();
+        visible.push_str(&trailing);
+        assert_eq!(visible, "Hello <b>world</b>!");
+        assert_eq!(final_text, "Hello <b>world</b>!");
+
+        // Reasoning-only fallback emits captured thinking when visible output is empty
+        let mut think_only = StreamingThinkFilter::new();
+        assert_eq!(think_only.push("<think>only reasoning</think>   "), "");
+        let (fb_delta, fb_final) = think_only.finish().unwrap();
+        assert_eq!(fb_delta, "only reasoning");
+        assert_eq!(fb_final, "only reasoning");
+
+        // Empty both -> error
+        let empty = StreamingThinkFilter::new();
+        assert!(empty.finish().is_err());
+    }
+
+    #[test]
+    fn parses_ollama_ndjson_openai_sse_and_anthropic_sse_streams() {
+        use std::io::Cursor;
+
+        let ollama_body = concat!(
+            "\n",
+            r#"{"message":{"content":"<thi"},"done":false}"#,
+            "\n",
+            r#"{"message":{"content":"nk>hidden</think>\nMerhaba "},"done":false}"#,
+            "\n",
+            r#"{"message":{"content":"Dünya!"},"done":true}"#,
+            "\n",
+        );
+        let mut chunks = Vec::new();
+        let ollama_out =
+            parse_ollama_ndjson_stream(Cursor::new(ollama_body.as_bytes()), None, |d, _f| {
+                chunks.push(d.to_string())
+            })
+            .unwrap();
+        assert_eq!(ollama_out, "Merhaba Dünya!");
+        assert_eq!(chunks.concat(), "Merhaba Dünya!");
+
+        let openai_body = concat!(
+            ": keep-alive\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"OpenAI\"}]}}]}\n\n",
+            "data: [DONE]\n",
+        );
+        let mut openai_chunks = Vec::new();
+        let openai_out =
+            parse_openai_sse_stream(Cursor::new(openai_body.as_bytes()), None, |d, _f| {
+                openai_chunks.push(d.to_string())
+            })
+            .unwrap();
+        assert_eq!(openai_out, "Hello OpenAI");
+        assert_eq!(openai_chunks.concat(), "Hello OpenAI");
+
+        let openai_err = "data: {\"error\":{\"message\":\"rate limit exceeded\"}}\n";
+        assert!(
+            parse_openai_sse_stream(Cursor::new(openai_err.as_bytes()), None, |_, _| {})
+                .unwrap_err()
+                .contains("rate limit exceeded")
+        );
+
+        let anthropic_body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\"}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"skip me\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude \"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"streams!\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let mut anth_chunks = Vec::new();
+        let anth_out =
+            parse_anthropic_sse_stream(Cursor::new(anthropic_body.as_bytes()), None, |d, _f| {
+                anth_chunks.push(d.to_string())
+            })
+            .unwrap();
+        assert_eq!(anth_out, "Claude streams!");
+        assert_eq!(anth_chunks.concat(), "Claude streams!");
+
+        let anth_err =
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n";
+        assert!(
+            parse_anthropic_sse_stream(Cursor::new(anth_err.as_bytes()), None, |_, _| {})
+                .unwrap_err()
+                .contains("overloaded")
+        );
+    }
+
+    #[test]
+    fn stream_line_reader_enforces_line_and_total_byte_caps_and_cancellation() {
+        use std::io::Cursor;
+
+        let big_line = format!("{}\n", "a".repeat(MAX_AI_STREAM_LINE_BYTES + 16));
+        let mut total = 0usize;
+        let err = read_bounded_line(
+            &mut Cursor::new(big_line.as_bytes()),
+            MAX_AI_STREAM_LINE_BYTES,
+            &mut total,
+            MAX_AI_STREAM_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("64 KiB"));
+
+        let cancel = AtomicBool::new(true);
+        let ndjson = "{\"message\":{\"content\":\"hi\"},\"done\":true}\n";
+        let cancel_err =
+            parse_ollama_ndjson_stream(Cursor::new(ndjson.as_bytes()), Some(&cancel), |_, _| {})
+                .unwrap_err();
+        assert!(cancel_err.contains("cancelled"));
+    }
+
+    #[test]
+    fn ai_chat_stream_cancellable_handles_ollama_400_think_fallback_over_loopback() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                reader.read_exact(&mut body_buf).unwrap();
+                let req_body = String::from_utf8_lossy(&body_buf);
+
+                if attempt == 0 {
+                    assert!(req_body.contains("\"think\":false"));
+                    assert!(req_body.contains("\"stream\":true"));
+                    let err_json = r#"{"error":"unknown field: think"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        err_json.len(),
+                        err_json
+                    );
+                    sock.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    assert!(!req_body.contains("\"think\""));
+                    assert!(req_body.contains("\"stream\":true"));
+                    let ndjson = concat!(
+                        r#"{"message":{"content":"Local "},"done":false}"#,
+                        "\n",
+                        r#"{"message":{"content":"Ollama"},"done":true}"#,
+                        "\n",
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        ndjson.len(),
+                        ndjson
+                    );
+                    sock.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let endpoint = format!("http://{}", addr);
+        let mut received = String::new();
+        let out = ai_chat_stream_cancellable(
+            "ollama",
+            &endpoint,
+            "llama3.2",
+            "",
+            &[("user".into(), "hi".into())],
+            None,
+            |delta, _full| received.push_str(delta),
+        )
+        .unwrap();
+        assert_eq!(out, "Local Ollama");
+        assert_eq!(received, "Local Ollama");
+        handle.join().unwrap();
     }
 }

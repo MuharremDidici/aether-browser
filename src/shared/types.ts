@@ -451,6 +451,35 @@ export interface AiModelsResponse {
   error?: string;
 }
 
+export interface AiStreamStartResponse {
+  ok: boolean;
+  requestId: string;
+  streaming: boolean;
+  provider?: string;
+  model?: string;
+  error?: string;
+  cancelled?: boolean;
+}
+
+export interface AiStreamChunkPayload {
+  requestId: string;
+  delta: string;
+  fullText: string;
+  seq: number;
+  provider?: string;
+  model?: string;
+}
+
+export interface AiStreamDonePayload {
+  requestId: string;
+  ok: boolean;
+  fullText: string;
+  cancelled?: boolean;
+  provider?: string;
+  model?: string;
+  error?: string;
+}
+
 export interface BrowserSettings {
   theme: ThemeMode;
   accentId: string;

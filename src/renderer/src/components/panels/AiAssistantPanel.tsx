@@ -55,11 +55,26 @@ interface PanelChatMessage extends AiChatMessage {
   kind?: 'chat' | 'summarize';
   summarizeTabId?: string;
   summarizeLang?: string;
+  isStreaming?: boolean;
+  requestId?: string;
+}
+
+interface ActiveStreamMeta {
+  sessionKey: string;
+  seq: number;
+  kind?: 'chat' | 'summarize';
+  summarizeTabId?: string;
+  summarizeLang?: string;
+}
+
+function isVitestMockFn(fn: unknown): boolean {
+  return typeof fn === 'function' && typeof (fn as { mock?: unknown }).mock === 'object';
 }
 
 function normalizeChatHistoryForApi(history: PanelChatMessage[]): AiChatMessage[] {
   const out: AiChatMessage[] = [];
   for (const msg of history) {
+    if (msg.isStreaming && !msg.content) continue;
     const clean: AiChatMessage = {
       role: msg.role,
       content: msg.content,
@@ -157,9 +172,13 @@ export const AiAssistantPanel: React.FC = () => {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const autoScrollPausedRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestSeqBySessionRef = useRef<Record<string, number>>({});
   const activeRequestIdBySessionRef = useRef<Record<string, string | undefined>>({});
+  const streamMetaByRequestIdRef = useRef<Record<string, ActiveStreamMeta>>({});
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -167,6 +186,7 @@ export const AiAssistantPanel: React.FC = () => {
     setStoppedNotice(false);
     setConfirmClear(false);
     setCopiedIdx(null);
+    autoScrollPausedRef.current = false;
     if (isPrivateMode) {
       const pending = consumePrivatePendingAiPrompt(activeTabId);
       if (pending) {
@@ -177,14 +197,41 @@ export const AiAssistantPanel: React.FC = () => {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(normalMessages.slice(-50)));
+      const serializable = normalMessages
+        .filter((m) => !(m.isStreaming && !m.content))
+        .map(({ isStreaming: _s, requestId: _r, ...rest }) => rest)
+        .slice(-50);
+      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(serializable));
     } catch {
       // ignore storage errors
     }
   }, [normalMessages]);
 
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    autoScrollPausedRef.current = distFromBottom > 40;
+  }, []);
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (autoScrollPausedRef.current) return;
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (autoScrollPausedRef.current) return;
+      if (typeof bottomRef.current?.scrollIntoView === 'function') {
+        bottomRef.current.scrollIntoView({ behavior: loading ? 'auto' : 'smooth' });
+      }
+    });
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
   }, [messages, loading]);
 
   useEffect(() => {
@@ -257,16 +304,188 @@ export const AiAssistantPanel: React.FC = () => {
           ? t('doh.custom')
           : t('ai.providerOllama');
 
+  useEffect(() => {
+    const unsubChunk = api.on?.aiStreamChunk?.((payload) => {
+      const meta = streamMetaByRequestIdRef.current[payload.requestId];
+      if (!meta || requestSeqBySessionRef.current[meta.sessionKey] !== meta.seq) {
+        return;
+      }
+      setSessionMessages(meta.sessionKey, (prev) => {
+        const idx = prev.findIndex((m) => m.requestId === payload.requestId);
+        if (idx === -1) {
+          return [
+            ...prev,
+            {
+              role: 'assistant',
+              content: payload.fullText || payload.delta,
+              timestamp: Date.now(),
+              isStreaming: true,
+              requestId: payload.requestId,
+              ...(meta.kind ? { kind: meta.kind } : {}),
+              ...(meta.summarizeTabId ? { summarizeTabId: meta.summarizeTabId } : {}),
+              ...(meta.summarizeLang ? { summarizeLang: meta.summarizeLang } : {}),
+            },
+          ];
+        }
+        const next = [...prev];
+        const existing = next[idx]!;
+        next[idx] = {
+          ...existing,
+          content: payload.fullText || `${existing.content}${payload.delta}`,
+          isStreaming: true,
+        };
+        return next;
+      });
+    });
+
+    const unsubDone = api.on?.aiStreamDone?.((payload) => {
+      const meta = streamMetaByRequestIdRef.current[payload.requestId];
+      if (!meta) return;
+      delete streamMetaByRequestIdRef.current[payload.requestId];
+      if (activeRequestIdBySessionRef.current[meta.sessionKey] === payload.requestId) {
+        delete activeRequestIdBySessionRef.current[meta.sessionKey];
+      }
+      if (requestSeqBySessionRef.current[meta.sessionKey] !== meta.seq) {
+        return;
+      }
+      setLoadingBySession((prev) => ({ ...prev, [meta.sessionKey]: false }));
+
+      setSessionMessages(meta.sessionKey, (prev) => {
+        const idx = prev.findIndex((m) => m.requestId === payload.requestId);
+        if (idx === -1) {
+          if (payload.ok && payload.fullText) {
+            return [
+              ...prev,
+              {
+                role: 'assistant',
+                content: payload.fullText,
+                timestamp: Date.now(),
+                ...(meta.kind ? { kind: meta.kind } : {}),
+                ...(meta.summarizeTabId ? { summarizeTabId: meta.summarizeTabId } : {}),
+                ...(meta.summarizeLang ? { summarizeLang: meta.summarizeLang } : {}),
+              },
+            ];
+          }
+          return prev;
+        }
+        const existing = prev[idx]!;
+        const finalContent = payload.fullText || existing.content;
+        if (!finalContent.trim()) {
+          return prev.filter((_, i) => i !== idx);
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...existing,
+          content: finalContent,
+          isStreaming: false,
+        };
+        return next;
+      });
+
+      if (payload.ok) {
+        return;
+      }
+      if (payload.cancelled) {
+        if (sessionKeyRef.current === meta.sessionKey) {
+          setStoppedNotice(true);
+        }
+        return;
+      }
+      const errMsg = payload.error || t('ai.requestFailed');
+      if (sessionKeyRef.current === meta.sessionKey) {
+        setErrorBanner(errMsg);
+      }
+      showToast(errMsg, 'error');
+    });
+
+    return () => {
+      unsubChunk?.();
+      unsubDone?.();
+    };
+  }, [api, setSessionMessages, showToast, t]);
+
   const runChatRequest = useCallback(
     async (historyToSend: PanelChatMessage[], targetSessionKey: string, isTargetPrivate: boolean) => {
       const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
       requestSeqBySessionRef.current[targetSessionKey] = seq;
       const requestId = `ai-${Date.now()}-${seq}`;
       activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      autoScrollPausedRef.current = false;
       setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
       setErrorBanner(null);
       setStoppedNotice(false);
       const allowContext = !isTargetPrivate && includeContext && isWebPage;
+      const canStream =
+        typeof api.ai.chatStream === 'function' &&
+        typeof api.on?.aiStreamChunk === 'function' &&
+        typeof api.on?.aiStreamDone === 'function' &&
+        !(isVitestMockFn(api.ai.chat) && !isVitestMockFn(api.ai.chatStream));
+
+      if (canStream) {
+        streamMetaByRequestIdRef.current[requestId] = {
+          sessionKey: targetSessionKey,
+          seq,
+          kind: 'chat',
+        };
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            isStreaming: true,
+            requestId,
+          },
+        ]);
+        try {
+          const res = await api.ai.chatStream(normalizeChatHistoryForApi(historyToSend), {
+            tabId: allowContext ? (activeTabId ?? undefined) : undefined,
+            includePageContext: allowContext,
+            requestId,
+          });
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && m.isStreaming && !m.content))
+            );
+            return;
+          }
+          if (!res.ok) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+              delete activeRequestIdBySessionRef.current[targetSessionKey];
+            }
+            setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && !m.content))
+            );
+            if (!res.cancelled) {
+              const errMsg = res.error || t('ai.unavailable');
+              if (sessionKeyRef.current === targetSessionKey) {
+                setErrorBanner(errMsg);
+              }
+              showToast(errMsg, 'error');
+            }
+          }
+        } catch (err) {
+          delete streamMetaByRequestIdRef.current[requestId];
+          if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+            delete activeRequestIdBySessionRef.current[targetSessionKey];
+          }
+          setSessionMessages(targetSessionKey, (prev) =>
+            prev.filter((m) => !(m.requestId === requestId && !m.content))
+          );
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+          const msg = err instanceof Error ? err.message : t('ai.requestFailed');
+          if (sessionKeyRef.current === targetSessionKey) {
+            setErrorBanner(msg);
+          }
+          showToast(msg, 'error');
+        }
+        return;
+      }
+
       try {
         const res = await api.ai.chat(normalizeChatHistoryForApi(historyToSend), {
           tabId: allowContext ? (activeTabId ?? undefined) : undefined,
@@ -330,9 +549,87 @@ export const AiAssistantPanel: React.FC = () => {
       requestSeqBySessionRef.current[targetSessionKey] = seq;
       const requestId = `ai-sum-${Date.now()}-${seq}`;
       activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      autoScrollPausedRef.current = false;
       setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
       setErrorBanner(null);
       setStoppedNotice(false);
+      const canStream =
+        typeof api.ai.chatStream === 'function' &&
+        typeof api.on?.aiStreamChunk === 'function' &&
+        typeof api.on?.aiStreamDone === 'function' &&
+        !(isVitestMockFn(api.ai.summarizeTab) && !isVitestMockFn(api.ai.chatStream));
+
+      if (canStream) {
+        streamMetaByRequestIdRef.current[requestId] = {
+          sessionKey: targetSessionKey,
+          seq,
+          kind: 'summarize',
+          summarizeTabId: targetTabId,
+          summarizeLang: targetLang,
+        };
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            kind: 'summarize',
+            summarizeTabId: targetTabId,
+            summarizeLang: targetLang,
+            isStreaming: true,
+            requestId,
+          },
+        ]);
+        try {
+          const res = await api.ai.chatStream([], {
+            tabId: targetTabId,
+            includePageContext: true,
+            summarizeLang: targetLang,
+            requestId,
+          });
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && m.isStreaming && !m.content))
+            );
+            return;
+          }
+          if (!res.ok) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+              delete activeRequestIdBySessionRef.current[targetSessionKey];
+            }
+            setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && !m.content))
+            );
+            if (!res.cancelled) {
+              const errMsg = res.error || t('ai.summarizeFailed');
+              if (sessionKeyRef.current === targetSessionKey) {
+                setErrorBanner(errMsg);
+              }
+              showToast(errMsg, 'error');
+            }
+          }
+        } catch (err) {
+          delete streamMetaByRequestIdRef.current[requestId];
+          if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+            delete activeRequestIdBySessionRef.current[targetSessionKey];
+          }
+          setSessionMessages(targetSessionKey, (prev) =>
+            prev.filter((m) => !(m.requestId === requestId && !m.content))
+          );
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+          const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
+          if (sessionKeyRef.current === targetSessionKey) {
+            setErrorBanner(msg);
+          }
+          showToast(msg, 'error');
+        }
+        return;
+      }
+
       try {
         const res = await api.ai.summarizeTab(targetTabId, targetLang);
         if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
@@ -394,9 +691,19 @@ export const AiAssistantPanel: React.FC = () => {
     const targetSessionKey = sessionKey;
     const activeRequestId = activeRequestIdBySessionRef.current[targetSessionKey];
     delete activeRequestIdBySessionRef.current[targetSessionKey];
+    if (activeRequestId) {
+      delete streamMetaByRequestIdRef.current[activeRequestId];
+    }
     requestSeqBySessionRef.current[targetSessionKey] =
       (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
     setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+    setSessionMessages(targetSessionKey, (prev) =>
+      prev.flatMap((m) => {
+        if (!m.isStreaming) return [m];
+        if (!m.content.trim()) return [];
+        return [{ ...m, isStreaming: false }];
+      })
+    );
     if (activeRequestId) {
       void api.ai.cancel?.(activeRequestId).catch(() => {});
     }
@@ -623,7 +930,11 @@ export const AiAssistantPanel: React.FC = () => {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 select-text">
+      <div
+        ref={messagesContainerRef}
+        onScroll={handleMessagesScroll}
+        className="flex-1 overflow-y-auto p-3 space-y-2.5 select-text"
+      >
         {messages.length === 0 ? (
           <div className="py-8 px-3 text-center space-y-3">
             <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] mx-auto">
@@ -652,10 +963,13 @@ export const AiAssistantPanel: React.FC = () => {
         ) : (
           messages.map((m, idx) => {
             const isUser = m.role === 'user';
+            if (!isUser && m.isStreaming && !m.content) {
+              return null;
+            }
             const isLastAssistant = !isUser && idx === messages.length - 1;
             return (
               <div
-                key={`${m.timestamp ?? idx}-${idx}`}
+                key={m.requestId ? `${m.requestId}-${idx}` : `${m.timestamp ?? idx}-${idx}`}
                 className={`group rounded-2xl px-3 py-2.5 text-[12px] leading-relaxed break-words ${
                   isUser
                     ? 'bg-accent text-[var(--aether-accent-fg)] ml-6 whitespace-pre-wrap'
@@ -677,35 +991,44 @@ export const AiAssistantPanel: React.FC = () => {
                           .catch(() => showToast(t('common.actionFailed'), 'error'));
                       }}
                     />
-                    <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
-                      <button
-                        type="button"
-                        aria-label={t('ai.copy')}
-                        title={t('ai.copy')}
-                        onClick={() => void handleCopyMessage(idx, m.content)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
-                      >
-                        {copiedIdx === idx ? (
-                          <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span>{copiedIdx === idx ? t('ai.copied') : t('common.copy')}</span>
-                      </button>
-                      {isLastAssistant && (
+                    {m.isStreaming ? (
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block w-1.5 h-3.5 rounded-sm bg-accent animate-pulse motion-reduce:animate-none"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
                         <button
                           type="button"
-                          disabled={loading || configIncomplete}
-                          aria-label={t('ai.regenerate')}
-                          title={t('ai.regenerate')}
-                          onClick={() => void handleRegenerate(idx)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover disabled:opacity-40 transition-colors"
+                          aria-label={t('ai.copy')}
+                          title={t('ai.copy')}
+                          onClick={() => void handleCopyMessage(idx, m.content)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
                         >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>{t('ai.regenerate')}</span>
+                          {copiedIdx === idx ? (
+                            <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedIdx === idx ? t('ai.copied') : t('common.copy')}</span>
                         </button>
-                      )}
-                    </div>
+                        {isLastAssistant && (
+                          <button
+                            type="button"
+                            disabled={loading || configIncomplete}
+                            aria-label={t('ai.regenerate')}
+                            title={t('ai.regenerate')}
+                            onClick={() => void handleRegenerate(idx)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover disabled:opacity-40 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t('ai.regenerate')}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </div>

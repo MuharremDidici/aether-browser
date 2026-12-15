@@ -3,6 +3,9 @@ import type {
   AiChatMessage,
   AiChatResponse,
   AiModelsResponse,
+  AiStreamChunkPayload,
+  AiStreamDonePayload,
+  AiStreamStartResponse,
   AppInstallStatus,
   AppUpdateState,
   Bookmark,
@@ -83,7 +86,9 @@ export function getChannelTimeoutMs(channel: string): number {
     return 0;
   }
   if (
-    (channel.startsWith('ai:') && channel !== IPC_INVOKE.AI_CANCEL) ||
+    (channel.startsWith('ai:') &&
+      channel !== IPC_INVOKE.AI_CANCEL &&
+      channel !== IPC_INVOKE.AI_CHAT_STREAM) ||
     channel === IPC_INVOKE.VAULT_CHECK_BREACHES ||
     channel === IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS ||
     channel === IPC_INVOKE.IMPORTER_RUN ||
@@ -1212,6 +1217,24 @@ export function createNativeRustAPI(
           ...(resolvedDraft ? { draftConfig: resolvedDraft } : {}),
         });
       },
+      chatStream: (
+        messages: AiChatMessage[],
+        options?: {
+          tabId?: string;
+          includePageContext?: boolean;
+          summarizeLang?: string;
+          draftConfig?: AiDraftConfig;
+          requestId?: string;
+        },
+        draftConfig?: AiDraftConfig
+      ) => {
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
+        return invoke<AiStreamStartResponse>(IPC_INVOKE.AI_CHAT_STREAM, {
+          messages,
+          ...(options ?? {}),
+          ...(resolvedDraft ? { draftConfig: resolvedDraft } : {}),
+        });
+      },
       summarizeTab: (tabId: string, language?: string) =>
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
       listModels: (endpoint?: string) =>
@@ -1295,6 +1318,8 @@ export function createNativeRustAPI(
         subscribe<{ active: boolean; ratio?: number }>(IPC_EVENTS.TAB_DROP_PREVIEW, cb),
       tabUnresponsive: (cb) =>
         subscribe<{ tabId: string; unresponsive?: boolean }>(IPC_EVENTS.TAB_UNRESPONSIVE, cb),
+      aiStreamChunk: (cb) => subscribe<AiStreamChunkPayload>(IPC_EVENTS.AI_STREAM_CHUNK, cb),
+      aiStreamDone: (cb) => subscribe<AiStreamDonePayload>(IPC_EVENTS.AI_STREAM_DONE, cb),
     },
   };
 }

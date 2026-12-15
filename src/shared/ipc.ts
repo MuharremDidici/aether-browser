@@ -2,6 +2,9 @@ import type {
   AiChatMessage,
   AiChatResponse,
   AiModelsResponse,
+  AiStreamChunkPayload,
+  AiStreamDonePayload,
+  AiStreamStartResponse,
   AppInstallStatus,
   AppUpdateState,
   Bookmark,
@@ -270,6 +273,7 @@ export const IPC_INVOKE = {
 
   // Privacy-First AI Assistant
   AI_CHAT: 'ai:chat',
+  AI_CHAT_STREAM: 'ai:chat-stream',
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
   AI_LIST_MODELS: 'ai:list-models',
   AI_CANCEL: 'ai:cancel',
@@ -321,6 +325,8 @@ export const IPC_EVENTS = {
   TUNNEL_STATUS_CHANGED: 'event:tunnel-status-changed',
   TAB_DROP_PREVIEW: 'event:tab-drop-preview',
   TAB_UNRESPONSIVE: 'event:tab-unresponsive',
+  AI_STREAM_CHUNK: 'event:ai-stream-chunk',
+  AI_STREAM_DONE: 'event:ai-stream-done',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -632,6 +638,17 @@ export interface AetherAPI {
       },
       draftConfig?: AiDraftConfig
     ): Promise<AiChatResponse>;
+    chatStream(
+      messages: AiChatMessage[],
+      options?: {
+        tabId?: string;
+        includePageContext?: boolean;
+        summarizeLang?: string;
+        draftConfig?: AiDraftConfig;
+        requestId?: string;
+      },
+      draftConfig?: AiDraftConfig
+    ): Promise<AiStreamStartResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
     listModels(endpoint?: string): Promise<AiModelsResponse>;
     cancel(requestId?: string): Promise<boolean>;
@@ -684,5 +701,7 @@ export interface AetherAPI {
     tunnelStatusChanged(cb: (status: TunnelStatus) => void): () => void;
     tabDropPreview(cb: (payload: { active: boolean; ratio?: number }) => void): () => void;
     tabUnresponsive(cb: (payload: { tabId: string; unresponsive?: boolean }) => void): () => void;
+    aiStreamChunk(cb: (payload: AiStreamChunkPayload) => void): () => void;
+    aiStreamDone(cb: (payload: AiStreamDonePayload) => void): () => void;
   };
 }

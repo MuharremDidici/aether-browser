@@ -10,6 +10,8 @@ import {
   SEARCH_ENGINES,
 } from '@shared/constants';
 import type {
+  AiStreamChunkPayload,
+  AiStreamDonePayload,
   AppInstallStatus,
   AppUpdateState,
   Bookmark,
@@ -388,7 +390,19 @@ export function createPreviewFallbackAPI(): AetherAPI {
     shieldStats: new Set<(s: ShieldStats) => void>(),
     tunnelStatus: new Set<(s: TunnelStatus) => void>(),
     vaultStatus: new Set<(s: VaultStatus) => void>(),
+    aiStreamChunk: new Set<(p: AiStreamChunkPayload) => void>(),
+    aiStreamDone: new Set<(p: AiStreamDonePayload) => void>(),
   };
+  const activeAiStreams = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout> | null;
+      fullText: string;
+      provider: string;
+      model: string;
+      cancelled: boolean;
+    }
+  >();
   const zoomByOrigin = new Map<string, number>();
 
   const emitTabs = () =>
@@ -2288,6 +2302,80 @@ export function createPreviewFallbackAPI(): AetherAPI {
           model: resolvedDraft?.model || settings.aiModel,
         };
       },
+      async chatStream(messages, options, draftConfig) {
+        const requestId = options?.requestId?.trim() || nextId('ai');
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
+        const provider = resolvedDraft?.provider || settings.aiProvider;
+        const model = resolvedDraft?.model || settings.aiModel;
+        if (!options?.summarizeLang && messages.length === 0) {
+          return {
+            ok: false,
+            requestId,
+            streaming: false,
+            provider,
+            model,
+            error: 'No messages provided',
+          };
+        }
+        const targetTab = options?.tabId ? tabs.find((x) => x.id === options.tabId) : undefined;
+        const last = messages[messages.length - 1]?.content ?? '';
+        const fullResponse = options?.summarizeLang
+          ? `Preview summary for "${targetTab?.title ?? options.tabId ?? 'Current Page'}": concise highlights streamed token by token.`
+          : `Preview AI response for: ${last.slice(0, 80)}`;
+        const tokens = fullResponse.match(/\S+\s*/g) ?? [fullResponse];
+        const streamState = {
+          timer: null as ReturnType<typeof setTimeout> | null,
+          fullText: '',
+          provider,
+          model,
+          cancelled: false,
+        };
+        activeAiStreams.set(requestId, streamState);
+
+        let index = 0;
+        const pumpNext = () => {
+          if (streamState.cancelled || !activeAiStreams.has(requestId)) {
+            return;
+          }
+          if (index < tokens.length) {
+            const delta = tokens[index] ?? '';
+            index += 1;
+            streamState.fullText += delta;
+            listeners.aiStreamChunk.forEach((cb) =>
+              cb({
+                requestId,
+                delta,
+                fullText: streamState.fullText,
+                seq: index,
+                provider,
+                model,
+              })
+            );
+            streamState.timer = setTimeout(pumpNext, 25);
+            return;
+          }
+          activeAiStreams.delete(requestId);
+          listeners.aiStreamDone.forEach((cb) =>
+            cb({
+              requestId,
+              ok: true,
+              fullText: streamState.fullText,
+              cancelled: false,
+              provider,
+              model,
+            })
+          );
+        };
+        streamState.timer = setTimeout(pumpNext, 25);
+
+        return {
+          ok: true,
+          requestId,
+          streaming: true,
+          provider,
+          model,
+        };
+      },
       async summarizeTab(tabId) {
         const t = tabs.find((x) => x.id === tabId);
         return {
@@ -2300,7 +2388,35 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async listModels() {
         return { ok: true, models: ['llama3.2', 'qwen3.5:9b'] };
       },
-      async cancel() {
+      async cancel(requestId?: string) {
+        const cancelOne = (id: string) => {
+          const entry = activeAiStreams.get(id);
+          if (!entry) return;
+          entry.cancelled = true;
+          if (entry.timer !== null) {
+            clearTimeout(entry.timer);
+            entry.timer = null;
+          }
+          activeAiStreams.delete(id);
+          listeners.aiStreamDone.forEach((cb) =>
+            cb({
+              requestId: id,
+              ok: false,
+              fullText: entry.fullText,
+              cancelled: true,
+              provider: entry.provider,
+              model: entry.model,
+              error: 'Request cancelled',
+            })
+          );
+        };
+        if (requestId) {
+          cancelOne(requestId);
+        } else {
+          for (const id of Array.from(activeAiStreams.keys())) {
+            cancelOne(id);
+          }
+        }
         return true;
       },
     },
@@ -2524,6 +2640,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       tabDropPreview: noopUnsub,
       tabUnresponsive: noopUnsub,
+      aiStreamChunk(cb) {
+        listeners.aiStreamChunk.add(cb);
+        return () => listeners.aiStreamChunk.delete(cb);
+      },
+      aiStreamDone(cb) {
+        listeners.aiStreamDone.add(cb);
+        return () => listeners.aiStreamDone.delete(cb);
+      },
     },
   };
 }

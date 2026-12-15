@@ -7,10 +7,214 @@ use crate::translator;
 use crate::webview2_hooks;
 use aether_core::models::{BrowserSettings, TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use tao::window::Window;
+
+static STREAMING_AI_IPC_IDS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn mark_streaming_ipc_id(ipc_id: &str) {
+    if let Ok(mut set) = STREAMING_AI_IPC_IDS.lock() {
+        set.insert(ipc_id.to_string());
+    }
+}
+
+fn take_streaming_ipc_id(ipc_id: &str) -> bool {
+    STREAMING_AI_IPC_IDS
+        .lock()
+        .map(|mut set| set.remove(ipc_id))
+        .unwrap_or(false)
+}
+
+fn parse_ai_messages(obj: &Value) -> Vec<(String, String)> {
+    obj.get("messages")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let role = m.get("role")?.as_str()?.to_string();
+                    let content = m.get("content")?.as_str()?.to_string();
+                    Some((role, content))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_ai_messages_with_context(
+    mut messages: Vec<(String, String)>,
+    page_title: &str,
+    page_url: &str,
+    page_text: &str,
+    summarize_lang: Option<&str>,
+) -> Vec<(String, String)> {
+    let excerpt: String = page_text.chars().take(12_000).collect();
+    if let Some(lang) = summarize_lang {
+        let prompt = format!(
+            "Summarize the following webpage clearly in language '{lang}' with concise bullet points.\n\nTitle: {page_title}\nURL: {page_url}\n\nContent:\n{excerpt}"
+        );
+        return vec![
+            (
+                "system".into(),
+                "You are Aether Browser's privacy-first reading assistant. Be concise and accurate."
+                    .into(),
+            ),
+            ("user".into(), prompt),
+        ];
+    }
+    if !excerpt.trim().is_empty() {
+        messages.insert(
+            0,
+            (
+                "system".into(),
+                format!(
+                    "Context of the user's currently open tab:\nTitle: {page_title}\nURL: {page_url}\n\n{excerpt}"
+                ),
+            ),
+        );
+    }
+    messages
+}
+
+pub(crate) fn format_ai_stream_chunk_payload(
+    request_id: &str,
+    delta: &str,
+    full_text: &str,
+    seq: u64,
+    provider: &str,
+    model: &str,
+) -> Value {
+    json!({
+        "requestId": request_id,
+        "delta": delta,
+        "fullText": full_text,
+        "seq": seq,
+        "provider": provider,
+        "model": model,
+    })
+}
+
+pub(crate) fn format_ai_stream_done_payload(
+    request_id: &str,
+    result: Result<String, String>,
+    last_full_text: &str,
+    cancelled: bool,
+    provider: &str,
+    model: &str,
+) -> Value {
+    match result {
+        Ok(final_text) => json!({
+            "requestId": request_id,
+            "ok": true,
+            "fullText": final_text,
+            "cancelled": false,
+            "provider": provider,
+            "model": model,
+        }),
+        Err(err) => json!({
+            "requestId": request_id,
+            "ok": false,
+            "fullText": last_full_text,
+            "cancelled": cancelled || err == "Request cancelled",
+            "provider": provider,
+            "model": model,
+            "error": err,
+        }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_ai_stream_preflight(
+    settings: &BrowserSettings,
+    draft: Option<&DraftAiConfig>,
+    messages: &[(String, String)],
+    include_ctx: bool,
+    summarize_lang: Option<&str>,
+    tab_is_private: bool,
+    page_url: &str,
+) -> Result<(String, String, String, String), String> {
+    let (provider, endpoint, model, api_key) = resolve_effective_ai_config(settings, draft);
+    let is_summarize = summarize_lang.is_some();
+    if include_ctx || is_summarize {
+        check_ai_page_context_allowed(
+            tab_is_private,
+            page_url,
+            &provider,
+            &endpoint,
+            &settings.shield.forgetful_domains,
+        )?;
+    }
+    translator::validate_ai_chat_preflight(&provider, &endpoint, &api_key, messages, is_summarize)?;
+    let effective_model = translator::effective_ai_model(&provider, &model);
+    Ok((provider, endpoint, effective_model, api_key))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_ai_stream_worker(
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<tao::window::WindowId>,
+    request_id: String,
+    cancel_flag: Arc<AtomicBool>,
+    provider: String,
+    endpoint: String,
+    model: String,
+    api_key: String,
+    messages: Vec<(String, String)>,
+) {
+    std::thread::spawn(move || {
+        let mut seq: u64 = 0;
+        let mut last_full_text = String::new();
+        let result = translator::ai_chat_stream_cancellable(
+            &provider,
+            &endpoint,
+            &model,
+            &api_key,
+            &messages,
+            Some(&cancel_flag),
+            |delta, full_text| {
+                last_full_text.clear();
+                last_full_text.push_str(full_text);
+                if delta.is_empty() {
+                    return;
+                }
+                seq += 1;
+                if let Some(wid) = window_id {
+                    let _ = proxy.send_event(UserEvent::EmitEvent {
+                        window_id: wid,
+                        channel: "event:ai-stream-chunk".to_string(),
+                        payload: format_ai_stream_chunk_payload(
+                            &request_id,
+                            delta,
+                            full_text,
+                            seq,
+                            &provider,
+                            &model,
+                        ),
+                    });
+                }
+            },
+        );
+
+        let cancelled = cancel_flag.load(Ordering::Acquire);
+        let done_payload = format_ai_stream_done_payload(
+            &request_id,
+            result,
+            &last_full_text,
+            cancelled,
+            &provider,
+            &model,
+        );
+        if let Some(wid) = window_id {
+            let _ = proxy.send_event(UserEvent::EmitEvent {
+                window_id: wid,
+                channel: "event:ai-stream-done".to_string(),
+                payload: done_payload,
+            });
+        }
+    });
+}
 
 pub struct AiPageContextRequest {
     pub ipc_id: String,
@@ -313,15 +517,28 @@ impl BrowserEngine {
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
                 if job.cancel_flag.load(Ordering::Acquire) {
-                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                        id: job.ipc_id,
-                        ok: true,
-                        payload: json!({
+                    let is_stream = take_streaming_ipc_id(&job.ipc_id);
+                    self.active_ai_requests.remove(&job.request_id);
+                    let payload = if is_stream {
+                        json!({
+                            "ok": false,
+                            "requestId": job.request_id,
+                            "streaming": false,
+                            "error": "Request cancelled",
+                            "cancelled": true,
+                        })
+                    } else {
+                        json!({
                             "ok": false,
                             "message": "",
                             "error": "Request cancelled",
                             "cancelled": true,
-                        }),
+                        })
+                    };
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: job.ipc_id,
+                        ok: true,
+                        payload,
                     });
                     return;
                 }
@@ -371,14 +588,26 @@ impl BrowserEngine {
     pub fn on_translate_dom_extract_failed(&mut self, tab_id: String, ipc_id: String) {
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: job.ipc_id,
-                    ok: true,
-                    payload: json!({
+                let is_stream = take_streaming_ipc_id(&job.ipc_id);
+                self.active_ai_requests.remove(&job.request_id);
+                let payload = if is_stream {
+                    json!({
+                        "ok": false,
+                        "requestId": job.request_id,
+                        "streaming": false,
+                        "error": "Failed to extract page content",
+                    })
+                } else {
+                    json!({
                         "ok": false,
                         "message": "",
                         "error": "Failed to extract page content",
-                    }),
+                    })
+                };
+                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                    id: job.ipc_id,
+                    ok: true,
+                    payload,
                 });
             }
             return;
@@ -407,9 +636,9 @@ impl BrowserEngine {
     pub fn on_ai_page_context_ready(&self, req: AiPageContextRequest) {
         let AiPageContextRequest {
             ipc_id,
-            request_id: _request_id,
+            request_id,
             cancel_flag,
-            mut messages,
+            messages,
             page_title,
             page_url,
             page_text,
@@ -417,16 +646,28 @@ impl BrowserEngine {
             tab_is_private,
             draft_config,
         } = req;
+        let is_stream = take_streaming_ipc_id(&ipc_id);
         if cancel_flag.load(Ordering::Acquire) {
-            let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                id: ipc_id,
-                ok: true,
-                payload: json!({
+            let payload = if is_stream {
+                json!({
+                    "ok": false,
+                    "requestId": request_id,
+                    "streaming": false,
+                    "error": "Request cancelled",
+                    "cancelled": true,
+                })
+            } else {
+                json!({
                     "ok": false,
                     "message": "",
                     "error": "Request cancelled",
                     "cancelled": true,
-                }),
+                })
+            };
+            let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload,
             });
             return;
         }
@@ -445,42 +686,62 @@ impl BrowserEngine {
                 &endpoint,
                 &forgetful_domains,
             ) {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!({
+                let payload = if is_stream {
+                    json!({
+                        "ok": false,
+                        "requestId": request_id,
+                        "streaming": false,
+                        "error": err,
+                    })
+                } else {
+                    json!({
                         "ok": false,
                         "message": "",
                         "error": err,
-                    }),
+                    })
+                };
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload,
                 });
                 return;
             }
         }
 
-        let excerpt: String = page_text.chars().take(12_000).collect();
-        if let Some(lang) = summarize_lang {
-            let prompt = format!(
-                "Summarize the following webpage clearly in language '{lang}' with concise bullet points.\n\nTitle: {page_title}\nURL: {page_url}\n\nContent:\n{excerpt}"
+        let messages = build_ai_messages_with_context(
+            messages,
+            &page_title,
+            &page_url,
+            &page_text,
+            summarize_lang.as_deref(),
+        );
+
+        if is_stream {
+            let effective_model = translator::effective_ai_model(&provider, &model);
+            spawn_ai_stream_worker(
+                proxy.clone(),
+                self.window_id,
+                request_id.clone(),
+                cancel_flag,
+                provider.clone(),
+                endpoint,
+                effective_model.clone(),
+                api_key,
+                messages,
             );
-            messages = vec![
-                (
-                    "system".into(),
-                    "You are Aether Browser's privacy-first reading assistant. Be concise and accurate."
-                        .into(),
-                ),
-                ("user".into(), prompt),
-            ];
-        } else if !excerpt.trim().is_empty() {
-            messages.insert(
-                0,
-                (
-                    "system".into(),
-                    format!(
-                        "Context of the user's currently open tab:\nTitle: {page_title}\nURL: {page_url}\n\n{excerpt}"
-                    ),
-                ),
-            );
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": true,
+                    "requestId": request_id,
+                    "streaming": true,
+                    "provider": provider,
+                    "model": effective_model,
+                }),
+            });
+            return;
         }
 
         std::thread::spawn(move || {
@@ -690,19 +951,7 @@ impl BrowserEngine {
                     request_id.clone(),
                     (msg.id.clone(), Arc::clone(&cancel_flag)),
                 );
-                let messages: Vec<(String, String)> = obj
-                    .get("messages")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|m| {
-                                let role = m.get("role")?.as_str()?.to_string();
-                                let content = m.get("content")?.as_str()?.to_string();
-                                Some((role, content))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let messages = parse_ai_messages(&obj);
                 let include_ctx = obj
                     .get("includePageContext")
                     .and_then(|v| v.as_bool())
@@ -796,6 +1045,153 @@ impl BrowserEngine {
                     draft_config,
                 });
                 Some(IpcReply::Deferred)
+            }
+            "ai:chat-stream" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let request_id = obj
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| msg.id.clone());
+                let messages = parse_ai_messages(&obj);
+                let include_ctx = obj
+                    .get("includePageContext")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let summarize_lang = obj
+                    .get("summarizeLang")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let draft_config = parse_draft_ai_config(&obj);
+                let tab_id = obj
+                    .get("tabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                let (page_title, page_url, tab_is_private) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone(), t.is_private))
+                    .unwrap_or_default();
+
+                let settings = self.storage_lock().settings();
+                let (provider, endpoint, effective_model, api_key) =
+                    match validate_ai_stream_preflight(
+                        &settings,
+                        draft_config.as_ref(),
+                        &messages,
+                        include_ctx,
+                        summarize_lang.as_deref(),
+                        tab_is_private,
+                        &page_url,
+                    ) {
+                        Ok(cfg) => cfg,
+                        Err(err) => {
+                            return Some(IpcReply::Immediate(
+                                msg.id.clone(),
+                                true,
+                                json!({
+                                    "ok": false,
+                                    "requestId": request_id,
+                                    "streaming": false,
+                                    "error": err,
+                                }),
+                            ));
+                        }
+                    };
+
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                self.active_ai_requests
+                    .retain(|_, (_, f)| Arc::strong_count(f) > 1);
+
+                if include_ctx || summarize_lang.is_some() {
+                    if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        if let Some(tab) = self
+                            .tabs
+                            .iter_mut()
+                            .find(|t| t.id == tab_id && t.is_suspended)
+                        {
+                            webview2_hooks::resume_webview(wv);
+                            tab.is_suspended = false;
+                            self.pending_suspend_tabs.remove(&tab_id);
+                        }
+                        self.active_ai_requests.insert(
+                            request_id.clone(),
+                            (msg.id.clone(), Arc::clone(&cancel_flag)),
+                        );
+                        mark_streaming_ipc_id(&msg.id);
+                        let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
+                        let extract_lang = summarize_lang.clone().unwrap_or_default();
+                        self.pending_ai_jobs.insert(
+                            token.clone(),
+                            PendingAiJob {
+                                ipc_id: msg.id.clone(),
+                                request_id,
+                                cancel_flag,
+                                tab_id: tab_id.clone(),
+                                messages,
+                                page_title,
+                                page_url,
+                                summarize_lang,
+                                is_private: tab_is_private,
+                                draft_config,
+                            },
+                        );
+                        webview2_hooks::extract_translatable_nodes_async(
+                            wv,
+                            tab_id,
+                            extract_lang,
+                            token,
+                            self.proxy.clone(),
+                        );
+                        return Some(IpcReply::Deferred);
+                    }
+                    if summarize_lang.is_some() {
+                        return Some(IpcReply::Immediate(
+                            msg.id.clone(),
+                            true,
+                            json!({
+                                "ok": false,
+                                "requestId": request_id,
+                                "streaming": false,
+                                "error": "No active web page to summarize",
+                            }),
+                        ));
+                    }
+                }
+
+                self.active_ai_requests.insert(
+                    request_id.clone(),
+                    (msg.id.clone(), Arc::clone(&cancel_flag)),
+                );
+                spawn_ai_stream_worker(
+                    self.proxy.clone(),
+                    self.window_id,
+                    request_id.clone(),
+                    cancel_flag,
+                    provider.clone(),
+                    endpoint,
+                    effective_model.clone(),
+                    api_key,
+                    messages,
+                );
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!({
+                        "ok": true,
+                        "requestId": request_id,
+                        "streaming": true,
+                        "provider": provider,
+                        "model": effective_model,
+                    }),
+                ))
             }
             "ai:summarize-tab" => {
                 let obj = msg.args.first().cloned().unwrap_or(json!({}));
@@ -956,15 +1352,27 @@ impl BrowserEngine {
                 );
                 let any_cancelled = !cancelled_ids.is_empty();
                 for cid in cancelled_ids {
-                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                        id: cid,
-                        ok: true,
-                        payload: json!({
+                    let is_stream = take_streaming_ipc_id(&cid);
+                    let payload = if is_stream {
+                        json!({
+                            "ok": false,
+                            "requestId": req_id.unwrap_or(&cid),
+                            "streaming": false,
+                            "error": "Request cancelled",
+                            "cancelled": true,
+                        })
+                    } else {
+                        json!({
                             "ok": false,
                             "message": "",
                             "error": "Request cancelled",
                             "cancelled": true,
-                        }),
+                        })
+                    };
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: cid,
+                        ok: true,
+                        payload,
                     });
                 }
                 Some(IpcReply::Immediate(
@@ -1398,5 +1806,91 @@ mod tests {
         assert_eq!(cancelled_rest, vec!["ipc-2".to_string()]);
         assert!(f2_hold.load(Ordering::Acquire));
         assert!(active.is_empty());
+    }
+
+    #[test]
+    fn ai_chat_stream_preflight_validates_privacy_keys_and_formats_stream_payloads() {
+        use super::{
+            format_ai_stream_chunk_payload, format_ai_stream_done_payload, parse_draft_ai_config,
+            validate_ai_stream_preflight,
+        };
+        use aether_core::models::BrowserSettings;
+        use serde_json::json;
+
+        let settings = BrowserSettings {
+            ai_provider: "openai".into(),
+            ai_endpoint: "https://api.openai.com/v1".into(),
+            ai_model: "gpt-4o-mini".into(),
+            ai_api_key: "sk-saved".into(),
+            ..Default::default()
+        };
+        let msgs = vec![("user".to_string(), "Summarize".to_string())];
+
+        // Private tab + external OpenAI with page context -> rejected
+        let err = validate_ai_stream_preflight(
+            &settings,
+            None,
+            &msgs,
+            true,
+            None,
+            true,
+            "https://private.example",
+        )
+        .unwrap_err();
+        assert!(err.contains("private or forgetful"));
+
+        // Draft config switching endpoint origin strips saved key -> OpenAI key required
+        let evil_draft = parse_draft_ai_config(&json!({
+            "draftConfig": {
+                "provider": "openai",
+                "endpoint": "https://api.openai.com/v1",
+            }
+        }));
+        let ok = validate_ai_stream_preflight(
+            &settings,
+            evil_draft.as_ref(),
+            &msgs,
+            false,
+            None,
+            false,
+            "https://example.com",
+        )
+        .unwrap();
+        assert_eq!(ok.0, "openai");
+        assert_eq!(ok.2, "gpt-4o-mini");
+        assert_eq!(ok.3, "sk-saved");
+
+        // Empty messages without summarizeLang -> rejected
+        assert!(validate_ai_stream_preflight(
+            &settings,
+            None,
+            &[],
+            false,
+            None,
+            false,
+            "https://example.com"
+        )
+        .is_err());
+
+        // Chunk & done payload shapes match TypeScript contracts
+        let chunk =
+            format_ai_stream_chunk_payload("req-9", "Hello", "Hello", 1, "ollama", "llama3.2");
+        assert_eq!(chunk["requestId"], "req-9");
+        assert_eq!(chunk["delta"], "Hello");
+        assert_eq!(chunk["fullText"], "Hello");
+        assert_eq!(chunk["seq"], 1);
+
+        let cancelled_done = format_ai_stream_done_payload(
+            "req-9",
+            Err("Request cancelled".into()),
+            "Partial reply",
+            true,
+            "ollama",
+            "llama3.2",
+        );
+        assert_eq!(cancelled_done["ok"], false);
+        assert_eq!(cancelled_done["cancelled"], true);
+        assert_eq!(cancelled_done["fullText"], "Partial reply");
+        assert_eq!(cancelled_done["error"], "Request cancelled");
     }
 }
