@@ -32,7 +32,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::models::{now_millis, Bookmark, BrowserSettings, ReadingListItem, Workspace};
 use crate::net::is_ssrf_blocked_ip;
-use crate::secrets::{decrypt_secret, encrypt_secret};
+use crate::secrets::{
+    decrypt_secret, decrypt_secret_bytes_with_entropy, encrypt_secret,
+    encrypt_secret_bytes_with_entropy,
+};
 use crate::storage::{write_bytes_atomic, StorageManager};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -65,6 +68,14 @@ pub const SYNC_NONCE_LEN: usize = 12;
 
 const BYOS_HTTP_TIMEOUT_SECS: u64 = 15;
 const BYOS_PUT_MAX_ATTEMPTS: usize = 3;
+const BYOS_412_BACKOFF_MIN_MS: u64 = 150;
+const BYOS_412_BACKOFF_MAX_MS: u64 = 1200;
+const SYNC_STATE_MAGIC_PREFIX: &str = "AETHERSYNCSTATE1:";
+const SYNC_STATE_DPAPI_ENTROPY: &[u8] = b"aether-sync:state-v1";
+
+fn default_true() -> bool {
+    true
+}
 
 const SYNCED_SETTINGS_KEYS: &[&str] = &[
     "theme",
@@ -102,7 +113,6 @@ const SYNCED_SETTINGS_KEYS: &[&str] = &[
     "themeScheduleDarkStart",
     "themeScheduleLightTheme",
     "themeScheduleDarkTheme",
-    "strictUpdateSignature",
     "vaultAutoLockMinutes",
     "shortcutOverrides",
 ];
@@ -254,6 +264,10 @@ pub struct SyncLocalState {
     pub namespace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_etag: Option<String>,
+    #[serde(default)]
+    pub last_remote_revision: u64,
+    #[serde(default = "default_true")]
+    pub auto_sync_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +287,8 @@ impl Default for SyncLocalState {
             kdf: None,
             namespace_id: None,
             remote_etag: None,
+            last_remote_revision: 0,
+            auto_sync_enabled: true,
             last_sync_at: None,
             last_error: None,
             records: SyncSnapshot::default(),
@@ -290,15 +306,38 @@ pub struct SyncStatus {
     pub collections: SyncCollectionsConfig,
     pub endpoint_url: Option<String>,
     pub has_bearer_token: bool,
+    #[serde(default)]
+    pub unauthenticated_endpoint: bool,
+    #[serde(default)]
+    pub auto_sync_enabled: bool,
     pub last_sync_at: Option<u64>,
     pub last_error: Option<String>,
     pub syncing: bool,
 }
 
 impl SyncLocalState {
+    pub fn has_key_configured(&self) -> bool {
+        self.encrypted_root_key.is_some() && self.kdf.is_some() && self.namespace_id.is_some()
+    }
+
+    pub fn has_endpoint_configured(&self) -> bool {
+        self.endpoint_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Returns `true` when automatic background BYOS sync is enabled and both key + endpoint are configured.
+    pub fn is_auto_sync_ready(&self) -> bool {
+        self.auto_sync_enabled && self.has_key_configured() && self.has_endpoint_configured()
+    }
+
     pub fn to_status(&self, syncing: bool) -> SyncStatus {
-        let configured =
-            self.encrypted_root_key.is_some() && self.kdf.is_some() && self.namespace_id.is_some();
+        let configured = self.has_key_configured();
+        let has_endpoint = self.has_endpoint_configured();
+        let has_bearer_token = self
+            .encrypted_bearer_token
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
         SyncStatus {
             configured,
             device_id: self.device_id.clone(),
@@ -306,10 +345,9 @@ impl SyncLocalState {
             revision: self.revision,
             collections: self.collections.clone(),
             endpoint_url: self.endpoint_url.clone(),
-            has_bearer_token: self
-                .encrypted_bearer_token
-                .as_deref()
-                .is_some_and(|s| !s.is_empty()),
+            has_bearer_token,
+            unauthenticated_endpoint: has_endpoint && !has_bearer_token,
+            auto_sync_enabled: self.is_auto_sync_ready(),
             last_sync_at: self.last_sync_at,
             last_error: self.last_error.clone(),
             syncing,
@@ -1779,8 +1817,36 @@ fn byos_put_envelope(
     }
 }
 
-/// Executes a full zero-knowledge BYOS sync cycle (`GET -> merge -> PUT` with `ETag` / `If-Match`
-/// and up to 3 attempts on `412 Precondition Failed`).
+/// Validates that a remote envelope revision has not rolled back below `last_remote_revision`.
+pub fn validate_remote_revision(
+    remote_revision: u64,
+    last_remote_revision: u64,
+) -> Result<(), String> {
+    if remote_revision < last_remote_revision {
+        return Err(format!(
+            "Sync anti-rollback error: remote revision {remote_revision} is older than last seen remote revision {last_remote_revision}"
+        ));
+    }
+    Ok(())
+}
+
+/// Computes bounded jittered backoff within `150ms..=1200ms` for `412 Precondition Failed` retries.
+pub(crate) fn compute_byos_412_backoff(attempt: usize, jitter_unit: u64) -> Duration {
+    let shift = (attempt as u32).min(3);
+    let low =
+        (BYOS_412_BACKOFF_MIN_MS.saturating_mul(1u64 << shift)).min(BYOS_412_BACKOFF_MAX_MS / 2);
+    let high = low.saturating_mul(2).min(BYOS_412_BACKOFF_MAX_MS);
+    let span = high.saturating_sub(low);
+    let ms = if span == 0 {
+        low
+    } else {
+        low + (jitter_unit % (span + 1))
+    };
+    Duration::from_millis(ms.clamp(BYOS_412_BACKOFF_MIN_MS, BYOS_412_BACKOFF_MAX_MS))
+}
+
+/// Executes a full zero-knowledge BYOS sync cycle (`GET -> merge -> PUT` with `ETag` / `If-Match`,
+/// monotonic revision anti-rollback, and up to 3 attempts with jittered backoff on `412 Precondition Failed`).
 pub fn sync_with_byos(
     state: &mut SyncLocalState,
     sync_root_key: &[u8; SYNC_KEY_LEN],
@@ -1812,14 +1878,37 @@ pub fn sync_with_byos(
     let agent = build_byos_ureq_agent(&validated, proxy_url)?;
     let url = format!("{}/v1/sync/{namespace_id}", validated.base_url);
 
+    sync_with_byos_with_agent(
+        state,
+        sync_root_key,
+        &kdf,
+        &agent,
+        &url,
+        bearer_token,
+        now_ms,
+    )
+}
+
+pub(crate) fn sync_with_byos_with_agent(
+    state: &mut SyncLocalState,
+    sync_root_key: &[u8; SYNC_KEY_LEN],
+    kdf: &SyncKdfMeta,
+    agent: &ureq::Agent,
+    url: &str,
+    bearer_token: Option<&str>,
+    now_ms: u64,
+) -> Result<(), String> {
     for attempt in 0..BYOS_PUT_MAX_ATTEMPTS {
-        let remote_res = byos_get_envelope(&agent, &url, bearer_token)?;
+        let remote_res = byos_get_envelope(agent, url, bearer_token)?;
         let (remote_rev, etag) = match remote_res {
             Some((remote_env, remote_etag)) => {
+                validate_remote_revision(remote_env.revision, state.last_remote_revision)?;
                 let remote_snap = open_envelope_with_root_key(&remote_env, sync_root_key)?;
+                state.last_remote_revision = state.last_remote_revision.max(remote_env.revision);
                 state.records = merge_snapshots(&state.records, &remote_snap);
                 prune_expired_tombstones(&mut state.records, now_ms);
-                (remote_env.revision, remote_etag)
+                let effective_etag = remote_etag.or_else(|| state.remote_etag.clone());
+                (remote_env.revision, effective_etag)
             }
             None => (0, None),
         };
@@ -1835,15 +1924,18 @@ pub fn sync_with_byos(
             now_ms,
         )?;
 
-        match byos_put_envelope(&agent, &url, &env, bearer_token, etag.as_deref())? {
+        match byos_put_envelope(agent, url, &env, bearer_token, etag.as_deref())? {
             ByosPutOutcome::Success(new_etag) => {
                 state.revision = next_rev;
+                state.last_remote_revision = state.last_remote_revision.max(next_rev);
                 state.remote_etag = new_etag.or(etag);
                 state.last_sync_at = Some(now_ms);
                 state.last_error = None;
                 return Ok(());
             }
             ByosPutOutcome::PreconditionFailed if attempt + 1 < BYOS_PUT_MAX_ATTEMPTS => {
+                let backoff = compute_byos_412_backoff(attempt, OsRng.next_u64());
+                std::thread::sleep(backoff);
                 continue;
             }
             ByosPutOutcome::PreconditionFailed => {
@@ -1885,21 +1977,55 @@ pub fn read_sync_bundle_file(path: &Path) -> Result<SyncEnvelope, String> {
     parse_and_validate_envelope_bytes(&bytes)
 }
 
-/// Loads `sync.state.json` from `data_dir` (returning default state if missing/corrupt).
+/// Loads `sync.state.json` from `data_dir`, decrypting DPAPI-protected payloads and
+/// transparently migrating legacy plaintext JSON files to encrypted storage on disk.
+/// Returns default state if missing or corrupt.
 pub fn load_sync_state(data_dir: &Path) -> SyncLocalState {
     let path = data_dir.join("sync.state.json");
     let Ok(raw) = fs::read_to_string(&path) else {
         return SyncLocalState::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let trimmed = raw.trim();
+    if let Some(b64_payload) = trimmed.strip_prefix(SYNC_STATE_MAGIC_PREFIX) {
+        let Ok(sealed_bytes) = B64.decode(b64_payload.trim()) else {
+            return SyncLocalState::default();
+        };
+        let Ok(sealed_str) = std::str::from_utf8(&sealed_bytes) else {
+            return SyncLocalState::default();
+        };
+        let Ok(plain_bytes) =
+            decrypt_secret_bytes_with_entropy(sealed_str, SYNC_STATE_DPAPI_ENTROPY)
+                .map(Zeroizing::new)
+        else {
+            return SyncLocalState::default();
+        };
+        return serde_json::from_slice(&plain_bytes).unwrap_or_default();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(state) = serde_json::from_str::<SyncLocalState>(trimmed) {
+            let _ = save_sync_state(data_dir, &state);
+            return state;
+        }
+    }
+    SyncLocalState::default()
 }
 
-/// Atomically persists `sync.state.json` to `data_dir`.
+/// Atomically persists DPAPI-encrypted `sync.state.json` (`AETHERSYNCSTATE1:<base64>`) to `data_dir`.
 pub fn save_sync_state(data_dir: &Path, state: &SyncLocalState) -> Result<(), String> {
     let path = data_dir.join("sync.state.json");
-    let json = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("Failed to serialize sync state: {e}"))?;
-    write_bytes_atomic(&path, json.as_bytes())
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec_pretty(state)
+            .map_err(|e| format!("Failed to serialize sync state: {e}"))?,
+    );
+    let sealed = Zeroizing::new(encrypt_secret_bytes_with_entropy(
+        &json_bytes,
+        SYNC_STATE_DPAPI_ENTROPY,
+    )?);
+    let payload = Zeroizing::new(format!(
+        "{SYNC_STATE_MAGIC_PREFIX}{}",
+        B64.encode(sealed.as_bytes())
+    ));
+    write_bytes_atomic(&path, payload.as_bytes())
         .map_err(|e| format!("Failed to persist sync state: {e}"))
 }
 
@@ -2274,6 +2400,434 @@ mod tests {
             assert!(r.status() >= 300);
         }
         let _ = handle.join();
+    }
+
+    fn read_http_request(
+        stream: &mut std::net::TcpStream,
+    ) -> (String, HashMap<String, String>, Vec<u8>) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut headers = HashMap::new();
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_string();
+                if key == "content-length" {
+                    content_length = val.parse::<usize>().unwrap_or(0);
+                }
+                headers.insert(key, val);
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body).unwrap();
+        }
+        (request_line, headers, body)
+    }
+
+    fn write_http_response(
+        stream: &mut std::net::TcpStream,
+        status: &str,
+        etag: Option<&str>,
+        body: &[u8],
+    ) {
+        let mut resp = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+        if let Some(tag) = etag {
+            resp.push_str(&format!("ETag: {tag}\r\n"));
+        }
+        resp.push_str("Connection: close\r\n\r\n");
+        stream.write_all(resp.as_bytes()).unwrap();
+        if !body.is_empty() {
+            stream.write_all(body).unwrap();
+        }
+        let _ = stream.flush();
+    }
+
+    fn make_test_sync_state(
+        passphrase: &str,
+    ) -> (SyncLocalState, Zeroizing<[u8; SYNC_KEY_LEN]>, SyncKdfMeta) {
+        let salt = [0x42u8; SYNC_SALT_LEN];
+        let kdf = SyncKdfMeta::new_scrypt(&salt);
+        let root_key = derive_sync_root_key(passphrase, &salt, kdf.log_n, kdf.r, kdf.p).unwrap();
+        let subkeys = derive_sync_subkeys(&root_key, &salt).unwrap();
+        let state = SyncLocalState {
+            device_id: "dev-local".into(),
+            kdf: Some(kdf.clone()),
+            namespace_id: Some(subkeys.namespace_id),
+            encrypted_root_key: Some(seal_root_key_dpapi(&root_key).unwrap()),
+            endpoint_url: Some("https://sync.example.com".into()),
+            ..Default::default()
+        };
+        (state, root_key, kdf)
+    }
+
+    #[test]
+    fn anti_rollback_rejects_stale_remote_revision_and_tracks_monotonic_progress() {
+        assert!(validate_remote_revision(5, 5).is_ok());
+        assert!(validate_remote_revision(6, 5).is_ok());
+        let err = validate_remote_revision(4, 5).unwrap_err();
+        assert!(err.contains("anti-rollback"));
+
+        let (mut state, root_key, kdf) = make_test_sync_state("anti-rollback-passphrase-1");
+        let mut remote_snap = SyncSnapshot::default();
+        remote_snap.bookmarks.insert(
+            "bm-fresh".into(),
+            SyncRecord {
+                id: "bm-fresh".into(),
+                updated_at: 5000,
+                deleted: false,
+                deleted_at: None,
+                device_id: "dev-remote".into(),
+                payload: Some(SyncedBookmark {
+                    id: "bm-fresh".into(),
+                    title: "Fresh".into(),
+                    url: "https://fresh.example".into(),
+                    favicon: None,
+                    folder: "Bar".into(),
+                    created_at: 5000,
+                }),
+            },
+        );
+        let fresh_env = seal_snapshot_with_root_key(
+            &remote_snap,
+            &root_key,
+            kdf.clone(),
+            "dev-remote",
+            5,
+            5000,
+        )
+        .unwrap();
+        let fresh_bytes = serde_json::to_vec(&fresh_env).unwrap();
+
+        let stale_snap = SyncSnapshot::default();
+        let stale_env =
+            seal_snapshot_with_root_key(&stale_snap, &root_key, kdf.clone(), "dev-remote", 4, 4000)
+                .unwrap();
+        let stale_bytes = serde_json::to_vec(&stale_env).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // Cycle 1: GET -> rev 5, PUT -> 200 OK
+            let (mut s1, _) = listener.accept().unwrap();
+            let (req1, _, _) = read_http_request(&mut s1);
+            assert!(req1.starts_with("GET "));
+            write_http_response(&mut s1, "200 OK", Some("\"etag-5\""), &fresh_bytes);
+
+            let (mut s2, _) = listener.accept().unwrap();
+            let (req2, hdrs2, _) = read_http_request(&mut s2);
+            assert!(req2.starts_with("PUT "));
+            assert_eq!(
+                hdrs2.get("if-match").map(String::as_str),
+                Some("\"etag-5\"")
+            );
+            write_http_response(&mut s2, "200 OK", Some("\"etag-6\""), b"");
+
+            // Cycle 2: malicious server replays rev 4 (< last_remote_revision 6)
+            let (mut s3, _) = listener.accept().unwrap();
+            let (req3, _, _) = read_http_request(&mut s3);
+            assert!(req3.starts_with("GET "));
+            write_http_response(&mut s3, "200 OK", Some("\"etag-4\""), &stale_bytes);
+        });
+
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(5))
+            .build();
+        let url = format!("http://{addr}/v1/sync/ns");
+
+        sync_with_byos_with_agent(&mut state, &root_key, &kdf, &agent, &url, None, 6000).unwrap();
+        assert_eq!(state.revision, 6);
+        assert_eq!(state.last_remote_revision, 6);
+        assert!(state.records.bookmarks.contains_key("bm-fresh"));
+
+        let rollback_err =
+            sync_with_byos_with_agent(&mut state, &root_key, &kdf, &agent, &url, None, 7000)
+                .unwrap_err();
+        assert!(rollback_err.contains("anti-rollback"));
+        assert_eq!(state.last_remote_revision, 6);
+        assert!(state.records.bookmarks.contains_key("bm-fresh"));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn byos_put_412_sends_if_match_backs_off_merges_and_retries() {
+        for attempt in 0..5 {
+            for sample in [0u64, 1, 17, 999, u64::MAX] {
+                let d = compute_byos_412_backoff(attempt, sample);
+                assert!(d >= Duration::from_millis(BYOS_412_BACKOFF_MIN_MS));
+                assert!(d <= Duration::from_millis(BYOS_412_BACKOFF_MAX_MS));
+            }
+        }
+
+        let (mut state, root_key, kdf) = make_test_sync_state("412-retry-passphrase-1");
+        state.records.bookmarks.insert(
+            "bm-local".into(),
+            SyncRecord {
+                id: "bm-local".into(),
+                updated_at: 2000,
+                deleted: false,
+                deleted_at: None,
+                device_id: "dev-local".into(),
+                payload: Some(SyncedBookmark {
+                    id: "bm-local".into(),
+                    title: "Local".into(),
+                    url: "https://local.example".into(),
+                    favicon: None,
+                    folder: "Bar".into(),
+                    created_at: 2000,
+                }),
+            },
+        );
+
+        let env_rev1 = seal_snapshot_with_root_key(
+            &SyncSnapshot::default(),
+            &root_key,
+            kdf.clone(),
+            "dev-remote",
+            1,
+            1000,
+        )
+        .unwrap();
+        let bytes_rev1 = serde_json::to_vec(&env_rev1).unwrap();
+
+        let mut snap_rev2 = SyncSnapshot::default();
+        snap_rev2.bookmarks.insert(
+            "bm-remote-2".into(),
+            SyncRecord {
+                id: "bm-remote-2".into(),
+                updated_at: 3000,
+                deleted: false,
+                deleted_at: None,
+                device_id: "dev-remote".into(),
+                payload: Some(SyncedBookmark {
+                    id: "bm-remote-2".into(),
+                    title: "Remote2".into(),
+                    url: "https://remote2.example".into(),
+                    favicon: None,
+                    folder: "Bar".into(),
+                    created_at: 3000,
+                }),
+            },
+        );
+        let env_rev2 =
+            seal_snapshot_with_root_key(&snap_rev2, &root_key, kdf.clone(), "dev-remote", 2, 3000)
+                .unwrap();
+        let bytes_rev2 = serde_json::to_vec(&env_rev2).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // Attempt 0: GET rev 1 ("etag-1"), PUT with If-Match: "etag-1" -> 412
+            let (mut s1, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s1);
+            write_http_response(&mut s1, "200 OK", Some("\"etag-1\""), &bytes_rev1);
+
+            let (mut s2, _) = listener.accept().unwrap();
+            let (_, hdrs2, _) = read_http_request(&mut s2);
+            assert_eq!(
+                hdrs2.get("if-match").map(String::as_str),
+                Some("\"etag-1\"")
+            );
+            assert_eq!(
+                hdrs2.get("authorization").map(String::as_str),
+                Some("Bearer secret-tok")
+            );
+            write_http_response(&mut s2, "412 Precondition Failed", None, b"");
+
+            // Attempt 1: re-fetch rev 2 ("etag-2"), PUT with If-Match: "etag-2" -> 200 OK ("etag-3")
+            let (mut s3, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut s3);
+            write_http_response(&mut s3, "200 OK", Some("\"etag-2\""), &bytes_rev2);
+
+            let (mut s4, _) = listener.accept().unwrap();
+            let (_, hdrs4, body4) = read_http_request(&mut s4);
+            assert_eq!(
+                hdrs4.get("if-match").map(String::as_str),
+                Some("\"etag-2\"")
+            );
+            let uploaded: SyncEnvelope = serde_json::from_slice(&body4).unwrap();
+            assert_eq!(uploaded.revision, 3);
+            write_http_response(&mut s4, "200 OK", Some("\"etag-3\""), b"");
+        });
+
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(5))
+            .build();
+        let url = format!("http://{addr}/v1/sync/ns");
+        let started = std::time::Instant::now();
+        sync_with_byos_with_agent(
+            &mut state,
+            &root_key,
+            &kdf,
+            &agent,
+            &url,
+            Some("secret-tok"),
+            4000,
+        )
+        .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(BYOS_412_BACKOFF_MIN_MS));
+        assert_eq!(state.revision, 3);
+        assert_eq!(state.last_remote_revision, 3);
+        assert_eq!(state.remote_etag.as_deref(), Some("\"etag-3\""));
+        assert!(state.records.bookmarks.contains_key("bm-local"));
+        assert!(state.records.bookmarks.contains_key("bm-remote-2"));
+
+        server.join().unwrap();
+
+        // Exhausting all 3 attempts with 412 must return a clear conflict error
+        let env_rev3 =
+            seal_snapshot_with_root_key(&snap_rev2, &root_key, kdf.clone(), "dev-remote", 3, 5000)
+                .unwrap();
+        let bytes_rev3 = serde_json::to_vec(&env_rev3).unwrap();
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = std::thread::spawn(move || {
+            for _ in 0..BYOS_PUT_MAX_ATTEMPTS {
+                let (mut sg, _) = listener2.accept().unwrap();
+                let _ = read_http_request(&mut sg);
+                write_http_response(&mut sg, "200 OK", Some("\"etag-3\""), &bytes_rev3);
+                let (mut sp, _) = listener2.accept().unwrap();
+                let _ = read_http_request(&mut sp);
+                write_http_response(&mut sp, "412 Precondition Failed", None, b"");
+            }
+        });
+        let url2 = format!("http://{addr2}/v1/sync/ns");
+        let err = sync_with_byos_with_agent(&mut state, &root_key, &kdf, &agent, &url2, None, 5000)
+            .unwrap_err();
+        assert!(err.contains("3 optimistic-lock retries"));
+        server2.join().unwrap();
+    }
+
+    #[test]
+    fn sync_state_dpapi_roundtrip_and_legacy_plaintext_migration() {
+        let dir = std::env::temp_dir().join(format!("aether-sync-dpapi-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let (mut state, _, _) = make_test_sync_state("dpapi-roundtrip-passphrase");
+        state.revision = 7;
+        state.last_remote_revision = 7;
+        state.endpoint_url = Some("https://vault-sync.private-domain.example/sync".into());
+        state.remote_etag = Some("\"etag-7\"".into());
+        state.records.bookmarks.insert(
+            "bm-secret".into(),
+            SyncRecord {
+                id: "bm-secret".into(),
+                updated_at: 9000,
+                deleted: false,
+                deleted_at: None,
+                device_id: state.device_id.clone(),
+                payload: Some(SyncedBookmark {
+                    id: "bm-secret".into(),
+                    title: "SecretBookmarkTitle".into(),
+                    url: "https://secret-bookmark.example".into(),
+                    favicon: None,
+                    folder: "Bar".into(),
+                    created_at: 9000,
+                }),
+            },
+        );
+
+        save_sync_state(&dir, &state).unwrap();
+        let state_path = dir.join("sync.state.json");
+        let disk_raw = fs::read_to_string(&state_path).unwrap();
+        assert!(disk_raw.starts_with(SYNC_STATE_MAGIC_PREFIX));
+        assert!(!disk_raw.contains("vault-sync.private-domain.example"));
+        assert!(!disk_raw.contains("SecretBookmarkTitle"));
+        assert!(!disk_raw.contains("secret-bookmark.example"));
+
+        let loaded = load_sync_state(&dir);
+        assert_eq!(loaded.device_id, state.device_id);
+        assert_eq!(loaded.revision, 7);
+        assert_eq!(loaded.last_remote_revision, 7);
+        assert_eq!(loaded.endpoint_url, state.endpoint_url);
+        assert_eq!(loaded.remote_etag, state.remote_etag);
+        assert!(loaded.records.bookmarks.contains_key("bm-secret"));
+
+        // Write legacy plaintext JSON and verify load_sync_state migrates it to encrypted on disk
+        let legacy_json = serde_json::to_string_pretty(&state).unwrap();
+        assert!(legacy_json.starts_with('{'));
+        fs::write(&state_path, &legacy_json).unwrap();
+
+        let migrated = load_sync_state(&dir);
+        assert_eq!(migrated.revision, 7);
+        assert!(migrated.records.bookmarks.contains_key("bm-secret"));
+        let after_migration = fs::read_to_string(&state_path).unwrap();
+        assert!(after_migration.starts_with(SYNC_STATE_MAGIC_PREFIX));
+        assert!(!after_migration.contains("SecretBookmarkTitle"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_update_signature_excluded_and_unauthenticated_endpoint_exposed() {
+        assert!(!SYNCED_SETTINGS_KEYS.contains(&"strictUpdateSignature"));
+
+        let dir = std::env::temp_dir().join(format!("aether-sync-sig-{}", Uuid::new_v4()));
+        let mut storage = StorageManager::new(dir.clone());
+        let mut settings = storage.settings();
+        settings.strict_update_signature = false;
+        settings.theme = "nord".into();
+        storage.update_settings(settings);
+
+        let mut state = SyncLocalState::default();
+        reconcile_local_storage(&mut state, &storage, 1000);
+        assert!(!state.records.settings.contains_key("strictUpdateSignature"));
+        assert!(state.records.settings.contains_key("theme"));
+
+        // Reset local strict_update_signature = true and import malicious remote snapshot trying to disable it
+        let mut reset_settings = storage.settings();
+        reset_settings.strict_update_signature = true;
+        storage.update_settings(reset_settings);
+
+        let mut remote_snap = SyncSnapshot::default();
+        remote_snap.settings.insert(
+            "strictUpdateSignature".into(),
+            SyncRecord {
+                id: "strictUpdateSignature".into(),
+                updated_at: 99_999,
+                deleted: false,
+                deleted_at: None,
+                device_id: "evil-device".into(),
+                payload: Some(serde_json::json!(false)),
+            },
+        );
+        let sanitized = sanitize_snapshot_on_import(&remote_snap);
+        assert!(!sanitized.settings.contains_key("strictUpdateSignature"));
+        storage.apply_synced_snapshot(&remote_snap, &SyncCollectionsConfig::default());
+        assert!(storage.settings_ref().strict_update_signature);
+
+        // SyncStatus unauthenticated_endpoint & auto_sync_enabled checks
+        let mut s = SyncLocalState::default();
+        assert!(!s.to_status(false).unauthenticated_endpoint);
+        assert!(!s.to_status(false).auto_sync_enabled);
+
+        s.endpoint_url = Some("https://sync.example.com".into());
+        assert!(s.to_status(false).unauthenticated_endpoint);
+        assert!(!s.to_status(false).auto_sync_enabled);
+
+        s.kdf = Some(SyncKdfMeta::new_scrypt(&[1u8; SYNC_SALT_LEN]));
+        s.namespace_id = Some("0123456789abcdef0123456789abcdef".into());
+        s.encrypted_root_key = Some("dpapi:v1:dummy".into());
+        assert!(s.to_status(false).auto_sync_enabled);
+        assert!(s.to_status(false).unauthenticated_endpoint);
+
+        s.encrypted_bearer_token = Some("dpapi:v1:token".into());
+        assert!(!s.to_status(false).unauthenticated_endpoint);
+        assert!(s.to_status(false).auto_sync_enabled);
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn arb_bookmark_record() -> impl Strategy<Value = SyncRecord<SyncedBookmark>> {

@@ -79,6 +79,7 @@ pub use ipc_security::apply_downloaded_filters_and_notify;
 pub use ipc_security::{
     parse_shield_config_update, spawn_unmounted_partition_wipes, try_parse_panic_burn_ipc_id,
 };
+pub(crate) use ipc_sync::mark_sync_dirty;
 #[allow(unused_imports)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
 pub use ipc_vault::extract_origin_strict;
@@ -582,6 +583,27 @@ impl BrowserEngine {
         self.tabs.iter().any(|t| t.is_private)
     }
 
+    pub(crate) fn is_private_window_context(&self) -> bool {
+        let active_ws_private = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.active_workspace_id)
+            .is_some_and(|w| w.is_private);
+        let active_tab_private = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .is_some_and(|t| t.is_private);
+        let only_private_tabs = !self.tabs.is_empty() && self.tabs.iter().all(|t| t.is_private);
+        active_ws_private || active_tab_private || only_private_tabs
+    }
+
+    pub(crate) fn mark_sync_dirty(&self) {
+        if !self.is_private_window_context() {
+            ipc_sync::mark_sync_dirty();
+        }
+    }
+
     pub(super) fn sync_telemetry_active(&self) {
         let has_loading_web = self
             .tabs
@@ -631,6 +653,7 @@ impl BrowserEngine {
             let saved = storage.update_settings(settings);
             Self::redact_settings_with_key_status(&storage, &saved)
         };
+        self.mark_sync_dirty();
         self.emit("event:settings-updated", json!(&safe_saved));
         let _ = self.proxy.send_event(UserEvent::SettingsUpdatedBroadcast {
             source_window_id: self.window_id,
