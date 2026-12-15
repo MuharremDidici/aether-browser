@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   Eye,
@@ -36,6 +39,8 @@ const DEFAULT_SYNC_STATUS: SyncStatus = {
   },
   endpointUrl: null,
   hasBearerToken: false,
+  unauthenticatedEndpoint: false,
+  autoSyncEnabled: false,
   lastSyncAt: null,
   lastError: null,
   syncing: false,
@@ -88,6 +93,8 @@ export const SyncSection: React.FC<{
   const [endpointError, setEndpointError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const didInitAdvancedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -97,6 +104,12 @@ export const SyncSection: React.FC<{
         if (!active) return;
         setStatus(next);
         setEndpointUrl(next.endpointUrl ?? '');
+        if (!didInitAdvancedRef.current) {
+          didInitAdvancedRef.current = true;
+          if (next.configured) {
+            setAdvancedOpen(true);
+          }
+        }
       })
       .catch(() => {});
 
@@ -193,6 +206,16 @@ export const SyncSection: React.FC<{
   const handleToggleCollection = async (key: keyof SyncCollectionsConfig, enabled: boolean) => {
     try {
       const next = await api.sync.configure({ collections: { [key]: enabled } });
+      setStatus(next);
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleToggleAutoSync = async (enabled: boolean) => {
+    try {
+      const next = await api.sync.configure({ autoSyncEnabled: enabled });
       setStatus(next);
       onSettingSaved?.();
     } catch {
@@ -302,6 +325,7 @@ export const SyncSection: React.FC<{
       setEndpointUrl('');
       setBearerToken('');
       setConfirmDisconnect(false);
+      setAdvancedOpen(false);
       showToast(t('sync.disconnectedToast'), 'info');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -313,6 +337,9 @@ export const SyncSection: React.FC<{
   const formattedLastSync = status.lastSyncAt
     ? t('sync.lastSyncLabel', { time: new Date(status.lastSyncAt).toLocaleString() })
     : t('sync.neverSynced');
+  const hasSavedEndpoint = Boolean(status.endpointUrl && status.endpointUrl.trim().length > 0);
+  const showUnauthenticatedWarning =
+    Boolean(status.unauthenticatedEndpoint) || (hasSavedEndpoint && !status.hasBearerToken);
 
   return (
     <div className="space-y-5">
@@ -406,61 +433,31 @@ export const SyncSection: React.FC<{
         </div>
       )}
 
-      {/* 1. Zero-Knowledge Key Setup / Recovery Secret Card */}
-      <SettingCard title={t('sync.keyCardTitle')} description={t('sync.keyCardDesc')}>
-        <form onSubmit={handleSetupPassphrase} className="space-y-2.5">
-          <div className="space-y-1">
-            <label
-              htmlFor="sync-passphrase-input"
-              className="block text-[11.5px] font-medium text-chrome-secondary"
-            >
-              {t('sync.passphraseLabel')}
-            </label>
-            <div className={`flex ${compact ? 'flex-col' : 'flex-col sm:flex-row'} gap-2`}>
-              <input
-                id="sync-passphrase-input"
-                type="password"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder={t('sync.passphrasePlaceholder')}
-                aria-label={t('sync.passphraseLabel')}
-                className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12.5px] outline-none focus:border-accent"
-              />
-              <button
-                type="submit"
-                disabled={!passphraseLongEnough || busyAction !== null}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium disabled:opacity-50"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                {t('sync.setupPassphraseBtn')}
-              </button>
-            </div>
-          </div>
-
-          <PasswordStrengthMeter
-            length={Array.from(passphrase).length}
-            level={strength.level}
-            bits={strength.bits}
-            showMinLength={false}
-          />
-          <p
-            className={`text-[11px] tabular-nums ${
-              passphraseLongEnough ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
+      {/* Step 1: Recovery Key or Passphrase */}
+      <SettingCard
+        title={t('sync.step1Title')}
+        description={t('sync.keyCardDesc')}
+        badge={
+          <span
+            className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${
+              status.configured
+                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                : 'bg-chrome-elevated text-chrome-secondary'
             }`}
           >
-            {t('sync.passphraseMinHint', { count: Array.from(passphrase).length })}
-          </p>
-        </form>
-
-        <div className="pt-2 border-t border-chrome/60 space-y-2.5">
+            {status.configured ? <Check className="w-3 h-3" /> : '1'}
+          </span>
+        }
+      >
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={handleGenerateRecoverySecret}
               disabled={busyAction !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-chrome bg-chrome-elevated/60 hover:border-accent text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium disabled:opacity-50"
             >
-              <Sparkles className="w-3.5 h-3.5 text-accent" />
+              <Sparkles className="w-3.5 h-3.5" />
               {t('sync.generateRecoveryBtn')}
             </button>
           </div>
@@ -517,89 +514,68 @@ export const SyncSection: React.FC<{
             </button>
           </form>
         </div>
+
+        <form onSubmit={handleSetupPassphrase} className="pt-2.5 border-t border-chrome/60 space-y-2.5">
+          <div className="space-y-1">
+            <label
+              htmlFor="sync-passphrase-input"
+              className="block text-[11.5px] font-medium text-chrome-secondary"
+            >
+              {t('sync.passphraseLabel')}
+            </label>
+            <div className={`flex ${compact ? 'flex-col' : 'flex-col sm:flex-row'} gap-2`}>
+              <input
+                id="sync-passphrase-input"
+                type="password"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                placeholder={t('sync.passphrasePlaceholder')}
+                aria-label={t('sync.passphraseLabel')}
+                className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12.5px] outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                disabled={!passphraseLongEnough || busyAction !== null}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-chrome hover:border-accent text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {t('sync.setupPassphraseBtn')}
+              </button>
+            </div>
+          </div>
+
+          <PasswordStrengthMeter
+            length={Array.from(passphrase).length}
+            level={strength.level}
+            bits={strength.bits}
+            showMinLength={false}
+          />
+          <p
+            className={`text-[11px] tabular-nums ${
+              passphraseLongEnough ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
+            }`}
+          >
+            {t('sync.passphraseMinHint', { count: Array.from(passphrase).length })}
+          </p>
+        </form>
       </SettingCard>
 
-      {/* 2. Selective Collection Toggles */}
+      {/* Step 2: Connect BYOS Endpoint, Bearer Token & Background Auto-Sync */}
       <SettingCard
-        title={t('sync.collectionsCardTitle')}
-        description={t('sync.collectionsCardDesc')}
+        title={t('sync.step2Title')}
+        description={t('sync.byosCardDesc')}
         badge={
-          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-secondary">
-            {t('sync.privacyBadge')}
+          <span
+            className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${
+              hasSavedEndpoint
+                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                : 'bg-chrome-elevated text-chrome-secondary'
+            }`}
+          >
+            {hasSavedEndpoint ? <Check className="w-3 h-3" /> : '2'}
           </span>
         }
       >
-        <div className="divide-y divide-chrome/50">
-          <SettingRow label={t('sync.colBookmarks')} description={t('sync.colBookmarksDesc')}>
-            <ToggleSwitch
-              checked={status.collections.bookmarks}
-              onChange={(val) => handleToggleCollection('bookmarks', val)}
-              ariaLabel={t('sync.colBookmarks')}
-            />
-          </SettingRow>
-          <SettingRow label={t('sync.colSettings')} description={t('sync.colSettingsDesc')}>
-            <ToggleSwitch
-              checked={status.collections.settings}
-              onChange={(val) => handleToggleCollection('settings', val)}
-              ariaLabel={t('sync.colSettings')}
-            />
-          </SettingRow>
-          <SettingRow label={t('sync.colWorkspaces')} description={t('sync.colWorkspacesDesc')}>
-            <ToggleSwitch
-              checked={status.collections.workspaces}
-              onChange={(val) => handleToggleCollection('workspaces', val)}
-              ariaLabel={t('sync.colWorkspaces')}
-            />
-          </SettingRow>
-          <SettingRow label={t('sync.colReadingList')} description={t('sync.colReadingListDesc')}>
-            <ToggleSwitch
-              checked={status.collections.readingList}
-              onChange={(val) => handleToggleCollection('readingList', val)}
-              ariaLabel={t('sync.colReadingList')}
-            />
-          </SettingRow>
-        </div>
-      </SettingCard>
-
-      {/* 3. Local Encrypted Bundle Card */}
-      <SettingCard title={t('sync.bundleCardTitle')} description={t('sync.bundleCardDesc')}>
-        <label className="block space-y-1">
-          <span className="text-[11.5px] font-medium text-chrome-secondary">
-            {t('sync.bundlePassphraseLabel')}
-          </span>
-          <input
-            type="password"
-            value={bundlePassphrase}
-            onChange={(e) => setBundlePassphrase(e.target.value)}
-            placeholder={t('sync.bundlePassphrasePlaceholder')}
-            aria-label={t('sync.bundlePassphraseLabel')}
-            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-          />
-        </label>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleExportBundle}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium disabled:opacity-50"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            {t('sync.exportBundleBtn')}
-          </button>
-          <button
-            type="button"
-            onClick={handleImportBundle}
-            disabled={busyAction !== null}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-chrome hover:border-accent text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {t('sync.importBundleBtn')}
-          </button>
-        </div>
-      </SettingCard>
-
-      {/* 4. Optional BYOS HTTPS Endpoint Card */}
-      <SettingCard title={t('sync.byosCardTitle')} description={t('sync.byosCardDesc')}>
         <form onSubmit={handleSaveEndpoint} noValidate className="space-y-3">
           <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <label className="block space-y-1">
@@ -641,6 +617,16 @@ export const SyncSection: React.FC<{
               {endpointError}
             </p>
           )}
+          {showUnauthenticatedWarning && (
+            <div
+              role="status"
+              data-testid="sync-unauthenticated-warning"
+              className="flex items-start gap-2 rounded-xl px-3 py-2 bg-[var(--aether-warning-bg,rgba(245,158,11,0.12))] text-[var(--aether-warning-fg)] text-[11.5px] border border-amber-500/30"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{t('sync.unauthenticatedWarning')}</span>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
@@ -661,7 +647,117 @@ export const SyncSection: React.FC<{
             </button>
           </div>
         </form>
+
+        <div className="pt-2.5 border-t border-chrome/60">
+          <SettingRow label={t('sync.autoSyncLabel')} description={t('sync.autoSyncDesc')}>
+            <ToggleSwitch
+              checked={Boolean(status.autoSyncEnabled)}
+              onChange={handleToggleAutoSync}
+              disabled={busyAction !== null}
+              ariaLabel={t('sync.autoSyncLabel')}
+            />
+          </SettingRow>
+        </div>
       </SettingCard>
+
+      {/* Collapsible Advanced Disclosure (Collections & Local .aethersync Bundles) */}
+      <div className="space-y-3">
+        <button
+          type="button"
+          aria-expanded={advancedOpen}
+          aria-controls="sync-advanced-panel"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-chrome bg-chrome-elevated/40 hover:border-accent text-[12px] font-medium text-chrome-secondary hover:text-chrome transition-colors"
+        >
+          <span className="inline-flex items-center gap-2">
+            {advancedOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            {t('sync.advancedToggle')}
+          </span>
+        </button>
+
+        {advancedOpen && (
+          <div id="sync-advanced-panel" className="space-y-4">
+            {/* Selective Collection Toggles */}
+            <SettingCard
+              title={t('sync.collectionsCardTitle')}
+              description={t('sync.collectionsCardDesc')}
+              badge={
+                <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-secondary">
+                  {t('sync.privacyBadge')}
+                </span>
+              }
+            >
+              <div className="divide-y divide-chrome/50">
+                <SettingRow label={t('sync.colBookmarks')} description={t('sync.colBookmarksDesc')}>
+                  <ToggleSwitch
+                    checked={status.collections.bookmarks}
+                    onChange={(val) => handleToggleCollection('bookmarks', val)}
+                    ariaLabel={t('sync.colBookmarks')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.colSettings')} description={t('sync.colSettingsDesc')}>
+                  <ToggleSwitch
+                    checked={status.collections.settings}
+                    onChange={(val) => handleToggleCollection('settings', val)}
+                    ariaLabel={t('sync.colSettings')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.colWorkspaces')} description={t('sync.colWorkspacesDesc')}>
+                  <ToggleSwitch
+                    checked={status.collections.workspaces}
+                    onChange={(val) => handleToggleCollection('workspaces', val)}
+                    ariaLabel={t('sync.colWorkspaces')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.colReadingList')} description={t('sync.colReadingListDesc')}>
+                  <ToggleSwitch
+                    checked={status.collections.readingList}
+                    onChange={(val) => handleToggleCollection('readingList', val)}
+                    ariaLabel={t('sync.colReadingList')}
+                  />
+                </SettingRow>
+              </div>
+            </SettingCard>
+
+            {/* Local Encrypted Bundle Card */}
+            <SettingCard title={t('sync.bundleCardTitle')} description={t('sync.bundleCardDesc')}>
+              <label className="block space-y-1">
+                <span className="text-[11.5px] font-medium text-chrome-secondary">
+                  {t('sync.bundlePassphraseLabel')}
+                </span>
+                <input
+                  type="password"
+                  value={bundlePassphrase}
+                  onChange={(e) => setBundlePassphrase(e.target.value)}
+                  placeholder={t('sync.bundlePassphrasePlaceholder')}
+                  aria-label={t('sync.bundlePassphraseLabel')}
+                  className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportBundle}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {t('sync.exportBundleBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleImportBundle}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-chrome hover:border-accent text-[12px] font-medium text-chrome transition-colors disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {t('sync.importBundleBtn')}
+                </button>
+              </div>
+            </SettingCard>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
