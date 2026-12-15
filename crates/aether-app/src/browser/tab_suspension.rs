@@ -156,7 +156,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn refresh_all_tab_shields(&self) {
-        if let Ok(guard) = self.runtime.shield.lock() {
+        if let Ok(guard) = self.runtime.shield.read() {
             let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
             for (tid, wv) in &self.tab_webviews {
                 webview2_hooks::update_tracking_prevention(wv, block_3p);
@@ -227,7 +227,24 @@ impl BrowserEngine {
         }
     }
 
+    pub(super) fn sync_shared_background_tabs_flag(&self) {
+        let visible = self.visible_tab_ids();
+        let has_bg = self.tab_webviews.keys().any(|tid| {
+            !visible.iter().any(|v| v == tid)
+                && self
+                    .tabs
+                    .iter()
+                    .find(|t| &t.id == tid)
+                    .map(|t| !t.is_hibernated)
+                    .unwrap_or(false)
+        });
+        self.runtime
+            .shared_has_background_tabs
+            .store(has_bg, Ordering::Release);
+    }
+
     pub(super) fn apply_eco_throttle_for_tab(&self, tab_id: &str) {
+        self.sync_shared_background_tabs_flag();
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
@@ -251,7 +268,7 @@ impl BrowserEngine {
         let max_fps = if throttle {
             policy.background_frame_rate.max(1)
         } else {
-            60
+            webview2_hooks::theme_eco::detect_primary_monitor_refresh_hz()
         };
         webview2_hooks::apply_background_eco_throttle_for_tab(
             wv,
@@ -263,6 +280,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn apply_eco_throttle_all(&self) {
+        self.sync_shared_background_tabs_flag();
         let tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for tid in tab_ids {
             self.apply_eco_throttle_for_tab(&tid);

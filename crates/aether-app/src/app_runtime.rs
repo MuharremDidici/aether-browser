@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use uuid::Uuid;
@@ -33,6 +33,30 @@ struct SharedPrivateProfile {
     ref_count: usize,
 }
 
+/// Concurrent read-mostly wrapper around `ShieldEngine` exposing `.read()`, `.write()`,
+/// and a backward-compatible `.lock()` alias returning `RwLockWriteGuard` so legacy
+/// `.lock()` callers compile unchanged while hot request checks run concurrently under `.read()`.
+pub struct SharedShield(RwLock<ShieldEngine>);
+
+impl SharedShield {
+    pub fn new(engine: ShieldEngine) -> Self {
+        Self(RwLock::new(engine))
+    }
+
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, ShieldEngine>> {
+        self.0.read()
+    }
+
+    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, ShieldEngine>> {
+        self.0.write()
+    }
+
+    /// Backward-compatible alias for `.write()` so existing `.lock()` callers compile untouched.
+    pub fn lock(&self) -> LockResult<RwLockWriteGuard<'_, ShieldEngine>> {
+        self.0.write()
+    }
+}
+
 /// Shared process-wide application state referenced across all in-process `BrowserWindow`s.
 pub struct AppRuntime {
     pub data_dir: PathBuf,
@@ -40,7 +64,7 @@ pub struct AppRuntime {
     pub vault: Arc<Mutex<PasswordVault>>,
     pub vault_kdf_lock: Arc<Mutex<()>>,
     pub vault_write_gen: Arc<AtomicU64>,
-    pub shield: Arc<Mutex<ShieldEngine>>,
+    pub shield: Arc<SharedShield>,
     pub hibernation: Arc<Mutex<HibernationEngine>>,
     pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
     pub tunnel: Option<Arc<TunnelManager>>,
@@ -56,6 +80,7 @@ pub struct AppRuntime {
     pub telemetry_tx: Sender<TelemetryJob>,
     pub shared_coalesced_dirty: Arc<AtomicBool>,
     pub shared_telemetry_active: Arc<AtomicBool>,
+    pub shared_has_background_tabs: Arc<AtomicBool>,
     pub effective_proxy_port: Arc<AtomicU16>,
     pub update_check_in_flight: Arc<AtomicBool>,
     pub update_download_in_flight: Arc<AtomicBool>,
@@ -91,7 +116,7 @@ impl AppRuntime {
                 ))),
                 vault_kdf_lock: Arc::new(Mutex::new(())),
                 vault_write_gen: Arc::new(AtomicU64::new(0)),
-                shield: Arc::new(Mutex::new(ShieldEngine::new_empty(settings.shield))),
+                shield: Arc::new(SharedShield::new(ShieldEngine::new_empty(settings.shield))),
                 hibernation: Arc::new(Mutex::new(HibernationEngine::new(settings.eco))),
                 cpu_limiter: Arc::new(Mutex::new(CpuLimiter::new())),
                 tunnel: None,
@@ -110,6 +135,7 @@ impl AppRuntime {
                 telemetry_tx,
                 shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
                 shared_telemetry_active: Arc::new(AtomicBool::new(false)),
+                shared_has_background_tabs: Arc::new(AtomicBool::new(false)),
                 effective_proxy_port: Arc::new(AtomicU16::new(0)),
                 update_check_in_flight: Arc::new(AtomicBool::new(false)),
                 update_download_in_flight: Arc::new(AtomicBool::new(false)),
@@ -215,11 +241,23 @@ impl AppRuntime {
             browser::write_active_proxy_record(&data_dir, std::process::id(), proxy_port);
         }
 
-        let tab_args = webview2_hooks::build_chromium_hardening_args(
+        let base_tab_args = webview2_hooks::build_chromium_hardening_args(
             &settings.shield,
             settings.eco.hardware_acceleration,
             proxy_port,
         );
+        let (tab_args, effective_external_webview2_args) = if external_webview2_args {
+            let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+            (
+                webview2_hooks::theme_eco::merge_mandatory_webview2_args(
+                    &base_tab_args,
+                    ext.as_deref(),
+                ),
+                false,
+            )
+        } else {
+            (base_tab_args, false)
+        };
 
         let filters_dir = data_dir.join("filters");
         let (initial_shield, sync_snapshot_rules) =
@@ -227,7 +265,7 @@ impl AppRuntime {
                 Some((engine, count)) => (engine, count),
                 None => (ShieldEngine::new_empty(settings.shield.clone()), 0),
             };
-        let shield = Arc::new(Mutex::new(initial_shield));
+        let shield = Arc::new(SharedShield::new(initial_shield));
 
         let mut vault_inst = PasswordVault::new(data_dir.join("vault.enc.json"));
         vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
@@ -302,10 +340,11 @@ impl AppRuntime {
             telemetry_tx,
             shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
             shared_telemetry_active: Arc::new(AtomicBool::new(false)),
+            shared_has_background_tabs: Arc::new(AtomicBool::new(false)),
             effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
             update_check_in_flight: Arc::new(AtomicBool::new(false)),
             update_download_in_flight: Arc::new(AtomicBool::new(false)),
-            external_webview2_args,
+            external_webview2_args: effective_external_webview2_args,
             tab_args,
             profile_locked: true,
             unclean_shutdown_at_start: unclean_shutdown,
@@ -333,7 +372,7 @@ impl AppRuntime {
             } else {
                 let (mut loaded_shield, count) =
                     load_shield_engine_from_disk(bg_shield_cfg.clone(), &bg_filters_dir);
-                if let Ok(mut guard) = bg_shield.lock() {
+                if let Ok(mut guard) = bg_shield.write() {
                     let current_cfg = guard.config().clone();
                     if current_cfg != bg_shield_cfg {
                         loaded_shield.update_config(current_cfg);
@@ -705,6 +744,28 @@ mod tests {
     fn shield_engine_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<ShieldEngine>();
+        assert_send_sync::<SharedShield>();
+    }
+
+    #[test]
+    fn shared_shield_supports_concurrent_reads_and_lock_alias() {
+        let shared = Arc::new(SharedShield::new(ShieldEngine::new_empty(
+            ShieldConfig::default(),
+        )));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                let sh = Arc::clone(&shared);
+                s.spawn(move || {
+                    let guard = sh.read().expect("read lock succeeds");
+                    assert!(guard.config().enabled);
+                });
+            }
+        });
+        let write_guard = shared
+            .lock()
+            .expect("legacy lock alias returns write guard");
+        write_guard.record_https_upgrade();
+        assert_eq!(write_guard.stats().https_upgrades, 1);
     }
 
     #[test]

@@ -2,9 +2,9 @@ use super::build_site_boost_script;
 use super::security_cert::{
     map_web_error_status_code, should_suppress_error_page_for_http_response,
 };
+use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
 use aether_core::models::INTERNAL_ERROR_URL;
-use aether_shield::ShieldEngine;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
@@ -325,7 +325,7 @@ pub(super) unsafe fn attach_navigation_handlers(
     is_private: bool,
     initial_scroll_y: Option<u32>,
     allowed_user_local_file: Option<String>,
-    shield: Arc<Mutex<ShieldEngine>>,
+    shield: Arc<SharedShield>,
     boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     current_top_url: Arc<Mutex<String>>,
     pending_main_nav: Arc<Mutex<super::resource_filter::PendingMainFrameNav>>,
@@ -712,7 +712,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                         });
                     }
                     let site_js = shield_src
-                        .lock()
+                        .read()
                         .map(|g| g.site_cosmetic_delta_script(&current_url))
                         .unwrap_or_default();
                     let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
@@ -739,7 +739,7 @@ pub(super) unsafe fn attach_navigation_handlers(
             if sender.Source(&mut src_raw).is_ok() {
                 let current_url = take_pwstr(src_raw);
                 if !current_url.is_empty() {
-                    if let Ok(guard) = shield_dom.lock() {
+                    if let Ok(guard) = shield_dom.read() {
                         let site_js = guard.site_cosmetic_delta_script(&current_url);
                         let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
                         if !wrapped_js.is_empty() {
@@ -783,7 +783,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 }
 
                 let allowed = shield_nw
-                    .lock()
+                    .read()
                     .map(|g| g.is_url_allowed(&raw_url))
                     .unwrap_or(false);
                 if !allowed {
@@ -792,7 +792,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 }
 
                 let popup_threat = shield_nw
-                    .lock()
+                    .read()
                     .ok()
                     .and_then(|g| g.check_main_frame_threat(&raw_url));
                 if let Some(t) = popup_threat {
@@ -814,8 +814,8 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let is_user_initiated = user_initiated.as_bool();
                 if !is_user_initiated {
                     let block_popup = shield_nw
-                        .lock()
-                        .map(|mut g| {
+                        .read()
+                        .map(|g| {
                             if g.config().enabled && g.config().block_popups {
                                 g.record_popup_blocked();
                                 true

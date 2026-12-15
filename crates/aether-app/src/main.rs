@@ -115,13 +115,19 @@ fn main() {
     let tick_proxy = proxy.clone();
     let tick_dirty = Arc::clone(&runtime.shared_coalesced_dirty);
     let tick_telem = Arc::clone(&runtime.shared_telemetry_active);
+    let tick_bg_tabs = Arc::clone(&runtime.shared_has_background_tabs);
     std::thread::spawn(move || {
         let mut last_telemetry = Instant::now();
         let mut last_hibernation = Instant::now();
         loop {
             let is_dirty = tick_dirty.load(Ordering::Acquire);
             let is_telem_active = tick_telem.load(Ordering::Acquire);
-            std::thread::sleep(ticker_sleep_duration(is_dirty, is_telem_active));
+            let has_bg_tabs = tick_bg_tabs.load(Ordering::Acquire);
+            std::thread::sleep(adaptive_ticker_sleep_duration(
+                is_dirty,
+                is_telem_active,
+                has_bg_tabs,
+            ));
             if (is_dirty || tick_dirty.load(Ordering::Acquire))
                 && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
             {
@@ -337,12 +343,23 @@ fn dispatch_event_with_guards(
     event_dispatch::handle_event(event, target, control_flow, state);
 }
 
-fn ticker_sleep_duration(dirty: bool, _telemetry_active: bool) -> Duration {
+fn adaptive_ticker_sleep_duration(
+    dirty: bool,
+    telemetry_active: bool,
+    has_background_tabs: bool,
+) -> Duration {
     if dirty {
         Duration::from_millis(120)
-    } else {
+    } else if telemetry_active || has_background_tabs {
         Duration::from_millis(250)
+    } else {
+        Duration::from_millis(750)
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn ticker_sleep_duration(dirty: bool, telemetry_active: bool) -> Duration {
+    adaptive_ticker_sleep_duration(dirty, telemetry_active, true)
 }
 
 fn telemetry_tick_interval(active: bool) -> Duration {
@@ -356,8 +373,8 @@ fn telemetry_tick_interval(active: bool) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_critical_window_event, is_queueable_reentrant_event, telemetry_tick_interval,
-        ticker_sleep_duration,
+        adaptive_ticker_sleep_duration, is_critical_window_event, is_queueable_reentrant_event,
+        telemetry_tick_interval, ticker_sleep_duration,
     };
     use crate::events::UserEvent;
     use std::time::Duration;
@@ -379,6 +396,26 @@ mod tests {
         assert_eq!(
             ticker_sleep_duration(false, false),
             Duration::from_millis(250)
+        );
+    }
+
+    #[test]
+    fn adaptive_ticker_sleep_duration_backs_off_to_750ms_in_deep_idle() {
+        assert_eq!(
+            adaptive_ticker_sleep_duration(true, false, false),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
+            adaptive_ticker_sleep_duration(false, true, false),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            adaptive_ticker_sleep_duration(false, false, true),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            adaptive_ticker_sleep_duration(false, false, false),
+            Duration::from_millis(750)
         );
     }
 

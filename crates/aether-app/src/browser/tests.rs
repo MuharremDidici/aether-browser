@@ -202,7 +202,9 @@ fn forgetful_domain_toggle_normalizes_and_persists() {
     let temp_dir = std::env::temp_dir().join(format!("aether-test-{}", Uuid::new_v4()));
     let mut storage = StorageManager::new(temp_dir.clone());
     #[allow(clippy::arc_with_non_send_sync)]
-    let shield = Arc::new(Mutex::new(ShieldEngine::new(ShieldConfig::default())));
+    let shield = Arc::new(crate::app_runtime::SharedShield::new(ShieldEngine::new(
+        ShieldConfig::default(),
+    )));
 
     let (d, en, saved) =
         toggle_forgetful_domain_and_persist(&mut storage, &shield, "https://News.Example/top");

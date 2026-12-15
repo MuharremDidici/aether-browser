@@ -3,6 +3,7 @@
 
 use adblock::request::Request;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
 
 use aether_core::models::{CertificateSummary, SiteSecurityInfo};
 
@@ -298,14 +299,19 @@ impl ShieldEngine {
         let host = normalize_hostname(url);
         info.is_whitelisted = !host.is_empty() && matches_domain_set(&host, &self.whitelist);
 
-        let tab_blocked = tab_id
-            .and_then(|id| self.stats.per_tab_blocked.get(id).copied())
-            .unwrap_or(0);
-        let origin_blocked = self
-            .per_origin_blocked
-            .get(&host)
-            .map(|e| e.count)
-            .unwrap_or(0);
+        let (tab_blocked, origin_blocked) = if let Ok(detail) = self.detail_stats.lock() {
+            let tb = tab_id
+                .and_then(|id| detail.per_tab_blocked.get(id).copied())
+                .unwrap_or(0);
+            let ob = detail
+                .per_origin_blocked
+                .get(&host)
+                .map(|e| e.count)
+                .unwrap_or(0);
+            (tb, ob)
+        } else {
+            (0, 0)
+        };
         info.blocked_on_page = if tab_blocked > 0 {
             tab_blocked
         } else {
@@ -469,7 +475,9 @@ impl ShieldEngine {
             && !matches_domain_set(&host, &self.whitelist)
             && parsed.set_scheme("https").is_ok()
         {
-            self.stats.https_upgrades += 1;
+            self.atomic_stats
+                .https_upgrades
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         let mut stripped_count: usize = 0;
@@ -493,7 +501,9 @@ impl ShieldEngine {
             }
 
             if stripped_count > 0 {
-                self.stats.tracking_params_stripped += stripped_count as u64;
+                self.atomic_stats
+                    .tracking_params_stripped
+                    .fetch_add(stripped_count as u64, Ordering::Relaxed);
                 if kept.is_empty() {
                     parsed.set_query(None);
                 } else {

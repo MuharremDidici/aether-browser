@@ -1,5 +1,5 @@
+use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
-use aether_shield::ShieldEngine;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -319,14 +319,14 @@ mod imp {
     pub(crate) unsafe fn attach_resource_filter(
         core: &ICoreWebView2,
         tab_id: &str,
-        shield: Arc<Mutex<ShieldEngine>>,
+        shield: Arc<SharedShield>,
         current_top_url: Arc<Mutex<String>>,
         pending_main_nav: Arc<Mutex<PendingMainFrameNav>>,
         https_loop_guard: Arc<Mutex<HttpsUpgradeLoopGuard>>,
         block_heavy_media: Arc<AtomicBool>,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        if let Ok(guard) = shield.lock() {
+        if let Ok(guard) = shield.read() {
             set_shield_enabled_hint(guard.config().enabled);
         }
         let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
@@ -571,9 +571,9 @@ mod imp {
                     heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
 
                 let (send_gpc, action) = shield_req
-                    .lock()
+                    .read()
                     .ok()
-                    .map(|mut s| {
+                    .map(|s| {
                         let gpc = res_type == "document" && s.should_send_gpc_for(&uri);
                         if is_main_frame && is_http && s.is_https_only_for(&uri) {
                             let allow_upgrade = https_loop_guard

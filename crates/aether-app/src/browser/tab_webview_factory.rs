@@ -78,6 +78,7 @@ impl BrowserEngine {
                 webview2_hooks::evict_extended_cache_for_env(key);
             }
         }
+        self.sync_shared_background_tabs_flag();
     }
 
     pub(super) fn drain_all_tab_webviews(&mut self, extra_tab_ids: &[String]) {
@@ -247,7 +248,7 @@ impl BrowserEngine {
                     return false;
                 }
                 shield_nav_gate
-                    .lock()
+                    .read()
                     .map(|sh| sh.is_url_allowed(&nav_url))
                     .unwrap_or(true)
             })
@@ -262,8 +263,10 @@ impl BrowserEngine {
         if is_private {
             builder = builder.with_incognito(true);
         }
-        if !runtime.external_webview2_args && !runtime.tab_args.is_empty() {
-            builder = builder.with_additional_browser_args(&runtime.tab_args);
+        let effective_tab_args =
+            resolve_effective_tab_browser_args(&runtime.tab_args, runtime.external_webview2_args);
+        if !effective_tab_args.is_empty() {
+            builder = builder.with_additional_browser_args(&effective_tab_args);
         }
         let _ = LogicalPosition::<i32>::new(rect.x, rect.y);
 
@@ -336,7 +339,7 @@ impl BrowserEngine {
                     webview2_hooks::set_webview_muted(&wv, true);
                 }
                 let block_3p = {
-                    let guard = runtime.shield.lock().ok();
+                    let guard = runtime.shield.read().ok();
                     guard
                         .map(|g| g.config().enabled && g.config().block_third_party_cookies)
                         .unwrap_or(true)
@@ -394,8 +397,29 @@ impl BrowserEngine {
     }
 }
 
+fn resolve_effective_tab_browser_args_with_env(
+    tab_args: &str,
+    external_webview2_args: bool,
+    external_env_value: Option<&str>,
+) -> String {
+    if external_webview2_args {
+        webview2_hooks::theme_eco::merge_mandatory_webview2_args(tab_args, external_env_value)
+    } else {
+        tab_args.to_string()
+    }
+}
+
+fn resolve_effective_tab_browser_args(tab_args: &str, external_webview2_args: bool) -> String {
+    if external_webview2_args {
+        let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        resolve_effective_tab_browser_args_with_env(tab_args, true, ext.as_deref())
+    } else {
+        tab_args.to_string()
+    }
+}
+
 pub(crate) fn sanitize_and_validate_url_with_shield(
-    shield: &std::sync::Arc<std::sync::Mutex<aether_shield::ShieldEngine>>,
+    shield: &std::sync::Arc<crate::app_runtime::SharedShield>,
     candidate: String,
 ) -> Option<(String, usize)> {
     let trimmed = candidate.trim();
@@ -423,14 +447,19 @@ pub(crate) fn sanitize_and_validate_url_with_shield(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_and_validate_url_with_shield;
+    use super::{
+        resolve_effective_tab_browser_args_with_env, sanitize_and_validate_url_with_shield,
+    };
+    use crate::app_runtime::SharedShield;
     use aether_core::models::ShieldConfig;
     use aether_shield::ShieldEngine;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     #[test]
     fn sanitize_and_validate_url_handles_multibyte_utf8_without_slice_panic() {
-        let shield = Arc::new(Mutex::new(ShieldEngine::new_empty(ShieldConfig::default())));
+        let shield = Arc::new(SharedShield::new(ShieldEngine::new_empty(
+            ShieldConfig::default(),
+        )));
 
         let res = sanitize_and_validate_url_with_shield(&shield, "https://aöç.com".to_string());
         assert_eq!(
@@ -466,5 +495,20 @@ mod tests {
 
         let js = sanitize_and_validate_url_with_shield(&shield, "javascript:alert(1)".to_string());
         assert!(js.is_none());
+    }
+
+    #[test]
+    fn external_webview2_args_preserve_mandatory_aether_security_flags() {
+        let aether_args = "--webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:49152 --disable-quic";
+        let resolved = resolve_effective_tab_browser_args_with_env(
+            aether_args,
+            true,
+            Some("--enable-logging --disable-quic --proxy-server=http://10.0.0.1:8080"),
+        );
+        assert!(resolved.contains("--proxy-server=http://127.0.0.1:49152"));
+        assert!(!resolved.contains("10.0.0.1:8080"));
+        assert!(resolved.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        assert_eq!(resolved.matches("--disable-quic").count(), 1);
+        assert!(resolved.contains("--enable-logging"));
     }
 }

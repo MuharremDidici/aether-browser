@@ -941,6 +941,21 @@ mod imp {
         )
     }
 
+    /// Combines the Selection Mini-Toolbar, Password Manager, and Media/Scroll Monitor scripts into
+    /// a single top-frame script wrapped in isolated `try { ... } catch {}` IIFEs so all three
+    /// register via one `AddScriptToExecuteOnDocumentCreated` COM call.
+    pub(super) fn build_combined_page_bridge_js(token: &str, locale: &LocaleStrings) -> String {
+        let sel_js = build_selection_mini_toolbar_js(token, locale);
+        let pass_js = build_password_manager_js(token);
+        let ms_js = build_media_and_scroll_monitor_js(token);
+        format!(
+            "(() => {{\n  if (window !== window.top) return;\n  try {{ {}; }} catch (_) {{}}\n  try {{ {}; }} catch (_) {{}}\n  try {{ {}; }} catch (_) {{}}\n}})()",
+            sel_js.trim_end_matches(';'),
+            pass_js.trim_end_matches(';'),
+            ms_js.trim_end_matches(';'),
+        )
+    }
+
     pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         core: &ICoreWebView2,
         tab_id: &str,
@@ -952,12 +967,8 @@ mod imp {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let sel_js = build_selection_mini_toolbar_js(&auth_token, locale);
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(sel_js), None);
-        let pass_js = build_password_manager_js(&auth_token);
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(pass_js), None);
-        let ms_js = build_media_and_scroll_monitor_js(&auth_token);
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(ms_js), None);
+        let combined_js = build_combined_page_bridge_js(&auth_token, locale);
+        let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(combined_js), None);
 
         let tab_id_msg = tab_id.to_string();
         let expected_token = auth_token;
@@ -1122,7 +1133,8 @@ pub use imp::{
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::imp::{
-        bounded_utf16_nul_slice, build_media_and_scroll_monitor_js, build_selection_mini_toolbar_js,
+        bounded_utf16_nul_slice, build_combined_page_bridge_js, build_media_and_scroll_monitor_js,
+        build_selection_mini_toolbar_js,
     };
     use crate::app_runtime::LocaleStrings;
 
@@ -1166,5 +1178,17 @@ mod tests {
         assert!(js.contains("el.shadowRoot.pictureInPictureElement"));
         assert!(js.contains("reportPip(false)"));
         assert!(js.contains("p === 'http:' || p === 'https:' || p === 'file:'"));
+    }
+
+    #[test]
+    fn combined_page_bridge_js_isolates_all_three_guards_in_single_script() {
+        let js =
+            build_combined_page_bridge_js("tok-combined-999", &LocaleStrings::for_language("en"));
+        assert!(js.contains("window.__aetherSelectionInit"));
+        assert!(js.contains("window.__aetherPasswordMgrInit"));
+        assert!(js.contains("window.__aetherMediaScrollInit"));
+        assert!(js.contains("tok-combined-999"));
+        assert_eq!(js.matches("  try { (() => {").count(), 3);
+        assert_eq!(js.matches("})(); } catch (_) {}").count(), 3);
     }
 }

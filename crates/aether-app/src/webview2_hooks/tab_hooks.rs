@@ -2,9 +2,8 @@ use super::{
     accelerators, context_menu, downloads, ipc_bridge, navigation_gate, permissions,
     resource_filter, security_cert, theme_eco, DownloadSettings, ShortcutMap,
 };
-use crate::app_runtime::LocaleStrings;
+use crate::app_runtime::{LocaleStrings, SharedShield};
 use crate::events::UserEvent;
-use aether_shield::ShieldEngine;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -195,7 +194,7 @@ mod imp {
         is_private: bool,
         initial_scroll_y: Option<u32>,
         allowed_user_local_file: Option<String>,
-        shield: Arc<Mutex<ShieldEngine>>,
+        shield: Arc<SharedShield>,
         boost_css_map: Arc<Mutex<HashMap<String, String>>>,
         download_settings: Arc<Mutex<DownloadSettings>>,
         block_heavy_media: Arc<AtomicBool>,
@@ -269,7 +268,7 @@ mod imp {
                 }
             }
 
-            let init_shield = shield.lock().ok().map(|guard| {
+            let init_shield = shield.read().ok().map(|guard| {
                 let cfg = guard.config();
                 let block_3p = cfg.enabled && cfg.block_third_party_cookies;
                 let cosmetic_js = guard.cosmetic_script("*");
@@ -562,7 +561,7 @@ mod imp {
         _is_private: bool,
         _initial_scroll_y: Option<u32>,
         _allowed_user_local_file: Option<String>,
-        _shield: Arc<Mutex<ShieldEngine>>,
+        _shield: Arc<SharedShield>,
         _boost_css_map: Arc<Mutex<HashMap<String, String>>>,
         _download_settings: Arc<Mutex<DownloadSettings>>,
         _block_heavy_media: Arc<AtomicBool>,

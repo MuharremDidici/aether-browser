@@ -14,6 +14,8 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use adblock::request::Request;
 use adblock::Engine;
@@ -88,6 +90,28 @@ pub(crate) struct OriginBlockEntry {
     pub(crate) last_seen: u64,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ShieldAtomicStats {
+    pub(crate) total_blocked: AtomicU64,
+    pub(crate) ad_block_count: AtomicU64,
+    pub(crate) tracker_block_count: AtomicU64,
+    pub(crate) cryptominer_block_count: AtomicU64,
+    pub(crate) malware_block_count: AtomicU64,
+    pub(crate) https_upgrades: AtomicU64,
+    pub(crate) tracking_params_stripped: AtomicU64,
+    pub(crate) popups_blocked: AtomicU64,
+    pub(crate) cookie_banners_blocked: AtomicU64,
+    pub(crate) estimated_bytes_saved: AtomicU64,
+    pub(crate) estimated_time_saved_ms: AtomicU64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ShieldDetailStats {
+    pub(crate) per_tab_blocked: HashMap<String, u64>,
+    pub(crate) per_origin_blocked: HashMap<String, OriginBlockEntry>,
+    pub(crate) origin_block_seq: u64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedUrlParts<'a> {
     pub(crate) scheme: Cow<'a, str>,
@@ -97,7 +121,8 @@ pub(crate) struct ParsedUrlParts<'a> {
 
 pub struct ShieldEngine {
     pub(crate) config: ShieldConfig,
-    pub(crate) stats: ShieldStats,
+    pub(crate) atomic_stats: ShieldAtomicStats,
+    pub(crate) detail_stats: Mutex<ShieldDetailStats>,
     pub(crate) ad_engine: Engine,
     pub(crate) tracker_engine: Engine,
     pub(crate) malware_engine: Engine,
@@ -106,8 +131,6 @@ pub struct ShieldEngine {
     pub(crate) site_overrides: HashMap<String, SiteShieldOverride>,
     pub(crate) generic_ad_selectors: Vec<String>,
     pub(crate) generic_annoyance_selectors: Vec<String>,
-    pub(crate) per_origin_blocked: HashMap<String, OriginBlockEntry>,
-    pub(crate) origin_block_seq: u64,
     pub(crate) cached_lists: Vec<CategorizedRuleList>,
     pub(crate) filter_statuses: Vec<FilterListStatus>,
     pub(crate) cache_dir: Option<std::path::PathBuf>,
@@ -207,7 +230,8 @@ impl ShieldEngine {
 
         Self {
             config,
-            stats: ShieldStats::default(),
+            atomic_stats: ShieldAtomicStats::default(),
+            detail_stats: Mutex::new(ShieldDetailStats::default()),
             ad_engine,
             tracker_engine,
             malware_engine,
@@ -216,8 +240,6 @@ impl ShieldEngine {
             site_overrides,
             generic_ad_selectors,
             generic_annoyance_selectors,
-            per_origin_blocked: HashMap::new(),
-            origin_block_seq: 0,
             cached_lists: Vec::new(),
             filter_statuses,
             cache_dir: None,
@@ -345,31 +367,107 @@ impl ShieldEngine {
     }
 
     pub fn stats(&self) -> ShieldStats {
-        self.stats.clone()
+        let per_tab_blocked = self
+            .detail_stats
+            .lock()
+            .map(|d| d.per_tab_blocked.clone())
+            .unwrap_or_default();
+        ShieldStats {
+            total_blocked: self.atomic_stats.total_blocked.load(Ordering::Relaxed),
+            ad_block_count: self.atomic_stats.ad_block_count.load(Ordering::Relaxed),
+            tracker_block_count: self
+                .atomic_stats
+                .tracker_block_count
+                .load(Ordering::Relaxed),
+            cryptominer_block_count: self
+                .atomic_stats
+                .cryptominer_block_count
+                .load(Ordering::Relaxed),
+            malware_block_count: self
+                .atomic_stats
+                .malware_block_count
+                .load(Ordering::Relaxed),
+            https_upgrades: self.atomic_stats.https_upgrades.load(Ordering::Relaxed),
+            tracking_params_stripped: self
+                .atomic_stats
+                .tracking_params_stripped
+                .load(Ordering::Relaxed),
+            popups_blocked: self.atomic_stats.popups_blocked.load(Ordering::Relaxed),
+            cookie_banners_blocked: self
+                .atomic_stats
+                .cookie_banners_blocked
+                .load(Ordering::Relaxed),
+            estimated_bytes_saved: self
+                .atomic_stats
+                .estimated_bytes_saved
+                .load(Ordering::Relaxed),
+            estimated_time_saved_ms: self
+                .atomic_stats
+                .estimated_time_saved_ms
+                .load(Ordering::Relaxed),
+            per_tab_blocked,
+        }
     }
 
     pub fn reset_stats(&mut self) {
-        self.stats = ShieldStats::default();
-        self.per_origin_blocked.clear();
-        self.origin_block_seq = 0;
+        self.atomic_stats.total_blocked.store(0, Ordering::Relaxed);
+        self.atomic_stats.ad_block_count.store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .tracker_block_count
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .cryptominer_block_count
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .malware_block_count
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats.https_upgrades.store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .tracking_params_stripped
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats.popups_blocked.store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .cookie_banners_blocked
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .estimated_bytes_saved
+            .store(0, Ordering::Relaxed);
+        self.atomic_stats
+            .estimated_time_saved_ms
+            .store(0, Ordering::Relaxed);
+        if let Ok(mut detail) = self.detail_stats.lock() {
+            detail.per_tab_blocked.clear();
+            detail.per_origin_blocked.clear();
+            detail.origin_block_seq = 0;
+        }
     }
 
     /// Removes a closed tab's blocked-request entry from `stats.per_tab_blocked`.
     pub fn prune_tab(&mut self, tab_id: &str) {
-        self.stats.per_tab_blocked.remove(tab_id);
+        if let Ok(mut detail) = self.detail_stats.lock() {
+            detail.per_tab_blocked.remove(tab_id);
+        }
     }
 
-    pub fn record_https_upgrade(&mut self) {
-        self.stats.https_upgrades += 1;
+    pub fn record_https_upgrade(&self) {
+        self.atomic_stats
+            .https_upgrades
+            .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_popup_blocked(&mut self) {
-        self.stats.popups_blocked += 1;
-        self.stats.total_blocked += 1;
+    pub fn record_popup_blocked(&self) {
+        self.atomic_stats
+            .popups_blocked
+            .fetch_add(1, Ordering::Relaxed);
+        self.atomic_stats
+            .total_blocked
+            .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_cookie_banner_blocked(&mut self) {
-        self.stats.cookie_banners_blocked += 1;
+    pub fn record_cookie_banner_blocked(&self) {
+        self.atomic_stats
+            .cookie_banners_blocked
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Toggles per-origin whitelist status with strict hostname normalization.
@@ -415,7 +513,7 @@ impl ShieldEngine {
 
     /// Backwards-compatible request check; treats `resource_type == "document"` as main frame.
     pub fn should_block(
-        &mut self,
+        &self,
         url: &str,
         resource_type: &str,
         source_url: &str,
@@ -427,7 +525,7 @@ impl ShieldEngine {
 
     /// Alias for `should_block`.
     pub fn check_request(
-        &mut self,
+        &self,
         url: &str,
         resource_type: &str,
         source_url: &str,
@@ -440,7 +538,7 @@ impl ShieldEngine {
     /// third-party ad/tracker `<iframe>` (`subdocument`) requests ARE blocked while top-level
     /// documents are checked against Safe Browsing / Malware rules.
     pub fn check_request_with_frame(
-        &mut self,
+        &self,
         url: &str,
         resource_type: &str,
         source_url: &str,
@@ -673,92 +771,113 @@ impl ShieldEngine {
     }
 
     fn record_block(
-        &mut self,
+        &self,
         category: &str,
         tab_id: Option<&str>,
         origin_host: &str,
         is_cookie_banner: bool,
     ) {
-        self.stats.total_blocked += 1;
+        self.atomic_stats
+            .total_blocked
+            .fetch_add(1, Ordering::Relaxed);
         if is_cookie_banner {
-            self.stats.cookie_banners_blocked += 1;
+            self.atomic_stats
+                .cookie_banners_blocked
+                .fetch_add(1, Ordering::Relaxed);
         }
         let (bytes, time_ms) = match category {
             "ad" => {
-                self.stats.ad_block_count += 1;
+                self.atomic_stats
+                    .ad_block_count
+                    .fetch_add(1, Ordering::Relaxed);
                 (85_000, 45)
             }
             "tracker" => {
-                self.stats.tracker_block_count += 1;
+                self.atomic_stats
+                    .tracker_block_count
+                    .fetch_add(1, Ordering::Relaxed);
                 (22_000, 18)
             }
             "cryptominer" => {
-                self.stats.cryptominer_block_count += 1;
+                self.atomic_stats
+                    .cryptominer_block_count
+                    .fetch_add(1, Ordering::Relaxed);
                 (240_000, 350)
             }
             "malware" => {
-                self.stats.malware_block_count += 1;
+                self.atomic_stats
+                    .malware_block_count
+                    .fetch_add(1, Ordering::Relaxed);
                 (60_000, 30)
             }
             "cookie" | "annoyance" => (35_000, 22),
             _ => {
-                self.stats.ad_block_count += 1;
+                self.atomic_stats
+                    .ad_block_count
+                    .fetch_add(1, Ordering::Relaxed);
                 (40_000, 25)
             }
         };
 
-        self.stats.estimated_bytes_saved += bytes;
-        self.stats.estimated_time_saved_ms += time_ms;
+        self.atomic_stats
+            .estimated_bytes_saved
+            .fetch_add(bytes, Ordering::Relaxed);
+        self.atomic_stats
+            .estimated_time_saved_ms
+            .fetch_add(time_ms, Ordering::Relaxed);
 
-        if let Some(id) = tab_id {
-            if let Some(count) = self.stats.per_tab_blocked.get_mut(id) {
-                *count += 1;
-            } else {
-                self.stats.per_tab_blocked.insert(id.to_string(), 1);
-            }
-        }
-
-        if !origin_host.is_empty() {
-            self.origin_block_seq = self.origin_block_seq.wrapping_add(1);
-            let seq = self.origin_block_seq;
-            if let Some(entry) = self.per_origin_blocked.get_mut(origin_host) {
-                entry.count += 1;
-                entry.last_seen = seq;
-            } else {
-                if self.per_origin_blocked.len() >= MAX_PER_ORIGIN_BLOCKED_ENTRIES {
-                    self.evict_per_origin_blocked();
+        if tab_id.is_some() || !origin_host.is_empty() {
+            let mut detail = self.detail_stats.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = tab_id {
+                if let Some(count) = detail.per_tab_blocked.get_mut(id) {
+                    *count += 1;
+                } else {
+                    detail.per_tab_blocked.insert(id.to_string(), 1);
                 }
-                self.per_origin_blocked.insert(
-                    origin_host.to_string(),
-                    OriginBlockEntry {
-                        count: 1,
-                        last_seen: seq,
-                    },
-                );
+            }
+
+            if !origin_host.is_empty() {
+                detail.origin_block_seq = detail.origin_block_seq.wrapping_add(1);
+                let seq = detail.origin_block_seq;
+                if let Some(entry) = detail.per_origin_blocked.get_mut(origin_host) {
+                    entry.count += 1;
+                    entry.last_seen = seq;
+                } else {
+                    if detail.per_origin_blocked.len() >= MAX_PER_ORIGIN_BLOCKED_ENTRIES {
+                        evict_per_origin_blocked_in(&mut detail);
+                    }
+                    detail.per_origin_blocked.insert(
+                        origin_host.to_string(),
+                        OriginBlockEntry {
+                            count: 1,
+                            last_seen: seq,
+                        },
+                    );
+                }
             }
         }
     }
+}
 
-    fn evict_per_origin_blocked(&mut self) {
-        if self.per_origin_blocked.len() < MAX_PER_ORIGIN_BLOCKED_ENTRIES {
-            return;
-        }
-        let evict_count = self
-            .per_origin_blocked
-            .len()
-            .saturating_sub(PER_ORIGIN_EVICT_TARGET)
-            .max(1);
-        let mut ranked: Vec<(u64, u64, String)> = self
-            .per_origin_blocked
-            .iter()
-            .map(|(host, entry)| (entry.count, entry.last_seen, host.clone()))
-            .collect();
-        if evict_count < ranked.len() {
-            ranked.select_nth_unstable_by_key(evict_count, |item| (item.0, item.1));
-        }
-        for (_, _, host) in ranked.into_iter().take(evict_count) {
-            self.per_origin_blocked.remove(&host);
-        }
+fn evict_per_origin_blocked_in(detail: &mut ShieldDetailStats) {
+    if detail.per_origin_blocked.len() < MAX_PER_ORIGIN_BLOCKED_ENTRIES {
+        return;
+    }
+    let evict_count = detail
+        .per_origin_blocked
+        .len()
+        .saturating_sub(PER_ORIGIN_EVICT_TARGET)
+        .max(1);
+    let mut ranked: Vec<(u64, u64, String)> = detail
+        .per_origin_blocked
+        .iter()
+        .map(|(host, entry)| (entry.count, entry.last_seen, host.clone()))
+        .collect();
+    if evict_count < ranked.len() {
+        ranked.select_nth_unstable_by_key(evict_count, |item| (item.0, item.1));
+    }
+    for (_, _, host) in ranked.into_iter().take(evict_count) {
+        detail.per_origin_blocked.remove(&host);
     }
 }
 
@@ -1229,7 +1348,7 @@ mod tests {
 
     #[test]
     fn redirect_surrogates_prevent_breakage_on_blocked_scripts_and_images() {
-        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        let shield = ShieldEngine::new(ShieldConfig::default());
 
         let adsby = shield.should_block(
             "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
@@ -1263,7 +1382,7 @@ mod tests {
 
     #[test]
     fn path_only_well_known_exemption_blocks_query_string_bypass() {
-        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        let shield = ShieldEngine::new(ShieldConfig::default());
 
         // Legitimate path-prefix .well-known allowed
         assert!(
@@ -1737,6 +1856,9 @@ mod tests {
         assert!(blocked_empty_src.blocked);
         assert_eq!(
             shield
+                .detail_stats
+                .lock()
+                .unwrap()
                 .per_origin_blocked
                 .get("pagead2.googlesyndication.com")
                 .map(|e| e.count),
@@ -1768,9 +1890,10 @@ mod tests {
             shield.record_block("tracker", None, &origin, false);
         }
 
-        assert!(shield.per_origin_blocked.len() <= MAX_PER_ORIGIN_BLOCKED_ENTRIES);
+        let detail = shield.detail_stats.lock().unwrap();
+        assert!(detail.per_origin_blocked.len() <= MAX_PER_ORIGIN_BLOCKED_ENTRIES);
         assert_eq!(
-            shield
+            detail
                 .per_origin_blocked
                 .get("frequent.example")
                 .map(|e| e.count),
@@ -1778,12 +1901,45 @@ mod tests {
             "High-hit origin should be retained over 1-hit entries"
         );
         assert!(
-            shield.per_origin_blocked.contains_key(&format!(
+            detail.per_origin_blocked.contains_key(&format!(
                 "origin-{}.example",
                 MAX_PER_ORIGIN_BLOCKED_ENTRIES + 449
             )),
             "Most recent origin should be present"
         );
+    }
+
+    #[test]
+    fn shared_read_only_check_request_is_thread_safe_and_updates_atomic_stats() {
+        let shield = ShieldEngine::new(ShieldConfig::default());
+        std::thread::scope(|s| {
+            for idx in 0..4 {
+                let sh = &shield;
+                s.spawn(move || {
+                    for _ in 0..10 {
+                        let allowed = sh.should_block(
+                            "https://example.com/app.js",
+                            "script",
+                            "https://example.com/",
+                            Some("tab-allow"),
+                        );
+                        assert!(!allowed.blocked);
+                        let blocked = sh.check_request_with_frame(
+                            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                            "script",
+                            "https://news.example.com/",
+                            Some(&format!("tab-{idx}")),
+                            false,
+                        );
+                        assert!(blocked.blocked);
+                    }
+                });
+            }
+        });
+        let stats = shield.stats();
+        assert_eq!(stats.total_blocked, 40);
+        assert_eq!(stats.ad_block_count, 40);
+        assert_eq!(stats.per_tab_blocked.len(), 4);
     }
 
     #[test]
@@ -2103,7 +2259,7 @@ mod tests {
 
     #[test]
     fn rsec14_third_party_well_known_and_cdn_cgi_scripts_cannot_bypass_blocking() {
-        let mut shield = ShieldEngine::new(ShieldConfig {
+        let shield = ShieldEngine::new(ShieldConfig {
             custom_blocklist: vec![
                 "||example.org/.well-known/evil.js^".to_string(),
                 "||doubleclick.net^".to_string(),
