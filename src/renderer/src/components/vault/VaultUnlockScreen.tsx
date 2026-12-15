@@ -1,14 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Lock,
   ShieldAlert,
   ShieldCheck,
   Unlock,
 } from 'lucide-react';
+import type { VaultHelloStatus } from '@shared/security-types';
 import { useI18n } from '../../i18n';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
@@ -21,6 +23,8 @@ export interface VaultUnlockScreenProps {
   onSetError: (err: string) => void;
   onSetup: (masterPassword: string) => Promise<boolean>;
   onUnlock: (masterPassword: string) => Promise<boolean>;
+  helloStatus?: VaultHelloStatus;
+  onUnlockHello?: () => Promise<boolean>;
 }
 
 export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
@@ -31,11 +35,24 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
   onSetError,
   onSetup,
   onUnlock,
+  helloStatus,
+  onUnlockHello,
 }) => {
   const { t } = useI18n();
   const [masterPassword, setMasterPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showMaster, setShowMaster] = useState(false);
+  const masterInputRef = useRef<HTMLInputElement>(null);
+
+  const showHelloUnlock = Boolean(!isSetup && helloStatus?.available && helloStatus?.enabled && onUnlockHello);
+
+  const handleHelloUnlock = async () => {
+    if (!onUnlockHello || busy || lockoutSecs > 0) return;
+    const ok = await onUnlockHello();
+    if (!ok) {
+      masterInputRef.current?.focus();
+    }
+  };
 
   const masterStrength = useMemo(() => scorePasswordStrength(masterPassword), [masterPassword]);
 
@@ -111,6 +128,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="relative">
             <input
+              ref={masterInputRef}
               type={showMaster ? 'text' : 'password'}
               autoFocus
               required
@@ -169,6 +187,18 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
             <Unlock className="w-4 h-4" />
             {isSetup ? t('vault.initBtn') : t('vault.unlockBtn')}
           </button>
+
+          {showHelloUnlock && (
+            <button
+              type="button"
+              disabled={busy || lockoutSecs > 0}
+              onClick={() => void handleHelloUnlock()}
+              className="w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-chrome-elevated border border-chrome text-chrome text-[13px] font-semibold hover:bg-chrome-hover disabled:opacity-50 transition-colors"
+            >
+              <Fingerprint className="w-4 h-4 text-accent" />
+              {t('vault.unlockHelloBtn')}
+            </button>
+          )}
         </form>
       </div>
     </div>

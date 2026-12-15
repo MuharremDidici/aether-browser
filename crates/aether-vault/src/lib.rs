@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -34,11 +36,15 @@ use aether_core::net::PUBLIC_SUFFIXES;
 use aether_core::net::{host_matches_suffix, registrable_domain};
 
 use crypto::{
-    build_persisted_vault, compute_lockout_mac, constant_time_eq, decrypt_persisted_entries,
-    derive_key, persist_vault_atomic, random_salt, sha1_upper_hex, verify_persisted_password,
-    zeroize_entries_map, zeroize_entry, KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N,
-    SCRYPT_P, SCRYPT_R, VAULT_VERSION,
+    build_persisted_vault, compute_lockout_mac, compute_vault_mac, constant_time_eq,
+    decrypt_bytes_with_aad, decrypt_persisted_entries, derive_key, persist_vault_atomic,
+    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, zeroize_entries_map,
+    zeroize_entry, KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R,
+    VAULT_VERSION,
 };
+
+const HELLO_VERIFIER_PLAINTEXT: &[u8] = b"aether-vault-v2-verified";
+const HELLO_VERIFIER_AAD: &[u8] = b"aether-vault:v2:verifier";
 
 const MIN_MASTER_PASSWORD_LEN: usize = 10;
 const DEFAULT_AUTO_LOCK_MINUTES: u32 = 15;
@@ -241,6 +247,8 @@ impl PasswordVault {
             auto_lock_minutes: self.auto_lock_minutes,
             failed_attempts: self.failed_attempts,
             locked_until: self.locked_until_ms,
+            hello_available: None,
+            hello_enabled: None,
         }
     }
 
@@ -277,6 +285,7 @@ impl PasswordVault {
         self.lockout_recorded_mono = None;
         self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
+        self.clear_hello_state();
         self.initialize_fresh_vault(new_master_password)
     }
 
@@ -397,6 +406,143 @@ impl PasswordVault {
         {
             let mut session = self.session_lock();
             session.derived_key = Some(active_key);
+            session.entries = decrypted_entries;
+            session.last_activity_ms = now_ms;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+        }
+        self.initialized = true;
+        self.load_error = None;
+        self.failed_attempts = 0;
+        self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
+        self.clear_lockout_state();
+        Ok(true)
+    }
+
+    /// Returns `true` when the persisted vault uses format v2 or newer (required for Windows Hello).
+    pub fn is_v2_vault(&self) -> bool {
+        self.initialized
+            && self
+                .persisted
+                .as_ref()
+                .is_some_and(|p| p.version >= VAULT_VERSION)
+    }
+
+    /// Returns the raw KDF salt bytes for the persisted vault, if initialized.
+    pub fn kdf_salt(&self) -> Option<Vec<u8>> {
+        let b64 = &self.persisted.as_ref()?.kdf.salt;
+        B64.decode(b64).ok().filter(|s| !s.is_empty())
+    }
+
+    /// Returns a `Zeroizing` copy of the active session's derived key when unlocked on a v2+ vault.
+    pub fn derived_key_for_hello(&self) -> Option<Zeroizing<[u8; KEY_LEN]>> {
+        let persisted = self.persisted.as_ref()?;
+        if !self.initialized || persisted.version < VAULT_VERSION {
+            return None;
+        }
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.derived_key.clone()
+    }
+
+    /// Verifies that the vault is not currently locked out by brute-force protection.
+    pub fn check_lockout_now(&self) -> Result<(), String> {
+        self.check_lockout(now_millis(), true)
+    }
+
+    /// Records a failed unlock attempt (e.g. failed OS Windows Hello / DPAPI unseal) into the shared lockout state.
+    pub fn record_external_failed_attempt(&mut self) {
+        self.record_failed_attempt(now_millis());
+    }
+
+    /// Deterministic timestamp variant of `record_external_failed_attempt` for tests.
+    pub fn record_external_failed_attempt_at(&mut self, now_ms: u64) {
+        self.record_failed_attempt(now_ms);
+    }
+
+    /// Unlocks an existing v2+ vault using a pre-derived 32-byte key (e.g. unsealed via Windows Hello + DPAPI).
+    /// Enforces lockout checks, v2-only policy, `VERIFIER_AAD`, whole-vault `integrity_mac`, and per-entry AAD.
+    pub fn unlock_with_derived_key(&mut self, derived_key: &[u8; KEY_LEN]) -> Result<bool, String> {
+        self.unlock_with_derived_key_internal(derived_key, now_millis(), true)
+    }
+
+    /// Deterministic timestamp variant of `unlock_with_derived_key` (for lockout tests).
+    pub fn unlock_with_derived_key_at(
+        &mut self,
+        derived_key: &[u8; KEY_LEN],
+        now_ms: u64,
+    ) -> Result<bool, String> {
+        self.unlock_with_derived_key_internal(derived_key, now_ms, false)
+    }
+
+    fn unlock_with_derived_key_internal(
+        &mut self,
+        derived_key: &[u8; KEY_LEN],
+        now_ms: u64,
+        enforce_monotonic: bool,
+    ) -> Result<bool, String> {
+        self.check_lockout(now_ms, enforce_monotonic)?;
+
+        if self.persisted.is_none() {
+            self.load_persisted_header();
+        }
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
+        let persisted = match self.persisted.as_ref() {
+            Some(p) => p.clone(),
+            None => return Ok(false),
+        };
+
+        if persisted.version < VAULT_VERSION {
+            return Err(
+                "Vault v1 migration required: unlock with Master Password first.".to_string(),
+            );
+        }
+
+        validate_kdf_meta(&persisted.kdf)?;
+
+        let verifier_ok =
+            match decrypt_bytes_with_aad(&persisted.verifier, derived_key, HELLO_VERIFIER_AAD) {
+                Ok(mut pt) => {
+                    let eq = constant_time_eq(&pt, HELLO_VERIFIER_PLAINTEXT);
+                    pt.zeroize();
+                    eq
+                }
+                Err(_) => false,
+            };
+        if !verifier_ok {
+            self.record_failed_attempt(now_ms);
+            return Ok(false);
+        }
+
+        let Some(ref stored_mac) = persisted.integrity_mac else {
+            self.record_failed_attempt(now_ms);
+            return Ok(false);
+        };
+        let expected_mac = compute_vault_mac(&persisted, derived_key);
+        if !constant_time_eq(stored_mac.as_bytes(), expected_mac.as_bytes()) {
+            self.record_failed_attempt(now_ms);
+            return Ok(false);
+        }
+
+        let decrypted_entries = match decrypt_persisted_entries(&persisted, derived_key, true) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.record_failed_attempt(now_ms);
+                return Err(err);
+            }
+        };
+
+        self.lock();
+        {
+            let mut session = self.session_lock();
+            session.derived_key = Some(Zeroizing::new(*derived_key));
             session.entries = decrypted_entries;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
@@ -928,6 +1074,24 @@ impl PasswordVault {
             Some(parent) => parent.join("vault.lockout.json"),
             None => PathBuf::from("vault.lockout.json"),
         }
+    }
+
+    fn hello_file_path(&self) -> PathBuf {
+        match self.vault_file_path.parent() {
+            Some(parent) => parent.join("vault.hello.json"),
+            None => PathBuf::from("vault.hello.json"),
+        }
+    }
+
+    fn clear_hello_state(&self) {
+        let path = self.hello_file_path();
+        if let Ok(meta) = fs::metadata(&path) {
+            let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
+            if !zeros.is_empty() {
+                let _ = fs::write(&path, &zeros);
+            }
+        }
+        let _ = fs::remove_file(&path);
     }
 
     fn load_lockout_state(&mut self) {
@@ -2089,6 +2253,95 @@ pub(crate) mod tests {
         assert!(auto_vault.check_auto_lock(1_000));
         assert!(!auto_vault.is_unlocked());
         let _ = fs::remove_dir_all(auto_vault.vault_file_path().parent().unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unlock_with_derived_key_enforces_v2_mac_verifier_lockout_and_reset_clears_hello() {
+        let dir = temp_dir("hello-derived-key");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("HelloMaster#2026").unwrap();
+        let saved = vault
+            .save(sample_entry(
+                "Portal",
+                "https://portal.example",
+                "alice",
+                "PortalPass#99",
+            ))
+            .unwrap();
+
+        assert!(vault.is_v2_vault());
+        let salt = vault.kdf_salt().expect("kdf salt present");
+        assert!(salt.len() >= 16);
+        let derived = vault
+            .derived_key_for_hello()
+            .expect("derived key available while unlocked");
+        vault.lock();
+        assert!(vault.derived_key_for_hello().is_none());
+
+        // Wrong derived key fails verifier check and increments shared lockout counter
+        let mut bad_key = [0xAAu8; KEY_LEN];
+        let mut t = 10_000_000u64;
+        for i in 0..4 {
+            assert!(!vault.unlock_with_derived_key_at(&bad_key, t).unwrap());
+            assert_eq!(vault.status().failed_attempts, i + 1);
+            t += 1000;
+        }
+        // 5th failure triggers lockout across BOTH unlock_with_derived_key and master password unlock
+        assert!(!vault.unlock_with_derived_key_at(&bad_key, t).unwrap());
+        assert_eq!(vault.status().failed_attempts, 5);
+        assert!(vault.status().locked_until.is_some());
+        assert!(vault
+            .unlock_with_derived_key_at(&derived, t + 1000)
+            .is_err());
+        assert!(vault.unlock_at("HelloMaster#2026", t + 1000).is_err());
+
+        // After lockout window expires, valid derived key unlocks & resets lockout
+        assert!(vault
+            .unlock_with_derived_key_at(&derived, t + 31_000)
+            .unwrap());
+        assert!(vault.is_unlocked());
+        assert_eq!(vault.status().failed_attempts, 0);
+        assert_eq!(vault.get(&saved.id).unwrap().password, "PortalPass#99");
+        vault.lock();
+
+        // Tampered integrityMac is rejected even with valid derived key
+        let raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        let mut parsed: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        parsed.integrity_mac = Some("forged-mac".to_string());
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&parsed).unwrap(),
+        )
+        .unwrap();
+        let mut tampered_mac_vault = PasswordVault::new(dir.clone());
+        assert!(!tampered_mac_vault
+            .unlock_with_derived_key_at(&derived, t + 40_000)
+            .unwrap());
+        assert_eq!(tampered_mac_vault.status().failed_attempts, 1);
+
+        // V1 vaults are rejected until migrated via Master Password
+        parsed.version = 1;
+        parsed.integrity_mac = None;
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&parsed).unwrap(),
+        )
+        .unwrap();
+        let mut v1_vault = PasswordVault::new(dir.clone());
+        assert!(!v1_vault.is_v2_vault());
+        assert!(v1_vault
+            .unlock_with_derived_key_at(&derived, t + 50_000)
+            .is_err());
+
+        // reset_vault wipes vault.hello.json if present
+        let hello_path = dir.join("vault.hello.json");
+        fs::write(&hello_path, b"{\"version\":1}").unwrap();
+        assert!(hello_path.exists());
+        v1_vault.reset_vault("ResetMaster#2026").unwrap();
+        assert!(!hello_path.exists());
+        bad_key.zeroize();
 
         let _ = fs::remove_dir_all(&dir);
     }

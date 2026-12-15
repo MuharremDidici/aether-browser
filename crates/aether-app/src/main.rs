@@ -14,6 +14,7 @@ mod translator;
 mod updater;
 mod user_event_dispatch;
 mod user_event_ops;
+mod vault_hello;
 mod webview2_hooks;
 mod window_manager;
 mod window_subclass;

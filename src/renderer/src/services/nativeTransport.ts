@@ -71,6 +71,7 @@ import type {
   VaultEntry,
   VaultEntrySummary,
   VaultHealthReport,
+  VaultHelloStatus,
   VaultPasswordPromptPayload,
   VaultStatus,
 } from '@shared/security-types';
@@ -1072,6 +1073,18 @@ export function createNativeRustAPI(
         invoke<{ ok: boolean }>(IPC_INVOKE.VAULT_FILL_TAB, tabId, entryId),
       getAutofillState: (tabId?: string) =>
         invoke<VaultAutofillStatePayload>(IPC_INVOKE.VAULT_AUTOFILL_STATE, tabId),
+      helloStatus: () => invoke<VaultHelloStatus>(IPC_INVOKE.VAULT_HELLO_STATUS),
+      helloEnable: (masterPassword?: string, clearOnLock?: boolean) =>
+        invoke<VaultHelloStatus>(
+          IPC_INVOKE.VAULT_HELLO_ENABLE,
+          ...(clearOnLock !== undefined
+            ? [masterPassword ?? '', clearOnLock]
+            : masterPassword !== undefined
+              ? [masterPassword]
+              : [])
+        ),
+      helloDisable: () => invoke<VaultHelloStatus>(IPC_INVOKE.VAULT_HELLO_DISABLE),
+      unlockHello: () => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK_HELLO),
     },
     boosts: {
       list: async () => {

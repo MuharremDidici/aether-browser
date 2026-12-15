@@ -6,11 +6,34 @@ use aether_core::models::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const MAX_HIBP_CONCURRENCY: usize = 4;
+
+/// Zeroizes and removes `vault.hello.json` from `profile_dir` (used on disable, password rotation,
+/// reset, `clearOnLock`, and `security:panic-burn`).
+pub fn wipe_vault_hello_state(profile_dir: &Path) {
+    crate::vault_hello::wipe_vault_hello_state(profile_dir);
+}
+
+fn vault_profile_dir(vault_file_path: &Path) -> std::path::PathBuf {
+    vault_file_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
+fn enriched_vault_status(
+    profile_dir: &Path,
+    vault: &aether_vault::PasswordVault,
+) -> aether_core::models::VaultStatus {
+    let salt = vault.kdf_salt();
+    crate::vault_hello::enrich_vault_status(profile_dir, salt.as_deref(), vault.status())
+}
 
 /// Ensures an already-unlocked in-memory vault is never clobbered by a wrong password or I/O error
 /// on `vault:unlock`, while still propagating updated lockout counters when locked.
@@ -394,9 +417,13 @@ impl BrowserEngine {
     /// and notifies the Chrome UI so its lock badge stays synced even when the Vault tab is closed.
     /// Uses `try_vault_lock()` so background UI-thread sweeps never block on Scrypt KDF.
     pub fn check_vault_auto_lock(&mut self) -> bool {
+        let profile_dir = self.runtime.data_dir.clone();
         let Some((locked_now, status)) = self.try_vault_lock().map(|mut vault| {
             let locked = vault.check_auto_lock_monotonic();
-            (locked, vault.status())
+            if locked && crate::vault_hello::should_clear_on_lock(&profile_dir) {
+                wipe_vault_hello_state(&profile_dir);
+            }
+            (locked, enriched_vault_status(&profile_dir, &vault))
         }) else {
             return false;
         };
@@ -630,7 +657,8 @@ impl BrowserEngine {
                             staged.set_auto_lock_minutes(guard.auto_lock_minutes());
                             *guard = staged;
                         }
-                        guard.status()
+                        let profile_dir = vault_profile_dir(guard.vault_file_path());
+                        enriched_vault_status(&profile_dir, &guard)
                     };
                     match res {
                         Ok(ok) => {
@@ -682,7 +710,8 @@ impl BrowserEngine {
                             staged.set_auto_lock_minutes(guard.auto_lock_minutes());
                             *guard = staged;
                         }
-                        guard.status()
+                        let profile_dir = vault_profile_dir(guard.vault_file_path());
+                        enriched_vault_status(&profile_dir, &guard)
                     };
                     let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
                     match res {
@@ -723,9 +752,10 @@ impl BrowserEngine {
                             guard.is_unlocked(),
                         )
                     };
-                    let mut staged = aether_vault::PasswordVault::new(vault_path);
+                    let mut staged = aether_vault::PasswordVault::new(vault_path.clone());
                     staged.set_auto_lock_minutes(auto_lock_min);
                     let mut res = staged.change_master_password(&cur, &next);
+                    let profile_dir = vault_profile_dir(&vault_path);
                     let status = {
                         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
                         if write_gen.load(Ordering::Acquire) == start_gen {
@@ -739,7 +769,10 @@ impl BrowserEngine {
                         } else if res.is_ok() {
                             res = guard.change_master_password(&cur, &next);
                         }
-                        guard.status()
+                        if res.is_ok() {
+                            wipe_vault_hello_state(&profile_dir);
+                        }
+                        enriched_vault_status(&profile_dir, &guard)
                     };
                     aether_vault::zeroize_string(&mut cur);
                     aether_vault::zeroize_string(&mut next);
@@ -753,6 +786,388 @@ impl BrowserEngine {
                         ok: true,
                         payload,
                     });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "vault:hello-status" => {
+                let vault = self.runtime.vault.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (profile_dir, initialized, is_v2, salt, locked_out) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let st = guard.status();
+                        let locked = st.locked_until.is_some_and(|u| u > now_millis());
+                        (
+                            vault_profile_dir(guard.vault_file_path()),
+                            st.initialized,
+                            guard.is_v2_vault(),
+                            guard.kdf_salt(),
+                            locked,
+                        )
+                    };
+                    let os = crate::vault_hello::refresh_os_availability();
+                    let hello_status = crate::vault_hello::build_hello_status(
+                        &profile_dir,
+                        initialized,
+                        is_v2,
+                        salt.as_deref(),
+                        locked_out,
+                        &os,
+                    );
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(hello_status),
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "vault:hello-enable" => {
+                let (mut master_password, clear_on_lock) =
+                    if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("masterPassword")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("clearOnLock")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false),
+                        )
+                    } else {
+                        (
+                            arg_str(&msg.args, 0),
+                            msg.args.get(1).and_then(|v| v.as_bool()).unwrap_or(false),
+                        )
+                    };
+                let vault = self.runtime.vault.clone();
+                let kdf_lock = self.runtime.vault_kdf_lock.clone();
+                let write_gen = self.runtime.vault_write_gen.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let os = crate::vault_hello::refresh_os_availability();
+                    if !os.available {
+                        aether_vault::zeroize_string(&mut master_password);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!("Windows Hello is unavailable on this device."),
+                        });
+                        return;
+                    }
+
+                    let (
+                        vault_path,
+                        auto_lock_min,
+                        start_gen,
+                        initialized,
+                        is_v2,
+                        salt,
+                        existing_key,
+                    ) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let st = guard.status();
+                        (
+                            guard.vault_file_path().to_path_buf(),
+                            guard.auto_lock_minutes(),
+                            write_gen.load(Ordering::Acquire),
+                            st.initialized,
+                            guard.is_v2_vault(),
+                            guard.kdf_salt(),
+                            guard.derived_key_for_hello(),
+                        )
+                    };
+                    let profile_dir = vault_profile_dir(&vault_path);
+
+                    if !initialized {
+                        aether_vault::zeroize_string(&mut master_password);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!("Vault is not initialized."),
+                        });
+                        return;
+                    }
+                    if !is_v2 {
+                        aether_vault::zeroize_string(&mut master_password);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!(
+                                "Vault v1 migration required: unlock with Master Password first."
+                            ),
+                        });
+                        return;
+                    }
+
+                    let active_key = if let Some(k) = existing_key {
+                        aether_vault::zeroize_string(&mut master_password);
+                        k
+                    } else if !master_password.is_empty() {
+                        let mut staged = aether_vault::PasswordVault::new(vault_path.clone());
+                        staged.set_auto_lock_minutes(auto_lock_min);
+                        let res = staged.unlock(&master_password);
+                        aether_vault::zeroize_string(&mut master_password);
+                        let derived = staged.derived_key_for_hello();
+                        let status = {
+                            let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                            let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
+                            if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
+                                staged.set_auto_lock_minutes(guard.auto_lock_minutes());
+                                *guard = staged;
+                            }
+                            enriched_vault_status(&profile_dir, &guard)
+                        };
+                        match res {
+                            Ok(true) => match derived {
+                                Some(k) => k,
+                                None => {
+                                    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                        id: ipc_id,
+                                        ok: false,
+                                        payload: json!(
+                                            "Unable to access vault key for Windows Hello."
+                                        ),
+                                    });
+                                    return;
+                                }
+                            },
+                            Ok(false) => {
+                                let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                    id: ipc_id,
+                                    ok: false,
+                                    payload: json!("Invalid master password."),
+                                });
+                                return;
+                            }
+                            Err(err) => {
+                                let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                    id: ipc_id,
+                                    ok: false,
+                                    payload: json!(err),
+                                });
+                                return;
+                            }
+                        }
+                    } else {
+                        aether_vault::zeroize_string(&mut master_password);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!("Password vault is locked."),
+                        });
+                        return;
+                    };
+
+                    let Some(salt_bytes) = salt else {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!("Vault KDF salt is missing."),
+                        });
+                        return;
+                    };
+
+                    let prompt_msg = crate::vault_hello::localized_hello_prompt_message();
+                    match crate::vault_hello::request_os_verification(prompt_msg) {
+                        crate::vault_hello::HelloVerificationOutcome::Verified => {
+                            if let Err(err) = crate::vault_hello::seal_hello_key(
+                                &profile_dir,
+                                &salt_bytes,
+                                &active_key,
+                                clear_on_lock,
+                            ) {
+                                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                    id: ipc_id,
+                                    ok: false,
+                                    payload: json!(err),
+                                });
+                                return;
+                            }
+                            let (vault_status, hello_status) = {
+                                let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                                let st = enriched_vault_status(&profile_dir, &guard);
+                                let locked_out = st.locked_until.is_some_and(|u| u > now_millis());
+                                let hs = crate::vault_hello::build_hello_status(
+                                    &profile_dir,
+                                    st.initialized,
+                                    guard.is_v2_vault(),
+                                    Some(&salt_bytes),
+                                    locked_out,
+                                    &os,
+                                );
+                                (st, hs)
+                            };
+                            let _ = proxy.send_event(UserEvent::VaultStatusUpdated(vault_status));
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload: json!(hello_status),
+                            });
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Canceled => {
+                            let hello_status = {
+                                let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                                let st = guard.status();
+                                let locked_out = st.locked_until.is_some_and(|u| u > now_millis());
+                                crate::vault_hello::build_hello_status(
+                                    &profile_dir,
+                                    st.initialized,
+                                    guard.is_v2_vault(),
+                                    Some(&salt_bytes),
+                                    locked_out,
+                                    &os,
+                                )
+                            };
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload: json!(hello_status),
+                            });
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::AuthError
+                        | crate::vault_hello::HelloVerificationOutcome::Unavailable => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: false,
+                                payload: json!("Windows Hello verification failed."),
+                            });
+                        }
+                    }
+                });
+                Some(IpcReply::Deferred)
+            }
+            "vault:unlock-hello" => {
+                let vault = self.runtime.vault.clone();
+                let kdf_lock = self.runtime.vault_kdf_lock.clone();
+                let write_gen = self.runtime.vault_write_gen.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let (vault_path, auto_lock_min, start_gen) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        (
+                            guard.vault_file_path().to_path_buf(),
+                            guard.auto_lock_minutes(),
+                            write_gen.load(Ordering::Acquire),
+                        )
+                    };
+                    let profile_dir = vault_profile_dir(&vault_path);
+                    let mut staged = aether_vault::PasswordVault::new(vault_path);
+                    staged.set_auto_lock_minutes(auto_lock_min);
+
+                    // Enforce 5-attempt lockout BEFORE showing any OS Windows Hello prompt.
+                    if let Err(lockout_err) = staged.check_lockout_now() {
+                        let status = {
+                            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                            enriched_vault_status(&profile_dir, &guard)
+                        };
+                        let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!(lockout_err),
+                        });
+                        return;
+                    }
+
+                    if !staged.status().initialized {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(false),
+                        });
+                        return;
+                    }
+                    if !staged.is_v2_vault() {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!(
+                                "Vault v1 migration required: unlock with Master Password first."
+                            ),
+                        });
+                        return;
+                    }
+
+                    let Some(salt_bytes) = staged.kdf_salt() else {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(false),
+                        });
+                        return;
+                    };
+                    if !crate::vault_hello::is_hello_enrolled(&profile_dir, Some(&salt_bytes)) {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(false),
+                        });
+                        return;
+                    }
+
+                    let prompt_msg = crate::vault_hello::localized_hello_prompt_message();
+                    let outcome = crate::vault_hello::request_os_verification(prompt_msg);
+                    let res: Result<bool, String> = match outcome {
+                        crate::vault_hello::HelloVerificationOutcome::Canceled
+                        | crate::vault_hello::HelloVerificationOutcome::Unavailable => Ok(false),
+                        crate::vault_hello::HelloVerificationOutcome::AuthError => {
+                            staged.record_external_failed_attempt();
+                            Ok(false)
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Verified => {
+                            match crate::vault_hello::unseal_hello_key(&profile_dir, &salt_bytes) {
+                                Ok(key) => {
+                                    let unlock_res = staged.unlock_with_derived_key(&key.0);
+                                    drop(key);
+                                    if matches!(unlock_res, Ok(false)) {
+                                        wipe_vault_hello_state(&profile_dir);
+                                    }
+                                    unlock_res
+                                }
+                                Err(_) => {
+                                    wipe_vault_hello_state(&profile_dir);
+                                    staged.record_external_failed_attempt();
+                                    Ok(false)
+                                }
+                            }
+                        }
+                    };
+
+                    let status = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
+                        if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
+                            staged.set_auto_lock_minutes(guard.auto_lock_minutes());
+                            *guard = staged;
+                        }
+                        enriched_vault_status(&profile_dir, &guard)
+                    };
+                    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                    match res {
+                        Ok(ok) => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload: json!(ok),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: false,
+                                payload: json!(err),
+                            });
+                        }
+                    }
                 });
                 Some(IpcReply::Deferred)
             }
@@ -817,14 +1232,55 @@ impl BrowserEngine {
         let res = match channel {
             "vault:get-status" => {
                 self.check_vault_auto_lock();
-                Ok(json!(self.vault_lock().status()))
+                let profile_dir = self.runtime.data_dir.clone();
+                let vault = self.vault_lock();
+                Ok(json!(enriched_vault_status(&profile_dir, &vault)))
+            }
+            "vault:hello-disable" => {
+                let profile_dir = self.runtime.data_dir.clone();
+                wipe_vault_hello_state(&profile_dir);
+                let (status, hello_status) = {
+                    let vault = self.vault_lock();
+                    let st = enriched_vault_status(&profile_dir, &vault);
+                    let locked_out = st.locked_until.is_some_and(|u| u > now_millis());
+                    let os = crate::vault_hello::cached_os_availability().unwrap_or(
+                        crate::vault_hello::HelloAvailability {
+                            available: cfg!(windows),
+                            biometric_type: if cfg!(windows) {
+                                "windows-hello"
+                            } else {
+                                "none"
+                            },
+                            unavailable_reason: if cfg!(windows) {
+                                None
+                            } else {
+                                Some("unsupported-os")
+                            },
+                        },
+                    );
+                    let hs = crate::vault_hello::build_hello_status(
+                        &profile_dir,
+                        st.initialized,
+                        vault.is_v2_vault(),
+                        vault.kdf_salt().as_deref(),
+                        locked_out,
+                        &os,
+                    );
+                    (st, hs)
+                };
+                self.emit("event:vault-status", json!(status));
+                Ok(json!(hello_status))
             }
             "vault:lock" => {
                 self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+                let profile_dir = self.runtime.data_dir.clone();
+                if crate::vault_hello::should_clear_on_lock(&profile_dir) {
+                    wipe_vault_hello_state(&profile_dir);
+                }
                 let status = {
                     let mut vault = self.vault_lock();
                     vault.lock();
-                    vault.status()
+                    enriched_vault_status(&profile_dir, &vault)
                 };
                 if let Some(p) = self.pending_password_prompt.take() {
                     zeroize_pending_prompt(p);
@@ -860,7 +1316,8 @@ impl BrowserEngine {
                             self.save_and_emit_settings(s);
                         }
                         let locked = self.check_vault_auto_lock();
-                        let status = self.vault_lock().status();
+                        let profile_dir = self.runtime.data_dir.clone();
+                        let status = enriched_vault_status(&profile_dir, &self.vault_lock());
                         if !locked {
                             self.emit("event:vault-status", json!(status));
                         }

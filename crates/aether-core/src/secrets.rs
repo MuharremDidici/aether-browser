@@ -9,7 +9,7 @@ pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 use zeroize::Zeroize;
 
 /// Zeroizes a mutable byte slice so secret material is not left in freed heap memory.
-pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
+pub fn zeroize_bytes(buf: &mut [u8]) {
     buf.zeroize();
 }
 
@@ -45,6 +45,22 @@ pub fn decrypt_secret(stored: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     platform::decrypt_non_empty(stored)
+}
+
+/// Encrypts arbitrary secret bytes with optional DPAPI entropy binding (`CRYPTPROTECT_UI_FORBIDDEN`).
+pub fn encrypt_secret_bytes_with_entropy(
+    plaintext: &[u8],
+    entropy: &[u8],
+) -> Result<String, String> {
+    platform::encrypt_bytes_with_entropy(plaintext, entropy)
+}
+
+/// Decrypts secret bytes previously sealed by `encrypt_secret_bytes_with_entropy`, verifying `entropy`.
+pub fn decrypt_secret_bytes_with_entropy(stored: &str, entropy: &[u8]) -> Result<Vec<u8>, String> {
+    if stored.is_empty() {
+        return Err("Encrypted secret payload is empty".to_string());
+    }
+    platform::decrypt_bytes_with_entropy(stored, entropy)
 }
 
 #[cfg(windows)]
@@ -114,26 +130,39 @@ mod platform {
         }
     }
 
-    pub(super) fn encrypt_non_empty(plaintext: &str) -> Result<String, String> {
-        let bytes = plaintext.as_bytes();
+    fn protect_bytes(bytes: &[u8], entropy: Option<&[u8]>) -> Result<String, String> {
         let cb_data = u32::try_from(bytes.len())
             .map_err(|_| "Secret exceeds maximum DPAPI input length".to_string())?;
         let in_blob = DataBlob {
             cb_data,
             pb_data: bytes.as_ptr() as *mut u8,
         };
+        let entropy_blob = match entropy {
+            Some(ent) => {
+                let cb_ent = u32::try_from(ent.len())
+                    .map_err(|_| "DPAPI entropy exceeds maximum length".to_string())?;
+                Some(DataBlob {
+                    cb_data: cb_ent,
+                    pb_data: ent.as_ptr() as *mut u8,
+                })
+            }
+            None => None,
+        };
+        let entropy_ptr = entropy_blob
+            .as_ref()
+            .map_or(ptr::null(), |b| b as *const DataBlob);
         let mut out_blob = DataBlob {
             cb_data: 0,
             pb_data: ptr::null_mut(),
         };
 
-        // SAFETY: `in_blob` points to valid immutable slice bytes for the duration of the call,
-        // and `out_blob` is a valid mutable DataBlob populated by CryptProtectData.
+        // SAFETY: `in_blob` and optional `entropy_blob` point to valid immutable slices for the call
+        // duration, and `out_blob` is populated by CryptProtectData and freed by `LocalBlobGuard`.
         let ok = unsafe {
             CryptProtectData(
                 &in_blob,
                 ptr::null(),
-                ptr::null(),
+                entropy_ptr,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -163,7 +192,7 @@ mod platform {
         Ok(format!("{DPAPI_PREFIX}{}", base64_encode(cipher)))
     }
 
-    pub(super) fn decrypt_non_empty(stored: &str) -> Result<String, String> {
+    fn unprotect_bytes(stored: &str, entropy: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let b64 = stored
             .strip_prefix(DPAPI_PREFIX)
             .ok_or_else(|| "Unrecognized secret format (expected dpapi:v1: prefix)".to_string())?;
@@ -174,18 +203,32 @@ mod platform {
             cb_data,
             pb_data: cipher.as_ptr() as *mut u8,
         };
+        let entropy_blob = match entropy {
+            Some(ent) => {
+                let cb_ent = u32::try_from(ent.len())
+                    .map_err(|_| "DPAPI entropy exceeds maximum length".to_string())?;
+                Some(DataBlob {
+                    cb_data: cb_ent,
+                    pb_data: ent.as_ptr() as *mut u8,
+                })
+            }
+            None => None,
+        };
+        let entropy_ptr = entropy_blob
+            .as_ref()
+            .map_or(ptr::null(), |b| b as *const DataBlob);
         let mut out_blob = DataBlob {
             cb_data: 0,
             pb_data: ptr::null_mut(),
         };
 
-        // SAFETY: `in_blob` points to valid `cipher` bytes for the call duration;
-        // `out_blob` receives DPAPI-allocated plaintext bytes freed by `LocalBlobGuard`.
+        // SAFETY: `in_blob` and optional `entropy_blob` point to valid immutable slices for the call
+        // duration; `out_blob` receives DPAPI-allocated plaintext bytes freed & zeroized by `LocalBlobGuard`.
         let ok = unsafe {
             CryptUnprotectData(
                 &in_blob,
                 ptr::null_mut(),
-                ptr::null(),
+                entropy_ptr,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -212,17 +255,42 @@ mod platform {
         } else {
             unsafe { std::slice::from_raw_parts(guard.blob.pb_data, len) }
         };
-        std::str::from_utf8(plain)
-            .map(str::to_owned)
-            .map_err(|e| format!("Decrypted secret is not valid UTF-8: {e}"))
+        Ok(plain.to_vec())
+    }
+
+    pub(super) fn encrypt_non_empty(plaintext: &str) -> Result<String, String> {
+        protect_bytes(plaintext.as_bytes(), None)
+    }
+
+    pub(super) fn decrypt_non_empty(stored: &str) -> Result<String, String> {
+        let mut plain = unprotect_bytes(stored, None)?;
+        let out = String::from_utf8(plain.clone())
+            .map_err(|e| format!("Decrypted secret is not valid UTF-8: {e}"));
+        crate::secrets::zeroize_bytes(&mut plain);
+        out
+    }
+
+    pub(super) fn encrypt_bytes_with_entropy(
+        plaintext: &[u8],
+        entropy: &[u8],
+    ) -> Result<String, String> {
+        protect_bytes(plaintext, Some(entropy))
+    }
+
+    pub(super) fn decrypt_bytes_with_entropy(
+        stored: &str,
+        entropy: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        unprotect_bytes(stored, Some(entropy))
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
-    use super::DPAPI_PREFIX;
+    use super::{base64_decode, base64_encode, DPAPI_PREFIX};
     use std::sync::Once;
 
+    const NON_WIN_ENTROPY_PREFIX: &str = "dpapi-entropy-sim:v1:";
     static NON_WINDOWS_WARN_ONCE: Once = Once::new();
 
     pub(super) fn encrypt_non_empty(plaintext: &str) -> Result<String, String> {
@@ -244,6 +312,45 @@ mod platform {
             return Err("DPAPI secrets can only be decrypted on Windows".to_string());
         }
         Ok(stored.to_string())
+    }
+
+    pub(super) fn encrypt_bytes_with_entropy(
+        plaintext: &[u8],
+        entropy: &[u8],
+    ) -> Result<String, String> {
+        NON_WINDOWS_WARN_ONCE.call_once(|| {
+            eprintln!(
+                "[aether-core][SECURITY WARNING] DPAPI secret encryption is unavailable on non-Windows platforms; using test-only entropy-bound encoding."
+            );
+        });
+        Ok(format!(
+            "{NON_WIN_ENTROPY_PREFIX}{}:{}",
+            base64_encode(entropy),
+            base64_encode(plaintext)
+        ))
+    }
+
+    pub(super) fn decrypt_bytes_with_entropy(
+        stored: &str,
+        entropy: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let rest = stored
+            .strip_prefix(NON_WIN_ENTROPY_PREFIX)
+            .ok_or_else(|| "DPAPI secrets can only be decrypted on Windows".to_string())?;
+        let (ent_b64, data_b64) = rest
+            .split_once(':')
+            .ok_or_else(|| "Malformed simulated DPAPI payload".to_string())?;
+        let expected_ent = base64_decode(ent_b64)?;
+        if expected_ent.len() != entropy.len()
+            || expected_ent
+                .iter()
+                .zip(entropy.iter())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                != 0
+        {
+            return Err("DPAPI entropy mismatch".to_string());
+        }
+        base64_decode(data_b64)
     }
 }
 
@@ -321,5 +428,22 @@ mod tests {
         assert!(!ptr.is_null());
         z.0[0] = b'X';
         drop(z);
+    }
+
+    #[test]
+    fn entropy_bound_bytes_roundtrip_and_reject_wrong_entropy() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let entropy = b"aether-vault:hello-dpapi-v1:test-salt:profile";
+        let wrong_entropy = b"aether-vault:hello-dpapi-v1:other-salt:profile";
+
+        let sealed = encrypt_secret_bytes_with_entropy(secret, entropy).unwrap();
+        #[cfg(windows)]
+        assert!(sealed.starts_with(DPAPI_PREFIX));
+
+        let unsealed = decrypt_secret_bytes_with_entropy(&sealed, entropy).unwrap();
+        assert_eq!(unsealed.as_slice(), secret);
+
+        assert!(decrypt_secret_bytes_with_entropy(&sealed, wrong_entropy).is_err());
+        assert!(decrypt_secret_bytes_with_entropy("", entropy).is_err());
     }
 }

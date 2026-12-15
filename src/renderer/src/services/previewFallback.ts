@@ -68,6 +68,7 @@ import type {
   VaultEntrySummary,
   VaultHealthIssue,
   VaultHealthReport,
+  VaultHelloStatus,
   VaultStatus,
 } from '@shared/security-types';
 import { getHostname, hasUnsafeUrlScheme, isSafeNavigationUrl } from '../utils/format';
@@ -305,6 +306,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
   let vaultInitialized = false;
   let vaultUnlocked = false;
   let vaultMasterPassword = '';
+  let vaultHelloEnabled = false;
+  let vaultHelloClearOnLock = false;
   let vaultAutoLockMinutes = settings.vaultAutoLockMinutes ?? 15;
   let vaultEntries: VaultEntry[] = [];
   let telemetryActive = false;
@@ -421,6 +424,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
       entryCount: vaultEntries.length,
       usesSafeStorage: false,
       autoLockMinutes: vaultAutoLockMinutes,
+      helloAvailable: true,
+      helloEnabled: vaultInitialized && vaultHelloEnabled,
     };
     listeners.vaultStatus.forEach((cb) => cb(status));
   };
@@ -1719,12 +1724,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
           entryCount: vaultEntries.length,
           usesSafeStorage: false,
           autoLockMinutes: vaultAutoLockMinutes,
+          helloAvailable: true,
+          helloEnabled: vaultInitialized && vaultHelloEnabled,
         };
       },
       async setup(masterPassword: string) {
         vaultInitialized = true;
         vaultUnlocked = true;
         vaultMasterPassword = masterPassword;
+        vaultHelloEnabled = false;
+        vaultHelloClearOnLock = false;
         emitVaultStatus();
         return true;
       },
@@ -1741,6 +1750,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async lock() {
         vaultUnlocked = false;
+        if (vaultHelloClearOnLock) {
+          vaultHelloEnabled = false;
+        }
         emitVaultStatus();
       },
       async setAutoLock(minutes: number): Promise<VaultStatus> {
@@ -1755,6 +1767,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
           entryCount: vaultEntries.length,
           usesSafeStorage: false,
           autoLockMinutes: vaultAutoLockMinutes,
+          helloAvailable: true,
+          helloEnabled: vaultInitialized && vaultHelloEnabled,
         };
       },
       async changeMasterPassword(currentPassword: string, newPassword: string) {
@@ -1769,7 +1783,56 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         vaultMasterPassword = newPassword;
         vaultUnlocked = true;
+        vaultHelloEnabled = false;
+        emitVaultStatus();
         return { ok: true };
+      },
+      async helloStatus(): Promise<VaultHelloStatus> {
+        return {
+          available: true,
+          enabled: vaultInitialized && vaultHelloEnabled,
+          biometricType: 'windows-hello',
+          clearOnLock: vaultHelloClearOnLock,
+          ...(vaultInitialized ? {} : { unavailableReason: 'vault-uninitialized' as const }),
+        };
+      },
+      async helloEnable(masterPassword?: string, clearOnLock?: boolean): Promise<VaultHelloStatus> {
+        if (!vaultInitialized) {
+          throw new Error('Vault is not initialized');
+        }
+        if (!vaultUnlocked) {
+          if (!masterPassword || masterPassword !== vaultMasterPassword) {
+            throw new Error('Invalid master password');
+          }
+          vaultUnlocked = true;
+        }
+        vaultHelloEnabled = true;
+        vaultHelloClearOnLock = Boolean(clearOnLock);
+        emitVaultStatus();
+        return {
+          available: true,
+          enabled: true,
+          biometricType: 'windows-hello',
+          clearOnLock: vaultHelloClearOnLock,
+        };
+      },
+      async helloDisable(): Promise<VaultHelloStatus> {
+        vaultHelloEnabled = false;
+        emitVaultStatus();
+        return {
+          available: true,
+          enabled: false,
+          biometricType: 'windows-hello',
+          clearOnLock: vaultHelloClearOnLock,
+        };
+      },
+      async unlockHello(): Promise<boolean> {
+        if (!vaultInitialized || !vaultHelloEnabled) {
+          return false;
+        }
+        vaultUnlocked = true;
+        emitVaultStatus();
+        return true;
       },
       async list(origin?: string): Promise<VaultEntrySummary[]> {
         if (!vaultUnlocked) return [];

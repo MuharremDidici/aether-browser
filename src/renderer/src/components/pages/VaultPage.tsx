@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Fingerprint,
   Globe,
   KeyRound,
   Lock,
@@ -23,6 +24,7 @@ import type {
   VaultBreachReport,
   VaultEntrySummary,
   VaultHealthReport,
+  VaultHelloStatus,
   VaultStatus,
 } from '@shared/security-types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
@@ -118,6 +120,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const { t } = useI18n();
 
   const [status, setStatus] = useState<VaultStatus | null>(null);
+  const [helloStatus, setHelloStatus] = useState<VaultHelloStatus | null>(null);
+  const [helloBusy, setHelloBusy] = useState(false);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -330,6 +334,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
       try {
         const st = await api.vault.getStatus();
         setStatus(st);
+        if (typeof api.vault.helloStatus === 'function') {
+          void api.vault
+            .helloStatus()
+            .then((hs) => {
+              if (mountedRef.current) setHelloStatus(hs);
+            })
+            .catch(() => {});
+        }
         wasUnlockedRef.current = Boolean(st.unlocked);
         if (typeof st.autoLockMinutes === 'number' && st.autoLockMinutes >= 0) {
           setAutoLockMinutes(st.autoLockMinutes);
@@ -405,6 +417,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   useEffect(() => {
     return api.on.vaultStatus((nextStatus) => {
       setStatus(nextStatus);
+      if (typeof api.vault.helloStatus === 'function') {
+        void api.vault
+          .helloStatus()
+          .then((hs) => {
+            if (mountedRef.current) setHelloStatus(hs);
+          })
+          .catch(() => {});
+      }
       if (typeof nextStatus.autoLockMinutes === 'number' && nextStatus.autoLockMinutes >= 0) {
         setAutoLockMinutes(nextStatus.autoLockMinutes);
       }
@@ -541,6 +561,55 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     } finally {
       authTransitioningRef.current = false;
       setBusy(false);
+    }
+  };
+
+  const handleUnlockHello = async (): Promise<boolean> => {
+    if (lockoutSecs > 0 || typeof api.vault.unlockHello !== 'function') return false;
+    setError('');
+    setBusy(true);
+    authTransitioningRef.current = true;
+    try {
+      const ok = await api.vault.unlockHello();
+      if (ok) {
+        wasUnlockedRef.current = true;
+        await loadVault();
+        showToast(t('vault.unlockedToast'), 'success');
+        return true;
+      }
+      await applyLockoutError(t('vault.helloFailedFallback'));
+      return false;
+    } catch (err) {
+      await applyLockoutError(err instanceof Error ? err.message : t('vault.helloFailedFallback'));
+      return false;
+    } finally {
+      authTransitioningRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleToggleHello = async () => {
+    if (helloBusy || !helloStatus?.available) return;
+    setActionError('');
+    setHelloBusy(true);
+    try {
+      if (helloStatus.enabled) {
+        if (typeof api.vault.helloDisable === 'function') {
+          const next = await api.vault.helloDisable();
+          setHelloStatus(next);
+          showToast(t('vault.helloDisabledToast'), 'info');
+        }
+      } else if (typeof api.vault.helloEnable === 'function') {
+        const next = await api.vault.helloEnable();
+        setHelloStatus(next);
+        if (next.enabled) {
+          showToast(t('vault.helloEnabledToast'), 'success');
+        }
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('vault.helloFailedFallback'));
+    } finally {
+      setHelloBusy(false);
     }
   };
 
@@ -924,6 +993,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         onSetError={setError}
         onSetup={handleSetup}
         onUnlock={handleUnlock}
+        helloStatus={helloStatus ?? undefined}
+        onUnlockHello={handleUnlockHello}
       />
     );
   }
@@ -1031,6 +1102,33 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               <KeyRound className="w-3.5 h-3.5" />
               {!compact && <span>{t('vault.changeMaster')}</span>}
             </button>
+            {helloStatus && (
+              <button
+                type="button"
+                disabled={!helloStatus.available || helloBusy}
+                aria-pressed={helloStatus.enabled}
+                title={
+                  helloStatus.available
+                    ? helloStatus.enabled
+                      ? t('vault.helloDisable')
+                      : t('vault.helloEnable')
+                    : t('vault.helloUnavailableTooltip')
+                }
+                onClick={() => void handleToggleHello()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[12px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                  helloStatus.available && helloStatus.enabled
+                    ? 'border-[var(--aether-success-border)] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                    : 'bg-chrome-surface border-chrome hover:bg-chrome-hover text-chrome'
+                }`}
+              >
+                <Fingerprint className="w-3.5 h-3.5" />
+                {!compact && (
+                  <span>
+                    {helloStatus.enabled ? t('vault.helloDisable') : t('vault.helloEnable')}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleLock()}
@@ -1587,6 +1685,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           <VaultChangePasswordModal
             open={changeMasterOpen}
             onClose={() => setChangeMasterOpen(false)}
+            helloEnabled={Boolean(helloStatus?.enabled)}
+            onPasswordChanged={() => {
+              setHelloStatus((prev) => (prev ? { ...prev, enabled: false } : prev));
+            }}
           />
         </Suspense>
       )}
