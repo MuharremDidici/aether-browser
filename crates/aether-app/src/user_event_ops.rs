@@ -166,14 +166,26 @@ pub(crate) fn handle_user_event_ops(
                 .store(any_dirty, Ordering::Release);
         }
         UserEvent::TickTelemetry => {
+            let mut auto_sync_ticked = false;
             for bw in state.windows.values_mut() {
+                bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.refresh_chrome_process_pids(&bw.chrome_webview);
                 bw.engine.request_background_metrics(&bw.window);
+                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                    bw.engine.maybe_tick_auto_sync();
+                    auto_sync_ticked = true;
+                }
             }
         }
         UserEvent::TickHibernation => {
+            let mut auto_sync_ticked = false;
             for bw in state.windows.values_mut() {
+                bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.sweep_idle_tabs(&bw.window);
+                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                    bw.engine.maybe_tick_auto_sync();
+                    auto_sync_ticked = true;
+                }
             }
         }
         UserEvent::RequestExit(window_id) => {
@@ -443,6 +455,7 @@ pub(crate) fn handle_user_event_ops(
             source_window_id,
             settings,
         } => {
+            browser::mark_sync_dirty();
             for (&wid, bw) in &mut state.windows {
                 if should_broadcast_to_sibling(source_window_id, wid) {
                     bw.engine
@@ -455,6 +468,7 @@ pub(crate) fn handle_user_event_ops(
             workspaces,
             deleted_workspace_id,
         } => {
+            browser::mark_sync_dirty();
             for (&wid, bw) in &mut state.windows {
                 if should_broadcast_to_sibling(source_window_id, wid) {
                     bw.engine.on_workspaces_synced_from_sibling(

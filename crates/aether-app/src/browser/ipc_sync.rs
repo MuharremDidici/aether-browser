@@ -17,14 +17,222 @@ use aether_core::sync::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tao::window::WindowId;
+
+pub(crate) const AUTO_SYNC_STARTUP_DELAY: Duration = Duration::from_secs(15);
+pub(crate) const AUTO_SYNC_PERIODIC_INTERVAL: Duration = Duration::from_secs(600);
+pub(crate) const AUTO_SYNC_DEBOUNCE: Duration = Duration::from_secs(30);
+
+const AUTO_SYNC_CACHE_UNKNOWN: u8 = 0;
+const AUTO_SYNC_CACHE_DISABLED: u8 = 1;
+const AUTO_SYNC_CACHE_ENABLED: u8 = 2;
 
 static SYNC_STATE_IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static SYNC_ENGINE_DIRTY: AtomicBool = AtomicBool::new(false);
+static AUTO_SYNC_CONFIGURED_CACHE: AtomicU8 = AtomicU8::new(AUTO_SYNC_CACHE_UNKNOWN);
+static AUTO_SYNC_SCHEDULER: LazyLock<Mutex<AutoSyncScheduler>> =
+    LazyLock::new(|| Mutex::new(AutoSyncScheduler::new(Instant::now())));
+
+struct SyncInFlightGuard;
+
+impl Drop for SyncInFlightGuard {
+    fn drop(&mut self) {
+        SYNC_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoSyncReason {
+    StartupInitial,
+    Periodic,
+    DebouncedMutation,
+}
+
+#[derive(Debug)]
+pub(crate) struct AutoSyncScheduler {
+    pub(crate) started_at: Instant,
+    pub(crate) initial_check_done: bool,
+    pub(crate) last_sync_attempt: Option<Instant>,
+    pub(crate) dirty_last_mutation: Option<Instant>,
+    pub(crate) last_storage_fingerprint: Option<u64>,
+}
+
+impl AutoSyncScheduler {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            started_at: now,
+            initial_check_done: false,
+            last_sync_attempt: None,
+            dirty_last_mutation: None,
+            last_storage_fingerprint: None,
+        }
+    }
+
+    pub(crate) fn mark_dirty(&mut self, now: Instant) {
+        self.dirty_last_mutation = Some(now);
+    }
+
+    pub(crate) fn reset_runtime_state(&mut self, now: Instant) {
+        self.last_sync_attempt = Some(now);
+        self.dirty_last_mutation = None;
+        self.last_storage_fingerprint = None;
+    }
+
+    pub(crate) fn note_manual_sync(&mut self, now: Instant) {
+        self.initial_check_done = true;
+        self.last_sync_attempt = Some(now);
+        self.dirty_last_mutation = None;
+    }
+
+    pub(crate) fn try_acquire_sync(
+        &mut self,
+        now: Instant,
+        auto_sync_ready: bool,
+        is_private_window: bool,
+        in_flight: &AtomicBool,
+    ) -> Option<AutoSyncReason> {
+        if is_private_window {
+            return None;
+        }
+        if !auto_sync_ready {
+            self.dirty_last_mutation = None;
+            return None;
+        }
+        if in_flight.load(Ordering::Acquire) {
+            return None;
+        }
+
+        let reason = if !self.initial_check_done
+            && now.saturating_duration_since(self.started_at) >= AUTO_SYNC_STARTUP_DELAY
+        {
+            Some(AutoSyncReason::StartupInitial)
+        } else if self
+            .dirty_last_mutation
+            .is_some_and(|mut_at| now.saturating_duration_since(mut_at) >= AUTO_SYNC_DEBOUNCE)
+        {
+            Some(AutoSyncReason::DebouncedMutation)
+        } else {
+            let elapsed_since_last = self.last_sync_attempt.map_or_else(
+                || now.saturating_duration_since(self.started_at),
+                |t| now.saturating_duration_since(t),
+            );
+            if self.initial_check_done && elapsed_since_last >= AUTO_SYNC_PERIODIC_INTERVAL {
+                Some(AutoSyncReason::Periodic)
+            } else {
+                None
+            }
+        }?;
+
+        if in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
+        }
+
+        self.initial_check_done = true;
+        self.last_sync_attempt = Some(now);
+        self.dirty_last_mutation = None;
+        Some(reason)
+    }
+}
+
+fn set_auto_sync_configured_cache(ready: bool) {
+    AUTO_SYNC_CONFIGURED_CACHE.store(
+        if ready {
+            AUTO_SYNC_CACHE_ENABLED
+        } else {
+            AUTO_SYNC_CACHE_DISABLED
+        },
+        Ordering::Release,
+    );
+}
+
+fn update_auto_sync_cache_from_state(state: &SyncLocalState) {
+    set_auto_sync_configured_cache(state.is_auto_sync_ready());
+}
+
+fn is_auto_sync_configured_cached(data_dir: &Path) -> bool {
+    match AUTO_SYNC_CONFIGURED_CACHE.load(Ordering::Acquire) {
+        AUTO_SYNC_CACHE_ENABLED => true,
+        AUTO_SYNC_CACHE_DISABLED => false,
+        _ => {
+            let state_path = data_dir.join("sync.state.json");
+            if !state_path.is_file() {
+                set_auto_sync_configured_cache(false);
+                return false;
+            }
+            let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let state = load_sync_state(data_dir);
+            let ready = state.is_auto_sync_ready();
+            update_auto_sync_cache_from_state(&state);
+            ready
+        }
+    }
+}
+
+pub(crate) fn mark_sync_dirty() {
+    if AUTO_SYNC_CONFIGURED_CACHE.load(Ordering::Acquire) == AUTO_SYNC_CACHE_DISABLED {
+        return;
+    }
+    if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+        sched.mark_dirty(Instant::now());
+    }
+}
+
+fn compute_sync_storage_fingerprint(storage: &aether_core::storage::StorageManager) -> u64 {
+    let mut hasher = DefaultHasher::new();
+
+    let bookmarks = storage.bookmarks_ref();
+    bookmarks.len().hash(&mut hasher);
+    for bm in bookmarks {
+        bm.id.hash(&mut hasher);
+        bm.title.hash(&mut hasher);
+        bm.url.hash(&mut hasher);
+        bm.folder.hash(&mut hasher);
+        bm.favicon.hash(&mut hasher);
+        bm.created_at.hash(&mut hasher);
+    }
+
+    let reading_list = storage.list_reading_list();
+    reading_list.len().hash(&mut hasher);
+    for item in &reading_list {
+        item.id.hash(&mut hasher);
+        item.url.hash(&mut hasher);
+        item.title.hash(&mut hasher);
+        item.favicon.hash(&mut hasher);
+        item.added_at.hash(&mut hasher);
+        item.is_read.hash(&mut hasher);
+    }
+
+    let workspaces = storage.workspaces();
+    for ws in &workspaces {
+        if ws.is_private || ws.partition.trim().starts_with("private:") {
+            continue;
+        }
+        ws.id.hash(&mut hasher);
+        ws.name.hash(&mut hasher);
+        ws.icon.hash(&mut hasher);
+        ws.color.hash(&mut hasher);
+        ws.partition.hash(&mut hasher);
+        ws.strict_isolation.hash(&mut hasher);
+        ws.theme_override.hash(&mut hasher);
+        ws.accent_override.hash(&mut hasher);
+    }
+
+    if let Ok(settings_bytes) = serde_json::to_vec(&storage.settings_ref().redacted_for_ipc()) {
+        settings_bytes.hash(&mut hasher);
+    }
+
+    hasher.finish()
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +240,7 @@ struct SyncConfigPatch {
     collections: Option<SyncCollectionsPatch>,
     endpoint_url: Option<Value>,
     bearer_token: Option<Value>,
+    auto_sync_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -74,6 +283,10 @@ pub(super) fn wipe_sync_state(data_dir: &Path) {
     let _guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     wipe_sync_state_file(data_dir);
     SYNC_ENGINE_DIRTY.store(false, Ordering::Release);
+    set_auto_sync_configured_cache(false);
+    if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+        sched.reset_runtime_state(Instant::now());
+    }
 }
 
 fn emit_sync_status_event(
@@ -280,11 +493,198 @@ fn canceled_operation_result(status: SyncStatus) -> SyncOperationResult {
     }
 }
 
+struct ByosSyncJob {
+    data_dir: PathBuf,
+    storage_arc: Arc<Mutex<aether_core::storage::StorageManager>>,
+    active_ws_id: String,
+    proxy_url: Option<String>,
+    proxy_is_tor: bool,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<WindowId>,
+    ipc_id: Option<String>,
+    require_auto_sync_ready: bool,
+}
+
+/// Spawns a background thread to run a BYOS sync cycle. Caller must already hold `SYNC_IN_FLIGHT`.
+fn spawn_byos_sync_task(job: ByosSyncJob) {
+    std::thread::spawn(move || {
+        let _in_flight_guard = SyncInFlightGuard;
+        let res = (|| -> Result<Option<SyncOperationResult>, SyncTaskErr> {
+            let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = load_sync_state(&job.data_dir);
+            update_auto_sync_cache_from_state(&state);
+            if job.require_auto_sync_ready && !state.is_auto_sync_ready() {
+                return Ok(None);
+            }
+            emit_sync_status_event(&job.proxy, job.window_id, &state.to_status(true));
+
+            let Some(ref enc_root) = state.encrypted_root_key else {
+                return Err(sync_err(
+                    state.to_status(false),
+                    "Configure a Sync Passphrase or Recovery Secret first".to_string(),
+                ));
+            };
+            let Some(endpoint_url) = state.endpoint_url.clone() else {
+                return Err(sync_err(
+                    state.to_status(false),
+                    "Configure an HTTPS BYOS endpoint URL first".to_string(),
+                ));
+            };
+            let root_key =
+                unseal_root_key_dpapi(enc_root).map_err(|e| sync_err(state.to_status(false), e))?;
+            let bearer_token = match state.encrypted_bearer_token.as_deref() {
+                Some(enc) if !enc.is_empty() => Some(
+                    unseal_bearer_token_dpapi(enc)
+                        .map_err(|e| sync_err(state.to_status(false), e))?,
+                ),
+                _ => None,
+            };
+
+            let now_ms = sync_now_millis();
+            {
+                let storage = job.storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+                reconcile_local_storage(&mut state, &storage, now_ms);
+            }
+
+            let sync_res = sync_with_byos(
+                &mut state,
+                &root_key,
+                &endpoint_url,
+                bearer_token.as_deref().map(|s| s.as_str()),
+                job.proxy_url.as_deref(),
+                job.proxy_is_tor,
+                now_ms,
+            );
+
+            if let Err(err) = sync_res {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(&job.data_dir, &state);
+                let status = state.to_status(false);
+                emit_sync_status_event(&job.proxy, job.window_id, &status);
+                return Err(sync_err(status, err));
+            }
+
+            let collections = state.collections.clone();
+            let (counts, post_fp) = {
+                let mut storage = job.storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+                let counts = storage.apply_synced_snapshot(&state.records, &collections);
+                let fp = compute_sync_storage_fingerprint(&storage);
+                SYNC_ENGINE_DIRTY.store(true, Ordering::Release);
+                emit_applied_collection_events(
+                    &job.proxy,
+                    job.window_id,
+                    &storage,
+                    &collections,
+                    &job.active_ws_id,
+                );
+                (counts, fp)
+            };
+            if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+                sched.last_storage_fingerprint = Some(post_fp);
+            }
+            save_sync_state(&job.data_dir, &state)
+                .map_err(|e| sync_err(state.to_status(false), e))?;
+            update_auto_sync_cache_from_state(&state);
+
+            let status = state.to_status(false);
+            emit_sync_status_event(&job.proxy, job.window_id, &status);
+            Ok(Some(SyncOperationResult {
+                ok: true,
+                canceled: false,
+                revision: state.revision,
+                merged_counts: counts,
+                file_path: None,
+                error: None,
+                status,
+            }))
+        })();
+
+        if let Some(ipc_id) = job.ipc_id {
+            let payload = match res {
+                Ok(Some(ok_res)) => json!(ok_res),
+                Ok(None) => json!(canceled_operation_result(
+                    SyncLocalState::default().to_status(false)
+                )),
+                Err(boxed) => {
+                    let (status, err) = *boxed;
+                    json!(error_operation_result(status, err))
+                }
+            };
+            let _ = job.proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload,
+            });
+        }
+    });
+}
+
 impl BrowserEngine {
+    /// Checks for bookmark/settings/reading-list/workspace storage mutations when auto-sync is
+    /// configured and marks the debounced auto-sync timer dirty without touching unconfigured profiles.
+    pub(super) fn detect_sync_storage_mutations(&self) {
+        if self.is_private_window_context()
+            || !is_auto_sync_configured_cached(&self.runtime.data_dir)
+        {
+            return;
+        }
+        let fp = {
+            let storage = self.storage_lock();
+            compute_sync_storage_fingerprint(&storage)
+        };
+        if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+            match sched.last_storage_fingerprint {
+                None => {
+                    sched.last_storage_fingerprint = Some(fp);
+                }
+                Some(prev) if prev != fp => {
+                    sched.last_storage_fingerprint = Some(fp);
+                    sched.mark_dirty(Instant::now());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Evaluates startup (~15s), debounced (~30s), and periodic (600s) auto-sync triggers on
+    /// existing maintenance ticks; zero-cost no-op when unconfigured or inside a private window.
+    pub(crate) fn maybe_tick_auto_sync(&mut self) {
+        if self.shutdown_done || self.is_private_window_context() {
+            return;
+        }
+        if !is_auto_sync_configured_cached(&self.runtime.data_dir) {
+            return;
+        }
+        self.detect_sync_storage_mutations();
+
+        let reason = {
+            let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() else {
+                return;
+            };
+            sched.try_acquire_sync(Instant::now(), true, false, &SYNC_IN_FLIGHT)
+        };
+        if reason.is_none() {
+            return;
+        }
+
+        spawn_byos_sync_task(ByosSyncJob {
+            data_dir: self.runtime.data_dir.clone(),
+            storage_arc: self.runtime.storage.clone(),
+            active_ws_id: self.active_workspace_id.clone(),
+            proxy_url: self.runtime.active_http_proxy_url(),
+            proxy_is_tor: crate::translator::active_proxy_is_tor(),
+            proxy: self.proxy.clone(),
+            window_id: self.window_id,
+            ipc_id: None,
+            require_auto_sync_ready: true,
+        });
+    }
+
     /// Refreshes in-memory `workspaces`, `shield`, and `hibernation` policy after a background
     /// sync thread applies merged collections to `StorageManager`.
-    pub(super) fn refresh_from_sync_if_dirty(&mut self) {
+    pub(crate) fn refresh_from_sync_if_dirty(&mut self) {
         if !SYNC_ENGINE_DIRTY.swap(false, Ordering::AcqRel) {
+            self.detect_sync_storage_mutations();
             return;
         }
         let (stored_ws, settings) = {
@@ -369,9 +769,11 @@ impl BrowserEngine {
                         state.namespace_id = Some(subkeys.namespace_id);
                         state.encrypted_root_key = Some(sealed_root);
                         state.remote_etag = None;
+                        state.last_remote_revision = 0;
                         state.last_error = None;
                         save_sync_state(&data_dir, &state)
                             .map_err(|e| sync_err(state.to_status(false), e))?;
+                        update_auto_sync_cache_from_state(&state);
 
                         let status = state.to_status(false);
                         emit_sync_status_event(&proxy, window_id, &status);
@@ -660,112 +1062,20 @@ impl BrowserEngine {
                     ));
                 }
 
-                let data_dir = self.runtime.data_dir.clone();
-                let storage_arc = self.runtime.storage.clone();
-                let active_ws_id = self.active_workspace_id.clone();
-                let proxy_url = self.runtime.active_http_proxy_url();
-                let proxy_is_tor = crate::translator::active_proxy_is_tor();
-                let proxy = self.proxy.clone();
-                let window_id = self.window_id;
-                let ipc_id = msg.id.clone();
+                if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+                    sched.note_manual_sync(Instant::now());
+                }
 
-                std::thread::spawn(move || {
-                    let res = (|| -> Result<SyncOperationResult, SyncTaskErr> {
-                        let _io_guard =
-                            SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut state = load_sync_state(&data_dir);
-                        emit_sync_status_event(&proxy, window_id, &state.to_status(true));
-
-                        let Some(ref enc_root) = state.encrypted_root_key else {
-                            return Err(sync_err(
-                                state.to_status(false),
-                                "Configure a Sync Passphrase or Recovery Secret first".to_string(),
-                            ));
-                        };
-                        let Some(endpoint_url) = state.endpoint_url.clone() else {
-                            return Err(sync_err(
-                                state.to_status(false),
-                                "Configure an HTTPS BYOS endpoint URL first".to_string(),
-                            ));
-                        };
-                        let root_key = unseal_root_key_dpapi(enc_root)
-                            .map_err(|e| sync_err(state.to_status(false), e))?;
-                        let bearer_token = match state.encrypted_bearer_token.as_deref() {
-                            Some(enc) if !enc.is_empty() => Some(
-                                unseal_bearer_token_dpapi(enc)
-                                    .map_err(|e| sync_err(state.to_status(false), e))?,
-                            ),
-                            _ => None,
-                        };
-
-                        let now_ms = sync_now_millis();
-                        {
-                            let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-                            reconcile_local_storage(&mut state, &storage, now_ms);
-                        }
-
-                        let sync_res = sync_with_byos(
-                            &mut state,
-                            &root_key,
-                            &endpoint_url,
-                            bearer_token.as_deref().map(|s| s.as_str()),
-                            proxy_url.as_deref(),
-                            proxy_is_tor,
-                            now_ms,
-                        );
-
-                        if let Err(err) = sync_res {
-                            state.last_error = Some(err.clone());
-                            let _ = save_sync_state(&data_dir, &state);
-                            let status = state.to_status(false);
-                            emit_sync_status_event(&proxy, window_id, &status);
-                            return Err(sync_err(status, err));
-                        }
-
-                        let collections = state.collections.clone();
-                        let counts = {
-                            let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
-                            let counts =
-                                storage.apply_synced_snapshot(&state.records, &collections);
-                            SYNC_ENGINE_DIRTY.store(true, Ordering::Release);
-                            emit_applied_collection_events(
-                                &proxy,
-                                window_id,
-                                &storage,
-                                &collections,
-                                &active_ws_id,
-                            );
-                            counts
-                        };
-                        save_sync_state(&data_dir, &state)
-                            .map_err(|e| sync_err(state.to_status(false), e))?;
-
-                        let status = state.to_status(false);
-                        emit_sync_status_event(&proxy, window_id, &status);
-                        Ok(SyncOperationResult {
-                            ok: true,
-                            canceled: false,
-                            revision: state.revision,
-                            merged_counts: counts,
-                            file_path: None,
-                            error: None,
-                            status,
-                        })
-                    })();
-
-                    SYNC_IN_FLIGHT.store(false, Ordering::Release);
-                    let payload = match res {
-                        Ok(ok_res) => json!(ok_res),
-                        Err(boxed) => {
-                            let (status, err) = *boxed;
-                            json!(error_operation_result(status, err))
-                        }
-                    };
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload,
-                    });
+                spawn_byos_sync_task(ByosSyncJob {
+                    data_dir: self.runtime.data_dir.clone(),
+                    storage_arc: self.runtime.storage.clone(),
+                    active_ws_id: self.active_workspace_id.clone(),
+                    proxy_url: self.runtime.active_http_proxy_url(),
+                    proxy_is_tor: crate::translator::active_proxy_is_tor(),
+                    proxy: self.proxy.clone(),
+                    window_id: self.window_id,
+                    ipc_id: Some(msg.id.clone()),
+                    require_auto_sync_ready: false,
                 });
                 Some(IpcReply::Deferred)
             }
@@ -816,22 +1126,29 @@ impl BrowserEngine {
                         Value::Null => {
                             state.endpoint_url = None;
                             state.remote_etag = None;
+                            state.last_remote_revision = 0;
                         }
                         Value::String(raw) => {
                             let trimmed = raw.trim();
                             if trimmed.is_empty() {
                                 state.endpoint_url = None;
                                 state.remote_etag = None;
+                                state.last_remote_revision = 0;
                             } else {
                                 let (_, normalized, _) = validate_sync_endpoint_syntax(trimmed)?;
                                 if state.endpoint_url.as_deref() != Some(normalized.as_str()) {
                                     state.remote_etag = None;
+                                    state.last_remote_revision = 0;
                                 }
                                 state.endpoint_url = Some(normalized);
                             }
                         }
                         _ => return Err("endpointUrl must be a string or null".to_string()),
                     }
+                }
+
+                if let Some(enabled) = patch.auto_sync_enabled {
+                    state.auto_sync_enabled = enabled;
                 }
 
                 if let Some(tok_val) = patch.bearer_token {
@@ -855,6 +1172,7 @@ impl BrowserEngine {
 
                 state.last_error = None;
                 save_sync_state(&self.runtime.data_dir, &state)?;
+                update_auto_sync_cache_from_state(&state);
                 let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
                 self.emit("event:sync-status-updated", json!(&status));
                 Ok(json!(status))
@@ -873,6 +1191,10 @@ impl BrowserEngine {
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let status = if wipe_local {
                     wipe_sync_state_file(&self.runtime.data_dir);
+                    set_auto_sync_configured_cache(false);
+                    if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+                        sched.reset_runtime_state(Instant::now());
+                    }
                     SyncLocalState::default().to_status(false)
                 } else {
                     let mut state = load_sync_state(&self.runtime.data_dir);
@@ -882,10 +1204,16 @@ impl BrowserEngine {
                     state.kdf = None;
                     state.namespace_id = None;
                     state.remote_etag = None;
+                    state.last_remote_revision = 0;
+                    state.auto_sync_enabled = true;
                     state.last_sync_at = None;
                     state.last_error = None;
                     state.revision = 0;
                     save_sync_state(&self.runtime.data_dir, &state)?;
+                    set_auto_sync_configured_cache(false);
+                    if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+                        sched.reset_runtime_state(Instant::now());
+                    }
                     state.to_status(false)
                 };
                 self.emit("event:sync-status-updated", json!(&status));
@@ -894,5 +1222,124 @@ impl BrowserEngine {
             _ => return None,
         };
         Some(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_sync_scheduler_gates_unconfigured_and_private_windows_as_noop() {
+        let t0 = Instant::now();
+        let mut sched = AutoSyncScheduler::new(t0);
+        let in_flight = AtomicBool::new(false);
+
+        // Unconfigured -> no-op at startup delay, debounce, and periodic intervals
+        sched.mark_dirty(t0 + Duration::from_secs(1));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(20), false, false, &in_flight),
+            None
+        );
+        assert!(!in_flight.load(Ordering::Acquire));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(700), false, false, &in_flight),
+            None
+        );
+        assert!(!in_flight.load(Ordering::Acquire));
+
+        // Private window -> no-op even when configured and past startup/debounce/periodic timers
+        sched.mark_dirty(t0 + Duration::from_secs(5));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(40), true, true, &in_flight),
+            None
+        );
+        assert!(!in_flight.load(Ordering::Acquire));
+        // Dirty flag is preserved until a non-private window ticks
+        assert!(sched.dirty_last_mutation.is_some());
+    }
+
+    #[test]
+    fn auto_sync_scheduler_initial_debounce_and_periodic_windows() {
+        let t0 = Instant::now();
+        let mut sched = AutoSyncScheduler::new(t0);
+        let in_flight = AtomicBool::new(false);
+
+        // Before 15s startup delay -> no-op
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(14), true, false, &in_flight),
+            None
+        );
+
+        // At 15s -> triggers initial check
+        assert_eq!(
+            sched.try_acquire_sync(t0 + AUTO_SYNC_STARTUP_DELAY, true, false, &in_flight),
+            Some(AutoSyncReason::StartupInitial)
+        );
+        assert!(in_flight.swap(false, Ordering::AcqRel));
+
+        // Immediately afterwards -> no-op
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(16), true, false, &in_flight),
+            None
+        );
+
+        // Trailing debounce window (~30s after last mutation)
+        sched.mark_dirty(t0 + Duration::from_secs(20));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(49), true, false, &in_flight),
+            None
+        );
+        // Second mutation pushes debounce window out
+        sched.mark_dirty(t0 + Duration::from_secs(40));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(69), true, false, &in_flight),
+            None
+        );
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(70), true, false, &in_flight),
+            Some(AutoSyncReason::DebouncedMutation)
+        );
+        assert!(in_flight.swap(false, Ordering::AcqRel));
+
+        // Periodic tick every 600s since last sync attempt (t0 + 70s)
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(669), true, false, &in_flight),
+            None
+        );
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(670), true, false, &in_flight),
+            Some(AutoSyncReason::Periodic)
+        );
+        assert!(in_flight.swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn auto_sync_scheduler_single_flight_guard_prevents_overlap() {
+        let t0 = Instant::now();
+        let mut sched = AutoSyncScheduler::new(t0);
+        let in_flight = AtomicBool::new(true);
+
+        // While another sync is already in flight, scheduler must not trigger
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(20), true, false, &in_flight),
+            None
+        );
+        assert!(!sched.initial_check_done);
+
+        // Once the in-flight sync finishes, scheduler acquires the single-flight flag
+        in_flight.store(false, Ordering::Release);
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(20), true, false, &in_flight),
+            Some(AutoSyncReason::StartupInitial)
+        );
+        assert!(in_flight.load(Ordering::Acquire));
+
+        // A concurrent tick while still true is blocked
+        sched.mark_dirty(t0 + Duration::from_secs(20));
+        assert_eq!(
+            sched.try_acquire_sync(t0 + Duration::from_secs(60), true, false, &in_flight),
+            None
+        );
     }
 }
