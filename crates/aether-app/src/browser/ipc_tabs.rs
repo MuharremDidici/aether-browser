@@ -1782,7 +1782,7 @@ impl BrowserEngine {
             "tab:toggle-devtools" => {
                 let id = parse_toggle_devtools_tab_id(args, self.active_tab_id.as_deref());
                 if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::open_devtools(wv);
+                    webview2_hooks::toggle_devtools(wv);
                 }
                 Ok(Value::Null)
             }

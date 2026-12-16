@@ -56,6 +56,11 @@ impl BrowserEngine {
                 webview2_hooks::notify_parent_position_changed(wv);
             }
         }
+        if self.sidebar_open && !self.html_fullscreen && !self.f11_fullscreen {
+            if let Some(ref swv) = self.sidebar_webview {
+                webview2_hooks::notify_parent_position_changed(swv);
+            }
+        }
     }
 
     pub fn notify_visible_webviews_moved(&self) {
@@ -105,10 +110,12 @@ impl BrowserEngine {
             for id in &all_tab_ids {
                 self.hide_tab_webview(id, false);
             }
+            self.hide_sidebar_webview();
             return;
         }
 
         if is_fullscreen {
+            self.hide_sidebar_webview();
             for id in &all_tab_ids {
                 if Some(id) != self.active_tab_id.as_ref() {
                     self.hide_tab_webview(id, false);
@@ -128,10 +135,12 @@ impl BrowserEngine {
 
         let logical_w = (phys_w as f64 / eff_scale).round() as i32;
         let logical_h = (phys_h as f64 / eff_scale).round() as i32;
+        let (eff_insets, sidebar_rect) =
+            self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
 
         if self.split_view.enabled {
             let split =
-                compute_split_bounds(logical_w, logical_h, self.insets, self.split_view.ratio, 6);
+                compute_split_bounds(logical_w, logical_h, eff_insets, self.split_view.ratio, 6);
             if let Some(left_id) = self.split_view.left_tab_id.clone() {
                 self.show_tab_at_logical(&left_id, split.left, eff_scale);
             }
@@ -141,8 +150,35 @@ impl BrowserEngine {
                 }
             }
         } else if let Some(active_id) = self.active_tab_id.clone() {
-            let bounds = compute_single_bounds(logical_w, logical_h, self.insets);
+            let bounds = compute_single_bounds(logical_w, logical_h, eff_insets);
             self.show_tab_at_logical(&active_id, bounds, eff_scale);
+        }
+
+        if let Some(sb_rect) = sidebar_rect {
+            if let Some(ref swv) = self.sidebar_webview {
+                let px = (sb_rect.x as f64 * eff_scale).round() as i32;
+                let py = (sb_rect.y as f64 * eff_scale).round() as i32;
+                let pw = (sb_rect.width as f64 * eff_scale).round().max(1.0) as i32;
+                let ph = (sb_rect.height as f64 * eff_scale).round().max(1.0) as i32;
+                let cutouts =
+                    super::focus_cutouts::effective_cutouts_for_mode(false, &self.overlay_cutouts);
+                webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
+                    swv,
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    eff_scale,
+                    cutouts,
+                    false,
+                    self.viewport_corner_radius,
+                );
+                webview2_hooks::cutouts::bring_webview_to_top(swv);
+                #[cfg(target_os = "windows")]
+                let _ = swv.set_visible(true);
+            }
+        } else {
+            self.hide_sidebar_webview();
         }
     }
 

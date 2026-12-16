@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use wry::WebView;
 
 pub const ACTIVE_PROXY_FILE: &str = "active-proxy.json";
 
@@ -101,7 +100,7 @@ impl Drop for PrivateProfileHold {
 
 pub struct DetachedLiveTab {
     pub tab: Tab,
-    pub webview: Option<WebView>,
+    pub webview: Option<super::TabWebView>,
     pub certificate: Option<CertificateSummary>,
     pub(crate) media_state: Option<TabMediaState>,
     pub has_password_form: bool,

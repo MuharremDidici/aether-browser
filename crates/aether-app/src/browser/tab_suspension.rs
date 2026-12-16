@@ -151,7 +151,9 @@ impl BrowserEngine {
         self.tabs[idx].last_active_at = now_millis();
         self.pending_suspend_tabs.remove(tab_id);
         let url = self.tabs[idx].url.clone();
-        if was_suspended {
+        if self.pending_env_migration_tabs.remove(tab_id) {
+            self.remove_tab_webview(tab_id);
+        } else if was_suspended {
             if let Some(wv) = self.tab_webviews.get(tab_id) {
                 webview2_hooks::resume_webview(wv);
             }

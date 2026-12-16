@@ -252,7 +252,7 @@ impl BrowserEngine {
                     .tabs
                     .iter()
                     .any(|t| t.workspace_id == ws_id && t.is_private);
-            if self.workspace_contexts.remove(&part).is_some() {
+            if self.mounted_partitions.remove(&part) {
                 self.runtime.unmount_partition(&part);
             }
             self.runtime.remove_pending_partition_wipe(&part);
@@ -358,7 +358,7 @@ impl BrowserEngine {
             let part = self.workspace_partition(&ws_id);
             if !cleared_partitions.contains(&part) {
                 queue_partition_wipe(&mut self.pending_partition_wipes, &part, wipe.clone());
-                if is_full_disk_wipe && !self.workspace_contexts.contains_key(&part) {
+                if is_full_disk_wipe && !self.mounted_partitions.contains(&part) {
                     dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
                 }
             }
@@ -758,7 +758,7 @@ impl BrowserEngine {
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         self.pending_partition_wipes.remove(&part);
         self.runtime.remove_pending_partition_wipe(&part);
-        if self.workspace_contexts.remove(&part).is_some() {
+        if self.mounted_partitions.remove(&part) {
             self.runtime.unmount_partition(&part);
         }
         if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {

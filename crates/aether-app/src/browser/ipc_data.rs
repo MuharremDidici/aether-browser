@@ -26,12 +26,11 @@ use uuid::Uuid;
 
 /// Triggers CDP `HeapProfiler.collectGarbage` on a live WebView2 tab (best-effort).
 #[cfg(target_os = "windows")]
-fn collect_garbage_cdp(webview: &wry::WebView) {
+fn collect_garbage_cdp<W: webview2_hooks::AsWebViewRef + ?Sized>(webview: &W) {
     use windows::core::w;
-    use wry::WebViewExtWindows;
 
     unsafe {
-        if let Ok(core) = webview.controller().CoreWebView2() {
+        if let Some(core) = webview.wv_core() {
             let _ =
                 core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), None);
         }
@@ -39,7 +38,7 @@ fn collect_garbage_cdp(webview: &wry::WebView) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn collect_garbage_cdp(_webview: &wry::WebView) {}
+fn collect_garbage_cdp<W: webview2_hooks::AsWebViewRef + ?Sized>(_webview: &W) {}
 
 /// Selects ONLY background/suspended tab renderer PIDs for safe memory trimming,
 /// strictly excluding the host process (`host_pid`), Chrome UI processes, GPU/Browser/
@@ -1660,7 +1659,7 @@ impl BrowserEngine {
                 safe.ai_api_key_configured = storage.has_ai_api_key();
                 Ok(json!(safe))
             }
-            "settings:update" => self.update_settings_from_patch(args.first()),
+            "settings:update" => self.update_settings_from_patch(args.first(), window),
             "perf:get-metrics" => {
                 self.request_background_metrics(window);
                 Ok(json!(self.latest_metrics))
@@ -2156,7 +2155,11 @@ impl BrowserEngine {
         Some(res)
     }
 
-    fn update_settings_from_patch(&mut self, patch: Option<&Value>) -> Result<Value, String> {
+    fn update_settings_from_patch(
+        &mut self,
+        patch: Option<&Value>,
+        window: &Window,
+    ) -> Result<Value, String> {
         let explicit_key_patch = patch
             .and_then(|v| v.as_object())
             .and_then(|o| o.get("aiApiKey"))
@@ -2211,7 +2214,10 @@ impl BrowserEngine {
             webview2_hooks::resource_filter::set_shield_enabled_hint(next.shield.enabled);
             self.refresh_all_tab_shields();
         }
-        if prev.tunnel != next.tunnel {
+        let tunnel_changed = prev.tunnel != next.tunnel;
+        let shield_or_hw_changed = prev.shield != next.shield
+            || prev.eco.hardware_acceleration != next.eco.hardware_acceleration;
+        if tunnel_changed {
             if let Some(ref tunnel) = self.tunnel {
                 let runtime_cfg = super::ipc_tunnel::to_runtime_config(&next.tunnel);
                 tunnel.update_config(runtime_cfg);
@@ -2219,7 +2225,9 @@ impl BrowserEngine {
                     if let Ok(mode) =
                         super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)
                     {
-                        let _ = tunnel.set_mode(mode);
+                        if let Ok(st) = tunnel.set_mode(mode) {
+                            self.set_effective_proxy_port(st.proxy_port);
+                        }
                     }
                 }
             }
@@ -2241,6 +2249,13 @@ impl BrowserEngine {
             self.storage_lock().clear_unreadable_ai_api_key();
         }
         let ipc_safe = self.save_and_emit_settings(next);
+        if shield_or_hw_changed {
+            self.sync_tab_env_config_from_settings(&ipc_safe);
+        }
+        if tunnel_changed {
+            let (mode, port) = self.current_tunnel_mode_and_port();
+            self.reconcile_tunnel_tab_migration(mode, port, window);
+        }
 
         if prev.shortcut_overrides != ipc_safe.shortcut_overrides
             || prev.language != ipc_safe.language
@@ -2249,7 +2264,9 @@ impl BrowserEngine {
                 .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
         }
 
-        if theme_or_schedule_changed(&prev, &ipc_safe) {
+        let theme_changed = theme_or_schedule_changed(&prev, &ipc_safe);
+        let mica_changed = prev.mica_backdrop != ipc_safe.mica_backdrop;
+        if theme_changed || mica_changed {
             for (tid, wv) in &self.tab_webviews {
                 let ws_id = self
                     .tabs
@@ -2261,12 +2278,25 @@ impl BrowserEngine {
                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
             }
             let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
-            self.last_applied_chrome_theme = active_effective.clone();
-            if let Some(window_id) = self.window_id {
-                let _ = self.proxy.send_event(UserEvent::ThemeChanged {
-                    window_id,
-                    theme: active_effective,
-                });
+            if let Some(ref swv) = self.sidebar_webview {
+                webview2_hooks::set_preferred_color_scheme(swv, &active_effective);
+            }
+            if let Some(ref chrome_wv) = self.chrome_webview {
+                crate::compositor::apply_window_mica_policy(
+                    window,
+                    &**chrome_wv,
+                    &active_effective,
+                    ipc_safe.mica_backdrop,
+                );
+            }
+            if theme_changed {
+                self.last_applied_chrome_theme = active_effective.clone();
+                if let Some(window_id) = self.window_id {
+                    let _ = self.proxy.send_event(UserEvent::ThemeChanged {
+                        window_id,
+                        theme: active_effective,
+                    });
+                }
             }
         }
         if next_ua != prev_ua {

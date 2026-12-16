@@ -25,7 +25,7 @@ impl BrowserEngine {
             "tools.devTools" => {
                 if let Some(id) = self.active_tab_id.clone() {
                     if let Some(wv) = self.tab_webviews.get(&id) {
-                        webview2_hooks::open_devtools(wv);
+                        webview2_hooks::toggle_devtools(wv);
                     }
                 }
             }

@@ -69,19 +69,17 @@ impl BrowserEngine {
         self.storage_lock().flush();
 
         self.drain_all_tab_webviews(&all_tab_ids);
+        self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
         self.pending_burn_navigations.clear();
         self.runtime
-            .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
-        self.private_web_context = None;
+            .unmount_partitions(self.mounted_partitions.drain());
         self.chrome_webview = None;
 
         if !keep_private_profile_dir {
             self.cleanup_private_profile_with_mode(false);
-        } else if let Some(dir) = self.private_profile_dir.take() {
-            self.runtime.release_private_profile_dir(&dir);
         }
     }
 
@@ -117,13 +115,13 @@ impl BrowserEngine {
         }
 
         self.drain_all_tab_webviews(&all_tab_ids);
+        self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
         self.pending_burn_navigations.clear();
         self.runtime
-            .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
-        self.private_web_context = None;
+            .unmount_partitions(self.mounted_partitions.drain());
         self.chrome_webview = None;
 
         if let Some(ref tunnel) = self.tunnel {

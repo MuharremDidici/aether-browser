@@ -88,6 +88,9 @@ impl BrowserEngine {
         if let Some(reply) = self.handle_ipc_data_deferred(&msg, window) {
             return Some(reply);
         }
+        if let Some(reply) = self.handle_ipc_extensions_deferred(&msg, window) {
+            return Some(reply);
+        }
 
         let result = self.dispatch_channel(&msg.channel, &msg.args, window);
         match result {
@@ -117,7 +120,7 @@ impl BrowserEngine {
         if let Some(res) = self.handle_ipc_security(channel, args, window) {
             return res;
         }
-        if let Some(res) = self.handle_ipc_tunnel(channel, args) {
+        if let Some(res) = self.handle_ipc_tunnel(channel, args, window) {
             return res;
         }
         if let Some(res) = self.handle_ipc_vault(channel, args) {
@@ -130,6 +133,15 @@ impl BrowserEngine {
             return res;
         }
         if let Some(res) = self.handle_ipc_media_ai(channel, args, window) {
+            return res;
+        }
+        if let Some(res) = self.handle_ipc_sidebar(channel, args, window) {
+            return res;
+        }
+        if let Some(res) = self.handle_ipc_extensions(channel, args) {
+            return res;
+        }
+        if let Some(res) = self.handle_ipc_profiles(channel, args) {
             return res;
         }
         Err(format!("Unknown IPC channel: {channel}"))

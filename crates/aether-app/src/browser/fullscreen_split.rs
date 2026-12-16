@@ -389,7 +389,8 @@ impl BrowserEngine {
                         .iter()
                         .find(|t| t.id == *id)
                         .map(|t| t.is_hibernated || t.is_suspended)
-                        .unwrap_or(false);
+                        .unwrap_or(false)
+                        || self.pending_env_migration_tabs.contains(id);
                     if needs_wake {
                         self.wake_tab(id, window);
                     }

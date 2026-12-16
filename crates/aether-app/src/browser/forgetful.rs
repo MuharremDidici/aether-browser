@@ -474,7 +474,7 @@ pub(crate) fn select_burn_webview_tab_id<'a>(
         .map(|t| (t.id.as_str(), closing_set.contains(t.id.as_str())))
 }
 
-fn dispose_parked_burn_webview(wv: wry::WebView) {
+fn dispose_parked_burn_webview(wv: super::TabWebView) {
     webview2_hooks::invalidate_webview_region_cache(&wv);
     let env_key = webview2_hooks::get_webview_env_key(&wv);
     webview2_hooks::close_webview(&wv);
@@ -516,6 +516,7 @@ impl super::BrowserEngine {
         let Some(wv) = self.tab_webviews.remove(picked_tid) else {
             return;
         };
+        crate::assets::remove_tab_thumbnail(picked_tid);
         let _ = wv.set_visible(false);
         webview2_hooks::set_webview_muted(&wv, true);
         self.cleanup_tab_metadata_and_hooks(picked_tid);
@@ -595,7 +596,7 @@ impl super::BrowserEngine {
     pub(crate) fn flush_pending_forgetful_burns_for_partition(
         &mut self,
         partition: &str,
-        wv: &wry::WebView,
+        wv: &super::TabWebView,
         tab_id: &str,
         target_url: &str,
     ) -> bool {

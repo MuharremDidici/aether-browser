@@ -209,11 +209,13 @@ impl BrowserEngine {
         }
 
         let size = window.inner_size().to_logical::<i32>(scale);
+        let (eff_insets, sidebar_rect) =
+            self.effective_insets_and_sidebar_bounds(size.width, size.height);
         if self.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
             let split = compute_split_bounds(
                 size.width,
                 size.height,
-                self.insets,
+                eff_insets,
                 self.split_view.ratio,
                 6,
             );
@@ -233,7 +235,7 @@ impl BrowserEngine {
                 }
             }
         } else if let Some(active_id) = self.active_tab_id.as_deref() {
-            let rect = compute_single_bounds(size.width, size.height, self.insets);
+            let rect = compute_single_bounds(size.width, size.height, eff_insets);
             self.apply_cutout_to_tab(
                 active_id,
                 rect.x as f64,
@@ -242,6 +244,21 @@ impl BrowserEngine {
                 rect.height as f64,
                 scale,
             );
+        }
+        if let Some(sb_rect) = sidebar_rect {
+            if let Some(ref swv) = self.sidebar_webview {
+                let cutouts = effective_cutouts_for_mode(false, &self.overlay_cutouts);
+                webview2_hooks::apply_webview_cutouts(
+                    swv,
+                    sb_rect.x as f64,
+                    sb_rect.y as f64,
+                    sb_rect.width as f64,
+                    sb_rect.height as f64,
+                    scale,
+                    cutouts,
+                    self.viewport_corner_radius,
+                );
+            }
         }
     }
 

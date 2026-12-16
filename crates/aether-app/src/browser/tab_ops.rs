@@ -22,6 +22,8 @@ pub(crate) fn internal_page_default_title(url: &str) -> &'static str {
         "workspaces" => "Workspaces",
         "about" => "About Aether",
         "flags" => "Experiments",
+        "extensions" => "Extensions",
+        "profiles" => "Profiles",
         "error" => "Page Error",
         _ => "New Tab",
     }
@@ -199,8 +201,9 @@ mod tests {
         );
         assert_eq!(
             internal_page_default_title("aether://extensions"),
-            "New Tab"
+            "Extensions"
         );
+        assert_eq!(internal_page_default_title("aether://profiles"), "Profiles");
         assert_eq!(internal_page_default_title("aether://newtab"), "New Tab");
     }
 }

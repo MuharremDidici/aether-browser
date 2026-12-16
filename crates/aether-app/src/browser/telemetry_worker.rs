@@ -385,4 +385,18 @@ mod tests {
         assert_eq!(tab_map.get(&101).map(|(id, _)| id.as_str()), Some("t1"));
         assert_eq!(tab_map.get(&202).map(|(id, _)| id.as_str()), Some("t2"));
     }
+
+    #[test]
+    fn system_metrics_preserves_and_serializes_dxgi_pdh_gpu_fields() {
+        let metrics = super::SystemMetrics {
+            gpu_vram_mb: 512.5,
+            gpu_usage_pct: 18.25,
+            gpu_adapter_name: Some("NVIDIA GeForce RTX 4070".into()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&metrics).unwrap();
+        assert_eq!(v["gpuVramMB"], 512.5);
+        assert_eq!(v["gpuUsagePct"], 18.25);
+        assert_eq!(v["gpuAdapterName"], "NVIDIA GeForce RTX 4070");
+    }
 }

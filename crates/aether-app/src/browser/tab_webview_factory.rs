@@ -1,33 +1,361 @@
-//! Tab WebView2 creation (`.with_visible(false)`, `with_additional_browser_args`),
-//! refcounted private profile management, URL sanitization, and per-tab teardown.
+//! Tab WebView2 creation via shared [`webview2_hooks::SharedTabEnvManager`] (`AetherWebView`),
+//! live Direct HTTP/3 QUIC <-> Tunneled migration, URL sanitization, and per-tab teardown.
 
-use super::forgetful::{consume_partition_wipe, partition_profile_dir};
+use super::forgetful::consume_partition_wipe;
 use super::{ipc_vault, BrowserEngine};
 use crate::events::UserEvent;
-use crate::webview2_hooks;
+use crate::webview2_hooks::{self, AetherWebView, AsWebViewRef, TabWebViewSpec};
 use aether_core::layout::compute_single_bounds;
 use aether_core::models::INTERNAL_PROTOCOL;
+use aether_tunnel::TunnelMode;
 use serde_json::json;
-use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::dpi::LogicalSize;
+use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
-use wry::dpi::{LogicalPosition as WryLogicalPosition, LogicalSize as WryLogicalSize};
-use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+
+/// Unified tab WebView handle backing `BrowserEngine` (shared-env [`AetherWebView`]
+/// plus `wry::WebView` compatibility for adopted/legacy paths).
+pub enum TabWebView {
+    Aether(AetherWebView),
+    #[allow(dead_code)]
+    Wry(wry::WebView),
+}
+
+impl AsWebViewRef for TabWebView {
+    #[cfg(target_os = "windows")]
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        match self {
+            Self::Aether(awv) => awv.wv_controller(),
+            Self::Wry(wv) => wv.wv_controller(),
+        }
+    }
+
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        match self {
+            Self::Aether(awv) => awv.wv_eval(js),
+            Self::Wry(wv) => wv.wv_eval(js),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        match self {
+            Self::Aether(awv) => awv.wv_core(),
+            Self::Wry(wv) => wv.wv_core(),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        match self {
+            Self::Aether(awv) => awv.wv_hwnd(),
+            Self::Wry(wv) => wv.wv_hwnd(),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        match self {
+            Self::Aether(awv) => awv.wv_on_reparented(new_parent),
+            Self::Wry(wv) => wv.wv_on_reparented(new_parent),
+        }
+    }
+
+    fn wv_close(&self) {
+        match self {
+            Self::Aether(awv) => awv.wv_close(),
+            Self::Wry(wv) => wv.wv_close(),
+        }
+    }
+}
+
+impl TabWebView {
+    pub fn load_url(&self, url: &str) -> Result<(), String> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.load_url(url),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => {
+                let _ = url;
+                Err("WebView2 unsupported on non-Windows".to_string())
+            }
+            Self::Wry(wv) => wv.load_url(url).map_err(|e| e.to_string()),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn url(&self) -> Result<String, String> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.url(),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => Err("WebView2 unsupported on non-Windows".to_string()),
+            Self::Wry(wv) => wv.url().map_err(|e| e.to_string()),
+        }
+    }
+
+    pub fn evaluate_script(&self, js: &str) -> Result<(), String> {
+        match self {
+            Self::Aether(awv) => awv.evaluate_script(js),
+            Self::Wry(wv) => wv.evaluate_script(js).map_err(|e| e.to_string()),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn zoom(&self, scale_factor: f64) -> Result<(), String> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.zoom(scale_factor),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => {
+                let _ = scale_factor;
+                Err("WebView2 unsupported on non-Windows".to_string())
+            }
+            Self::Wry(wv) => wv.zoom(scale_factor).map_err(|e| e.to_string()),
+        }
+    }
+
+    pub fn set_visible(&self, visible: bool) -> Result<(), String> {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.set_visible(visible),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => {
+                let _ = visible;
+                Ok(())
+            }
+            Self::Wry(wv) => wv.set_visible(visible).map_err(|e| e.to_string()),
+        }
+    }
+
+    pub fn is_tunneled(&self) -> bool {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.is_tunneled(),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => false,
+            Self::Wry(_) => false,
+        }
+    }
+
+    pub fn is_private(&self) -> bool {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.is_private(),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => false,
+            Self::Wry(_) => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TunnelEnvTarget {
+    DirectQuic,
+    Tunneled { proxy_port: u16 },
+    FailClosedWaiting,
+}
+
+pub(super) fn resolve_tunnel_env_target(mode: TunnelMode, proxy_port: u16) -> TunnelEnvTarget {
+    if mode == TunnelMode::Off {
+        TunnelEnvTarget::DirectQuic
+    } else if proxy_port > 0 {
+        TunnelEnvTarget::Tunneled { proxy_port }
+    } else {
+        TunnelEnvTarget::FailClosedWaiting
+    }
+}
+
+pub(super) fn tab_needs_env_migration(
+    current_is_tunneled: bool,
+    current_proxy_port: u16,
+    current_is_private: bool,
+    force_private: bool,
+    target: TunnelEnvTarget,
+) -> bool {
+    if force_private && !current_is_private {
+        return true;
+    }
+    match target {
+        TunnelEnvTarget::DirectQuic => current_is_tunneled,
+        TunnelEnvTarget::Tunneled { proxy_port } => {
+            !current_is_tunneled || current_proxy_port != proxy_port
+        }
+        TunnelEnvTarget::FailClosedWaiting => false,
+    }
+}
+
+pub(super) fn window_raw_hwnd(window: &Window) -> isize {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        window.hwnd()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        0
+    }
+}
 
 impl BrowserEngine {
-    pub(super) fn ensure_private_web_context(&mut self) -> &mut WebContext {
-        let dir = self
-            .private_profile_dir
-            .get_or_insert_with(|| self.runtime.acquire_private_profile_dir())
-            .clone();
-        self.private_web_context.get_or_insert_with(|| {
-            let _ = std::fs::create_dir_all(&dir);
-            WebContext::new(Some(dir))
-        })
+    pub(super) fn sync_tab_env_config_from_settings(
+        &self,
+        settings: &aether_core::models::BrowserSettings,
+    ) {
+        let mut cfg = self.runtime.tab_env_config_snapshot();
+        cfg.shield_config = settings.shield.clone();
+        cfg.hardware_acceleration = settings.eco.hardware_acceleration;
+        self.runtime.update_tab_env_config(cfg);
+    }
+
+    pub(super) fn is_tor_ephemeral_private_active(&self) -> bool {
+        let tor_active = self
+            .tunnel
+            .as_ref()
+            .is_some_and(|t| t.status().mode == TunnelMode::Tor);
+        if !tor_active {
+            return false;
+        }
+        self.storage_lock().settings().tunnel.tor_ephemeral_private
+    }
+
+    pub(super) fn current_tunnel_mode_and_port(&self) -> (TunnelMode, u16) {
+        let mode = self
+            .tunnel
+            .as_ref()
+            .map(|t| t.status().mode)
+            .unwrap_or(TunnelMode::Off);
+        let runtime_port = self
+            .runtime
+            .effective_proxy_port
+            .load(std::sync::atomic::Ordering::Acquire);
+        let port = if runtime_port > 0 {
+            runtime_port
+        } else {
+            self.effective_proxy_port
+        };
+        (mode, port)
+    }
+
+    pub(super) fn current_tunnel_env_target(&self) -> (bool, u16, bool) {
+        let (mode, port) = self.current_tunnel_mode_and_port();
+        let want_tunneled = mode != TunnelMode::Off;
+        let tor_ephemeral = self.is_tor_ephemeral_private_active();
+        (want_tunneled, port, tor_ephemeral)
+    }
+
+    pub(super) fn warm_spare_tab_if_idle(&mut self, window: &Window) {
+        if self.shutdown_done || self.overlay_visible {
+            return;
+        }
+        let (mode, port) = self.current_tunnel_mode_and_port();
+        let use_tunneled_env = match resolve_tunnel_env_target(mode, port) {
+            TunnelEnvTarget::DirectQuic => false,
+            TunnelEnvTarget::Tunneled { .. } => true,
+            TunnelEnvTarget::FailClosedWaiting => return,
+        };
+        let is_private = self.is_tor_ephemeral_private_active();
+        let ws_id = self.active_workspace_id.clone();
+        let raw_hwnd = window_raw_hwnd(window);
+        let env_mgr = self.runtime.get_or_init_tab_env_manager(raw_hwnd, None);
+        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_os = "windows")]
+        {
+            let parent = windows::Win32::Foundation::HWND(raw_hwnd as *mut _);
+            let _ = mgr.warm_spare_if_idle(parent, &ws_id, is_private, use_tunneled_env, port);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = mgr.warm_spare_if_idle(raw_hwnd, &ws_id, is_private, use_tunneled_env, port);
+        }
+    }
+
+    pub(super) fn migrate_tab_webview_to_current_env(&mut self, tab_id: &str, window: &Window) {
+        let Some((url, is_hibernated)) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| (t.url.clone(), t.is_hibernated))
+        else {
+            self.pending_env_migration_tabs.remove(tab_id);
+            return;
+        };
+        if is_hibernated || url.starts_with(INTERNAL_PROTOCOL) {
+            self.pending_env_migration_tabs.remove(tab_id);
+            return;
+        }
+        self.remove_tab_webview(tab_id);
+        self.ensure_tab_webview(tab_id, &url, window);
+    }
+
+    pub fn reconcile_tunnel_tab_migration(
+        &mut self,
+        mode: TunnelMode,
+        proxy_port: u16,
+        window: &Window,
+    ) {
+        let target = resolve_tunnel_env_target(mode, proxy_port);
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self
+                .runtime
+                .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.invalidate_spare();
+            if mode == TunnelMode::Off || proxy_port == 0 {
+                mgr.invalidate_tunneled_env();
+            }
+        }
+
+        if target == TunnelEnvTarget::FailClosedWaiting {
+            return;
+        }
+
+        let force_private = self.is_tor_ephemeral_private_active();
+        let live_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for tid in live_ids {
+            let (current_tunneled, current_private) = self
+                .tab_webviews
+                .get(&tid)
+                .map(|wv| (wv.is_tunneled(), wv.is_private()))
+                .unwrap_or((false, false));
+            let current_port = self.tab_env_proxy_ports.get(&tid).copied().unwrap_or(0);
+            if tab_needs_env_migration(
+                current_tunneled,
+                current_port,
+                current_private,
+                force_private,
+                target,
+            ) {
+                self.pending_env_migration_tabs.insert(tid);
+            } else {
+                self.pending_env_migration_tabs.remove(&tid);
+            }
+        }
+
+        let visible_ids = self.visible_tab_ids();
+        let mut migrated_any = false;
+        for tid in visible_ids {
+            if self.pending_env_migration_tabs.remove(&tid) {
+                self.migrate_tab_webview_to_current_env(&tid, window);
+                migrated_any = true;
+            }
+        }
+        if migrated_any {
+            self.layout_webviews(window);
+        }
+        self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
+        self.warm_spare_tab_if_idle(window);
     }
 
     pub(super) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
         super::ipc_tabs::clear_pending_history_tab(tab_id);
         self.pending_suspend_tabs.remove(tab_id);
+        self.pending_env_migration_tabs.remove(tab_id);
+        self.tab_env_proxy_ports.remove(tab_id);
+        self.last_thumbnail_capture.remove(tab_id);
         self.password_form_tabs.remove(tab_id);
         self.tab_certificates.remove(tab_id);
         self.tab_media_states.remove(tab_id);
@@ -102,7 +430,7 @@ impl BrowserEngine {
         }
     }
 
-    pub fn cleanup_private_profile_with_mode(&mut self, sync_remove: bool) {
+    pub fn cleanup_private_profile_with_mode(&mut self, _sync_remove: bool) {
         let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for id in all_ids {
             if let Some(wv) = self.tab_webviews.get(&id) {
@@ -115,13 +443,12 @@ impl BrowserEngine {
             webview2_hooks::close_webview(&wv);
             drop(wv);
         }
-        let _ = self.private_web_context.take();
-        if let Some(dir) = self.private_profile_dir.take() {
-            if sync_remove {
-                self.runtime.release_private_profile_dir_sync(&dir);
-            } else {
-                self.runtime.release_private_profile_dir(&dir);
-            }
+        self.purge_private_downloads_if_empty();
+        webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.invalidate_spare();
         }
     }
 
@@ -134,17 +461,14 @@ impl BrowserEngine {
         self.wipe_private_context_if_empty_with_mode(false);
     }
 
-    pub(super) fn wipe_private_context_if_empty_with_mode(&mut self, sync_remove: bool) {
-        if self.tabs.iter().any(|t| t.is_private) {
+    pub(super) fn wipe_private_context_if_empty_with_mode(&mut self, _sync_remove: bool) {
+        if self.tabs.iter().any(|t| t.is_private) || self.is_tor_ephemeral_private_active() {
             return;
         }
-        let _ = self.private_web_context.take();
-        if let Some(dir) = self.private_profile_dir.take() {
-            if sync_remove {
-                self.runtime.release_private_profile_dir_sync(&dir);
-            } else {
-                self.runtime.release_private_profile_dir(&dir);
-            }
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.invalidate_spare();
         }
         self.purge_private_downloads_if_empty();
         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
@@ -174,15 +498,38 @@ impl BrowserEngine {
             return;
         }
 
-        let scale = window.scale_factor();
-        let size: LogicalSize<i32> = window.inner_size().to_logical(scale);
-        let rect = compute_single_bounds(size.width, size.height, self.insets);
-        let tab_id_title = tab_id.to_string();
-        let tab_id_load = tab_id.to_string();
-        let proxy_title = self.proxy.clone();
-        let proxy_load = self.proxy.clone();
+        let target_url = url.trim().to_string();
+        let (tunnel_mode, proxy_port) = self.current_tunnel_mode_and_port();
+        let use_tunneled_env = match resolve_tunnel_env_target(tunnel_mode, proxy_port) {
+            TunnelEnvTarget::DirectQuic => false,
+            TunnelEnvTarget::Tunneled { .. } => true,
+            TunnelEnvTarget::FailClosedWaiting => {
+                let _ = self.proxy.send_event(UserEvent::TabNavigationError {
+                    tab_id: tab_id.to_string(),
+                    url: target_url,
+                    kind: "tunnel-connecting".to_string(),
+                    code: "TUNNEL_PROXY_UNAVAILABLE".to_string(),
+                });
+                return;
+            }
+        };
 
-        let (is_private, ws_id, initial_scroll_y, zoom_factor, is_muted) = self
+        let scale = window.scale_factor();
+        let eff_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let size: LogicalSize<i32> = window.inner_size().to_logical(eff_scale);
+        let rect = compute_single_bounds(size.width, size.height, self.insets);
+        let phys_bounds = (
+            (rect.x as f64 * eff_scale).round() as i32,
+            (rect.y as f64 * eff_scale).round() as i32,
+            ((rect.width as f64 * eff_scale).round() as i32).max(1),
+            ((rect.height as f64 * eff_scale).round() as i32).max(1),
+        );
+
+        let (tab_private, ws_id, initial_scroll_y, zoom_factor, is_muted) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
@@ -197,82 +544,62 @@ impl BrowserEngine {
             })
             .unwrap_or((false, self.active_workspace_id.clone(), None, 1.0, false));
 
+        let is_private = tab_private || self.is_tor_ephemeral_private_active();
         let partition = self.workspace_partition(&ws_id);
-        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        if !is_private && self.mounted_partitions.insert(partition.clone()) {
+            self.runtime.mount_partition(&partition);
+        }
+
         let runtime = self.runtime.clone();
         let allowed_user_local_file = self.pending_allowed_local_files.remove(tab_id);
+        let raw_hwnd = window_raw_hwnd(window);
 
-        let web_ctx: &mut WebContext = if is_private {
-            self.ensure_private_web_context()
-        } else {
-            let is_new = !self.workspace_contexts.contains_key(&partition);
-            let ctx = self
-                .workspace_contexts
-                .entry(partition.clone())
-                .or_insert_with(|| {
-                    let dir = partition_profile_dir(&data_dir, &partition);
-                    let _ = std::fs::create_dir_all(&dir);
-                    WebContext::new(Some(dir))
-                });
-            if is_new {
-                self.runtime.mount_partition(&partition);
+        let mut spec = TabWebViewSpec::new(tab_id, &ws_id);
+        spec.is_private = is_private;
+        spec.use_tunneled_env = use_tunneled_env;
+        spec.proxy_port = if use_tunneled_env { proxy_port } else { 0 };
+        spec.bounds = phys_bounds;
+        spec.visible = false;
+        spec.initial_url = None;
+
+        let env_mgr = runtime.get_or_init_tab_env_manager(raw_hwnd, None);
+        let created = {
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            #[cfg(target_os = "windows")]
+            {
+                let parent = windows::Win32::Foundation::HWND(raw_hwnd as *mut _);
+                mgr.take_or_create_tab_webview(parent, spec)
             }
-            ctx
+            #[cfg(not(target_os = "windows"))]
+            {
+                mgr.take_or_create_tab_webview(raw_hwnd, spec)
+            }
         };
 
-        let target_url = url.trim().to_string();
-        let shield_nav_gate = runtime.shield.clone();
-        // Always start on about:blank so security/shield/permission/wipes/UA/zoom/throttle
-        // hooks attach BEFORE any remote origin executes or loads subresources.
-        let mut builder = WebViewBuilder::with_web_context(web_ctx)
-            .with_visible(false)
-            .with_url("about:blank")
-            .with_bounds(Rect {
-                position: WryLogicalPosition::new(rect.x, rect.y).into(),
-                size: WryLogicalSize::new(rect.width.max(1), rect.height.max(1)).into(),
-            })
-            .with_document_title_changed_handler(move |title| {
-                let _ = proxy_title.send_event(UserEvent::TabTitleChanged {
-                    tab_id: tab_id_title.clone(),
-                    title,
-                });
-            })
-            .with_navigation_handler(move |nav_url| {
-                if !aether_shield::is_safe_local_file_url(&nav_url)
-                    && nav_url
-                        .split(':')
-                        .next()
-                        .map(|s| s.eq_ignore_ascii_case("file"))
-                        .unwrap_or(false)
+        match created {
+            Ok(awv) => {
+                let active_port = if use_tunneled_env { proxy_port } else { 0 };
+                attach_tab_webview_events(&awv, tab_id, &self.proxy);
+                let zoom_only = if (ipc_vault::extract_origin_strict(&target_url)
+                    .and_then(|o| runtime.get_origin_zoom(&o))
+                    .unwrap_or(zoom_factor)
+                    - 1.0)
+                    .abs()
+                    > 0.01
                 {
-                    return false;
+                    Some(
+                        ipc_vault::extract_origin_strict(&target_url)
+                            .and_then(|o| runtime.get_origin_zoom(&o))
+                            .unwrap_or(zoom_factor),
+                    )
+                } else {
+                    None
+                };
+                if let Some(ez) = zoom_only {
+                    let _ = awv.zoom(ez);
                 }
-                shield_nav_gate
-                    .read()
-                    .map(|sh| sh.is_url_allowed(&nav_url))
-                    .unwrap_or(true)
-            })
-            .with_on_page_load_handler(move |event, _url| {
-                let loading = matches!(event, wry::PageLoadEvent::Started);
-                let _ = proxy_load.send_event(UserEvent::TabLoadingChanged {
-                    tab_id: tab_id_load.clone(),
-                    loading,
-                });
-            });
 
-        if is_private {
-            builder = builder.with_incognito(true);
-        }
-        let effective_tab_args =
-            resolve_effective_tab_browser_args(&runtime.tab_args, runtime.external_webview2_args);
-        if !effective_tab_args.is_empty() {
-            builder = builder.with_additional_browser_args(&effective_tab_args);
-        }
-        let _ = LogicalPosition::<i32>::new(rect.x, rect.y);
-
-        match builder.build_as_child(window) {
-            Ok(wv) => {
-                crate::window_subclass::subclass_tab_webview_child(&wv, window);
+                let wrapped = TabWebView::Aether(awv);
                 let mut defer_nav_until_burn = false;
                 if !is_private {
                     let local_wipe =
@@ -288,10 +615,10 @@ impl BrowserEngine {
                     };
                     if let Some(wipe) = combined_wipe {
                         if wipe.full_burn {
-                            webview2_hooks::clear_webview2_browsing_data(&wv);
+                            webview2_hooks::clear_webview2_browsing_data(&wrapped);
                         } else {
                             webview2_hooks::clear_webview2_browsing_data_granular(
-                                &wv,
+                                &wrapped,
                                 wipe.cookies,
                                 wipe.cache,
                                 wipe.local_storage,
@@ -301,26 +628,18 @@ impl BrowserEngine {
                     }
                     defer_nav_until_burn = self.flush_pending_forgetful_burns_for_partition(
                         &partition,
-                        &wv,
+                        &wrapped,
                         tab_id,
                         &target_url,
                     );
                 }
+
                 let cert_scope =
                     webview2_hooks::security_cert::cert_scope_for_tab(is_private, &partition);
                 webview2_hooks::security_cert::set_tab_cert_scope(tab_id, &cert_scope);
-                let proxy_port = {
-                    let p = runtime
-                        .effective_proxy_port
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    if p > 0 {
-                        p
-                    } else {
-                        self.effective_proxy_port
-                    }
-                };
+
                 webview2_hooks::attach_tab_hooks(
-                    &wv,
+                    &wrapped,
                     tab_id.to_string(),
                     window.id(),
                     ws_id.clone(),
@@ -334,20 +653,20 @@ impl BrowserEngine {
                     runtime.shortcut_map.clone(),
                     runtime.locale_strings.clone(),
                     runtime.proxy_auth_credentials(),
-                    proxy_port,
+                    active_port,
                     self.proxy.clone(),
                 );
                 webview2_hooks::attach_permission_handler(
-                    &wv,
+                    &wrapped,
                     runtime.permissions_map.clone(),
                     is_private,
                 );
 
                 let settings = self.storage_lock().settings();
                 let tab_theme = self.effective_theme_for_workspace(&ws_id);
-                webview2_hooks::set_preferred_color_scheme(&wv, &tab_theme);
+                webview2_hooks::set_preferred_color_scheme(&wrapped, &tab_theme);
                 if is_muted {
-                    webview2_hooks::set_webview_muted(&wv, true);
+                    webview2_hooks::set_webview_muted(&wrapped, true);
                 }
                 let (block_3p, strict_tp) = {
                     let guard = runtime.shield.read().ok();
@@ -362,28 +681,27 @@ impl BrowserEngine {
                         .unwrap_or((true, false))
                 };
                 webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
-                    &wv, block_3p, strict_tp,
+                    &wrapped, block_3p, strict_tp,
                 );
                 if settings.user_agent_preset != "default" {
-                    webview2_hooks::apply_user_agent_preset(&wv, &settings.user_agent_preset);
-                }
-                let effective_zoom = ipc_vault::extract_origin_strict(&target_url)
-                    .and_then(|o| runtime.get_origin_zoom(&o))
-                    .unwrap_or(zoom_factor);
-                if (effective_zoom - 1.0).abs() > 0.01 {
-                    webview2_hooks::set_zoom_factor(&wv, effective_zoom);
+                    webview2_hooks::apply_user_agent_preset(&wrapped, &settings.user_agent_preset);
                 }
                 let lim = settings.resource_limiter.clone().clamped();
                 if lim.network_limit_enabled {
                     webview2_hooks::apply_network_throttle_cdp(
-                        &wv,
+                        &wrapped,
                         true,
                         lim.network_download_kbps,
                         lim.network_upload_kbps,
                     );
                 }
-                self.tab_webviews.insert(tab_id.to_string(), wv);
+
+                self.tab_webviews.insert(tab_id.to_string(), wrapped);
+                self.tab_env_proxy_ports
+                    .insert(tab_id.to_string(), active_port);
+                self.pending_env_migration_tabs.remove(tab_id);
                 self.apply_eco_throttle_for_tab(tab_id);
+
                 if !defer_nav_for_oauth
                     && !defer_nav_until_burn
                     && !target_url.is_empty()
@@ -400,7 +718,7 @@ impl BrowserEngine {
                     tab_id: tab_id.to_string(),
                     url: target_url,
                     kind: "webview-init".to_string(),
-                    code: format!("{err}"),
+                    code: err,
                 });
             }
         }
@@ -416,6 +734,84 @@ impl BrowserEngine {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(super) fn attach_tab_webview_events(
+    awv: &AetherWebView,
+    tab_id: &str,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    use webview2_com::{
+        take_pwstr, DocumentTitleChangedEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler,
+    };
+    use windows::core::PWSTR;
+
+    let core = awv.core_webview2();
+    unsafe {
+        let tid_title = tab_id.to_string();
+        let proxy_title = proxy.clone();
+        let title_handler = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(sender) = sender {
+                let mut raw = PWSTR::null();
+                if sender.DocumentTitle(&mut raw).is_ok() {
+                    let title = take_pwstr(raw);
+                    if !title.is_empty() && !title.eq_ignore_ascii_case("about:blank") {
+                        let _ = proxy_title.send_event(UserEvent::TabTitleChanged {
+                            tab_id: tid_title.clone(),
+                            title,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut tok_title = 0i64;
+        let _ = core.add_DocumentTitleChanged(&title_handler, &mut tok_title);
+
+        let tid_start = tab_id.to_string();
+        let proxy_start = proxy.clone();
+        let start_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let is_blank = args
+                .as_ref()
+                .and_then(|a| {
+                    let mut raw = PWSTR::null();
+                    a.Uri(&mut raw).ok().map(|_| take_pwstr(raw))
+                })
+                .is_some_and(|u| u.eq_ignore_ascii_case("about:blank"));
+            if !is_blank {
+                let _ = proxy_start.send_event(UserEvent::TabLoadingChanged {
+                    tab_id: tid_start.clone(),
+                    loading: true,
+                });
+            }
+            Ok(())
+        }));
+        let mut tok_start = 0i64;
+        let _ = core.add_NavigationStarting(&start_handler, &mut tok_start);
+
+        let tid_done = tab_id.to_string();
+        let proxy_done = proxy.clone();
+        let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            let _ = proxy_done.send_event(UserEvent::TabLoadingChanged {
+                tab_id: tid_done.clone(),
+                loading: false,
+            });
+            Ok(())
+        }));
+        let mut tok_done = 0i64;
+        let _ = core.add_NavigationCompleted(&done_handler, &mut tok_done);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(super) fn attach_tab_webview_events(
+    _awv: &AetherWebView,
+    _tab_id: &str,
+    _proxy: &EventLoopProxy<UserEvent>,
+) {
+}
+
+#[allow(dead_code)]
 fn resolve_effective_tab_browser_args_with_env(
     tab_args: &str,
     external_webview2_args: bool,
@@ -423,15 +819,6 @@ fn resolve_effective_tab_browser_args_with_env(
 ) -> String {
     if external_webview2_args {
         webview2_hooks::theme_eco::merge_mandatory_webview2_args(tab_args, external_env_value)
-    } else {
-        tab_args.to_string()
-    }
-}
-
-fn resolve_effective_tab_browser_args(tab_args: &str, external_webview2_args: bool) -> String {
-    if external_webview2_args {
-        let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
-        resolve_effective_tab_browser_args_with_env(tab_args, true, ext.as_deref())
     } else {
         tab_args.to_string()
     }
@@ -467,11 +854,13 @@ pub(crate) fn sanitize_and_validate_url_with_shield(
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_effective_tab_browser_args_with_env, sanitize_and_validate_url_with_shield,
+        resolve_effective_tab_browser_args_with_env, resolve_tunnel_env_target,
+        sanitize_and_validate_url_with_shield, tab_needs_env_migration, TunnelEnvTarget,
     };
     use crate::app_runtime::SharedShield;
     use aether_core::models::ShieldConfig;
     use aether_shield::ShieldEngine;
+    use aether_tunnel::TunnelMode;
     use std::sync::Arc;
 
     #[test]
@@ -529,5 +918,71 @@ mod tests {
         assert!(resolved.contains("--webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert_eq!(resolved.matches("--disable-quic").count(), 1);
         assert!(resolved.contains("--enable-logging"));
+    }
+
+    #[test]
+    fn tunnel_env_target_and_live_migration_decisions_enforce_fail_closed() {
+        assert_eq!(
+            resolve_tunnel_env_target(TunnelMode::Off, 0),
+            TunnelEnvTarget::DirectQuic
+        );
+        assert_eq!(
+            resolve_tunnel_env_target(TunnelMode::Tor, 0),
+            TunnelEnvTarget::FailClosedWaiting
+        );
+        assert_eq!(
+            resolve_tunnel_env_target(TunnelMode::Tor, 49152),
+            TunnelEnvTarget::Tunneled { proxy_port: 49152 }
+        );
+
+        assert!(tab_needs_env_migration(
+            false,
+            0,
+            false,
+            false,
+            TunnelEnvTarget::Tunneled { proxy_port: 49152 }
+        ));
+        assert!(tab_needs_env_migration(
+            true,
+            49152,
+            false,
+            false,
+            TunnelEnvTarget::Tunneled { proxy_port: 49155 }
+        ));
+        assert!(!tab_needs_env_migration(
+            true,
+            49152,
+            false,
+            false,
+            TunnelEnvTarget::Tunneled { proxy_port: 49152 }
+        ));
+        assert!(tab_needs_env_migration(
+            true,
+            49152,
+            false,
+            true,
+            TunnelEnvTarget::Tunneled { proxy_port: 49152 }
+        ));
+        assert!(!tab_needs_env_migration(
+            true,
+            49152,
+            true,
+            true,
+            TunnelEnvTarget::Tunneled { proxy_port: 49152 }
+        ));
+        assert!(tab_needs_env_migration(
+            true,
+            49152,
+            false,
+            false,
+            TunnelEnvTarget::DirectQuic
+        ));
+        assert!(!tab_needs_env_migration(
+            false,
+            0,
+            false,
+            false,
+            TunnelEnvTarget::DirectQuic
+        ));
     }
 }

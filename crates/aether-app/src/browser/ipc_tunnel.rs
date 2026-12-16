@@ -4,6 +4,8 @@ use aether_core::models::TunnelConfig;
 use aether_tunnel::{TunnelConnectionState, TunnelMode, TunnelRuntimeConfig, TunnelStatus};
 use serde_json::{json, Value};
 
+use tao::window::Window;
+
 /// Validates and maps a mode string strictly against the allowed tunnel modes.
 pub(crate) fn parse_allowed_tunnel_mode(raw: &str) -> Result<TunnelMode, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -74,7 +76,7 @@ pub(crate) fn parse_tunnel_config_update(
     Ok((parsed.sanitized(), mode_in_patch))
 }
 
-pub(crate) fn enrich_tunnel_status_json(status: &TunnelStatus) -> Value {
+pub(crate) fn enrich_tunnel_status_with_config(status: &TunnelStatus, cfg: &TunnelConfig) -> Value {
     let mut val = json!(status);
     if let Some(obj) = val.as_object_mut() {
         obj.insert(
@@ -82,15 +84,46 @@ pub(crate) fn enrich_tunnel_status_json(status: &TunnelStatus) -> Value {
             json!(aether_tunnel::is_onion_supported()),
         );
         obj.insert("firstPartyIsolation".to_string(), json!(true));
+        obj.insert("torBridges".to_string(), json!(cfg.tor_bridges));
+        obj.insert(
+            "torEphemeralPrivate".to_string(),
+            json!(cfg.tor_ephemeral_private),
+        );
+        obj.insert(
+            "quicDirect".to_string(),
+            json!(status.mode == TunnelMode::Off),
+        );
+    }
+    val
+}
+
+#[cfg(test)]
+pub(crate) fn enrich_tunnel_status_json(status: &TunnelStatus) -> Value {
+    enrich_tunnel_status_with_config(status, &TunnelConfig::default())
+}
+
+pub(crate) fn enrich_tunnel_config_json(cfg: &TunnelConfig, active_mode: TunnelMode) -> Value {
+    let mut val = json!(cfg);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "onionSupported".to_string(),
+            json!(aether_tunnel::is_onion_supported()),
+        );
+        obj.insert("firstPartyIsolation".to_string(), json!(true));
+        obj.insert(
+            "quicDirect".to_string(),
+            json!(active_mode == TunnelMode::Off),
+        );
     }
     val
 }
 
 impl BrowserEngine {
     pub fn on_tunnel_status_changed(&mut self, status: TunnelStatus) {
+        let cfg = self.storage_lock().settings_ref().tunnel.clone();
         self.emit(
             "event:tunnel-status-changed",
-            enrich_tunnel_status_json(&status),
+            enrich_tunnel_status_with_config(&status, &cfg),
         );
     }
 
@@ -133,36 +166,55 @@ impl BrowserEngine {
         &mut self,
         channel: &str,
         args: &[Value],
+        window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "tunnel:get-status" => {
+                let cfg = self.storage_lock().settings_ref().tunnel.clone();
                 if let Some(ref tunnel) = self.tunnel {
-                    Ok(enrich_tunnel_status_json(&tunnel.status()))
+                    Ok(enrich_tunnel_status_with_config(&tunnel.status(), &cfg))
                 } else {
                     let shield = self.storage_lock().settings_ref().shield.clone();
-                    Ok(enrich_tunnel_status_json(&TunnelStatus {
-                        mode: TunnelMode::Off,
-                        state: TunnelConnectionState::Off,
-                        proxy_port: 0,
-                        tor_bootstrap_percent: 0,
-                        tor_status_text: "Unavailable".into(),
-                        active_connections: 0,
-                        bytes_proxied: 0,
-                        doh_provider: shield.doh_provider,
-                        last_error: Some("Tunnel engine is unavailable".into()),
-                        doh_enabled: shield.doh_enabled,
-                        doh_custom_url: shield.doh_custom_url,
-                        doh_queries_total: 0,
-                        doh_cache_hits: 0,
-                        doh_last_latency_ms: None,
-                        blocked_leaks: 0,
-                        tor_circuit_generation: 0,
-                        tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
-                        dpi_active: false,
-                        tor_exit_country: String::new(),
-                        custom_proxy_display: String::new(),
-                    }))
+                    Ok(enrich_tunnel_status_with_config(
+                        &TunnelStatus {
+                            mode: TunnelMode::Off,
+                            state: TunnelConnectionState::Off,
+                            proxy_port: 0,
+                            tor_bootstrap_percent: 0,
+                            tor_status_text: "Unavailable".into(),
+                            active_connections: 0,
+                            bytes_proxied: 0,
+                            doh_provider: shield.doh_provider,
+                            last_error: Some("Tunnel engine is unavailable".into()),
+                            doh_enabled: shield.doh_enabled,
+                            doh_custom_url: shield.doh_custom_url,
+                            doh_queries_total: 0,
+                            doh_cache_hits: 0,
+                            doh_last_latency_ms: None,
+                            blocked_leaks: 0,
+                            tor_circuit_generation: 0,
+                            tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
+                            dpi_active: false,
+                            tor_exit_country: String::new(),
+                            custom_proxy_display: String::new(),
+                        },
+                        &cfg,
+                    ))
                 }
+            }
+            "tunnel:get-config" => {
+                let cfg = self
+                    .storage_lock()
+                    .settings_ref()
+                    .tunnel
+                    .clone()
+                    .sanitized();
+                let mode = self
+                    .tunnel
+                    .as_ref()
+                    .map(|t| t.status().mode)
+                    .unwrap_or(TunnelMode::Off);
+                Ok(enrich_tunnel_config_json(&cfg, mode))
             }
             "tunnel:set-mode" => match parse_tunnel_mode_arg(args) {
                 Ok(mode) => {
@@ -173,8 +225,15 @@ impl BrowserEngine {
                         Ok(status) => {
                             let mut settings = self.storage_lock().settings();
                             settings.tunnel.mode = mode.as_str().to_string();
+                            let tunnel_cfg = settings.tunnel.clone();
                             self.save_and_emit_settings(settings);
-                            Ok(enrich_tunnel_status_json(&status))
+                            self.set_effective_proxy_port(status.proxy_port);
+                            self.reconcile_tunnel_tab_migration(
+                                status.mode,
+                                status.proxy_port,
+                                window,
+                            );
+                            Ok(enrich_tunnel_status_with_config(&status, &tunnel_cfg))
                         }
                         Err(err) => Err(err),
                     }
@@ -202,9 +261,11 @@ impl BrowserEngine {
                             Ok(next_status) => next_status,
                             Err(err) => return Some(Err(err)),
                         };
-                        settings.tunnel = next_cfg;
+                        settings.tunnel = next_cfg.clone();
                         self.save_and_emit_settings(settings);
-                        Ok(enrich_tunnel_status_json(&status))
+                        self.set_effective_proxy_port(status.proxy_port);
+                        self.reconcile_tunnel_tab_migration(status.mode, status.proxy_port, window);
+                        Ok(enrich_tunnel_status_with_config(&status, &next_cfg))
                     }
                     Err(err) => Err(err),
                 }
@@ -319,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_status_json_includes_honest_onion_and_fpi_capabilities() {
+    fn tunnel_status_and_config_json_expose_honest_capabilities() {
         let status = TunnelStatus {
             mode: TunnelMode::Off,
             state: TunnelConnectionState::Off,
@@ -342,13 +403,31 @@ mod tests {
             tor_exit_country: String::new(),
             custom_proxy_display: String::new(),
         };
-        let val = enrich_tunnel_status_json(&status);
+        let cfg = TunnelConfig {
+            tor_bridges: vec!["obfs4 1.2.3.4:443".into()],
+            tor_ephemeral_private: true,
+            ..TunnelConfig::default()
+        };
+        let val = enrich_tunnel_status_with_config(&status, &cfg);
         assert_eq!(
             val["onionSupported"],
             json!(aether_tunnel::is_onion_supported())
         );
         assert_eq!(val["firstPartyIsolation"], json!(true));
+        assert_eq!(val["quicDirect"], json!(true));
+        assert_eq!(val["torEphemeralPrivate"], json!(true));
+        assert_eq!(val["torBridges"], json!(["obfs4 1.2.3.4:443"]));
         assert_eq!(val["mode"], json!("off"));
         assert_eq!(val["dohProvider"], json!("cloudflare"));
+
+        let cfg_val = enrich_tunnel_config_json(&cfg, TunnelMode::Tor);
+        assert_eq!(cfg_val["quicDirect"], json!(false));
+        assert_eq!(cfg_val["torEphemeralPrivate"], json!(true));
+        assert_eq!(cfg_val["torBridges"], json!(["obfs4 1.2.3.4:443"]));
+        assert_eq!(
+            cfg_val["onionSupported"],
+            json!(aether_tunnel::is_onion_supported())
+        );
+        assert!(enrich_tunnel_status_json(&status)["quicDirect"] == json!(true));
     }
 }

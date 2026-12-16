@@ -2,7 +2,8 @@ use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingPasswordPrompt}
 use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{
-    now_millis, VaultBreachEntry, VaultBreachReport, VaultEntry, APP_VERSION,
+    now_millis, VaultAddress, VaultBreachEntry, VaultBreachReport, VaultCard, VaultEntry,
+    APP_VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -57,6 +58,119 @@ pub(crate) fn should_apply_staged_unlock(
     same_write_gen: bool,
 ) -> bool {
     same_write_gen && (matches!(unlock_res, Ok(true)) || !already_unlocked)
+}
+
+pub(crate) fn validate_inline_autofill_request_context(
+    tab_url: &str,
+    tab_is_private: bool,
+    tor_ephemeral_private: bool,
+    requested_origin: &str,
+    requested_kind: &str,
+) -> Option<String> {
+    if tab_is_private || tor_ephemeral_private {
+        return None;
+    }
+    if !matches!(requested_kind, "password" | "card" | "address") {
+        return None;
+    }
+    let tab_origin = extract_origin_strict(tab_url)?;
+    let req_origin = extract_origin_strict(requested_origin)?;
+    aether_vault::origins_match(&tab_origin, &req_origin).then_some(tab_origin)
+}
+
+fn fill_card_in_tab(wv: &super::TabWebView, card: &VaultCard) {
+    let name_json = serde_json::to_string(&card.cardholder_name).unwrap_or_else(|_| "\"\"".into());
+    let num_json = serde_json::to_string(&card.card_number).unwrap_or_else(|_| "\"\"".into());
+    let exp_mm_json =
+        serde_json::to_string(&format!("{:02}", card.exp_month)).unwrap_or_else(|_| "\"\"".into());
+    let exp_yy_json = if card.exp_year > 0 {
+        serde_json::to_string(&format!("{}", card.exp_year)).unwrap_or_else(|_| "\"\"".into())
+    } else {
+        "\"\"".to_string()
+    };
+    let exp_mmyy_json = if card.exp_month > 0 && card.exp_year > 0 {
+        serde_json::to_string(&format!("{:02}/{:02}", card.exp_month, card.exp_year % 100))
+            .unwrap_or_else(|_| "\"\"".into())
+    } else {
+        "\"\"".to_string()
+    };
+    let cvc_json = serde_json::to_string(&card.cvc).unwrap_or_else(|_| "\"\"".into());
+    let script = format!(
+        r#"(() => {{
+  if (window !== window.top) return false;
+  const setVal = (el, val) => {{
+    if (!el || !val || el.disabled || el.readOnly) return;
+    const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && typeof desc.set === 'function') desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  const map = [
+    ['cc-name', {name_json}],
+    ['cc-number', {num_json}],
+    ['cc-exp', {exp_mmyy_json}],
+    ['cc-exp-month', {exp_mm_json}],
+    ['cc-exp-year', {exp_yy_json}],
+    ['cc-csc', {cvc_json}],
+  ];
+  const els = document.querySelectorAll('input, select');
+  for (const el of els) {{
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const nm = ((el.name || '') + ' ' + (el.id || '')).toLowerCase();
+    for (const [token, val] of map) {{
+      if (!val) continue;
+      if (ac.includes(token) || (token === 'cc-number' && /card.?num|cc.?num/i.test(nm)) || (token === 'cc-csc' && /cvv|cvc|csc/i.test(nm))) {{
+        setVal(el, val);
+        break;
+      }}
+    }}
+  }}
+  return true;
+}})()"#
+    );
+    let _ = wv.evaluate_script(&script);
+}
+
+fn fill_address_in_tab(wv: &super::TabWebView, addr: &VaultAddress) {
+    let payload = json!({
+        "name": addr.full_name,
+        "email": addr.email,
+        "tel": addr.phone,
+        "street-address": addr.line1,
+        "address-line1": addr.line1,
+        "address-line2": addr.line2,
+        "address-level2": addr.city,
+        "address-level1": addr.state,
+        "postal-code": addr.postal_code,
+        "country": addr.country,
+    });
+    let map_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+    let script = format!(
+        r#"(() => {{
+  if (window !== window.top) return false;
+  const MAP = {map_json};
+  const setVal = (el, val) => {{
+    if (!el || !val || el.disabled || el.readOnly) return;
+    const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && typeof desc.set === 'function') desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  const els = document.querySelectorAll('input, select, textarea');
+  for (const el of els) {{
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
+    if (ac && MAP[ac]) {{
+      setVal(el, MAP[ac]);
+    }}
+  }}
+  return true;
+}})()"#
+    );
+    let _ = wv.evaluate_script(&script);
 }
 
 fn zeroize_vault_entry(entry: &mut VaultEntry) {
@@ -1508,9 +1622,101 @@ impl BrowserEngine {
                     exclude_ambiguous
                 )))
             }
+            "vault:get-cards"
+            | "vault:get-card"
+            | "vault:save-card"
+            | "vault:delete-card"
+            | "vault:get-addresses"
+            | "vault:save-address"
+            | "vault:delete-address" => self.handle_card_address_vault_ipc(channel, args),
+            "vault:autofill-inline" => Ok(self.handle_autofill_inline(args)),
             _ => return None,
         };
         Some(res)
+    }
+
+    fn handle_card_address_vault_ipc(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        match channel {
+            "vault:get-cards" => {
+                self.check_vault_auto_lock();
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                Ok(json!(vault.list_cards()))
+            }
+            "vault:get-card" => {
+                self.check_vault_auto_lock();
+                let id = args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                Ok(json!(vault.get_card(&id)))
+            }
+            "vault:save-card" => {
+                self.check_vault_auto_lock();
+                let raw = args.first().cloned().unwrap_or(json!({}));
+                let card: VaultCard = serde_json::from_value(raw)
+                    .map_err(|e| format!("Invalid VaultCard payload: {e}"))?;
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+                let saved = self.vault_lock().save_card(card)?;
+                let cards = self.vault_lock().list_cards();
+                self.emit("event:vault-cards-updated", json!(cards));
+                Ok(json!(saved))
+            }
+            "vault:delete-card" => {
+                self.check_vault_auto_lock();
+                let id = args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+                let deleted = self.vault_lock().delete_card(&id)?;
+                let cards = self.vault_lock().list_cards();
+                self.emit("event:vault-cards-updated", json!(cards));
+                Ok(json!(deleted))
+            }
+            "vault:get-addresses" => {
+                self.check_vault_auto_lock();
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                Ok(json!(vault.list_addresses()))
+            }
+            "vault:save-address" => {
+                self.check_vault_auto_lock();
+                let raw = args.first().cloned().unwrap_or(json!({}));
+                let addr: VaultAddress = serde_json::from_value(raw)
+                    .map_err(|e| format!("Invalid VaultAddress payload: {e}"))?;
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+                let saved = self.vault_lock().save_address(addr)?;
+                let addrs = self.vault_lock().list_addresses();
+                self.emit("event:vault-addresses-updated", json!(addrs));
+                Ok(json!(saved))
+            }
+            "vault:delete-address" => {
+                self.check_vault_auto_lock();
+                let id = args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+                let deleted = self.vault_lock().delete_address(&id)?;
+                let addrs = self.vault_lock().list_addresses();
+                self.emit("event:vault-addresses-updated", json!(addrs));
+                Ok(json!(deleted))
+            }
+            _ => Err(format!("Unsupported card/address vault channel: {channel}")),
+        }
     }
 
     fn commit_password_prompt(&mut self, args: &[Value]) -> Result<Value, String> {
@@ -1706,6 +1912,211 @@ impl BrowserEngine {
         zeroize_vault_entry(&mut entry);
         json!({ "ok": false })
     }
+
+    pub fn on_inline_autofill_requested(&mut self, tab_id: &str, origin: &str, kind: &str) {
+        self.check_vault_auto_lock();
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            return;
+        };
+        let tor_eph = self.is_tor_ephemeral_private_active();
+        let Some(verified_origin) = validate_inline_autofill_request_context(
+            &tab.url,
+            tab.is_private,
+            tor_eph,
+            origin,
+            kind,
+        ) else {
+            return;
+        };
+
+        if kind == "password" {
+            self.on_password_form_detected(tab_id.to_string(), verified_origin.clone(), true);
+        }
+
+        let (unlocked, payload) = {
+            let mut vault = self.vault_lock();
+            let unlocked = vault.is_unlocked();
+            if !unlocked {
+                (
+                    false,
+                    json!({
+                        "tabId": tab_id,
+                        "origin": verified_origin,
+                        "kind": kind,
+                        "locked": true,
+                        "entries": [],
+                        "cards": [],
+                        "addresses": [],
+                    }),
+                )
+            } else {
+                vault.touch(now_millis());
+                match kind {
+                    "password" => {
+                        let entries = vault.list(Some(&verified_origin));
+                        (
+                            true,
+                            json!({
+                                "tabId": tab_id,
+                                "origin": verified_origin,
+                                "kind": kind,
+                                "locked": false,
+                                "entries": entries,
+                            }),
+                        )
+                    }
+                    "card" => {
+                        let cards = vault.list_cards();
+                        (
+                            true,
+                            json!({
+                                "tabId": tab_id,
+                                "origin": verified_origin,
+                                "kind": kind,
+                                "locked": false,
+                                "cards": cards,
+                            }),
+                        )
+                    }
+                    "address" => {
+                        let addresses = vault.list_addresses();
+                        (
+                            true,
+                            json!({
+                                "tabId": tab_id,
+                                "origin": verified_origin,
+                                "kind": kind,
+                                "locked": false,
+                                "addresses": addresses,
+                            }),
+                        )
+                    }
+                    _ => return,
+                }
+            }
+        };
+        let _ = unlocked;
+        self.emit("event:inline-autofill-requested", payload);
+    }
+
+    fn handle_autofill_inline(&mut self, args: &[Value]) -> Value {
+        self.check_vault_auto_lock();
+        let first = args.first();
+        let raw_tab_id = first
+            .and_then(|v| v.get("tabId").and_then(|s| s.as_str()))
+            .unwrap_or("");
+        let kind = first
+            .and_then(|v| v.get("kind").and_then(|s| s.as_str()))
+            .unwrap_or("");
+        let item_id = first
+            .and_then(|v| {
+                v.get("itemId")
+                    .or_else(|| v.get("entryId"))
+                    .and_then(|s| s.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let target_tab_id = if raw_tab_id.is_empty() {
+            self.active_tab_id.clone().unwrap_or_default()
+        } else {
+            raw_tab_id.to_string()
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
+            return json!({ "ok": false, "reason": "tab-not-found" });
+        };
+        let tor_eph = self.is_tor_ephemeral_private_active();
+        let Some(tab_origin) = validate_inline_autofill_request_context(
+            &tab.url,
+            tab.is_private,
+            tor_eph,
+            &tab.url,
+            kind,
+        ) else {
+            return json!({ "ok": false, "reason": "disallowed-context" });
+        };
+        let Some(wv) = self.tab_webviews.get(&target_tab_id) else {
+            return json!({ "ok": false, "reason": "webview-unmounted" });
+        };
+
+        let unlocked = {
+            let mut vault = self.vault_lock();
+            if !vault.is_unlocked() {
+                false
+            } else {
+                vault.touch(now_millis());
+                true
+            }
+        };
+        if !unlocked {
+            return json!({ "ok": false, "reason": "vault-locked" });
+        }
+
+        match kind {
+            "password" => {
+                let mut entry = {
+                    let vault = self.vault_lock();
+                    if let Some(ref eid) = item_id {
+                        vault.get(eid)
+                    } else {
+                        vault
+                            .list(Some(&tab_origin))
+                            .into_iter()
+                            .next()
+                            .and_then(|s| vault.get(&s.id))
+                    }
+                };
+                let Some(ref mut ent) = entry else {
+                    return json!({ "ok": false, "reason": "entry-not-found" });
+                };
+                if !aether_vault::origins_match(&ent.origin, &tab_origin) {
+                    zeroize_vault_entry(ent);
+                    return json!({ "ok": false, "reason": "origin-mismatch" });
+                }
+                webview2_hooks::fill_credentials_in_tab(wv, &ent.username, &ent.password);
+                let used_id = ent.id.clone();
+                zeroize_vault_entry(ent);
+                let _ = self.vault_lock().touch_last_used(&used_id, now_millis());
+                json!({ "ok": true, "kind": "password" })
+            }
+            "card" => {
+                let card = {
+                    let vault = self.vault_lock();
+                    if let Some(ref cid) = item_id {
+                        vault.get_card(cid)
+                    } else {
+                        vault
+                            .list_cards()
+                            .into_iter()
+                            .next()
+                            .and_then(|s| vault.get_card(&s.id))
+                    }
+                };
+                let Some(c) = card else {
+                    return json!({ "ok": false, "reason": "card-not-found" });
+                };
+                fill_card_in_tab(wv, &c);
+                json!({ "ok": true, "kind": "card" })
+            }
+            "address" => {
+                let addr = {
+                    let vault = self.vault_lock();
+                    if let Some(ref aid) = item_id {
+                        vault.get_address(aid)
+                    } else {
+                        vault.list_addresses().into_iter().next()
+                    }
+                };
+                let Some(a) = addr else {
+                    return json!({ "ok": false, "reason": "address-not-found" });
+                };
+                fill_address_in_tab(wv, &a);
+                json!({ "ok": true, "kind": "address" })
+            }
+            _ => json!({ "ok": false, "reason": "invalid-kind" }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1821,5 +2232,61 @@ mod tests {
         assert_eq!(tpm_json["hardwareBacked"], json!(true));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_autofill_context_validation_enforces_origin_and_privacy() {
+        use super::validate_inline_autofill_request_context;
+
+        assert_eq!(
+            validate_inline_autofill_request_context(
+                "https://shop.example.com/checkout",
+                false,
+                false,
+                "https://shop.example.com",
+                "card"
+            ),
+            Some("https://shop.example.com".to_string())
+        );
+        assert_eq!(
+            validate_inline_autofill_request_context(
+                "https://shop.example.com/checkout",
+                false,
+                false,
+                "https://evil.example.net",
+                "card"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_inline_autofill_request_context(
+                "https://shop.example.com/checkout",
+                true,
+                false,
+                "https://shop.example.com",
+                "password"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_inline_autofill_request_context(
+                "https://shop.example.com/checkout",
+                false,
+                true,
+                "https://shop.example.com",
+                "address"
+            ),
+            None
+        );
+        assert_eq!(
+            validate_inline_autofill_request_context(
+                "https://shop.example.com/checkout",
+                false,
+                false,
+                "https://shop.example.com",
+                "unknown"
+            ),
+            None
+        );
     }
 }

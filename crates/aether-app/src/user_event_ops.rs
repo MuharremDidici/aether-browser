@@ -278,15 +278,30 @@ pub(crate) fn handle_user_event_ops(
         }
         UserEvent::TunnelStatusChanged(status) => {
             let port = status.proxy_port;
+            let mode = status.mode;
             for bw in state.windows.values_mut() {
                 bw.engine.set_effective_proxy_port(port);
                 bw.engine.on_tunnel_status_changed(status.clone());
+                bw.engine
+                    .reconcile_tunnel_tab_migration(mode, port, &bw.window);
             }
         }
         UserEvent::ThemeChanged { window_id, theme } => {
+            let mica_enabled = state
+                .runtime
+                .storage
+                .lock()
+                .ok()
+                .is_some_and(|s| s.settings_ref().mica_backdrop);
             if let Some(bw) = state.windows.get(&window_id) {
                 webview2_hooks::set_preferred_color_scheme(&bw.chrome_webview, &theme);
                 crate::window_manager::apply_dwm_window_theme(&bw.window, &theme);
+                crate::compositor::apply_window_mica_policy(
+                    &bw.window,
+                    &*bw.chrome_webview,
+                    &theme,
+                    mica_enabled,
+                );
             }
         }
         UserEvent::TabSuspendCompleted { tab_id, succeeded } => {
@@ -516,12 +531,8 @@ pub(crate) fn handle_user_event_ops(
             tab_id,
             png_bytes,
         } => {
-            if let Some(thumb_url) = crate::assets::register_tab_thumbnail_png(&tab_id, png_bytes) {
-                if let Some(bw) = state.windows.get_mut(&window_id) {
-                    if let Some(tab) = bw.engine.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.thumbnail_url = Some(thumb_url);
-                    }
-                }
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.on_tab_thumbnail_captured(&tab_id, png_bytes);
             }
         }
         UserEvent::InlineAutofillRequested {
@@ -531,9 +542,8 @@ pub(crate) fn handle_user_event_ops(
             kind,
         } => {
             if let Some(bw) = state.windows.get_mut(&window_id) {
-                if kind == "password" && bw.engine.has_tab(&tab_id) {
-                    bw.engine.on_password_form_detected(tab_id, origin, true);
-                }
+                bw.engine
+                    .on_inline_autofill_requested(&tab_id, &origin, &kind);
             }
         }
         _ => {}

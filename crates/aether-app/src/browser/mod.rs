@@ -5,7 +5,9 @@ mod focus_cutouts;
 mod forgetful;
 mod fullscreen_split;
 mod ipc_data;
+mod ipc_extensions;
 mod ipc_media_ai;
+mod ipc_profiles;
 mod ipc_router;
 mod ipc_security;
 mod ipc_sync;
@@ -20,6 +22,7 @@ mod proxy_record;
 mod session_lifecycle;
 mod session_restore;
 mod shortcuts_handler;
+mod sidebar_app;
 mod tab_health;
 mod tab_lifecycle;
 mod tab_ops;
@@ -48,7 +51,6 @@ use aether_vault::PasswordVault;
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -56,7 +58,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
-use wry::{WebContext, WebView};
+use wry::WebView;
 
 pub use focus_cutouts::FocusOwner;
 pub use forgetful::{
@@ -99,6 +101,7 @@ pub use tab_ops::{
     close_tabs_to_right_in_list, compute_redock_insert_index, compute_tab_insert_index,
     select_next_tab_in_workspace, stamp_outgoing_active_tab,
 };
+pub use tab_webview_factory::TabWebView;
 pub use telemetry_worker::{spawn_telemetry_worker, TelemetryJob};
 #[allow(unused_imports)]
 pub use window_bounds::{
@@ -346,8 +349,8 @@ pub struct BrowserEngine {
     pub(super) chrome_webview: Option<Rc<WebView>>,
     pub(super) focus_owner: Cell<FocusOwner>,
     pub(super) suppress_chrome_focus_until: Cell<Option<Instant>>,
-    pub(super) tab_webviews: HashMap<String, WebView>,
-    pub(super) pending_burn_webviews: HashMap<String, WebView>,
+    pub(super) tab_webviews: HashMap<String, TabWebView>,
+    pub(super) pending_burn_webviews: HashMap<String, TabWebView>,
     pub(super) pending_burn_navigations: HashMap<String, (String, String)>,
     pub(super) pending_allowed_local_files: HashMap<String, String>,
     pub(super) tab_visual_state: HashMap<String, WebViewVisualState>,
@@ -357,10 +360,19 @@ pub struct BrowserEngine {
     pub(super) permissions_map: PermissionsStore,
     pub(super) download_settings: Arc<Mutex<DownloadSettings>>,
     pub(super) block_heavy_media: Arc<AtomicBool>,
-    pub(super) workspace_contexts: HashMap<String, WebContext>,
+    pub(super) mounted_partitions: HashSet<String>,
     pub(super) pending_partition_wipes: HashMap<String, PendingPartitionWipe>,
-    pub(super) private_web_context: Option<WebContext>,
-    pub(super) private_profile_dir: Option<PathBuf>,
+    pub(super) tab_env_proxy_ports: HashMap<String, u16>,
+    pub(super) pending_env_migration_tabs: HashSet<String>,
+    pub(super) last_thumbnail_capture: HashMap<String, Instant>,
+    pub(super) last_any_thumbnail_capture: Option<Instant>,
+    pub(super) thumbnail_seq: u64,
+    pub(super) sidebar_webview: Option<webview2_hooks::AetherWebView>,
+    pub(super) sidebar_open: bool,
+    pub(super) sidebar_app_id: Option<String>,
+    pub(super) sidebar_app_url: Option<String>,
+    pub(super) sidebar_panel_width: i32,
+    pub(super) sidebar_proxy_port: u16,
     pub(super) window_id: Option<WindowId>,
     pub(super) proxy: EventLoopProxy<UserEvent>,
     pub(super) last_applied_chrome_theme: String,
@@ -481,10 +493,19 @@ impl BrowserEngine {
             tab_visual_state: HashMap::new(),
             tab_certificates: HashMap::new(),
             tab_media_states: HashMap::new(),
-            workspace_contexts: HashMap::new(),
+            mounted_partitions: HashSet::new(),
             pending_partition_wipes: HashMap::new(),
-            private_web_context: None,
-            private_profile_dir: None,
+            tab_env_proxy_ports: HashMap::new(),
+            pending_env_migration_tabs: HashSet::new(),
+            last_thumbnail_capture: HashMap::new(),
+            last_any_thumbnail_capture: None,
+            thumbnail_seq: 0,
+            sidebar_webview: None,
+            sidebar_open: false,
+            sidebar_app_id: None,
+            sidebar_app_url: None,
+            sidebar_panel_width: 360,
+            sidebar_proxy_port: 0,
             window_id,
             proxy,
             last_applied_chrome_theme: String::new(),
@@ -694,13 +715,26 @@ impl BrowserEngine {
         }
         let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
         self.last_applied_chrome_theme = active_effective.clone();
+        if let Some(ref swv) = self.sidebar_webview {
+            webview2_hooks::set_preferred_color_scheme(swv, &active_effective);
+        }
+        if let Some(ref chrome_wv) = self.chrome_webview {
+            crate::compositor::apply_window_mica_policy(
+                window,
+                &**chrome_wv,
+                &active_effective,
+                settings.mica_backdrop,
+            );
+        }
         if let Some(window_id) = self.window_id {
             let _ = self.proxy.send_event(UserEvent::ThemeChanged {
                 window_id,
                 theme: active_effective,
             });
         }
-        let _ = window;
+        self.sync_tab_env_config_from_settings(settings);
+        let (mode, port) = self.current_tunnel_mode_and_port();
+        self.reconcile_tunnel_tab_migration(mode, port, window);
         self.emit("event:settings-updated", json!(settings));
     }
 
@@ -717,9 +751,9 @@ impl BrowserEngine {
 
 impl Drop for BrowserEngine {
     fn drop(&mut self) {
-        if !self.workspace_contexts.is_empty() {
+        if !self.mounted_partitions.is_empty() {
             self.runtime
-                .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
+                .unmount_partitions(self.mounted_partitions.drain());
         }
     }
 }

@@ -1,18 +1,17 @@
 //! Live in-process tab tear-off (`detach_tab_to_window`) and redocking (`adopt_detached_live_tab`,
 //! `adopt_redocked_live_tab`) using safe Win32 reparenting without offscreen parking.
 
-use super::proxy_record::PrivateProfileHold;
 use super::tab_ops::{
     compute_redock_insert_index, prepare_adopted_live_tab, select_next_tab_in_workspace,
     stamp_outgoing_active_tab,
 };
-use super::{get_cursor_screen_pos, BrowserEngine, DetachedLiveTab, TabNavStack};
+use super::{get_cursor_screen_pos, BrowserEngine, DetachedLiveTab, TabNavStack, TabWebView};
 use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, Workspace};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use tao::window::Window;
 
 const MAX_PENDING_TRANSFERRED_NAV_HISTORY: usize = 32;
@@ -137,6 +136,9 @@ impl BrowserEngine {
         self.pending_suspend_tabs.remove(tab_id);
         self.tab_visual_state.remove(tab_id);
         self.pending_allowed_local_files.remove(tab_id);
+        self.tab_env_proxy_ports.remove(tab_id);
+        self.pending_env_migration_tabs.remove(tab_id);
+        self.last_thumbnail_capture.remove(tab_id);
         if let Some(stack) = self.tab_nav_history.remove(tab_id) {
             stash_nav_history(tab_id, stack);
         }
@@ -185,21 +187,7 @@ impl BrowserEngine {
             }
         }
 
-        // Acquire a transit reference on the shared private profile dir BEFORE
-        // wipe_private_context_if_empty() drops the source window's reference.
-        let (private_profile_dir, private_profile_hold) =
-            if removed.is_private && self.private_profile_dir.is_some() {
-                let dir = self.runtime.acquire_private_profile_dir();
-                (
-                    Some(dir.clone()),
-                    Some(PrivateProfileHold {
-                        dir,
-                        runtime: Arc::clone(&self.runtime),
-                    }),
-                )
-            } else {
-                (None, None)
-            };
+        let (private_profile_dir, private_profile_hold) = (None, None);
 
         if !allow_last_tab {
             self.refresh_after_tab_extracted(window);
@@ -247,8 +235,13 @@ impl BrowserEngine {
         );
 
         let _transit_hold = detached.private_profile_hold;
-        if tab.is_private {
-            let _ = self.ensure_private_web_context();
+        let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
+        let mut adopted_wv = detached.webview;
+        if adopted_wv.as_ref().is_some_and(|wv| {
+            wv.is_tunneled() != want_tunneled
+                || wv.is_private() != (tab.is_private || tor_ephemeral)
+        }) {
+            drop(adopted_wv.take());
         }
         drop(_transit_hold);
         if let Some(cert) = detached.certificate {
@@ -274,7 +267,7 @@ impl BrowserEngine {
         }
         let was_suspended = tab.is_suspended;
         prepare_adopted_live_tab(&mut tab, now_millis());
-        self.reattach_adopted_webview(&tab_id, detached.webview, was_suspended, window);
+        self.reattach_adopted_webview(&tab_id, adopted_wv, was_suspended, target_port, window);
 
         self.tabs.push(tab);
         webview2_hooks::register_tab_workspace_id(&tab_id, &self.active_workspace_id);
@@ -327,13 +320,16 @@ impl BrowserEngine {
 
         let mut webview = detached.webview;
         let transit_hold = detached.private_profile_hold;
-        if parity_mismatch {
-            // Drop mismatched-container WebView before releasing private profile refcount so
-            // ensure_tab_webview creates a fresh WebView in the target workspace's WebContext.
+        let (want_tunneled, target_port, tor_ephemeral) = self.current_tunnel_env_target();
+        if parity_mismatch
+            || webview.as_ref().is_some_and(|wv| {
+                wv.is_tunneled() != want_tunneled
+                    || wv.is_private() != (tab.is_private || tor_ephemeral)
+            })
+        {
+            // Drop mismatched-container WebView so ensure_tab_webview creates a fresh WebView
+            // in the target workspace/private/tunnel profile.
             drop(webview.take());
-        }
-        if tab.is_private {
-            let _ = self.ensure_private_web_context();
         }
         drop(transit_hold);
         if let Some(cert) = detached.certificate {
@@ -360,7 +356,7 @@ impl BrowserEngine {
         let now = now_millis();
         let was_suspended = tab.is_suspended;
         prepare_adopted_live_tab(&mut tab, now);
-        self.reattach_adopted_webview(&tab_id, webview, was_suspended, window);
+        self.reattach_adopted_webview(&tab_id, webview, was_suspended, target_port, window);
 
         self.exit_html_fullscreen_if_active(window);
         self.overlay_cutouts
@@ -392,18 +388,24 @@ impl BrowserEngine {
     fn reattach_adopted_webview(
         &mut self,
         tab_id: &str,
-        webview: Option<wry::WebView>,
+        webview: Option<TabWebView>,
         was_suspended: bool,
+        proxy_port: u16,
         window: &Window,
     ) {
         if let Some(wv) = webview {
             self.tab_visual_state.remove(tab_id);
             let _ = webview2_hooks::reparent_tab_webview(&wv, window);
-            crate::window_subclass::subclass_tab_webview_child(&wv, window);
+            if let TabWebView::Wry(ref wry_wv) = wv {
+                crate::window_subclass::subclass_tab_webview_child(wry_wv, window);
+            }
             webview2_hooks::register_tab_window_id(tab_id, window.id());
             if was_suspended {
                 webview2_hooks::resume_webview(&wv);
             }
+            let effective_port = if wv.is_tunneled() { proxy_port } else { 0 };
+            self.tab_env_proxy_ports
+                .insert(tab_id.to_string(), effective_port);
             self.tab_webviews.insert(tab_id.to_string(), wv);
         }
     }

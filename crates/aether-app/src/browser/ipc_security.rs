@@ -910,7 +910,7 @@ impl BrowserEngine {
                             && !self.runtime.is_partition_mounted_anywhere(&part)
                         {
                             self.runtime.queue_partition_wipe(&part, wipe.clone());
-                            if is_full_disk_wipe && !self.workspace_contexts.contains_key(&part) {
+                            if is_full_disk_wipe && !self.mounted_partitions.contains(&part) {
                                 dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
                             }
                         }
@@ -1433,12 +1433,11 @@ impl BrowserEngine {
         }
 
         if let Some(only_part) = target_partition {
-            if !cleared_parts.contains(only_part) && self.workspace_contexts.contains_key(only_part)
-            {
+            if !cleared_parts.contains(only_part) && self.mounted_partitions.contains(only_part) {
                 self.runtime.queue_partition_wipe(only_part, wipe.clone());
             }
         } else {
-            for mounted_part in self.workspace_contexts.keys() {
+            for mounted_part in &self.mounted_partitions {
                 if !cleared_parts.contains(mounted_part) {
                     self.runtime
                         .queue_partition_wipe(mounted_part, wipe.clone());
@@ -1449,7 +1448,7 @@ impl BrowserEngine {
 
     /// Returns all currently mounted workspace partition keys in this window.
     pub fn mounted_workspace_partitions(&self) -> HashSet<String> {
-        self.workspace_contexts.keys().cloned().collect()
+        self.mounted_partitions.clone()
     }
 
     /// Phase 2 of panic burn for a single window: guarantees a non-private workspace & active tab

@@ -9,14 +9,51 @@ use super::tab_ops::{
     stamp_outgoing_active_tab,
 };
 use super::{ipc_vault, BrowserEngine};
+use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{
     now_millis, ClosedTabEntry, Tab, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::resolve_omnibox_input_with_custom;
 use serde_json::json;
+use std::time::{Duration, Instant};
 use tao::window::Window;
 use uuid::Uuid;
+
+const THUMB_CAPTURE_GLOBAL_DEBOUNCE: Duration = Duration::from_millis(350);
+const THUMB_CAPTURE_TAB_DEBOUNCE: Duration = Duration::from_millis(1200);
+
+pub(crate) fn format_tab_thumbnail_url(tab_id: &str, seq: u64) -> String {
+    format!("aether-chrome://localhost/thumb/{tab_id}?v={seq}")
+}
+
+pub(crate) fn should_capture_tab_thumbnail_on_deactivate(
+    is_private: bool,
+    is_hibernated: bool,
+    is_suspended: bool,
+    url: &str,
+    last_global: Option<Instant>,
+    last_tab: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if is_private
+        || is_hibernated
+        || is_suspended
+        || url.is_empty()
+        || url == "about:blank"
+        || url.starts_with(INTERNAL_PROTOCOL)
+    {
+        return false;
+    }
+    if last_global.is_some_and(|t| now.saturating_duration_since(t) < THUMB_CAPTURE_GLOBAL_DEBOUNCE)
+    {
+        return false;
+    }
+    if last_tab.is_some_and(|t| now.saturating_duration_since(t) < THUMB_CAPTURE_TAB_DEBOUNCE) {
+        return false;
+    }
+    true
+}
 
 /// Determines whether a newly created tab must be private.
 /// Tabs inside a private workspace are ALWAYS private regardless of explicit flag or active tab.
@@ -29,6 +66,23 @@ pub(crate) fn resolve_new_tab_private(
         true
     } else {
         explicit.unwrap_or(active_tab_in_same_ws_is_private)
+    }
+}
+
+pub(crate) fn resolve_new_tab_private_with_tor(
+    explicit: Option<bool>,
+    target_ws_is_private: bool,
+    active_tab_in_same_ws_is_private: bool,
+    tor_ephemeral_private_active: bool,
+) -> bool {
+    if tor_ephemeral_private_active {
+        true
+    } else {
+        resolve_new_tab_private(
+            explicit,
+            target_ws_is_private,
+            active_tab_in_same_ws_is_private,
+        )
     }
 }
 
@@ -88,8 +142,12 @@ impl BrowserEngine {
             .filter(|t| t.workspace_id == ws)
             .map(|t| t.is_private)
             .unwrap_or(false);
-        let priv_mode =
-            resolve_new_tab_private(is_private, target_ws_is_private, active_same_ws_private);
+        let priv_mode = resolve_new_tab_private_with_tor(
+            is_private,
+            target_ws_is_private,
+            active_same_ws_private,
+            self.is_tor_ephemeral_private_active(),
+        );
         let island_id =
             assign_tab_island_on_create(&mut self.tabs, auto_tab_islands, opener_tab_id.as_deref());
 
@@ -142,9 +200,17 @@ impl BrowserEngine {
 
         let insert_idx =
             compute_tab_insert_index(&self.tabs, &ws, is_pinned, opener_tab_id.as_deref());
+        let outgoing_id = if activate {
+            self.active_tab_id.clone()
+        } else {
+            None
+        };
         if activate {
             if self.html_fullscreen {
                 self.exit_html_fullscreen_if_active(window);
+            }
+            if let Some(ref prev_id) = outgoing_id {
+                self.maybe_capture_outgoing_tab_thumbnail(prev_id);
             }
             stamp_outgoing_active_tab(
                 &mut self.tabs,
@@ -286,11 +352,8 @@ impl BrowserEngine {
         let attached = {
             #[cfg(target_os = "windows")]
             {
-                use wry::WebViewExtWindows;
-                let core = self
-                    .tab_webviews
-                    .get(&id)
-                    .and_then(|wv| unsafe { wv.controller().CoreWebView2().ok() });
+                use webview2_hooks::AsWebViewRef;
+                let core = self.tab_webviews.get(&id).and_then(|wv| wv.wv_core());
                 webview2_hooks::complete_oauth_popup(request_id, core.as_ref())
             }
             #[cfg(not(target_os = "windows"))]
@@ -314,12 +377,86 @@ impl BrowserEngine {
         self.focus_active_tab();
     }
 
+    pub fn maybe_capture_outgoing_tab_thumbnail(&mut self, outgoing_tab_id: &str) {
+        if self.is_tor_ephemeral_private_active() {
+            return;
+        }
+        let Some(window_id) = self.window_id else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == outgoing_tab_id) else {
+            return;
+        };
+        if !self
+            .tab_visual_state
+            .get(outgoing_tab_id)
+            .is_some_and(|s| s.visible)
+        {
+            return;
+        }
+        let now = Instant::now();
+        if !should_capture_tab_thumbnail_on_deactivate(
+            tab.is_private,
+            tab.is_hibernated,
+            tab.is_suspended,
+            &tab.url,
+            self.last_any_thumbnail_capture,
+            self.last_thumbnail_capture.get(outgoing_tab_id).copied(),
+            now,
+        ) {
+            return;
+        }
+        let Some(wv) = self.tab_webviews.get(outgoing_tab_id) else {
+            return;
+        };
+        self.last_any_thumbnail_capture = Some(now);
+        self.last_thumbnail_capture
+            .insert(outgoing_tab_id.to_string(), now);
+        let tid = outgoing_tab_id.to_string();
+        let proxy = self.proxy.clone();
+        webview2_hooks::capture_tab_preview_png(wv, move |res| {
+            if let Ok(png_bytes) = res {
+                if !png_bytes.is_empty() {
+                    let _ = proxy.send_event(UserEvent::TabThumbnailCaptured {
+                        window_id,
+                        tab_id: tid,
+                        png_bytes,
+                    });
+                }
+            }
+        });
+    }
+
+    pub fn on_tab_thumbnail_captured(&mut self, tab_id: &str, png_bytes: Vec<u8>) {
+        if png_bytes.is_empty() || self.is_tor_ephemeral_private_active() {
+            return;
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        if self.tabs[idx].is_private || self.tabs[idx].url.starts_with(INTERNAL_PROTOCOL) {
+            return;
+        }
+        if crate::assets::register_tab_thumbnail_png(tab_id, png_bytes).is_some() {
+            self.thumbnail_seq = self.thumbnail_seq.wrapping_add(1).max(1);
+            self.tabs[idx].thumbnail_url =
+                Some(format_tab_thumbnail_url(tab_id, self.thumbnail_seq));
+            self.emit_tabs_throttled();
+        }
+    }
+
     pub fn activate_tab(&mut self, tab_id: &str, window: &Window) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
-        if self.html_fullscreen && self.active_tab_id.as_deref() != Some(tab_id) {
-            self.exit_html_fullscreen_if_active(window);
+        let prev_active = self.active_tab_id.clone();
+        if prev_active.as_deref() != Some(tab_id) {
+            if let Some(ref prev_id) = prev_active {
+                self.maybe_capture_outgoing_tab_thumbnail(prev_id);
+            }
+            if self.html_fullscreen {
+                self.exit_html_fullscreen_if_active(window);
+            }
         }
         let now = now_millis();
         stamp_outgoing_active_tab(&mut self.tabs, self.active_tab_id.as_deref(), tab_id, now);
@@ -345,7 +482,9 @@ impl BrowserEngine {
         self.tabs[idx].last_active_at = now;
         let url = self.tabs[idx].url.clone();
 
-        if was_suspended {
+        if self.pending_env_migration_tabs.remove(tab_id) {
+            self.remove_tab_webview(tab_id);
+        } else if was_suspended {
             if let Some(wv) = self.tab_webviews.get(tab_id) {
                 webview2_hooks::resume_webview(wv);
             }
@@ -411,6 +550,7 @@ impl BrowserEngine {
             sh.prune_tab(tab_id);
         }
         self.tab_nav_history.remove(tab_id);
+        crate::assets::remove_tab_thumbnail(tab_id);
         self.remove_tab_webview(tab_id);
         self.tabs.remove(idx);
 
@@ -535,6 +675,7 @@ impl BrowserEngine {
                 sh.prune_tab(&tab.id);
             }
             self.tab_nav_history.remove(&tab.id);
+            crate::assets::remove_tab_thumbnail(&tab.id);
             self.remove_tab_webview(&tab.id);
         }
         self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
@@ -622,6 +763,8 @@ impl BrowserEngine {
             };
             tab.can_go_back = can_back;
             tab.can_go_forward = can_fwd;
+            tab.thumbnail_url = None;
+            crate::assets::remove_tab_thumbnail(tab_id);
             self.remove_tab_webview(tab_id);
         } else {
             if aether_shield::is_safe_local_file_url(&target) {
@@ -659,7 +802,12 @@ impl BrowserEngine {
 
 #[cfg(test)]
 mod privacy_tests {
-    use super::resolve_new_tab_private;
+    use super::{
+        format_tab_thumbnail_url, resolve_new_tab_private, resolve_new_tab_private_with_tor,
+        should_capture_tab_thumbnail_on_deactivate, THUMB_CAPTURE_GLOBAL_DEBOUNCE,
+        THUMB_CAPTURE_TAB_DEBOUNCE,
+    };
+    use std::time::Instant;
 
     #[test]
     fn private_workspace_always_forces_private_tab() {
@@ -674,5 +822,93 @@ mod privacy_tests {
         assert!(resolve_new_tab_private(None, false, true));
         assert!(!resolve_new_tab_private(Some(false), false, true));
         assert!(resolve_new_tab_private(Some(true), false, false));
+    }
+
+    #[test]
+    fn tor_ephemeral_private_forces_private_even_when_explicit_false() {
+        assert!(resolve_new_tab_private_with_tor(
+            Some(false),
+            false,
+            false,
+            true
+        ));
+        assert!(!resolve_new_tab_private_with_tor(
+            Some(false),
+            false,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn thumbnail_capture_throttle_and_url_formatting() {
+        let now = Instant::now();
+        assert_eq!(
+            format_tab_thumbnail_url("tab-42", 7),
+            "aether-chrome://localhost/thumb/tab-42?v=7"
+        );
+        assert!(should_capture_tab_thumbnail_on_deactivate(
+            false,
+            false,
+            false,
+            "https://example.com",
+            None,
+            None,
+            now
+        ));
+        assert!(!should_capture_tab_thumbnail_on_deactivate(
+            true,
+            false,
+            false,
+            "https://example.com",
+            None,
+            None,
+            now
+        ));
+        assert!(!should_capture_tab_thumbnail_on_deactivate(
+            false,
+            true,
+            false,
+            "https://example.com",
+            None,
+            None,
+            now
+        ));
+        assert!(!should_capture_tab_thumbnail_on_deactivate(
+            false,
+            false,
+            false,
+            "aether://newtab",
+            None,
+            None,
+            now
+        ));
+        assert!(!should_capture_tab_thumbnail_on_deactivate(
+            false,
+            false,
+            false,
+            "https://example.com",
+            Some(now),
+            None,
+            now
+        ));
+        assert!(!should_capture_tab_thumbnail_on_deactivate(
+            false,
+            false,
+            false,
+            "https://example.com",
+            None,
+            Some(now),
+            now + THUMB_CAPTURE_GLOBAL_DEBOUNCE
+        ));
+        assert!(should_capture_tab_thumbnail_on_deactivate(
+            false,
+            false,
+            false,
+            "https://example.com",
+            None,
+            Some(now),
+            now + THUMB_CAPTURE_TAB_DEBOUNCE
+        ));
     }
 }
