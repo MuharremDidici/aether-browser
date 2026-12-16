@@ -248,7 +248,11 @@ impl BrowserEngine {
     }
 
     pub(super) fn warm_spare_tab_if_idle(&mut self, window: &Window) {
-        if self.shutdown_done || self.overlay_visible {
+        if self.shutdown_done
+            || self.overlay_visible
+            || self.tab_webviews.is_empty()
+            || !self.runtime.has_tab_env_manager()
+        {
             return;
         }
         let (mode, port) = self.current_tunnel_mode_and_port();
