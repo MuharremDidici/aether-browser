@@ -3,6 +3,8 @@
 //! Decouples pure-Rust window backdrop, corner rounding, and immersive dark-mode
 //! policy computation from Win32 `DwmSetWindowAttribute` / DirectComposition calls.
 
+pub use crate::d2d_backend::Win32DwmCompositor;
+
 use crate::theme::{ShellThemeTokens, ThemeModifiers, ThemePreset};
 use serde::{Deserialize, Serialize};
 
