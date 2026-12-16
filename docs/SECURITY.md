@@ -1,6 +1,6 @@
 # Aether Browser — Security Architecture & Threat Model
 
-**Version:** 2.9.2 + Phase 3.x Dual-Mode Native D2D Shell (Waves 5–8 Verified)  
+**Version:** 3.0.0 (Dual-Mode Native D2D Shell + Aura WebView2 · Waves 5–8 Verified)  
 **Scope:** Rust Memory Safety, `SharedTabEnvManager` WebView2 Isolation, STRIDE Threat Model, Closed Shadow-DOM Autofill & Authenticated WebMessage Bridge, Built-In-Only Shield Scriptlets & Single-Pass `evaluate_network_request_fast`, `aether-tunnel` (`.onion` v3 + Bridges + Ephemeral Private Tor), SmartScreen Default-On & Tracking Prevention, Zip-Slip-Safe MV3/Chrome Extension Extractor, Download & Ed25519 Self-Updater Security, Vault v2 (Passwords + Cards/Addresses + TPM-CNG Hello + NTFS DACLs), BYOS E2EE Sync, and Continuous Adversarial Fuzzing
 
 ---

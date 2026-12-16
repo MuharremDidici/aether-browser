@@ -1,6 +1,6 @@
 # Aether Browser — Performance & Resource Optimization Blueprint
 
-**Version:** 2.9.2 + Phase 3.x Dual-Mode Native D2D Shell (Waves 5–8 Verified)  
+**Version:** 3.0.0 (Dual-Mode Native D2D Shell + Aura WebView2 · Waves 5–8 Verified)  
 **Verified Release Binary (`target/release/aether-browser.exe`):** **21.03 MB (`22,049,792` bytes)** · `SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA`  
 **Live Windows 11 Dual-Mode Measurements:**
 - **Mode A (`aura-webview`, 8/8 UI E2E Gate PASS, `out/ui-e2e-report.json`):** Visible HWND `8784986` · **1081.7 ms** Cold Boot (`<= 2500 ms` budget) · **7** Processes (`<= 10`) · **56.3 MB** Host WS (`<= 75 MB`) · **446.9 MB** Total WS (`<= 475 MB`) · **396.6 MB** Total Private

@@ -1,6 +1,6 @@
 # Aether Browser — System Architecture
 
-**Version:** 2.9.2 + Phase 3.x Dual-Mode Native D2D Shell (Waves 5–8 Verified)  
+**Version:** 3.0.0 (Dual-Mode Native D2D Shell + Aura WebView2 · Waves 5–8 Verified)  
 **Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `wry` · `webview2-com` · `windows` · `Direct2D` / `DirectWrite` / `D3D11` / `DirectComposition` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `ed25519-dalek` · `arti-client` · `sysinfo` · `rust-embed`)  
 **Chrome UI Stack:** Dual-Mode — **Mode A (`aura-webview`)**: React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `aether-chrome://localhost`, Hardware DWM Mica `html.aether-mica`) | **Mode B (`--native-shell` / `native-d2d`)**: Pure-Rust `aether-shell-native` Direct2D + DirectWrite + D3D11 + DirectComposition  
 **Platform:** Windows 10 / 11 (x64)
@@ -89,7 +89,7 @@ flowchart TB
 
 ```text
 aether-browser/
-├── Cargo.toml                                # Rust Cargo workspace root (v2.9.2, 6 crates)
+├── Cargo.toml                                # Rust Cargo workspace root (v3.0.0, 6 crates)
 ├── vite.config.ts                            # Pure Vite 6 config -> out/renderer/ (zero Electron deps)
 ├── vitest.config.ts                          # Vitest test runner config
 ├── tsconfig.json / tsconfig.web.json / tsconfig.test.json / tsconfig.node.json
@@ -178,7 +178,7 @@ aether-browser/
 │   ├── ui-e2e-gate.ps1                       # Automated 8/8 real-window Windows UI E2E gate (out/ui-e2e-report.json)
 │   └── sign-release-ed25519.mjs              # Ed25519 SHA256SUMS.txt release signing helper
 ├── src/
-│   ├── shared/                               # Canonical domain, security, IPC & shortcut contracts (APP_VERSION 2.9.2)
+│   ├── shared/                               # Canonical domain, security, IPC & shortcut contracts (APP_VERSION 3.0.0)
 │   └── renderer/
 │       └── src/
 │           ├── App.tsx                       # Shell, html.aether-mica, shortcuts, gestures, OverlayCutoutSync, docked sidebar & autofill banner

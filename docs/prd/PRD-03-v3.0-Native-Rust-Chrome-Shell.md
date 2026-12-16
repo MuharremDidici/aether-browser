@@ -2,7 +2,7 @@
 
 **Milestone:** v3.0 (Phase 3.x Dual-Mode Native D2D Shell)  
 **Status:** Phase 3.x Dual-Mode Live & Verified (`--native-shell` / `shellEngine: "native-d2d"` + Mode A `aura-webview`)  
-**Baseline:** `v2.9.2` (`target/release/aether-browser.exe` · **21.03 MB / 22,049,792 bytes** · `SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA` · `tao` + `wry` + `webview2-com` + `aether-core` + `aether-shield` + `aether-tunnel` + `aether-vault`)  
+**Release:** `v3.0.0` (built on `v2.9.2` baseline; Wave 8 `target/release/aether-browser.exe` · **21.03 MB / 22,049,792 bytes** · `SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA` · `tao` + `wry` + `webview2-com` + `aether-core` + `aether-shield` + `aether-tunnel` + `aether-vault`)  
 **Target Platform:** Windows 10 / 11 (x64, `stable-x86_64-pc-windows-msvc`)  
 **Owned Crate:** `crates/aether-shell-native` (**11 tests**: `6` unit + `5` `d2d_shell_integration`)
 

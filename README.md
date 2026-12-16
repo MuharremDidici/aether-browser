@@ -1,4 +1,4 @@
-# Aether Browser (v2.9.2 + Phase 3.x Dual-Mode Native D2D Shell)
+# Aether Browser (v3.0.0 Dual-Mode Native D2D + WebView2)
 
 **A next-generation, low-overhead, security-hardened native Windows web browser** built with **Rust (`tao` + `wry` + `webview2-com` + `aether-shell-native`)**, **System WebView2**, **Direct2D / DirectWrite / D3D11 / DirectComposition**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / Arti Tor with `.onion` v3 & bridges)**, **pure-Rust Vault Pro (Cards & Addresses + TPM-CNG Windows Hello + BYOS E2EE Sync)**, and an **Aura Glass + DWM Mica** **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
@@ -84,7 +84,7 @@
 
 ```text
 aether-browser/
-├── Cargo.toml                           # Rust Cargo workspace root (v2.9.2, 6 crates)
+├── Cargo.toml                           # Rust Cargo workspace root (v3.0.0, 6 crates)
 ├── vite.config.ts                       # Pure Vite 6 build -> out/renderer/ (zero Electron deps)
 ├── crates/
 │   ├── aether-core/                     # Pure-Rust browser engine logic (103 tests)
@@ -160,7 +160,7 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets + corpora (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 (8/8 Windows UI E2E checks) & sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 2.9.2)
+│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 3.0.0)
 │   └── renderer/                        # React 19 + Pure Vite 6 + Tailwind Aura Glass + DWM Mica Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Split-context shell, html.aether-mica, shortcuts, gestures, conditional overlays
@@ -281,7 +281,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — Wave 8 verified specification (`v2.9.2` + Phase 3.x Dual-Mode Native D2D Shell), live Mode A vs. Mode B benchmarks, complete feature matrix, and honest scope boundaries.
+- [Product Requirements Document (PRD)](docs/PRD.md) — Wave 8 verified specification (`v3.0.0` Dual-Mode Native D2D Shell + `aura-webview`), live Mode A vs. Mode B benchmarks, complete feature matrix, and honest scope boundaries.
 - [System Architecture](docs/ARCHITECTURE.md) — Dual-mode architecture (`aura-webview` via `SharedTabEnvManager` + `--native-shell` / `native-d2d` Direct2D/DirectComposition), 6-crate Cargo workspace (`578` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
 - [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, `SharedTabEnvManager` isolation, 4-engine `adblock-rust` + built-in-only scriptlets, `aether-tunnel` (`.onion` v3 + bridges + Ephemeral Private Tor), Vault v2 (Passwords, Cards & Addresses + closed Shadow-DOM autofill) + TPM-CNG Hello, zip-slip-safe MV3/Chrome extension extractor, Ed25519 updater verification, BYOS E2EE Sync, and `4` libFuzzer targets.
 - [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Live Windows 11 Dual-Mode benchmarks (`aura-webview` vs `native-d2d`), `SharedTabEnvManager` (single QUIC HTTP/3 env + lazy Tunneled env), single-pass `evaluate_network_request_fast`, lazy 0-thread `TunnelManager`, real DXGI VRAM + PDH GPU telemetry, `CapturePreview` thumbnail LRU (`24-entry / 6 MB`), and event-driven `Condvar` + EcoQoS governance.
