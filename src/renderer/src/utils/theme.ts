@@ -431,6 +431,18 @@ export function applyEcoVisualPolicy(
   return reduceMotion;
 }
 
+export function applyMicaBackdrop(enabled: boolean): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const root = document.documentElement;
+  const active = Boolean(enabled);
+  root.classList.toggle('aether-mica', active);
+  if (active) {
+    root.setAttribute('data-mica-backdrop', 'true');
+  } else {
+    root.removeAttribute('data-mica-backdrop');
+  }
+}
+
 export function applyThemeToDocument(
   theme: ThemeMode,
   accentId: string,
@@ -438,10 +450,14 @@ export function applyThemeToDocument(
   customAccentHex?: string,
   highContrast = false,
   workspaceTintHex?: string,
-  isPrivateMode?: boolean
+  isPrivateMode?: boolean,
+  micaBackdrop?: boolean
 ): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
+  if (micaBackdrop !== undefined) {
+    applyMicaBackdrop(micaBackdrop);
+  }
   const effectivePrivate =
     isPrivateMode !== undefined
       ? isPrivateMode

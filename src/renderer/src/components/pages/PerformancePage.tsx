@@ -107,6 +107,19 @@ const LiveMetricsSummary: React.FC<{
   const gpuProcessCpu = extMetrics
     ? (extMetrics.gpuProcessCpuPercent ?? extMetrics.gpuCpuPercent)
     : null;
+  const gpuVramMB =
+    metrics && typeof metrics.gpuVramMB === 'number' && metrics.gpuVramMB > 0
+      ? metrics.gpuVramMB
+      : null;
+  const gpuVramDisplay = metrics
+    ? formatMB(gpuVramMB ?? metrics.gpuMemoryMB)
+    : '—';
+  const gpuUsageDisplay =
+    metrics && typeof metrics.gpuUsagePct === 'number'
+      ? `${metrics.gpuUsagePct.toFixed(1)}%`
+      : '—';
+  const gpuAdapterDisplay =
+    metrics?.gpuAdapterName?.trim() || t('perf.gpuUnknownAdapter');
   const estimatedRamSaved = extMetrics
     ? (extMetrics.estimatedRamSavedMb ?? extMetrics.ramSavedMb ?? extMetrics.estimatedMemorySavedMB)
     : 0;
@@ -153,6 +166,40 @@ const LiveMetricsSummary: React.FC<{
           value={ecoModeLabel}
           sub={`${backgroundFrameRate} FPS`}
         />
+      </div>
+
+      {/* Windows DXGI VRAM, PDH GPU Engine & Chromium GPU Process Telemetry */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <span className="font-semibold flex items-center gap-1.5">
+            <Gauge className="w-3.5 h-3.5 text-accent" />
+            {t('perf.gpuAdapter')}
+          </span>
+          <span className="px-2.5 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[11px] font-medium text-chrome-secondary truncate max-w-full">
+            {gpuAdapterDisplay}
+          </span>
+        </div>
+        <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+            <div className="text-[11px] text-chrome-muted">{t('perf.gpuVram')}</div>
+            <div className="text-[15px] font-bold tabular-nums text-chrome">{gpuVramDisplay}</div>
+            {metrics && gpuVramMB !== null && metrics.gpuMemoryMB > 0 && (
+              <div className="text-[10.5px] text-chrome-muted tabular-nums">
+                GPU: {formatMB(metrics.gpuMemoryMB)}
+              </div>
+            )}
+          </div>
+          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+            <div className="text-[11px] text-chrome-muted">{t('perf.gpuUsage')}</div>
+            <div className="text-[15px] font-bold tabular-nums text-chrome">{gpuUsageDisplay}</div>
+          </div>
+          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+            <div className="text-[11px] text-chrome-muted">{t('perf.gpuProcessCpu')}</div>
+            <div className="text-[15px] font-bold tabular-nums text-chrome">
+              {gpuProcessCpu !== null ? `${gpuProcessCpu.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Zero-Overhead Live SVG CPU / RAM Sparkline History (fixed-height placeholder when warming up) */}

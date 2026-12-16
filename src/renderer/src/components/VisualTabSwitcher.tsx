@@ -24,6 +24,43 @@ const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
   containIntrinsicSize: 'auto 116px',
 };
 
+function isSafeTabThumbnailSrc(src?: string | null): src is string {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  return (
+    isSafeChromeImageSrc(trimmed) ||
+    /^aether-chrome:\/\//i.test(trimmed) ||
+    /^https:\/\/aether-chrome\.localhost\//i.test(trimmed)
+  );
+}
+
+const SwitcherCardThumbnail: React.FC<{
+  thumbnailUrl?: string;
+  title: string;
+}> = ({ thumbnailUrl, title }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [thumbnailUrl]);
+
+  if (!isSafeTabThumbnailSrc(thumbnailUrl) || failed) {
+    return null;
+  }
+
+  return (
+    <div className="mt-2.5 w-full aspect-[16/10] rounded-xl overflow-hidden border border-chrome bg-chrome-surface">
+      <img
+        src={thumbnailUrl}
+        alt={title}
+        className="w-full h-full object-cover object-top"
+        onError={() => setFailed(true)}
+      />
+    </div>
+  );
+};
+
 const SwitcherCardIcon: React.FC<{
   url: string;
   title: string;
@@ -434,6 +471,11 @@ export const VisualTabSwitcher: React.FC = () => {
                         <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
                       )}
                     </div>
+
+                    <SwitcherCardThumbnail
+                      thumbnailUrl={tab.thumbnailUrl}
+                      title={tab.title || tab.url}
+                    />
 
                     {/* Memory footprint micro-bar */}
                     <div className="mt-3 space-y-1.5">

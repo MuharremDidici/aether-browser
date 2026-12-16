@@ -899,6 +899,68 @@ html.aether-private-mode.high-contrast .unified-frame {
   background-image: none;
 }
 
+/* Windows 11 DWM Hardware Mica Backdrop (zero-blur transparent/translucent chrome) */
+html.aether-mica,
+html.aether-mica body,
+html.aether-mica #root {
+  background: transparent;
+  background-color: transparent;
+}
+
+html.aether-mica .unified-frame,
+html.aether-mica.dark .unified-frame,
+html.aether-mica.theme-paper .unified-frame,
+html.aether-mica.theme-midnight .unified-frame,
+html.aether-mica.theme-nord .unified-frame,
+html.aether-mica.theme-rose-pine .unified-frame,
+html.aether-mica.theme-forest .unified-frame,
+html.aether-mica.aether-private-mode .unified-frame {
+  background-color: transparent;
+  background-image: radial-gradient(
+    ellipse 68% 44% at 50% -8%,
+    rgb(var(--aether-accent-rgb) / 0.08),
+    transparent 72%
+  );
+}
+
+html.aether-mica.high-contrast .unified-frame {
+  background-color: rgb(var(--aether-bg-rgb) / 0.88);
+  background-image: none;
+}
+
+html.aether-mica .aether-mica-header {
+  background-color: rgb(var(--aether-bg-rgb) / 0.28);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, transparent 100%);
+}
+
+html.aether-mica.dark .aether-mica-header,
+html.aether-mica.aether-private-mode .aether-mica-header {
+  background-color: rgb(var(--aether-bg-rgb) / 0.28);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, transparent 100%);
+}
+
+html.aether-mica .aether-titlebar,
+html.aether-mica .aether-toolbar {
+  background-color: rgb(var(--aether-bg-rgb) / 0.34);
+}
+
+html.aether-mica .aether-glass {
+  background-color: rgb(var(--aether-surface-rgb) / 0.48);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, transparent 44%);
+}
+
+html.aether-mica .aether-rail-card {
+  background-color: rgb(var(--aether-surface-rgb) / 0.46);
+}
+
+html.aether-mica .aether-glass-capsule {
+  background-color: rgb(var(--aether-elevated-rgb) / 0.56);
+}
+
+html.aether-mica .aether-glass-popover {
+  background-color: rgb(var(--aether-surface-rgb) / 0.84);
+}
+
 /* Spatial Studio & Liquid Glass Framed Stage + Floating Surface Primitives */
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));

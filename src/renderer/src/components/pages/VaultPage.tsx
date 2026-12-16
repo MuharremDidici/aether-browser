@@ -1,7 +1,8 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  CreditCard,
   Edit2,
   Eye,
   EyeOff,
@@ -10,6 +11,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  MapPin,
   Plus,
   Search,
   Shield,
@@ -21,13 +23,24 @@ import {
 } from 'lucide-react';
 import type {
   TotpCode,
+  VaultAddress,
+  VaultAddressInput,
   VaultBreachReport,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultEntrySummary,
   VaultHealthReport,
   VaultHelloStatus,
   VaultStatus,
 } from '@shared/security-types';
-import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  VaultAutofillContext,
+  useApi,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { clipboardAutoClear, flushClipboardAutoClear } from '../../utils/clipboard';
 import { useVirtualList } from '../../hooks/useVirtualList';
@@ -63,7 +76,18 @@ const VaultEntryCard = lazy(() =>
 
 const AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
 
-type VaultView = 'entries' | 'health';
+type VaultView = 'entries' | 'cards' | 'addresses' | 'health';
+
+function formatCardNumberDisplay(num: string): string {
+  const digits = num.replace(/\s+/g, '');
+  return digits.replace(/(.{4})/g, '$1 ').trim() || num;
+}
+
+function formatExpiry(month: number, year: number): string {
+  const mm = String(Math.max(1, Math.min(12, Number(month) || 1))).padStart(2, '0');
+  const yyyy = String(Number(year) || '');
+  return `${mm}/${yyyy}`;
+}
 
 const TotpCodeDisplay: React.FC<{
   totp: TotpCode;
@@ -117,6 +141,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const { settings } = useSettingsCore();
   const { activeTab } = useTabsCore();
   const { showToast } = useToast();
+  const vaultAutofillCtx = useContext(VaultAutofillContext);
   const { t } = useI18n();
 
   const [status, setStatus] = useState<VaultStatus | null>(null);
@@ -171,6 +196,41 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   // Change Master Password modal state
   const [changeMasterOpen, setChangeMasterOpen] = useState(false);
 
+  // Payment Cards & Addresses state (uses VaultAutofillContext when mounted, with direct API fallback)
+  const [fallbackCards, setFallbackCards] = useState<VaultCardSummary[]>([]);
+  const [fallbackAddresses, setFallbackAddresses] = useState<VaultAddress[]>([]);
+  const vaultCards = vaultAutofillCtx ? vaultAutofillCtx.vaultCards : fallbackCards;
+  const vaultAddresses = vaultAutofillCtx ? vaultAutofillCtx.vaultAddresses : fallbackAddresses;
+
+  const [revealedCards, setRevealedCards] = useState<Record<string, VaultCard>>({});
+  const revealedCardsRef = useRef(revealedCards);
+  revealedCardsRef.current = revealedCards;
+  const cardRevealTimersRef = useRef<Record<string, number>>({});
+  const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
+  const [showCardForm, setShowCardForm] = useState(false);
+  const [cardEditId, setCardEditId] = useState<string | undefined>(undefined);
+  const [cardLabel, setCardLabel] = useState('');
+  const [cardholderName, setCardholderName] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpMonth, setCardExpMonth] = useState('01');
+  const [cardExpYear, setCardExpYear] = useState(String(new Date().getFullYear() + 3));
+  const [cardCvc, setCardCvc] = useState('');
+  const [showCardNumberInput, setShowCardNumberInput] = useState(false);
+
+  const [confirmDeleteAddressId, setConfirmDeleteAddressId] = useState<string | null>(null);
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [addressEditId, setAddressEditId] = useState<string | undefined>(undefined);
+  const [addrLabel, setAddrLabel] = useState('');
+  const [addrFullName, setAddrFullName] = useState('');
+  const [addrEmail, setAddrEmail] = useState('');
+  const [addrPhone, setAddrPhone] = useState('');
+  const [addrLine1, setAddrLine1] = useState('');
+  const [addrLine2, setAddrLine2] = useState('');
+  const [addrCity, setAddrCity] = useState('');
+  const [addrState, setAddrState] = useState('');
+  const [addrPostal, setAddrPostal] = useState('');
+  const [addrCountry, setAddrCountry] = useState('');
+
   const entriesRef = useRef<VaultEntrySummary[]>(entries);
   entriesRef.current = entries;
   const viewRef = useRef<VaultView>(view);
@@ -213,6 +273,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         window.clearTimeout(timerId);
       }
       revealTimersRef.current = {};
+      for (const timerId of Object.values(cardRevealTimersRef.current)) {
+        window.clearTimeout(timerId);
+      }
+      cardRevealTimersRef.current = {};
     };
   }, []);
 
@@ -246,15 +310,49 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     setTotpSecret('');
   }, []);
 
+  const closeCardForm = useCallback(() => {
+    setShowCardForm(false);
+    setCardEditId(undefined);
+    setCardLabel('');
+    setCardholderName('');
+    setCardNumber('');
+    setCardExpMonth('01');
+    setCardExpYear(String(new Date().getFullYear() + 3));
+    setCardCvc('');
+    setShowCardNumberInput(false);
+  }, []);
+
+  const closeAddressForm = useCallback(() => {
+    setShowAddressForm(false);
+    setAddressEditId(undefined);
+    setAddrLabel('');
+    setAddrFullName('');
+    setAddrEmail('');
+    setAddrPhone('');
+    setAddrLine1('');
+    setAddrLine2('');
+    setAddrCity('');
+    setAddrState('');
+    setAddrPostal('');
+    setAddrCountry('');
+  }, []);
+
   const wipeUnlockedState = useCallback(() => {
     void flushClipboardAutoClear();
     for (const timerId of Object.values(revealTimersRef.current)) {
       window.clearTimeout(timerId);
     }
     revealTimersRef.current = {};
+    for (const timerId of Object.values(cardRevealTimersRef.current)) {
+      window.clearTimeout(timerId);
+    }
+    cardRevealTimersRef.current = {};
     setEntries([]);
     setSelectedEntryId(null);
     setRevealed({});
+    setRevealedCards({});
+    setFallbackCards([]);
+    setFallbackAddresses([]);
     setTotpMap({});
     setTotpExpiresAtMap({});
     totpExpiresAtRef.current = {};
@@ -262,11 +360,15 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     setBreachReport(null);
     setBreachError(false);
     closeForm();
+    closeCardForm();
+    closeAddressForm();
     setGeneratorOpen(false);
     setConfirmDeleteId(null);
+    setConfirmDeleteCardId(null);
+    setConfirmDeleteAddressId(null);
     setGeneratedPreview('');
     setChangeMasterOpen(false);
-  }, [closeForm]);
+  }, [closeForm, closeCardForm, closeAddressForm]);
 
   const refreshTotpCodes = useCallback(
     async (list: VaultEntrySummary[]) => {
@@ -316,6 +418,33 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     },
     [api]
   );
+
+  const vaultAutofillRef = useRef(vaultAutofillCtx);
+  vaultAutofillRef.current = vaultAutofillCtx;
+
+  const refreshCardsAndAddresses = useCallback(async () => {
+    const ctx = vaultAutofillRef.current;
+    if (ctx) {
+      await ctx.refreshVaultCardsAndAddresses();
+      return;
+    }
+    try {
+      const [cards, addresses] = await Promise.all([
+        typeof api.vault.getCards === 'function'
+          ? api.vault.getCards().catch(() => [] as VaultCardSummary[])
+          : Promise.resolve([] as VaultCardSummary[]),
+        typeof api.vault.getAddresses === 'function'
+          ? api.vault.getAddresses().catch(() => [] as VaultAddress[])
+          : Promise.resolve([] as VaultAddress[]),
+      ]);
+      if (mountedRef.current) {
+        setFallbackCards(Array.isArray(cards) ? cards : []);
+        setFallbackAddresses(Array.isArray(addresses) ? addresses : []);
+      }
+    } catch {
+      // ignore
+    }
+  }, [api]);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -389,6 +518,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             : initialVisible;
           await Promise.all([
             viewRef.current === 'entries' ? refreshTotpCodes(initialTotpTargets) : Promise.resolve(),
+            refreshCardsAndAddresses(),
             api.vault.getHealth().then(setHealth).catch((err) => {
               showToastRef.current(
                 err instanceof Error ? err.message : tRef.current('vault.healthTitle'),
@@ -407,7 +537,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     })();
     loadVaultPromiseRef.current = task;
     return task;
-  }, [api, refreshTotpCodes, wipeUnlockedState]);
+  }, [api, refreshCardsAndAddresses, refreshTotpCodes, wipeUnlockedState]);
 
   useEffect(() => {
     void loadVault();
@@ -646,6 +776,259 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     setShowForm(true);
     setView('entries');
   }, []);
+
+  const getFullVaultCard = useCallback(
+    async (id: string): Promise<VaultCard | null> => {
+      const ctx = vaultAutofillRef.current;
+      if (ctx) {
+        return await ctx.getVaultCard(id);
+      }
+      if (typeof api.vault.getCard === 'function') {
+        return await api.vault.getCard(id);
+      }
+      return null;
+    },
+    [api]
+  );
+
+  const openNewCardForm = useCallback(() => {
+    setActionError('');
+    closeCardForm();
+    setShowCardForm(true);
+    setView('cards');
+  }, [closeCardForm]);
+
+  const openEditCardForm = useCallback(
+    async (id: string) => {
+      setActionError('');
+      try {
+        const full = await getFullVaultCard(id);
+        if (!full || !mountedRef.current) return;
+        setCardEditId(full.id);
+        setCardLabel(full.label);
+        setCardholderName(full.cardholderName);
+        setCardNumber(full.cardNumber);
+        setCardExpMonth(String(full.expMonth).padStart(2, '0'));
+        setCardExpYear(String(full.expYear));
+        setCardCvc(full.cvc);
+        setShowCardNumberInput(false);
+        setShowCardForm(true);
+        setView('cards');
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('vault.editCard'));
+      }
+    },
+    [getFullVaultCard]
+  );
+
+  const handleSaveCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNum = cardNumber.replace(/[\s-]+/g, '');
+    if (!cleanNum || cleanNum.length < 4) {
+      setActionError(t('vault.cardNumber'));
+      return;
+    }
+    const expM = Math.floor(Number(cardExpMonth));
+    const expY = Math.floor(Number(cardExpYear));
+    if (!Number.isFinite(expM) || expM < 1 || expM > 12 || !Number.isFinite(expY) || expY < 2000) {
+      setActionError(t('vault.cardExpiry'));
+      return;
+    }
+    setActionError('');
+    const payload: VaultCardInput = {
+      ...(cardEditId ? { id: cardEditId } : {}),
+      label: cardLabel.trim() || cardholderName.trim() || `Card •••• ${cleanNum.slice(-4)}`,
+      cardholderName: cardholderName.trim(),
+      cardNumber: cleanNum,
+      expMonth: expM,
+      expYear: expY,
+      cvc: cardCvc.trim(),
+    };
+    try {
+      const ctx = vaultAutofillRef.current;
+      let saved: VaultCardSummary | null = null;
+      if (ctx) {
+        saved = await ctx.saveVaultCard(payload);
+      } else if (typeof api.vault.saveCard === 'function') {
+        saved = await api.vault.saveCard(payload);
+        await refreshCardsAndAddresses();
+      }
+      if (!saved) return;
+      if (cardEditId) {
+        setRevealedCards((prev) => {
+          const next = { ...prev };
+          delete next[cardEditId];
+          return next;
+        });
+      }
+      closeCardForm();
+      showToast(t('vault.cardSavedToast'), 'success');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+    }
+  };
+
+  const handleDeletePaymentCard = useCallback(
+    async (id: string) => {
+      setActionError('');
+      try {
+        const ctx = vaultAutofillRef.current;
+        const ok = ctx
+          ? await ctx.deleteVaultCard(id)
+          : typeof api.vault.deleteCard === 'function'
+            ? await api.vault.deleteCard(id)
+            : false;
+        if (!ctx && ok) {
+          await refreshCardsAndAddresses();
+        }
+        if (ok) {
+          if (cardRevealTimersRef.current[id] !== undefined) {
+            window.clearTimeout(cardRevealTimersRef.current[id]);
+            delete cardRevealTimersRef.current[id];
+          }
+          setRevealedCards((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          if (cardEditId === id) {
+            closeCardForm();
+          }
+          showToastRef.current(tRef.current('vault.cardDeletedToast'), 'info');
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+      }
+    },
+    [api, cardEditId, closeCardForm, refreshCardsAndAddresses]
+  );
+
+  const toggleRevealPaymentCard = useCallback(
+    async (id: string) => {
+      if (revealedCardsRef.current[id]) {
+        if (cardRevealTimersRef.current[id] !== undefined) {
+          window.clearTimeout(cardRevealTimersRef.current[id]);
+          delete cardRevealTimersRef.current[id];
+        }
+        setRevealedCards((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        return;
+      }
+      setActionError('');
+      try {
+        const full = await getFullVaultCard(id);
+        if (full && mountedRef.current) {
+          setRevealedCards((prev) => ({ ...prev, [id]: full }));
+          if (cardRevealTimersRef.current[id] !== undefined) {
+            window.clearTimeout(cardRevealTimersRef.current[id]);
+          }
+          cardRevealTimersRef.current[id] = window.setTimeout(() => {
+            delete cardRevealTimersRef.current[id];
+            if (!mountedRef.current) return;
+            setRevealedCards((prev) => {
+              if (!prev[id]) return prev;
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          }, 30_000);
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('vault.cardNumber'));
+      }
+    },
+    [getFullVaultCard]
+  );
+
+  const openNewAddressForm = useCallback(() => {
+    setActionError('');
+    closeAddressForm();
+    setShowAddressForm(true);
+    setView('addresses');
+  }, [closeAddressForm]);
+
+  const openEditAddressForm = useCallback((addr: VaultAddress) => {
+    setActionError('');
+    setAddressEditId(addr.id);
+    setAddrLabel(addr.label);
+    setAddrFullName(addr.fullName);
+    setAddrEmail(addr.email);
+    setAddrPhone(addr.phone);
+    setAddrLine1(addr.line1);
+    setAddrLine2(addr.line2);
+    setAddrCity(addr.city);
+    setAddrState(addr.state);
+    setAddrPostal(addr.postalCode);
+    setAddrCountry(addr.country);
+    setShowAddressForm(true);
+    setView('addresses');
+  }, []);
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addrFullName.trim() && !addrLine1.trim() && !addrLabel.trim()) {
+      setActionError(t('vault.addressFullName'));
+      return;
+    }
+    setActionError('');
+    const payload: VaultAddressInput = {
+      ...(addressEditId ? { id: addressEditId } : {}),
+      label: addrLabel.trim() || addrFullName.trim() || addrLine1.trim(),
+      fullName: addrFullName.trim(),
+      email: addrEmail.trim(),
+      phone: addrPhone.trim(),
+      line1: addrLine1.trim(),
+      line2: addrLine2.trim(),
+      city: addrCity.trim(),
+      state: addrState.trim(),
+      postalCode: addrPostal.trim(),
+      country: addrCountry.trim(),
+    };
+    try {
+      const ctx = vaultAutofillRef.current;
+      let saved: VaultAddress | null = null;
+      if (ctx) {
+        saved = await ctx.saveVaultAddress(payload);
+      } else if (typeof api.vault.saveAddress === 'function') {
+        saved = await api.vault.saveAddress(payload);
+        await refreshCardsAndAddresses();
+      }
+      if (!saved) return;
+      closeAddressForm();
+      showToast(t('vault.addressSavedToast'), 'success');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('vault.saveEncrypted'));
+    }
+  };
+
+  const handleDeleteAddress = useCallback(
+    async (id: string) => {
+      setActionError('');
+      try {
+        const ctx = vaultAutofillRef.current;
+        const ok = ctx
+          ? await ctx.deleteVaultAddress(id)
+          : typeof api.vault.deleteAddress === 'function'
+            ? await api.vault.deleteAddress(id)
+            : false;
+        if (!ctx && ok) {
+          await refreshCardsAndAddresses();
+        }
+        if (ok) {
+          if (addressEditId === id) {
+            closeAddressForm();
+          }
+          showToastRef.current(tRef.current('vault.addressDeletedToast'), 'info');
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('common.delete'));
+      }
+    },
+    [api, addressEditId, closeAddressForm, refreshCardsAndAddresses]
+  );
 
   useEffect(() => {
     const targetUrl = propUrl ?? (!compact ? activeTab?.url : undefined);
@@ -925,6 +1308,32 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     );
   }, [entries, search]);
 
+  const filteredCards = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return vaultCards;
+    return vaultCards.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.cardholderName.toLowerCase().includes(q) ||
+        c.brand.toLowerCase().includes(q) ||
+        c.last4.toLowerCase().includes(q)
+    );
+  }, [vaultCards, search]);
+
+  const filteredAddresses = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return vaultAddresses;
+    return vaultAddresses.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        a.fullName.toLowerCase().includes(q) ||
+        a.email.toLowerCase().includes(q) ||
+        a.line1.toLowerCase().includes(q) ||
+        a.city.toLowerCase().includes(q) ||
+        a.country.toLowerCase().includes(q)
+    );
+  }, [vaultAddresses, search]);
+
   const selectedEntry = useMemo(() => {
     if (filtered.length === 0) return null;
     return filtered.find((e) => e.id === selectedEntryId) ?? filtered[0] ?? null;
@@ -1088,7 +1497,15 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             </button>
             <button
               type="button"
-              onClick={openNewForm}
+              onClick={() => {
+                if (view === 'cards') {
+                  openNewCardForm();
+                } else if (view === 'addresses') {
+                  openNewAddressForm();
+                } else {
+                  openNewForm();
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shadow-sm"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1160,7 +1577,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
         {/* View Switcher + Search Bar Row */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2 border-b border-chrome shrink-0">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-chrome-surface border border-chrome">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-chrome-surface border border-chrome">
             <button
               type="button"
               aria-pressed={view === 'entries'}
@@ -1172,8 +1589,36 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              {t('vault.title')}
+              {t('vault.tabLogins')}
               <span className="tabular-nums opacity-75">({entries.length})</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'cards'}
+              onClick={() => setView('cards')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+                view === 'cards'
+                  ? 'bg-accent-soft text-accent font-semibold'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              {t('vault.tabCards')}
+              <span className="tabular-nums opacity-75">({vaultCards.length})</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'addresses'}
+              onClick={() => setView('addresses')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+                view === 'addresses'
+                  ? 'bg-accent-soft text-accent font-semibold'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              {t('vault.tabAddresses')}
+              <span className="tabular-nums opacity-75">({vaultAddresses.length})</span>
             </button>
             <button
               type="button"
@@ -1198,7 +1643,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             </button>
           </div>
 
-          {view === 'entries' && (
+          {(view === 'entries' || view === 'cards' || view === 'addresses') && (
             <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent flex-1 min-w-[200px] max-w-sm">
               <Search className="w-4 h-4 text-chrome-muted shrink-0" />
               <input
@@ -1247,6 +1692,620 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               }}
             />
           </Suspense>
+        )}
+
+        {view === 'cards' && (
+          <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-accent" />
+                {t('vault.cardsTitle')}
+              </h2>
+              <button
+                type="button"
+                onClick={openNewCardForm}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t('vault.newCard')}
+              </button>
+            </div>
+
+            {showCardForm && (
+              <form
+                onSubmit={(e) => void handleSaveCard(e)}
+                className="aether-card rounded-2xl p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[13.5px] font-semibold text-chrome">
+                    {cardEditId ? t('vault.editCard') : t('vault.newCard')}
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label={t('common.cancel')}
+                    onClick={closeCardForm}
+                    className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.cardLabel')}
+                    </span>
+                    <input
+                      aria-label={t('vault.cardLabel')}
+                      value={cardLabel}
+                      onChange={(e) => setCardLabel(e.target.value)}
+                      placeholder={t('vault.cardLabelPlaceholder')}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.cardholderName')}
+                    </span>
+                    <input
+                      aria-label={t('vault.cardholderName')}
+                      value={cardholderName}
+                      onChange={(e) => setCardholderName(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label
+                      htmlFor="vault-card-number-input"
+                      className="text-[11px] font-medium text-chrome-muted block"
+                    >
+                      {t('vault.cardNumber')}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="vault-card-number-input"
+                        type={showCardNumberInput ? 'text' : 'password'}
+                        aria-label={t('vault.cardNumber')}
+                        value={cardNumber}
+                        onChange={(e) => setCardNumber(e.target.value)}
+                        autoComplete="off"
+                        className="aether-input font-mono flex-1"
+                      />
+                      <button
+                        type="button"
+                        aria-label={
+                          showCardNumberInput ? t('vault.hidePassword') : t('vault.showPassword')
+                        }
+                        onClick={() => setShowCardNumberInput((v) => !v)}
+                        className="p-2 rounded-xl bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome"
+                      >
+                        {showCardNumberInput ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted block">
+                      {t('vault.cardExpiry')}
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        aria-label="MM"
+                        value={cardExpMonth}
+                        onChange={(e) => setCardExpMonth(e.target.value)}
+                        placeholder="MM"
+                        maxLength={2}
+                        className="aether-input font-mono"
+                      />
+                      <input
+                        aria-label="YYYY"
+                        value={cardExpYear}
+                        onChange={(e) => setCardExpYear(e.target.value)}
+                        placeholder="YYYY"
+                        maxLength={4}
+                        className="aether-input font-mono"
+                      />
+                    </div>
+                  </div>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.cardCvc')}
+                    </span>
+                    <input
+                      type="password"
+                      aria-label={t('vault.cardCvc')}
+                      value={cardCvc}
+                      onChange={(e) => setCardCvc(e.target.value)}
+                      maxLength={4}
+                      autoComplete="off"
+                      className="aether-input font-mono"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-chrome">
+                  <button
+                    type="button"
+                    onClick={closeCardForm}
+                    className="aether-btn-secondary"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button type="submit" className="aether-btn-primary">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {t('vault.saveEncrypted')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {vaultCards.length === 0 ? (
+              <div className="aether-card rounded-2xl py-14 px-6 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+                  <CreditCard className="w-6 h-6" />
+                </div>
+                <div className="text-[14px] font-semibold text-chrome">{t('vault.cardsEmpty')}</div>
+                <button
+                  type="button"
+                  onClick={openNewCardForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12.5px] font-semibold hover:opacity-90"
+                >
+                  <Plus className="w-4 h-4" />
+                  {t('vault.newCard')}
+                </button>
+              </div>
+            ) : filteredCards.length === 0 ? (
+              <div className="text-center py-10 text-chrome-muted text-[13px] space-y-2">
+                <div>{t('vault.noSearchMatches')}</div>
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome"
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
+            ) : (
+              <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
+                {filteredCards.map((card) => {
+                  const full = revealedCards[card.id];
+                  const isRevealed = Boolean(full);
+                  return (
+                    <div
+                      key={card.id}
+                      className="aether-card rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[13.5px] font-semibold text-chrome truncate">
+                              {card.label || card.brand || t('vault.tabCards')}
+                            </span>
+                            {card.brand && (
+                              <span className="px-2 py-0.5 rounded-md bg-accent-soft text-accent text-[10.5px] font-semibold uppercase">
+                                {card.brand}
+                              </span>
+                            )}
+                          </div>
+                          {card.cardholderName && (
+                            <div className="text-[11.5px] text-chrome-muted truncate">
+                              {card.cardholderName}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-pressed={isRevealed}
+                            aria-label={`${isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}: ${card.label || card.last4}`}
+                            title={isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}
+                            onClick={() => void toggleRevealPaymentCard(card.id)}
+                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            {isRevealed ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${t('common.copy')} ${card.label || card.last4}`}
+                            title={t('common.copy')}
+                            onClick={() => {
+                              void getFullVaultCard(card.id).then((loaded) => {
+                                if (loaded) {
+                                  void copySecret(loaded.cardNumber, t('vault.cardNumber'));
+                                }
+                              });
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${t('common.edit')} ${card.label || card.last4}`}
+                            title={t('common.edit')}
+                            onClick={() => void openEditCardForm(card.id)}
+                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          {confirmDeleteCardId === card.id ? (
+                            <div className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setConfirmDeleteCardId(null);
+                                  await handleDeletePaymentCard(card.id);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                              >
+                                {t('vault.confirmDelete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCardId(null)}
+                                className="px-2 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`${t('common.delete')} ${card.label || card.last4}`}
+                              title={t('common.delete')}
+                              onClick={() => setConfirmDeleteCardId(card.id)}
+                              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 flex items-center justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-mono text-[13px] font-semibold text-chrome tabular-nums break-all select-text">
+                            {full ? (
+                              <span className="text-[var(--aether-success-fg)]">
+                                {formatCardNumberDisplay(full.cardNumber)}
+                              </span>
+                            ) : (
+                              <span>•••• {card.last4}</span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] text-chrome-muted">
+                            {t('vault.cardEnding', { last4: card.last4 })}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 space-y-0.5">
+                          <div className="font-mono text-[12px] text-chrome tabular-nums">
+                            {formatExpiry(card.expMonth, card.expYear)}
+                          </div>
+                          {full?.cvc && (
+                            <div className="text-[10.5px] font-mono text-[var(--aether-success-fg)] tabular-nums">
+                              CVC: {full.cvc}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {view === 'addresses' && (
+          <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-accent" />
+                {t('vault.addressesTitle')}
+              </h2>
+              <button
+                type="button"
+                onClick={openNewAddressForm}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t('vault.newAddress')}
+              </button>
+            </div>
+
+            {showAddressForm && (
+              <form
+                onSubmit={(e) => void handleSaveAddress(e)}
+                className="aether-card rounded-2xl p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[13.5px] font-semibold text-chrome">
+                    {addressEditId ? t('vault.editAddress') : t('vault.newAddress')}
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label={t('common.cancel')}
+                    onClick={closeAddressForm}
+                    className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressLabel')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressLabel')}
+                      value={addrLabel}
+                      onChange={(e) => setAddrLabel(e.target.value)}
+                      placeholder={t('vault.addressLabelPlaceholder')}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressFullName')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressFullName')}
+                      value={addrFullName}
+                      onChange={(e) => setAddrFullName(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressEmail')}
+                    </span>
+                    <input
+                      type="email"
+                      aria-label={t('vault.addressEmail')}
+                      value={addrEmail}
+                      onChange={(e) => setAddrEmail(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressPhone')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressPhone')}
+                      value={addrPhone}
+                      onChange={(e) => setAddrPhone(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressLine1')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressLine1')}
+                      value={addrLine1}
+                      onChange={(e) => setAddrLine1(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressLine2')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressLine2')}
+                      value={addrLine2}
+                      onChange={(e) => setAddrLine2(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressCity')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressCity')}
+                      value={addrCity}
+                      onChange={(e) => setAddrCity(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressState')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressState')}
+                      value={addrState}
+                      onChange={(e) => setAddrState(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressPostal')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressPostal')}
+                      value={addrPostal}
+                      onChange={(e) => setAddrPostal(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-chrome-muted">
+                      {t('vault.addressCountry')}
+                    </span>
+                    <input
+                      aria-label={t('vault.addressCountry')}
+                      value={addrCountry}
+                      onChange={(e) => setAddrCountry(e.target.value)}
+                      className="aether-input"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-chrome">
+                  <button
+                    type="button"
+                    onClick={closeAddressForm}
+                    className="aether-btn-secondary"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button type="submit" className="aether-btn-primary">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {t('vault.saveEncrypted')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {vaultAddresses.length === 0 ? (
+              <div className="aether-card rounded-2xl py-14 px-6 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+                  <MapPin className="w-6 h-6" />
+                </div>
+                <div className="text-[14px] font-semibold text-chrome">
+                  {t('vault.addressesEmpty')}
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewAddressForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12.5px] font-semibold hover:opacity-90"
+                >
+                  <Plus className="w-4 h-4" />
+                  {t('vault.newAddress')}
+                </button>
+              </div>
+            ) : filteredAddresses.length === 0 ? (
+              <div className="text-center py-10 text-chrome-muted text-[13px] space-y-2">
+                <div>{t('vault.noSearchMatches')}</div>
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome"
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
+            ) : (
+              <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
+                {filteredAddresses.map((addr) => {
+                  const formattedSummary = [
+                    addr.fullName,
+                    addr.line1,
+                    addr.line2,
+                    [addr.city, addr.state, addr.postalCode].filter(Boolean).join(', '),
+                    addr.country,
+                    addr.email,
+                    addr.phone,
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  return (
+                    <div
+                      key={addr.id}
+                      className="aether-card rounded-2xl p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-semibold text-chrome truncate">
+                            {addr.label || addr.fullName}
+                          </div>
+                          {addr.fullName && addr.label !== addr.fullName && (
+                            <div className="text-[11.5px] text-chrome-secondary truncate">
+                              {addr.fullName}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`${t('common.copy')} ${addr.label || addr.fullName}`}
+                            title={t('common.copy')}
+                            onClick={() =>
+                              void copySecret(formattedSummary, t('vault.tabAddresses'))
+                            }
+                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${t('common.edit')} ${addr.label || addr.fullName}`}
+                            title={t('common.edit')}
+                            onClick={() => openEditAddressForm(addr)}
+                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          {confirmDeleteAddressId === addr.id ? (
+                            <div className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setConfirmDeleteAddressId(null);
+                                  await handleDeleteAddress(addr.id);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                              >
+                                {t('vault.confirmDelete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAddressId(null)}
+                                className="px-2 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`${t('common.delete')} ${addr.label || addr.fullName}`}
+                              title={t('common.delete')}
+                              onClick={() => setConfirmDeleteAddressId(addr.id)}
+                              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 text-[11.5px] text-chrome-secondary space-y-0.5 leading-snug">
+                        {addr.line1 && <div>{addr.line1}</div>}
+                        {addr.line2 && <div>{addr.line2}</div>}
+                        {(addr.city || addr.state || addr.postalCode) && (
+                          <div>
+                            {[addr.city, addr.state, addr.postalCode].filter(Boolean).join(', ')}
+                          </div>
+                        )}
+                        {addr.country && <div>{addr.country}</div>}
+                        {(addr.email || addr.phone) && (
+                          <div className="pt-1 text-[11px] text-chrome-muted flex flex-wrap gap-x-3 gap-y-0.5">
+                            {addr.email && <span>{addr.email}</span>}
+                            {addr.phone && <span>{addr.phone}</span>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         {view === 'health' && (

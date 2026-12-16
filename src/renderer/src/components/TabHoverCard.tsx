@@ -7,6 +7,17 @@ import { getGroupColorHex } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { getLocalizedWorkspaceName } from './TabItem';
 
+function isSafeTabThumbnailSrc(src?: string | null): src is string {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  return (
+    isSafeChromeImageSrc(trimmed) ||
+    /^aether-chrome:\/\//i.test(trimmed) ||
+    /^https:\/\/aether-chrome\.localhost\//i.test(trimmed)
+  );
+}
+
 const TabPreviewFavicon: React.FC<{
   url: string;
   favicon?: string;
@@ -52,8 +63,15 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   const { t } = useI18n();
   const cardRef = useRef<HTMLDivElement>(null);
   const [measuredHeight, setMeasuredHeight] = useState(96);
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [tab.thumbnailUrl]);
+
   const title = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url) || tab.url;
+  const showThumbnail = isSafeTabThumbnailSrc(tab.thumbnailUrl) && !thumbFailed;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
@@ -83,7 +101,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     }
-  }, [left, top, tab.id, title, host, measuredHeight]);
+  }, [left, top, tab.id, title, host, measuredHeight, showThumbnail, tab.thumbnailUrl]);
 
   const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
@@ -96,6 +114,16 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
       className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-xl bg-chrome-surface border border-chrome-strong p-3 text-[11px] text-chrome space-y-2"
       style={{ left, top }}
     >
+      {showThumbnail && (
+        <div className="w-full aspect-[16/10] rounded-lg overflow-hidden border border-chrome bg-chrome-bg">
+          <img
+            src={tab.thumbnailUrl}
+            alt={title}
+            className="w-full h-full object-cover object-top"
+            onError={() => setThumbFailed(true)}
+          />
+        </div>
+      )}
       <div className="flex items-start gap-2">
         <div className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center">
           <TabPreviewFavicon url={tab.url} favicon={tab.favicon} />

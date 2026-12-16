@@ -22,6 +22,9 @@ import type { TunnelMode, TunnelStatus } from '@shared/security-types';
 type ExtendedTunnelStatus = TunnelStatus & {
   onionSupported?: boolean;
   firstPartyIsolation?: boolean;
+  torBridges?: string[];
+  torEphemeralPrivate?: boolean;
+  quicDirect?: boolean;
 };
 import {
   useApi,
@@ -99,6 +102,10 @@ export const TunnelPopover: React.FC = () => {
   );
   const [savingCustomProxy, setSavingCustomProxy] = useState(false);
   const [customProxyError, setCustomProxyError] = useState('');
+  const [bridgesDraft, setBridgesDraft] = useState(
+    () => (tunnelConfig.torBridges ?? []).join('\n')
+  );
+  const [savingBridges, setSavingBridges] = useState(false);
 
   const isOpen = activePopover === 'tunnel';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -125,6 +132,10 @@ export const TunnelPopover: React.FC = () => {
     setCustomProxyDraft(tunnelConfig.customProxyUrl || '');
     setCustomProxyError('');
   }, [tunnelConfig.customProxyUrl, isOpen]);
+
+  useEffect(() => {
+    setBridgesDraft((tunnelConfig.torBridges ?? []).join('\n'));
+  }, [tunnelConfig.torBridges, isOpen]);
 
   if (!isOpen) return null;
 
@@ -265,6 +276,22 @@ export const TunnelPopover: React.FC = () => {
       showToast(t('common.actionFailed'), 'error');
     } finally {
       setSavingCustomProxy(false);
+    }
+  };
+
+  const handleSaveBridges = async () => {
+    if (savingBridges) return;
+    setSavingBridges(true);
+    try {
+      const lines = bridgesDraft
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      await updateTunnelConfig({ torBridges: lines });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setSavingBridges(false);
     }
   };
 
@@ -515,6 +542,28 @@ export const TunnelPopover: React.FC = () => {
           })}
         </div>
 
+        {/* Transport & .onion Capability Strip */}
+        {(extTunnelStatus.quicDirect || isEnabled || !isTor) && (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-chrome-bg border border-chrome px-2.5 py-1.5 text-[10.5px]">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {extTunnelStatus.quicDirect ? (
+                <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-[var(--aether-success-border)]">
+                  {t('tunnel.quicDirectBadge')}
+                </span>
+              ) : isEnabled ? (
+                <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-[var(--aether-accent-soft-30)]">
+                  {t('tunnel.tunneledModeBadge')}
+                </span>
+              ) : null}
+            </div>
+            {!isTor && (
+              <span className="text-[10px] text-chrome-muted leading-snug">
+                {t('tunnel.onionActiveHint')}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Live Tor Bootstrap Progress, Engine & Circuit Identity */}
         {isTor && (
           <div className="rounded-xl bg-chrome-bg border border-[var(--aether-accent-soft-30)] p-3 space-y-2">
@@ -621,12 +670,79 @@ export const TunnelPopover: React.FC = () => {
               {t('tunnel.torNotice')}
             </div>
 
-            {!extTunnelStatus.onionSupported && (
+            {extTunnelStatus.onionSupported ? (
+              <div className="flex items-start gap-1.5 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] px-2.5 py-1.5 text-[10.5px] text-[var(--aether-success-fg)] leading-snug">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <span className="font-semibold">{t('tunnel.onionSupportedBadge')}</span>
+                  <p className="text-[10px] opacity-90 leading-snug">
+                    {t('tunnel.onionActiveHint')}
+                  </p>
+                </div>
+              </div>
+            ) : (
               <div className="flex items-start gap-1.5 rounded-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] px-2.5 py-1.5 text-[10.5px] text-[var(--aether-warning-fg)] leading-snug">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>{t('tunnel.torOnionUnsupported')}</span>
               </div>
             )}
+
+            {/* Ephemeral Private Isolation in Tor */}
+            <div className="pt-1.5 border-t border-[var(--aether-accent-soft-30)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-chrome">
+                  {t('tunnel.torEphemeralPrivate')}
+                </div>
+                <p className="text-[10px] text-chrome-muted leading-snug">
+                  {t('tunnel.torEphemeralPrivateDesc')}
+                </p>
+              </div>
+              <ToggleSwitch
+                size="sm"
+                ariaLabel={t('tunnel.torEphemeralPrivate')}
+                checked={Boolean(
+                  tunnelConfig.torEphemeralPrivate ?? extTunnelStatus.torEphemeralPrivate
+                )}
+                onChange={(v) => {
+                  void updateTunnelConfig({ torEphemeralPrivate: v }).catch(() =>
+                    showToast(t('common.actionFailed'), 'error')
+                  );
+                }}
+              />
+            </div>
+
+            {/* Pluggable Transport Bridges Editor */}
+            <div className="pt-1.5 border-t border-[var(--aether-accent-soft-30)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="tunnel-tor-bridges"
+                  className="text-[11px] font-semibold text-chrome"
+                >
+                  {t('tunnel.torBridgesLabel')}
+                </label>
+                <button
+                  type="button"
+                  disabled={savingBridges}
+                  onClick={() => void handleSaveBridges()}
+                  className="aether-btn-primary px-2.5 py-1 text-[10.5px] shrink-0"
+                >
+                  <Check className="w-3 h-3" />
+                  {t('common.save')}
+                </button>
+              </div>
+              <textarea
+                id="tunnel-tor-bridges"
+                aria-label={t('tunnel.torBridgesLabel')}
+                rows={2}
+                value={bridgesDraft}
+                onChange={(e) => setBridgesDraft(e.target.value)}
+                placeholder={t('tunnel.torBridgesPlaceholder')}
+                className="aether-input w-full px-2.5 py-1.5 text-[10.5px] font-mono resize-y"
+              />
+              <p className="text-[10px] text-chrome-muted leading-snug">
+                {t('tunnel.torBridgesHint')}
+              </p>
+            </div>
           </div>
         )}
 

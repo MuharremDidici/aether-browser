@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -9,6 +9,7 @@ import {
   Loader2,
   Lock,
   Plus,
+  Puzzle,
   RefreshCw,
   Server,
   Shield,
@@ -18,7 +19,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { TOR_EXIT_COUNTRIES } from '@shared/constants';
+import { INTERNAL_EXTENSIONS_URL, TOR_EXIT_COUNTRIES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
 import type { SecurityAuditSummary, ShieldConfig, TunnelMode } from '@shared/security-types';
@@ -38,6 +39,7 @@ type ExtendedSecurityAudit = SecurityAuditSummary & {
   helloHardwareBacked?: boolean;
 };
 import {
+  TabsCoreContext,
   useApi,
   useOverlayCore,
   usePermissionPrompt,
@@ -93,6 +95,7 @@ export const PrivacySecuritySection: React.FC<{
 }> = ({ compact = false, onSettingSaved }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const tabsCore = useContext(TabsCoreContext);
   const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlayCore();
   const { toggleForgetfulDomain } = usePermissionPrompt();
@@ -1184,6 +1187,48 @@ export const PrivacySecuritySection: React.FC<{
               </span>
             </SettingRow>
           ))}
+        </div>
+      </SettingCard>
+
+      {/* Chrome / MV3 Extensions */}
+      <SettingCard title={t('settings.extensionsSection')}>
+        <SettingRow
+          label={t('extensions.globalToggle')}
+          description={t('extensions.globalToggleDesc')}
+        >
+          <ToggleSwitch
+            ariaLabel={t('extensions.globalToggle')}
+            checked={settings.extensionsEnabled ?? true}
+            onChange={async (v) => {
+              try {
+                await api.settings.update({ extensionsEnabled: v });
+                onSettingSaved?.();
+                showToast(t('settings.savedToast'), 'shield');
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : t('common.actionFailed'),
+                  'error'
+                );
+              }
+            }}
+          />
+        </SettingRow>
+        <div className="pt-2 border-t border-chrome flex items-center justify-between gap-3">
+          <span className="text-[11.5px] text-chrome-muted">{t('extensions.subtitle')}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (tabsCore?.openInternalPage) {
+                void tabsCore.openInternalPage('extensions');
+              } else {
+                void api.tabs.create({ url: INTERNAL_EXTENSIONS_URL, activate: true });
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome shrink-0"
+          >
+            <Puzzle className="w-3.5 h-3.5 text-accent" />
+            <span>{t('extensions.title')}</span>
+          </button>
         </div>
       </SettingCard>
 
