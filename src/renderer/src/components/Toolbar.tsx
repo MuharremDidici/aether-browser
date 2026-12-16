@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronsRight,
@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  ProfilesContext,
   useApi,
   useOverlayCore,
   useSettingsCore,
@@ -21,8 +22,10 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { getContrastTextColor } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
+import { ProfileSwitcherPopover } from './popovers/ProfileSwitcherPopover';
 import { StudioLayoutButton } from './StudioLayoutButton';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -50,6 +53,8 @@ export const Toolbar: React.FC = React.memo(() => {
     registerDismissHandler,
   } = useOverlayCore();
   const { t } = useI18n();
+  const profilesCtx = useContext(ProfilesContext);
+  const activeProfile = profilesCtx?.activeProfile ?? null;
   const moreToolsLabel = t('toolbar.moreTools');
 
   const isVerticalLayout = settings.tabLayout === 'vertical';
@@ -63,6 +68,8 @@ export const Toolbar: React.FC = React.memo(() => {
 
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!overflowMenuOpen) return;
@@ -77,8 +84,17 @@ export const Toolbar: React.FC = React.memo(() => {
 
   useEffect(() => {
     if (!registerDismissHandler) return;
-    return registerDismissHandler(() => setOverflowMenuOpen(false));
+    return registerDismissHandler(() => {
+      setOverflowMenuOpen(false);
+      setProfileMenuOpen(false);
+    });
   }, [registerDismissHandler]);
+
+  useEffect(() => {
+    if (activePopover !== 'none') {
+      setProfileMenuOpen(false);
+    }
+  }, [activePopover]);
 
   const handleUnifiedBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
@@ -245,6 +261,34 @@ export const Toolbar: React.FC = React.memo(() => {
           <PanelRight className="w-4 h-4" />
         </NavButton>
 
+        {/* Profile Switcher Avatar */}
+        <button
+          ref={profileBtnRef}
+          type="button"
+          data-popover-trigger="profiles"
+          aria-label={t('profiles.title')}
+          aria-expanded={profileMenuOpen}
+          title={
+            activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
+          }
+          onClick={() => {
+            setOverflowMenuOpen(false);
+            setActivePopover('none');
+            setProfileMenuOpen((v) => !v);
+          }}
+          className={`app-no-drag w-7 h-7 rounded-full border flex items-center justify-center text-[13px] font-bold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
+            profileMenuOpen
+              ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
+              : 'border-chrome hover:border-chrome-strong'
+          }`}
+          style={{
+            backgroundColor: activeProfile?.avatarColor || '#6366f1',
+            color: getContrastTextColor(activeProfile?.avatarColor || '#6366f1'),
+          }}
+        >
+          {activeProfile?.avatarEmoji || activeProfile?.name?.charAt(0).toUpperCase() || '🌐'}
+        </button>
+
         {/* Main Browser Menu */}
         <NavButton
           label={t('toolbar.menu')}
@@ -344,6 +388,14 @@ export const Toolbar: React.FC = React.memo(() => {
           />
         </div>
       </AnchoredPopover>
+
+      {profileMenuOpen && profilesCtx && (
+        <ProfileSwitcherPopover
+          isOpen={profileMenuOpen}
+          onClose={() => setProfileMenuOpen(false)}
+          anchorRef={profileBtnRef}
+        />
+      )}
 
       {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}
       {activeTab?.isLoading && (

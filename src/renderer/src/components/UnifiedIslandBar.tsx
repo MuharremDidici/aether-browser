@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   Sun,
 } from 'lucide-react';
 import {
+  ProfilesContext,
   useApi,
   useOverlayCore,
   useSettingsCore,
@@ -26,8 +27,14 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { getGroupColorHex, normalizeHexColor, resolveThemePolarity } from '../utils/theme';
+import {
+  getContrastTextColor,
+  getGroupColorHex,
+  normalizeHexColor,
+  resolveThemePolarity,
+} from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
+import { ProfileSwitcherPopover } from './popovers/ProfileSwitcherPopover';
 import { Omnibox } from './Omnibox';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
@@ -67,12 +74,16 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     setGlassDrawerOpen,
   } = useOverlayCore();
   const { tunnelStatus } = useTunnel();
+  const profilesCtx = useContext(ProfilesContext);
+  const activeProfile = profilesCtx?.activeProfile ?? null;
   const { t } = useI18n();
 
   const isEcoSurface = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileBtnRef = useRef<HTMLButtonElement>(null);
   const lastWheelWorkspaceSwitchRef = useRef<number>(0);
 
   const mediaTabCount = useMemo(
@@ -93,8 +104,17 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   useEffect(() => {
     if (!registerDismissHandler) return;
-    return registerDismissHandler(() => setOverflowMenuOpen(false));
+    return registerDismissHandler(() => {
+      setOverflowMenuOpen(false);
+      setProfileMenuOpen(false);
+    });
   }, [registerDismissHandler]);
+
+  useEffect(() => {
+    if (activePopover !== 'none') {
+      setProfileMenuOpen(false);
+    }
+  }, [activePopover]);
 
   const workspaceColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
@@ -329,6 +349,33 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           {isDarkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </NavButton>
 
+        <button
+          ref={profileBtnRef}
+          type="button"
+          data-popover-trigger="profiles"
+          aria-label={t('profiles.title')}
+          aria-expanded={profileMenuOpen}
+          title={
+            activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
+          }
+          onClick={() => {
+            setOverflowMenuOpen(false);
+            setActivePopover('none');
+            setProfileMenuOpen((v) => !v);
+          }}
+          className={`app-no-drag w-7 h-7 rounded-full border flex items-center justify-center text-[13px] font-bold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
+            profileMenuOpen
+              ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
+              : 'border-chrome hover:border-chrome-strong'
+          }`}
+          style={{
+            backgroundColor: activeProfile?.avatarColor || '#6366f1',
+            color: getContrastTextColor(activeProfile?.avatarColor || '#6366f1'),
+          }}
+        >
+          {activeProfile?.avatarEmoji || activeProfile?.name?.charAt(0).toUpperCase() || '🌐'}
+        </button>
+
         <NavButton
           label={t('toolbar.menu')}
           active={activePopover === 'menu'}
@@ -452,6 +499,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
         </div>
       </AnchoredPopover>
+
+      {profileMenuOpen && profilesCtx && (
+        <ProfileSwitcherPopover
+          isOpen={profileMenuOpen}
+          onClose={() => setProfileMenuOpen(false)}
+          anchorRef={profileBtnRef}
+        />
+      )}
 
       {activeTab?.isLoading && (
         <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-transparent overflow-hidden z-20">

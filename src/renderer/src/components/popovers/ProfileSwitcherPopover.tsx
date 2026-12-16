@@ -1,0 +1,483 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  ExternalLink,
+  Lock,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import type { BrowserProfile } from '@shared/types';
+import { useProfiles, useToast } from '../../store/useBrowserStore';
+import { useI18n } from '../../i18n';
+import { getContrastTextColor } from '../../utils/theme';
+import { AnchoredPopover } from '../AnchoredPopover';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
+
+const PROFILE_COLOR_SWATCHES = [
+  '#6366f1',
+  '#10b981',
+  '#06b6d4',
+  '#f59e0b',
+  '#f43f5e',
+  '#8b5cf6',
+  '#ec4899',
+  '#0ea5e9',
+] as const;
+
+const PROFILE_EMOJIS = ['🌐', '💼', '🎮', '🧪', '🎨', '🛡️', '🚀', '📚'] as const;
+
+interface ProfileFormFieldsProps {
+  title: string;
+  name: string;
+  onNameChange: (val: string) => void;
+  avatarColor: string;
+  onAvatarColorChange: (val: string) => void;
+  avatarEmoji: string;
+  onAvatarEmojiChange: (val: string) => void;
+  submitLabel: string;
+  onSubmit: (e: React.FormEvent) => void;
+  onCancel: () => void;
+  busy?: boolean;
+}
+
+const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
+  title,
+  name,
+  onNameChange,
+  avatarColor,
+  onAvatarColorChange,
+  avatarEmoji,
+  onAvatarEmojiChange,
+  submitLabel,
+  onSubmit,
+  onCancel,
+  busy = false,
+}) => {
+  const { t } = useI18n();
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      className="p-3 rounded-xl bg-chrome-bg border border-accent space-y-2.5"
+    >
+      <div className="aether-section-label text-accent">{title}</div>
+      <label className="block space-y-1">
+        <span className="text-[11px] font-medium text-chrome-muted">
+          {t('profiles.nameLabel')}
+        </span>
+        <input
+          autoFocus
+          type="text"
+          aria-label={t('profiles.nameLabel')}
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+          placeholder={t('profiles.namePlaceholder')}
+          maxLength={64}
+          className="aether-input w-full px-2.5 py-1.5 text-[12px]"
+        />
+      </label>
+
+      <div className="space-y-1">
+        <span className="block text-[11px] font-medium text-chrome-muted">
+          {t('profiles.avatarEmoji')}
+        </span>
+        <div className="grid grid-cols-8 gap-1">
+          {PROFILE_EMOJIS.map((emoji) => {
+            const selected = avatarEmoji === emoji;
+            return (
+              <button
+                key={emoji}
+                type="button"
+                aria-label={emoji}
+                aria-pressed={selected}
+                onClick={() => onAvatarEmojiChange(emoji)}
+                className={`h-7 rounded-lg border text-[14px] flex items-center justify-center transition-colors ${
+                  selected
+                    ? 'bg-accent-soft border-accent'
+                    : 'bg-chrome-surface border-chrome hover:border-chrome-strong'
+                }`}
+              >
+                {emoji}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <span className="block text-[11px] font-medium text-chrome-muted">
+          {t('profiles.avatarColor')}
+        </span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {PROFILE_COLOR_SWATCHES.map((hex) => {
+            const selected = avatarColor.toLowerCase() === hex.toLowerCase();
+            return (
+              <button
+                key={hex}
+                type="button"
+                aria-label={hex}
+                aria-pressed={selected}
+                onClick={() => onAvatarColorChange(hex)}
+                className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
+                  selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
+              >
+                {selected && <Check className="w-3 h-3 stroke-[3]" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 pt-0.5">
+        <button
+          type="submit"
+          disabled={busy || !name.trim()}
+          className="aether-btn-primary flex-1 py-1.5 text-[11.5px]"
+        >
+          <Check className="w-3.5 h-3.5" />
+          <span>{submitLabel}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="aether-btn-secondary px-3 py-1.5 text-[11.5px]"
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
+  const {
+    profiles,
+    activeProfileId,
+    createProfile,
+    updateProfile,
+    deleteProfile,
+    switchProfile,
+  } = useProfiles();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newColor, setNewColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
+  const [newEmoji, setNewEmoji] = useState<string>(PROFILE_EMOJIS[0]);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editColor, setEditColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
+  const [editEmoji, setEditEmoji] = useState<string>(PROFILE_EMOJIS[0]);
+
+  const [busy, setBusy] = useState(false);
+
+  const startEdit = (profile: BrowserProfile) => {
+    setCreating(false);
+    setEditingId(profile.id);
+    setEditName(profile.name);
+    setEditColor(profile.avatarColor || PROFILE_COLOR_SWATCHES[0]);
+    setEditEmoji(profile.avatarEmoji || PROFILE_EMOJIS[0]);
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    try {
+      const created = await createProfile({
+        name: trimmed,
+        avatarColor: newColor,
+        avatarEmoji: newEmoji,
+      });
+      if (created) {
+        showToast(t('profiles.createdToast', { name: created.name }), 'success');
+        setNewName('');
+        setCreating(false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingId || !editName.trim() || busy) return;
+    setBusy(true);
+    try {
+      const updated = await updateProfile({
+        id: editingId,
+        name: editName.trim(),
+        avatarColor: editColor,
+        avatarEmoji: editEmoji,
+      });
+      if (updated) {
+        showToast(t('profiles.updatedToast'), 'success');
+        setEditingId(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitch = async (profile: BrowserProfile) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await switchProfile(profile.id);
+      if (res?.ok) {
+        showToast(t('profiles.switchedToast', { name: profile.name }), 'success');
+        onClose?.();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (profile: BrowserProfile) => {
+    if (profile.id === 'default' || busy) return;
+    setBusy(true);
+    try {
+      const ok = await deleteProfile(profile.id);
+      if (ok) {
+        showToast(t('profiles.deletedToast'), 'info');
+        if (editingId === profile.id) {
+          setEditingId(null);
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5">
+      <div className="space-y-1.5">
+        {profiles.map((profile) => {
+          const isActive = profile.id === activeProfileId;
+          const isDefault = profile.id === 'default';
+          const isEditing = editingId === profile.id;
+
+          if (isEditing) {
+            return (
+              <ProfileFormFields
+                key={profile.id}
+                title={t('profiles.edit')}
+                name={editName}
+                onNameChange={setEditName}
+                avatarColor={editColor}
+                onAvatarColorChange={setEditColor}
+                avatarEmoji={editEmoji}
+                onAvatarEmojiChange={setEditEmoji}
+                submitLabel={t('common.save')}
+                onSubmit={(e) => void handleSaveEdit(e)}
+                onCancel={() => setEditingId(null)}
+                busy={busy}
+              />
+            );
+          }
+
+          const swatchHex = profile.avatarColor || PROFILE_COLOR_SWATCHES[0];
+
+          return (
+            <div
+              key={profile.id}
+              data-profile-id={profile.id}
+              data-profile-active={isActive ? 'true' : 'false'}
+              className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl border transition-colors ${
+                isActive
+                  ? 'bg-accent-soft border-accent text-chrome'
+                  : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-chrome'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`${t('profiles.switch')}: ${profile.name}`}
+                onClick={() => void handleSwitch(profile)}
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+              >
+                <span
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[15px] shrink-0 shadow-sm border border-white/15"
+                  style={{
+                    backgroundColor: swatchHex,
+                    color: getContrastTextColor(swatchHex),
+                  }}
+                >
+                  {profile.avatarEmoji || profile.name.charAt(0).toUpperCase() || '🌐'}
+                </span>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[12.5px] font-semibold truncate">{profile.name}</span>
+                    {isActive && (
+                      <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]">
+                        {t('profiles.activeBadge')}
+                      </span>
+                    )}
+                    {isDefault && (
+                      <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary">
+                        {t('profiles.defaultBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10.5px] text-chrome-muted truncate flex items-center gap-1 mt-0.5">
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                    <span>{t('profiles.launchWindow')}</span>
+                  </div>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  aria-label={`${t('profiles.edit')} ${profile.name}`}
+                  title={t('profiles.edit')}
+                  onClick={() => startEdit(profile)}
+                  className="btn-ghost w-7 h-7"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                {isDefault ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-label={`${t('profiles.delete')} ${profile.name}`}
+                    title={t('profiles.deleteProtected')}
+                    className="btn-ghost w-7 h-7 opacity-35 cursor-not-allowed"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`${t('profiles.delete')} ${profile.name}`}
+                    title={t('profiles.delete')}
+                    onClick={() => void handleDelete(profile)}
+                    className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {creating ? (
+        <ProfileFormFields
+          title={t('profiles.create')}
+          name={newName}
+          onNameChange={setNewName}
+          avatarColor={newColor}
+          onAvatarColorChange={setNewColor}
+          avatarEmoji={newEmoji}
+          onAvatarEmojiChange={setNewEmoji}
+          submitLabel={t('common.add')}
+          onSubmit={(e) => void handleCreate(e)}
+          onCancel={() => {
+            setCreating(false);
+            setNewName('');
+          }}
+          busy={busy}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setEditingId(null);
+            setCreating(true);
+          }}
+          className="aether-btn-secondary w-full py-1.5 text-[12px]"
+        >
+          <Plus className="w-3.5 h-3.5 text-accent" />
+          <span>{t('profiles.create')}</span>
+        </button>
+      )}
+    </div>
+  );
+};
+
+export interface ProfileSwitcherPopoverProps {
+  isOpen?: boolean;
+  onClose?: () => void;
+  anchorRef?: React.RefObject<HTMLElement | null>;
+}
+
+export const ProfileSwitcherPopover: React.FC<ProfileSwitcherPopoverProps> = ({
+  isOpen = true,
+  onClose,
+  anchorRef,
+}) => {
+  const { t } = useI18n();
+  const fallbackRect = usePopoverAnchorRect(isOpen && !anchorRef, [
+    popoverTriggerSelector('profiles'),
+    ariaLabelButtonSelector(t('profiles.title')),
+  ]);
+
+  if (!isOpen) return null;
+
+  return (
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={onClose ?? (() => {})}
+      ariaLabel={t('profiles.title')}
+      anchorRef={anchorRef}
+      anchorRect={anchorRef ? undefined : fallbackRect}
+      align="end"
+      widthClassName="w-[372px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+          <Users className="w-3.5 h-3.5" />
+        </div>
+      }
+      title={t('profiles.title')}
+      subtitle={t('profiles.subtitle')}
+    >
+      <div className="p-3.5">
+        <ProfileSwitcherContent onClose={onClose} />
+      </div>
+    </AnchoredPopover>
+  );
+};
+ProfileSwitcherPopover.displayName = 'ProfileSwitcherPopover';
+
+export const ProfilesPageView: React.FC = () => {
+  const { t } = useI18n();
+
+  return (
+    <div className="w-full h-full overflow-y-auto bg-chrome-bg text-chrome">
+      <div className="max-w-2xl mx-auto px-6 py-7 space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-[20px] font-bold tracking-tight text-chrome">
+              {t('profiles.title')}
+            </h1>
+            <p className="text-[12.5px] text-chrome-muted">{t('profiles.subtitle')}</p>
+          </div>
+        </div>
+
+        <div className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-chrome">
+          <ProfileSwitcherContent />
+        </div>
+      </div>
+    </div>
+  );
+};
+ProfilesPageView.displayName = 'ProfilesPageView';

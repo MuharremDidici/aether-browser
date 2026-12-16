@@ -16,6 +16,12 @@ const VaultPage = lazy(() => import('./VaultPage').then((m) => ({ default: m.Vau
 const SettingsPage = lazy(() =>
   import('./SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const ExtensionsPage = lazy(() =>
+  import('./ExtensionsPage').then((m) => ({ default: m.ExtensionsPage }))
+);
+const ProfilesPageView = lazy(() =>
+  import('../popovers/ProfileSwitcherPopover').then((m) => ({ default: m.ProfilesPageView }))
+);
 const ErrorPage = lazy(() => import('./ErrorPage').then((m) => ({ default: m.ErrorPage })));
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
@@ -73,6 +79,12 @@ export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }
         break;
       case 'settings':
         content = <SettingsPage url={url} initialSection={parseSettingsSection(url)} />;
+        break;
+      case 'extensions':
+        content = <ExtensionsPage />;
+        break;
+      case 'profiles':
+        content = <ProfilesPageView />;
         break;
       case 'error':
         content = <ErrorPage url={url} tabId={tabId} />;
