@@ -135,6 +135,7 @@ pub(crate) fn resolve_external_uri_action(
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::PermissionsStore;
     use crate::events::UserEvent;
     use std::collections::HashMap;
@@ -158,7 +159,6 @@ mod imp {
         PermissionRequestedEventHandler,
     };
     use windows::core::{Interface, PWSTR};
-    use wry::{WebView, WebViewExtWindows};
 
     enum PendingPermissionTarget {
         Permission(ICoreWebView2PermissionRequestedEventArgs),
@@ -318,13 +318,13 @@ mod imp {
 
     /// Hooks `ICoreWebView2::add_PermissionRequested` and `ICoreWebView2_18::add_LaunchingExternalUriScheme`
     /// for real per-origin permissions management, deferring `"ask"` prompts to the Chrome UI.
-    pub fn attach_permission_handler(
-        webview: &WebView,
+    pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         permissions_store: PermissionsStore,
         is_private: bool,
     ) {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return;
             };
             let core_ptr = core.as_raw() as usize;
@@ -543,11 +543,11 @@ mod imp {
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::{PermissionsStore, ResolvedPermissionInfo};
-    use wry::WebView;
 
-    pub fn attach_permission_handler(
-        _webview: &WebView,
+    pub fn attach_permission_handler<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _permissions_store: PermissionsStore,
         _is_private: bool,
     ) {

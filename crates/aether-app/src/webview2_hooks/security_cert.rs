@@ -208,13 +208,12 @@ pub fn clear_all_temp_cert_bypasses() {
 
 /// Clears WebView2's internal `ALWAYS_ALLOW` server certificate error actions on a live WebView.
 #[cfg(target_os = "windows")]
-pub fn clear_server_certificate_error_actions(webview: &wry::WebView) {
+pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(webview: &W) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_14;
     use windows::core::Interface;
-    use wry::WebViewExtWindows;
 
     unsafe {
-        if let Ok(core) = webview.controller().CoreWebView2() {
+        if let Some(core) = webview.wv_core() {
             if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
                 let _ = core14.ClearServerCertificateErrorActions(None);
             }
@@ -223,7 +222,7 @@ pub fn clear_server_certificate_error_actions(webview: &wry::WebView) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn clear_server_certificate_error_actions(_webview: &wry::WebView) {}
+pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(_webview: &W) {}
 
 /// Validates that a CDP `Security.visibleSecurityStateChanged` event matches the WebView's
 /// current HTTPS `sender.Source()` origin and is not stale relative to `current_top_url`.

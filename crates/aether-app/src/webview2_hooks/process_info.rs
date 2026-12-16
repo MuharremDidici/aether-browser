@@ -33,6 +33,7 @@ pub(crate) fn merge_sync_pids_with_cached_frames(
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::ProcessExtendedInfo;
     use std::collections::{HashMap, HashSet};
     use std::sync::{Mutex, OnceLock};
@@ -45,7 +46,6 @@ mod imp {
     };
     use webview2_com::{take_pwstr, GetProcessExtendedInfosCompletedHandler};
     use windows::core::{Interface, BOOL, PWSTR};
-    use wry::{WebView, WebViewExtWindows};
 
     const MAX_CACHED_ENVS: usize = 16;
 
@@ -96,9 +96,9 @@ mod imp {
 
     /// Returns an opaque identifier for the WebView2 `ICoreWebView2Environment` COM object so
     /// callers can deduplicate process queries across tabs sharing one `WebContext`.
-    pub fn get_webview_env_key(webview: &WebView) -> Option<usize> {
+    pub fn get_webview_env_key<W: AsWebViewRef + ?Sized>(webview: &W) -> Option<usize> {
         unsafe {
-            let core = webview.controller().CoreWebView2().ok()?;
+            let core = webview.wv_core()?;
             let core2 = core.cast::<ICoreWebView2_2>().ok()?;
             let env = core2.Environment().ok()?;
             Some(env.as_raw() as usize)
@@ -107,10 +107,10 @@ mod imp {
 
     /// Enumerates real Aether-owned WebView2 process PIDs & kinds via `BrowserProcessId()`
     /// and `ICoreWebView2Environment8::GetProcessInfos()`.
-    pub fn get_webview_process_pids(webview: &WebView) -> Vec<(u32, String)> {
+    pub fn get_webview_process_pids<W: AsWebViewRef + ?Sized>(webview: &W) -> Vec<(u32, String)> {
         let mut out: Vec<(u32, String)> = Vec::new();
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return out;
             };
             let mut browser_pid = 0u32;
@@ -271,12 +271,14 @@ mod imp {
     /// Queries `ICoreWebView2Environment13::GetProcessExtendedInfos` (asynchronously updating a
     /// per-environment cache with `AssociatedFrameInfos()` source URLs) and merges with synchronous
     /// `ICoreWebView2Environment8::GetProcessInfos` so callers always receive valid process info.
-    pub fn get_webview_process_extended_infos(webview: &WebView) -> Vec<ProcessExtendedInfo> {
+    pub fn get_webview_process_extended_infos<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+    ) -> Vec<ProcessExtendedInfo> {
         let sync_pids = get_webview_process_pids(webview);
 
         let mut env_key_opt: Option<usize> = None;
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 let mut browser_pid = 0u32;
                 let _ = core.BrowserProcessId(&mut browser_pid);
                 if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
@@ -318,19 +320,21 @@ mod imp {
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::ProcessExtendedInfo;
     use std::collections::HashSet;
-    use wry::WebView;
 
     pub fn evict_extended_cache_for_env(_env_key: usize) {}
     pub fn prune_extended_cache(_active_env_keys: &HashSet<usize>) {}
-    pub fn get_webview_env_key(_webview: &WebView) -> Option<usize> {
+    pub fn get_webview_env_key<W: AsWebViewRef + ?Sized>(_webview: &W) -> Option<usize> {
         None
     }
-    pub fn get_webview_process_pids(_webview: &WebView) -> Vec<(u32, String)> {
+    pub fn get_webview_process_pids<W: AsWebViewRef + ?Sized>(_webview: &W) -> Vec<(u32, String)> {
         Vec::new()
     }
-    pub fn get_webview_process_extended_infos(_webview: &WebView) -> Vec<ProcessExtendedInfo> {
+    pub fn get_webview_process_extended_infos<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+    ) -> Vec<ProcessExtendedInfo> {
         Vec::new()
     }
 }

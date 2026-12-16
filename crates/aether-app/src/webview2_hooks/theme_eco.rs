@@ -1,12 +1,12 @@
 //! WebView2 theme mapping, Chromium hardening flags, Eco throttling, memory target,
 //! media/audio controls, tracking prevention, User-Agent presets, and browsing data clearing.
 
+use super::AsWebViewRef;
 use crate::events::UserEvent;
 use aether_core::models::ShieldConfig;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use tao::event_loop::EventLoopProxy;
-use wry::WebView;
 
 static PRIMARY_MONITOR_REFRESH_HZ: OnceLock<u32> = OnceLock::new();
 
@@ -419,15 +419,15 @@ pub fn build_media_control_script(action: &str) -> Option<String> {
 
 /// Applies or clears background eco throttling (pausing muted/audioless media and throttling
 /// `requestAnimationFrame` to `max_fps`) on a tab `WebView`.
-pub fn apply_background_eco_throttle(
-    webview: &WebView,
+pub fn apply_background_eco_throttle<W: AsWebViewRef + ?Sized>(
+    webview: &W,
     is_background: bool,
     suspend_audioless_media: bool,
     max_fps: u32,
 ) {
     let script =
         build_background_eco_throttle_script(is_background, suspend_audioless_media, max_fps);
-    let _ = webview.evaluate_script(&script);
+    let _ = webview.wv_eval(&script);
 }
 
 #[derive(Debug, Default, Clone)]
@@ -479,7 +479,6 @@ mod imp {
         TrySuspendCompletedHandler,
     };
     use windows::core::{w, Interface, HSTRING};
-    use wry::WebViewExtWindows;
 
     thread_local! {
         static TAB_ECO_SCRIPTS: RefCell<HashMap<String, EcoScriptSlot>> = RefCell::new(HashMap::new());
@@ -493,8 +492,8 @@ mod imp {
 
     /// Registers the Eco rAF throttle via `AddScriptToExecuteOnDocumentCreated` so navigations
     /// in background tabs inherit throttling immediately, AND applies it to the live document.
-    pub fn apply_background_eco_throttle_for_tab(
-        webview: &WebView,
+    pub fn apply_background_eco_throttle_for_tab<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: &str,
         is_background: bool,
         suspend_audioless_media: bool,
@@ -511,10 +510,10 @@ mod imp {
 
         let script =
             build_background_eco_throttle_script(is_background, suspend_audioless_media, max_fps);
-        let _ = webview.evaluate_script(&script);
+        let _ = webview.wv_eval(&script);
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return;
             };
             let (old_id, gen) = TAB_ECO_SCRIPTS.with(|m| {
@@ -558,9 +557,13 @@ mod imp {
         }
     }
 
-    pub fn suspend_webview(webview: &WebView, tab_id: String, proxy: EventLoopProxy<UserEvent>) {
+    pub fn suspend_webview<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        tab_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
                     let tid = tab_id.clone();
                     let prx = proxy.clone();
@@ -584,9 +587,9 @@ mod imp {
         });
     }
 
-    pub fn resume_webview(webview: &WebView) {
+    pub fn resume_webview<W: AsWebViewRef + ?Sized>(webview: &W) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
                     let _ = core3.Resume();
                 }
@@ -596,9 +599,9 @@ mod imp {
 
     /// Sets WebView2 memory usage target level (`ICoreWebView2_19::SetMemoryUsageTargetLevel`).
     /// Returns `true` if applied, or `false` cleanly on older WebView2 runtimes.
-    pub fn set_memory_usage_target_low(webview: &WebView, low: bool) -> bool {
+    pub fn set_memory_usage_target_low<W: AsWebViewRef + ?Sized>(webview: &W, low: bool) -> bool {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return false;
             };
             let Ok(core19) = core.cast::<ICoreWebView2_19>() else {
@@ -615,8 +618,8 @@ mod imp {
 
     /// Async media control handler that awaits `play`/`pause`/`toggle`/`pip` via CDP `Runtime.evaluate`
     /// and resolves IPC with confirmed DOM media state (`hasMedia`, `isPlaying`, `isPaused`, or `active` for PiP).
-    pub fn control_tab_media_async(
-        webview: &WebView,
+    pub fn control_tab_media_async<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: String,
         action: &str,
         ipc_id: String,
@@ -702,7 +705,7 @@ mod imp {
         type MediaFinishSlot = Arc<Mutex<Option<(String, String, EventLoopProxy<UserEvent>)>>>;
         let finish_slot: MediaFinishSlot = Arc::new(Mutex::new(Some((tab_id, ipc_id, proxy))));
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 if let Some((_, id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
                     if !id.is_empty() {
                         let _ = p.send_event(UserEvent::ResolveIpc {
@@ -769,14 +772,14 @@ mod imp {
 
     /// Sets `ICoreWebView2Profile::SetPreferredColorScheme` so websites (`prefers-color-scheme`)
     /// and native WebView2 surfaces track Aether's active theme.
-    pub fn set_preferred_color_scheme(webview: &WebView, theme: &str) {
+    pub fn set_preferred_color_scheme<W: AsWebViewRef + ?Sized>(webview: &W, theme: &str) {
         let scheme = match map_theme_to_color_scheme_name(theme) {
             "light" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
             "dark" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
             _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
         };
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         let _ = profile.SetPreferredColorScheme(scheme);
@@ -789,13 +792,13 @@ mod imp {
     /// Updates WebView2 Tracking Prevention level on a live WebView2 profile:
     /// `STRICT` when `strict` is true, `BALANCED` when `block_third_party_cookies` is true,
     /// else `NONE`.
-    pub fn update_tracking_prevention_with_strict(
-        webview: &WebView,
+    pub fn update_tracking_prevention_with_strict<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         block_third_party_cookies: bool,
         strict: bool,
     ) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
@@ -818,13 +821,16 @@ mod imp {
     /// Uses `BALANCED` instead of `STRICT` when enabled so cross-domain OAuth/SSO & anti-bot
     /// flows (e.g. X/Twitter, Arkose, Google Sign-In) are not broken while Shield enforces tracker rules.
     #[allow(dead_code)]
-    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
+    pub fn update_tracking_prevention<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        block_third_party_cookies: bool,
+    ) {
         update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
     }
 
-    pub fn set_webview_muted(webview: &WebView, muted: bool) {
+    pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(webview: &W, muted: bool) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
                     let _ = core8.SetIsMuted(muted);
                 }
@@ -832,14 +838,16 @@ mod imp {
         }
     }
 
-    pub fn set_zoom_factor(webview: &WebView, factor: f64) {
-        unsafe {
-            let _ = webview.controller().SetZoomFactor(factor);
+    pub fn set_zoom_factor<W: AsWebViewRef + ?Sized>(webview: &W, factor: f64) {
+        if let Some(ctrl) = webview.wv_controller() {
+            unsafe {
+                let _ = ctrl.SetZoomFactor(factor);
+            }
         }
     }
 
     /// Sets User-Agent preset; `"default"` or empty string resets back to WebView2's native UA.
-    pub fn apply_user_agent_preset(webview: &WebView, preset: &str) {
+    pub fn apply_user_agent_preset<W: AsWebViewRef + ?Sized>(webview: &W, preset: &str) {
         let ua = match preset {
             "default" | "" => "",
             "chrome-win" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
@@ -848,7 +856,7 @@ mod imp {
             _ => return,
         };
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(settings) = core.Settings() {
                     if let Ok(settings2) = settings.cast::<ICoreWebView2Settings2>() {
                         let _ = settings2.SetUserAgent(&HSTRING::from(ua));
@@ -858,17 +866,19 @@ mod imp {
         }
     }
 
-    pub fn clear_webview2_browsing_data(webview: &WebView) {
+    pub fn clear_webview2_browsing_data<W: AsWebViewRef + ?Sized>(webview: &W) {
         clear_webview2_browsing_data_with_done(webview, |_| {});
     }
 
-    pub fn clear_webview2_browsing_data_with_done<F>(webview: &WebView, on_done: F)
-    where
+    pub fn clear_webview2_browsing_data_with_done<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        on_done: F,
+    ) where
         F: FnOnce(bool) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(on_done)));
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
@@ -894,8 +904,8 @@ mod imp {
         }
     }
 
-    pub fn clear_webview2_browsing_data_granular(
-        webview: &WebView,
+    pub fn clear_webview2_browsing_data_granular<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         cookies: bool,
         cache: bool,
         local_storage: bool,
@@ -911,8 +921,8 @@ mod imp {
         );
     }
 
-    pub fn clear_webview2_browsing_data_granular_with_done<F>(
-        webview: &WebView,
+    pub fn clear_webview2_browsing_data_granular_with_done<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
         cookies: bool,
         cache: bool,
         local_storage: bool,
@@ -941,7 +951,7 @@ mod imp {
         let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(bits);
         let cb_slot = Arc::new(Mutex::new(Some(on_done)));
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
@@ -985,8 +995,8 @@ mod imp {
     use super::*;
 
     pub fn cleanup_tab_eco_script(_tab_id: &str) {}
-    pub fn apply_background_eco_throttle_for_tab(
-        webview: &WebView,
+    pub fn apply_background_eco_throttle_for_tab<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         _tab_id: &str,
         is_background: bool,
         suspend_audioless_media: bool,
@@ -994,29 +1004,36 @@ mod imp {
     ) {
         apply_background_eco_throttle(webview, is_background, suspend_audioless_media, max_fps);
     }
-    pub fn set_preferred_color_scheme(_webview: &WebView, _theme: &str) {}
-    pub fn update_tracking_prevention_with_strict(
-        _webview: &WebView,
+    pub fn set_preferred_color_scheme<W: AsWebViewRef + ?Sized>(_webview: &W, _theme: &str) {}
+    pub fn update_tracking_prevention_with_strict<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _block_third_party_cookies: bool,
         _strict: bool,
     ) {
     }
     #[allow(dead_code)]
-    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
+    pub fn update_tracking_prevention<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        block_third_party_cookies: bool,
+    ) {
         update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
     }
-    pub fn suspend_webview(_webview: &WebView, tab_id: String, proxy: EventLoopProxy<UserEvent>) {
+    pub fn suspend_webview<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        tab_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
         let _ = proxy.send_event(UserEvent::TabSuspendCompleted {
             tab_id,
             succeeded: false,
         });
     }
-    pub fn resume_webview(_webview: &WebView) {}
-    pub fn set_memory_usage_target_low(_webview: &WebView, _low: bool) -> bool {
+    pub fn resume_webview<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn set_memory_usage_target_low<W: AsWebViewRef + ?Sized>(_webview: &W, _low: bool) -> bool {
         false
     }
-    pub fn control_tab_media_async(
-        _webview: &WebView,
+    pub fn control_tab_media_async<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _tab_id: String,
         _action: &str,
         ipc_id: String,
@@ -1030,20 +1047,20 @@ mod imp {
             });
         }
     }
-    pub fn set_webview_muted(_webview: &WebView, _muted: bool) {}
-    pub fn set_zoom_factor(_webview: &WebView, _factor: f64) {}
-    pub fn apply_user_agent_preset(_webview: &WebView, _preset: &str) {}
-    pub fn clear_webview2_browsing_data(_webview: &WebView) {}
-    pub fn clear_webview2_browsing_data_granular(
-        _webview: &WebView,
+    pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(_webview: &W, _muted: bool) {}
+    pub fn set_zoom_factor<W: AsWebViewRef + ?Sized>(_webview: &W, _factor: f64) {}
+    pub fn apply_user_agent_preset<W: AsWebViewRef + ?Sized>(_webview: &W, _preset: &str) {}
+    pub fn clear_webview2_browsing_data<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn clear_webview2_browsing_data_granular<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _cookies: bool,
         _cache: bool,
         _local_storage: bool,
         _range_ms: Option<u64>,
     ) {
     }
-    pub fn clear_webview2_browsing_data_granular_with_done<F>(
-        _webview: &WebView,
+    pub fn clear_webview2_browsing_data_granular_with_done<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
         _cookies: bool,
         _cache: bool,
         _local_storage: bool,

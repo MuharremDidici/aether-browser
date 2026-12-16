@@ -1,13 +1,12 @@
 //! Chrome DevTools Protocol (CDP), page extraction, capture, print-to-PDF, and find-in-page hooks.
 
-use super::escape_html;
+use super::{escape_html, AsWebViewRef};
 use crate::events::UserEvent;
 use aether_core::models::ScreenshotClip;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
-use wry::WebView;
 
 /// Extracts `(width, height)` from a PNG IHDR chunk (bytes 16..24).
 pub fn parse_png_dimensions(png_bytes: &[u8]) -> Option<(u32, u32)> {
@@ -273,7 +272,6 @@ mod imp {
     };
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use wry::WebViewExtWindows;
 
     /// Reads the exact byte payload from an `IStream` using `IStream::Stat().cbSize`
     /// (prevents trailing uninitialized `GlobalSize` padding bytes in PNG/JPEG captures).
@@ -306,9 +304,9 @@ mod imp {
     }
 
     /// Triggers V8/Blink garbage collection on a WebView2 instance via CDP `HeapProfiler.collectGarbage`.
-    pub fn collect_garbage_cdp(webview: &WebView) -> bool {
+    pub fn collect_garbage_cdp<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return false;
             };
             core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), None)
@@ -318,14 +316,14 @@ mod imp {
 
     /// Applies real Opera GX+ per-tab network throttling via Chrome DevTools Protocol
     /// (`Network.enable` + `Network.emulateNetworkConditions`, and `Network.disable` when off).
-    pub fn apply_network_throttle_cdp(
-        webview: &WebView,
+    pub fn apply_network_throttle_cdp<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         enabled: bool,
         download_kbps: u64,
         upload_kbps: u64,
     ) -> bool {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return false;
             };
             if !enabled {
@@ -371,8 +369,8 @@ mod imp {
 
     /// Clears origin storage (`cookies,local_storage,indexeddb,cache_storage,service_workers`)
     /// via CDP `Storage.clearDataForOrigin`, invoking `on_done(ok)` when CDP completes.
-    pub fn clear_origin_storage_cdp_with_done<F>(
-        webview: &WebView,
+    pub fn clear_origin_storage_cdp_with_done<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
         origin: &str,
         on_done: F,
     ) -> bool
@@ -387,7 +385,7 @@ mod imp {
             return false;
         };
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
                     cb(false);
                 }
@@ -418,14 +416,14 @@ mod imp {
     /// Clears origin storage (`cookies,local_storage,indexeddb,cache_storage,service_workers`)
     /// via CDP `Storage.clearDataForOrigin` for Forgetful Browsing.
     #[allow(dead_code)]
-    pub fn clear_origin_storage_cdp(webview: &WebView, origin: &str) -> bool {
+    pub fn clear_origin_storage_cdp<W: AsWebViewRef + ?Sized>(webview: &W, origin: &str) -> bool {
         clear_origin_storage_cdp_with_done(webview, origin, |_| {})
     }
 
     /// Captures a PNG screenshot via CDP `Page.captureScreenshot` with optional `clip` or
     /// `captureBeyondViewport`, delivering decoded PNG bytes to `callback`.
-    fn capture_screenshot_cdp<F>(
-        webview: &WebView,
+    fn capture_screenshot_cdp<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
         clip: Option<ScreenshotClip>,
         capture_beyond_viewport: bool,
         callback: F,
@@ -434,7 +432,7 @@ mod imp {
     {
         let cb_slot = Arc::new(Mutex::new(Some(callback)));
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
                     cb(None);
                 }
@@ -473,7 +471,7 @@ mod imp {
 
     /// Captures a full-page PNG screenshot via CDP `Page.captureScreenshot` (`captureBeyondViewport: true`)
     /// and delivers the decoded PNG bytes to `callback`.
-    pub fn capture_fullpage_screenshot_cdp<F>(webview: &WebView, callback: F)
+    pub fn capture_fullpage_screenshot_cdp<W: AsWebViewRef + ?Sized, F>(webview: &W, callback: F)
     where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
@@ -482,13 +480,16 @@ mod imp {
 
     /// Captures a clipped region PNG screenshot via CDP `Page.captureScreenshot`, offsetting
     /// viewport-relative `clip` coordinates by `(window.scrollX, window.scrollY)`.
-    pub fn capture_region_screenshot_cdp<F>(webview: &WebView, clip: ScreenshotClip, callback: F)
-    where
+    pub fn capture_region_screenshot_cdp<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        clip: ScreenshotClip,
+        callback: F,
+    ) where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(callback)));
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
                     cb(None);
                 }
@@ -558,8 +559,8 @@ mod imp {
         }
     }
 
-    pub fn extract_translatable_nodes_async(
-        webview: &WebView,
+    pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: String,
         target_lang: String,
         ipc_id: String,
@@ -608,7 +609,7 @@ mod imp {
         };
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
                 return;
             };
@@ -640,7 +641,7 @@ mod imp {
         }
     }
 
-    pub fn apply_translated_nodes(webview: &WebView, translations: &[String]) {
+    pub fn apply_translated_nodes<W: AsWebViewRef + ?Sized>(webview: &W, translations: &[String]) {
         let arr_json = serde_json::to_string(translations).unwrap_or_else(|_| "[]".into());
         let script = format!(
             r#"(() => {{
@@ -655,11 +656,11 @@ mod imp {
   }}
 }})()"#
         );
-        let _ = webview.evaluate_script(&script);
+        let _ = webview.wv_eval(&script);
     }
 
-    pub fn restore_translated_nodes(webview: &WebView) {
-        let _ = webview.evaluate_script(
+    pub fn restore_translated_nodes<W: AsWebViewRef + ?Sized>(webview: &W) {
+        let _ = webview.wv_eval(
             r#"(() => {
   const nodes = window.__aetherTransNodes || [];
   const origMap = window.__aetherOrigText;
@@ -671,8 +672,11 @@ mod imp {
         );
     }
 
-    pub fn print_to_pdf_with_done<F>(webview: &WebView, download_dir: PathBuf, on_done: F)
-    where
+    pub fn print_to_pdf_with_done<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        download_dir: PathBuf,
+        on_done: F,
+    ) where
         F: FnOnce(Result<PathBuf, String>) + Send + 'static,
     {
         let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
@@ -685,7 +689,7 @@ mod imp {
         };
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
                 return;
             };
@@ -727,8 +731,8 @@ mod imp {
         }
     }
 
-    pub fn print_to_pdf_async(
-        webview: &WebView,
+    pub fn print_to_pdf_async<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         download_dir: PathBuf,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
@@ -791,8 +795,8 @@ mod imp {
         });
     }
 
-    pub fn find_in_page(
-        webview: &WebView,
+    pub fn find_in_page<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: String,
         query: &str,
         forward: bool,
@@ -803,7 +807,7 @@ mod imp {
         let script = build_find_in_page_script(query, forward, match_case, find_next);
 
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 let script_h = HSTRING::from(script);
                 let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
                     let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
@@ -825,8 +829,8 @@ mod imp {
         }
     }
 
-    pub fn stop_find(webview: &WebView) {
-        let _ = webview.evaluate_script(
+    pub fn stop_find<W: AsWebViewRef + ?Sized>(webview: &W) {
+        let _ = webview.wv_eval(
             r#"(() => {
               const clearWin = (w) => {
                 try {
@@ -847,8 +851,11 @@ mod imp {
         );
     }
 
-    pub fn capture_screenshot_with_done_opt<F>(webview: &WebView, save_to_disk: bool, on_done: F)
-    where
+    pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        save_to_disk: bool,
+        on_done: F,
+    ) where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
@@ -861,7 +868,7 @@ mod imp {
         };
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
                 return;
             };
@@ -929,15 +936,15 @@ mod imp {
     }
 
     #[allow(dead_code)]
-    pub fn capture_screenshot_with_done<F>(webview: &WebView, on_done: F)
+    pub fn capture_screenshot_with_done<W: AsWebViewRef + ?Sized, F>(webview: &W, on_done: F)
     where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         capture_screenshot_with_done_opt(webview, true, on_done);
     }
 
-    pub fn capture_screenshot_async_opt(
-        webview: &WebView,
+    pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         ipc_id: String,
         save_to_disk: bool,
         proxy: EventLoopProxy<UserEvent>,
@@ -975,8 +982,8 @@ mod imp {
     }
 
     #[allow(dead_code)]
-    pub fn capture_screenshot_async(
-        webview: &WebView,
+    pub fn capture_screenshot_async<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
@@ -985,8 +992,8 @@ mod imp {
 
     /// XSS-safe Reader Mode extractor: extracts ONLY structured plain-text `{ tag, text }` blocks
     /// inside page JS and performs all HTML tag allowlisting + escaping in trusted Rust!
-    pub fn extract_reader_content_async(
-        webview: &WebView,
+    pub fn extract_reader_content_async<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: String,
         url: String,
         ipc_id: String,
@@ -1024,7 +1031,7 @@ mod imp {
 })()"#;
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: false,
@@ -1150,23 +1157,23 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn apply_network_throttle_cdp(
-        _webview: &WebView,
+    pub fn apply_network_throttle_cdp<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _enabled: bool,
         _download_kbps: u64,
         _upload_kbps: u64,
     ) -> bool {
         false
     }
-    pub fn collect_garbage_cdp(_webview: &WebView) -> bool {
+    pub fn collect_garbage_cdp<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
         false
     }
     #[allow(dead_code)]
-    pub fn clear_origin_storage_cdp(_webview: &WebView, _origin: &str) -> bool {
+    pub fn clear_origin_storage_cdp<W: AsWebViewRef + ?Sized>(_webview: &W, _origin: &str) -> bool {
         false
     }
-    pub fn clear_origin_storage_cdp_with_done<F>(
-        _webview: &WebView,
+    pub fn clear_origin_storage_cdp_with_done<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
         _origin: &str,
         on_done: F,
     ) -> bool
@@ -1176,20 +1183,23 @@ mod imp {
         on_done(false);
         false
     }
-    pub fn capture_fullpage_screenshot_cdp<F>(_webview: &WebView, callback: F)
+    pub fn capture_fullpage_screenshot_cdp<W: AsWebViewRef + ?Sized, F>(_webview: &W, callback: F)
     where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         callback(None);
     }
-    pub fn capture_region_screenshot_cdp<F>(_webview: &WebView, _clip: ScreenshotClip, callback: F)
-    where
+    pub fn capture_region_screenshot_cdp<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
+        _clip: ScreenshotClip,
+        callback: F,
+    ) where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         callback(None);
     }
-    pub fn extract_translatable_nodes_async(
-        _webview: &WebView,
+    pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         tab_id: String,
         _target_lang: String,
         ipc_id: String,
@@ -1197,16 +1207,23 @@ mod imp {
     ) {
         let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
     }
-    pub fn apply_translated_nodes(_webview: &WebView, _translations: &[String]) {}
-    pub fn restore_translated_nodes(_webview: &WebView) {}
-    pub fn print_to_pdf_with_done<F>(_webview: &WebView, _download_dir: PathBuf, on_done: F)
-    where
+    pub fn apply_translated_nodes<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _translations: &[String],
+    ) {
+    }
+    pub fn restore_translated_nodes<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn print_to_pdf_with_done<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
+        _download_dir: PathBuf,
+        on_done: F,
+    ) where
         F: FnOnce(Result<PathBuf, String>) + Send + 'static,
     {
         on_done(Err("PrintToPdf is only supported on Windows".to_string()));
     }
-    pub fn print_to_pdf_async(
-        _webview: &WebView,
+    pub fn print_to_pdf_async<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _download_dir: PathBuf,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
@@ -1217,8 +1234,8 @@ mod imp {
             payload: Value::String("PrintToPdf is only supported on Windows".to_string()),
         });
     }
-    pub fn find_in_page(
-        _webview: &WebView,
+    pub fn find_in_page<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _tab_id: String,
         _query: &str,
         _forward: bool,
@@ -1227,9 +1244,12 @@ mod imp {
         _proxy: EventLoopProxy<UserEvent>,
     ) {
     }
-    pub fn stop_find(_webview: &WebView) {}
-    pub fn capture_screenshot_with_done_opt<F>(_webview: &WebView, _save_to_disk: bool, on_done: F)
-    where
+    pub fn stop_find<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn capture_screenshot_with_done_opt<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
+        _save_to_disk: bool,
+        on_done: F,
+    ) where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         on_done(Err(
@@ -1237,14 +1257,14 @@ mod imp {
         ));
     }
     #[allow(dead_code)]
-    pub fn capture_screenshot_with_done<F>(_webview: &WebView, on_done: F)
+    pub fn capture_screenshot_with_done<W: AsWebViewRef + ?Sized, F>(_webview: &W, on_done: F)
     where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         capture_screenshot_with_done_opt(_webview, true, on_done);
     }
-    pub fn capture_screenshot_async_opt(
-        _webview: &WebView,
+    pub fn capture_screenshot_async_opt<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         ipc_id: String,
         _save_to_disk: bool,
         proxy: EventLoopProxy<UserEvent>,
@@ -1256,15 +1276,15 @@ mod imp {
         });
     }
     #[allow(dead_code)]
-    pub fn capture_screenshot_async(
-        _webview: &WebView,
+    pub fn capture_screenshot_async<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         capture_screenshot_async_opt(_webview, ipc_id, true, proxy);
     }
-    pub fn extract_reader_content_async(
-        _webview: &WebView,
+    pub fn extract_reader_content_async<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _tab_id: String,
         _url: String,
         ipc_id: String,

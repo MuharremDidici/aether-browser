@@ -1,10 +1,13 @@
 //! Native Windows WebView2 COM hooks facade for Aether Browser v2.
 
 pub mod accelerators;
+pub mod capture;
 pub mod cdp;
 pub mod context_menu;
 pub mod cutouts;
 pub mod downloads;
+pub mod env_manager;
+pub mod extensions;
 pub mod ipc_bridge;
 pub mod navigation_gate;
 pub mod permissions;
@@ -14,9 +17,238 @@ pub mod security_cert;
 pub mod tab_hooks;
 pub mod theme_eco;
 
+/// Abstraction over both `wry::WebView` (used for the Chrome UI) and [`AetherWebView`]
+/// (used for shared-environment tab WebViews) so all `webview2_hooks` operate uniformly.
+#[cfg(target_os = "windows")]
+pub trait AsWebViewRef {
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller>;
+
+    fn wv_eval(&self, js: &str) -> Result<(), String>;
+
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        let ctrl = self.wv_controller()?;
+        unsafe { ctrl.CoreWebView2().ok() }
+    }
+
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        let ctrl = self.wv_controller()?;
+        let mut hwnd = windows::Win32::Foundation::HWND::default();
+        unsafe {
+            if ctrl.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                Some(hwnd)
+            } else {
+                None
+            }
+        }
+    }
+
+    fn wv_on_reparented(&self, _new_parent: windows::Win32::Foundation::HWND) {}
+
+    fn wv_close(&self) {
+        if let Some(ctrl) = self.wv_controller() {
+            unsafe {
+                let _ = ctrl.Close();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub trait AsWebViewRef {
+    fn wv_eval(&self, js: &str) -> Result<(), String>;
+    fn wv_close(&self) {}
+}
+
+#[cfg(target_os = "windows")]
+impl AsWebViewRef for wry::WebView {
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        Some(wry::WebViewExtWindows::controller(self))
+    }
+
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        self.evaluate_script(js).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl AsWebViewRef for wry::WebView {
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        self.evaluate_script(js).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsWebViewRef for env_manager::AetherWebView {
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        if self.is_closed() {
+            None
+        } else {
+            Some(self.controller())
+        }
+    }
+
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        self.evaluate_script(js)
+    }
+
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        if self.is_closed() {
+            None
+        } else {
+            Some(self.core_webview2().clone())
+        }
+    }
+
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        if self.is_closed() {
+            None
+        } else {
+            Some(self.hwnd())
+        }
+    }
+
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        self.note_reparented(new_parent);
+    }
+
+    fn wv_close(&self) {
+        self.close();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl AsWebViewRef for env_manager::AetherWebView {
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        self.evaluate_script(js)
+    }
+
+    fn wv_close(&self) {
+        self.close();
+    }
+}
+
+impl<T: AsWebViewRef + ?Sized> AsWebViewRef for &T {
+    #[cfg(target_os = "windows")]
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        (**self).wv_controller()
+    }
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        (**self).wv_eval(js)
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        (**self).wv_core()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        (**self).wv_hwnd()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        (**self).wv_on_reparented(new_parent)
+    }
+    fn wv_close(&self) {
+        (**self).wv_close()
+    }
+}
+
+impl<T: AsWebViewRef + ?Sized> AsWebViewRef for Box<T> {
+    #[cfg(target_os = "windows")]
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        (**self).wv_controller()
+    }
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        (**self).wv_eval(js)
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        (**self).wv_core()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        (**self).wv_hwnd()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        (**self).wv_on_reparented(new_parent)
+    }
+    fn wv_close(&self) {
+        (**self).wv_close()
+    }
+}
+
+impl<T: AsWebViewRef + ?Sized> AsWebViewRef for std::rc::Rc<T> {
+    #[cfg(target_os = "windows")]
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        (**self).wv_controller()
+    }
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        (**self).wv_eval(js)
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        (**self).wv_core()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        (**self).wv_hwnd()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        (**self).wv_on_reparented(new_parent)
+    }
+    fn wv_close(&self) {
+        (**self).wv_close()
+    }
+}
+
+impl<T: AsWebViewRef + ?Sized> AsWebViewRef for std::sync::Arc<T> {
+    #[cfg(target_os = "windows")]
+    fn wv_controller(
+        &self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+        (**self).wv_controller()
+    }
+    fn wv_eval(&self, js: &str) -> Result<(), String> {
+        (**self).wv_eval(js)
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        (**self).wv_core()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        (**self).wv_hwnd()
+    }
+    #[cfg(target_os = "windows")]
+    fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
+        (**self).wv_on_reparented(new_parent)
+    }
+    fn wv_close(&self) {
+        (**self).wv_close()
+    }
+}
+
 #[allow(unused_imports)]
 pub use accelerators::{
     attach_accelerator_keys, register_tab_window_id, set_shortcut_recording, ShortcutMap,
+};
+#[allow(unused_imports)]
+pub use capture::{
+    capture_tab_preview_png, capture_tab_preview_png_sync, capture_tab_preview_png_with_limit,
+    MAX_PREVIEW_PNG_BYTES,
 };
 #[allow(unused_imports)]
 pub use cdp::{
@@ -38,6 +270,17 @@ pub use downloads::{
     cancel_all_downloads, cancel_download, complete_save_as_download, compute_file_sha256,
     inspect_download_safety, pause_download, pick_folder_dialog, pick_folder_dialog_with_owner,
     resume_download, DownloadSettings,
+};
+#[allow(unused_imports)]
+pub use env_manager::{
+    set_webview_transparent_background, AetherWebView, CustomSchemeConfig, SharedTabEnvManager,
+    TabEnvConfig, TabWebViewSpec,
+};
+#[allow(unused_imports)]
+pub use extensions::{
+    add_browser_extension, extract_extension_archive, get_browser_extensions,
+    install_extension_archive, parse_manifest_json, remove_browser_extension,
+    set_browser_extension_enabled, BrowserExtensionInfo, ExtensionManifest, InstalledExtension,
 };
 #[allow(unused_imports)]
 pub use ipc_bridge::{
@@ -107,19 +350,146 @@ pub(crate) fn build_site_boost_script(css: &str) -> String {
     }
 }
 
-pub fn apply_site_boost_css(webview: &wry::WebView, css: &str) {
+pub fn apply_site_boost_css<W: AsWebViewRef + ?Sized>(webview: &W, css: &str) {
     let script = build_site_boost_script(css);
-    let _ = webview.evaluate_script(&script);
+    let _ = webview.wv_eval(&script);
 }
 
 #[cfg(target_os = "windows")]
 mod nav_controls {
+    use super::AsWebViewRef;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
-    use windows::core::{w, HSTRING};
-    use wry::{WebView, WebViewExtWindows};
+    use windows::core::{w, BOOL, HSTRING};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+        IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
 
-    pub fn is_webview_focused(webview: &WebView) -> bool {
-        use windows::Win32::Foundation::HWND;
+    #[allow(dead_code)]
+    #[derive(Debug, Clone)]
+    struct DevToolsWindowEntry {
+        is_open: bool,
+        hwnd: Option<isize>,
+        browser_pid: u32,
+        known_before: HashSet<isize>,
+        opened_at: Instant,
+    }
+
+    static DEVTOOLS_WINDOWS: LazyLock<Mutex<HashMap<usize, DevToolsWindowEntry>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(super) fn is_devtools_window_title(title: &str) -> bool {
+        title.starts_with("DevTools") || title.starts_with("Developer Tools")
+    }
+
+    fn snapshot_devtools_hwnds_for_pid(browser_pid: u32) -> HashSet<isize> {
+        struct EnumCtx {
+            target_pid: u32,
+            found: HashSet<isize>,
+        }
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut EnumCtx);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if ctx.target_pid != 0 && pid != ctx.target_pid {
+                return BOOL(1);
+            }
+            let mut class_buf = [0u16; 64];
+            let class_len = GetClassNameW(hwnd, &mut class_buf);
+            if class_len <= 0 {
+                return BOOL(1);
+            }
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if class_name != "Chrome_WidgetWin_1" {
+                return BOOL(1);
+            }
+            let mut title_buf = [0u16; 128];
+            let title_len = GetWindowTextW(hwnd, &mut title_buf);
+            if title_len > 0 {
+                let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+                if is_devtools_window_title(&title) {
+                    ctx.found.insert(hwnd.0 as isize);
+                }
+            }
+            BOOL(1)
+        }
+        let mut ctx = EnumCtx {
+            target_pid: browser_pid,
+            found: HashSet::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut EnumCtx) as isize));
+        }
+        ctx.found
+    }
+
+    #[allow(dead_code)]
+    fn resolve_live_devtools_hwnd(core_key: usize) -> Option<HWND> {
+        let (cached_hwnd, browser_pid, known_before) = {
+            let guard = DEVTOOLS_WINDOWS.lock().ok()?;
+            let entry = guard.get(&core_key)?;
+            if !entry.is_open {
+                return None;
+            }
+            (entry.hwnd, entry.browser_pid, entry.known_before.clone())
+        };
+
+        if let Some(raw) = cached_hwnd {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                return Some(hwnd);
+            }
+            // User closed the DevTools window manually via its window close button.
+            if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
+                guard.remove(&core_key);
+            }
+            return None;
+        }
+
+        let current = snapshot_devtools_hwnds_for_pid(browser_pid);
+        let claimed_by_others: HashSet<isize> = DEVTOOLS_WINDOWS
+            .lock()
+            .ok()
+            .map(|g| {
+                g.iter()
+                    .filter(|(&k, _)| k != core_key)
+                    .filter_map(|(_, e)| e.hwnd)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let matched = current
+            .into_iter()
+            .find(|h| !known_before.contains(h) && !claimed_by_others.contains(h));
+
+        if let Some(raw) = matched {
+            if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
+                if let Some(entry) = guard.get_mut(&core_key) {
+                    entry.hwnd = Some(raw);
+                }
+            }
+            return Some(HWND(raw as *mut core::ffi::c_void));
+        }
+
+        // If >1.5s elapsed since opening and still no DevTools HWND exists, user closed it.
+        if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
+            if let Some(entry) = guard.get(&core_key) {
+                if entry.opened_at.elapsed() > Duration::from_millis(1500) {
+                    guard.remove(&core_key);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn is_webview_focused<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
         use windows::Win32::UI::WindowsAndMessaging::IsChild;
         unsafe {
@@ -127,8 +497,7 @@ mod nav_controls {
             if focused.is_invalid() {
                 return false;
             }
-            let mut hwnd = HWND::default();
-            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+            if let Some(hwnd) = webview.wv_hwnd() {
                 hwnd == focused || IsChild(hwnd, focused).as_bool()
             } else {
                 false
@@ -136,28 +505,115 @@ mod nav_controls {
         }
     }
 
-    pub fn focus_webview(webview: &WebView) {
+    pub fn focus_webview<W: AsWebViewRef + ?Sized>(webview: &W) {
         if is_webview_focused(webview) {
             return;
         }
-        unsafe {
-            let _ = webview
-                .controller()
-                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        }
-    }
-
-    pub fn open_devtools(webview: &WebView) {
-        unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
-                let _ = core.OpenDevToolsWindow();
+        if let Some(ctrl) = webview.wv_controller() {
+            unsafe {
+                let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
         }
     }
 
-    pub fn go_back(webview: &WebView) -> bool {
+    /// Returns `true` if DevTools is currently tracked as open for `webview` (verifying any
+    /// resolved DevTools HWND is still a live window).
+    #[allow(dead_code)]
+    pub fn is_devtools_open<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        let Some(core) = webview.wv_core() else {
+            return false;
+        };
+        let core_key = windows::core::Interface::as_raw(&core) as usize;
+        if resolve_live_devtools_hwnd(core_key).is_some() {
+            return true;
+        }
+        DEVTOOLS_WINDOWS
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&core_key).map(|e| e.is_open))
+            .unwrap_or(false)
+    }
+
+    pub fn open_devtools<W: AsWebViewRef + ?Sized>(webview: &W) {
+        let Some(core) = webview.wv_core() else {
+            return;
+        };
+        let core_key = windows::core::Interface::as_raw(&core) as usize;
+        let mut browser_pid = 0u32;
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            let _ = core.BrowserProcessId(&mut browser_pid);
+        }
+        let known_before = snapshot_devtools_hwnds_for_pid(browser_pid);
+        unsafe {
+            if core.OpenDevToolsWindow().is_ok() {
+                if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
+                    guard.insert(
+                        core_key,
+                        DevToolsWindowEntry {
+                            is_open: true,
+                            hwnd: None,
+                            browser_pid,
+                            known_before,
+                            opened_at: Instant::now(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Closes an open DevTools window for `webview` via Win32 `WM_CLOSE` (with
+    /// `SetAreDevToolsEnabled(false/true)` fallback if the DevTools HWND is not enumerable).
+    #[allow(dead_code)]
+    pub fn close_devtools<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        let Some(core) = webview.wv_core() else {
+            return false;
+        };
+        let core_key = windows::core::Interface::as_raw(&core) as usize;
+        let hwnd_opt = resolve_live_devtools_hwnd(core_key);
+        let was_tracked_open = DEVTOOLS_WINDOWS
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(&core_key))
+            .is_some_and(|e| e.is_open);
+
+        if let Some(hwnd) = hwnd_opt {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return true;
+        }
+        if was_tracked_open {
+            unsafe {
+                if let Ok(settings) = core.Settings() {
+                    let mut enabled = BOOL(0);
+                    if settings.AreDevToolsEnabled(&mut enabled).is_ok() && enabled.as_bool() {
+                        let _ = settings.SetAreDevToolsEnabled(false);
+                        let _ = settings.SetAreDevToolsEnabled(true);
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Toggles DevTools open/closed for `webview` (used by `F12` / `Ctrl+Shift+I`).
+    /// Returns `true` if DevTools is now open, `false` if closed.
+    #[allow(dead_code)]
+    pub fn toggle_devtools<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        if is_devtools_open(webview) {
+            close_devtools(webview);
+            false
+        } else {
+            open_devtools(webview);
+            true
+        }
+    }
+
+    pub fn go_back<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        unsafe {
+            if let Some(core) = webview.wv_core() {
                 let mut can = windows::core::BOOL(0);
                 return core.CanGoBack(&mut can).is_ok() && can.as_bool() && core.GoBack().is_ok();
             }
@@ -165,9 +621,9 @@ mod nav_controls {
         false
     }
 
-    pub fn go_forward(webview: &WebView) -> bool {
+    pub fn go_forward<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 let mut can = windows::core::BOOL(0);
                 return core.CanGoForward(&mut can).is_ok()
                     && can.as_bool()
@@ -177,15 +633,19 @@ mod nav_controls {
         false
     }
 
-    pub fn close_webview(webview: &WebView) {
-        unsafe {
-            let _ = webview.controller().Close();
+    pub fn close_webview<W: AsWebViewRef + ?Sized>(webview: &W) {
+        if let Some(core) = webview.wv_core() {
+            let core_key = windows::core::Interface::as_raw(&core) as usize;
+            if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
+                guard.remove(&core_key);
+            }
         }
+        webview.wv_close();
     }
 
-    pub fn reload(webview: &WebView, ignore_cache: bool) {
+    pub fn reload<W: AsWebViewRef + ?Sized>(webview: &W, ignore_cache: bool) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 if ignore_cache {
                     let params = HSTRING::from(r#"{"ignoreCache":true}"#);
                     let _ = core.CallDevToolsProtocolMethod(w!("Page.reload"), &params, None);
@@ -196,9 +656,9 @@ mod nav_controls {
         }
     }
 
-    pub fn stop(webview: &WebView) {
+    pub fn stop<W: AsWebViewRef + ?Sized>(webview: &W) {
         unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 let _ = core.Stop();
             }
         }
@@ -206,28 +666,41 @@ mod nav_controls {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 mod nav_controls {
-    use wry::WebView;
+    use super::AsWebViewRef;
 
-    pub fn is_webview_focused(_webview: &WebView) -> bool {
+    pub fn is_webview_focused<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
         false
     }
-    pub fn focus_webview(_webview: &WebView) {}
-    pub fn open_devtools(_webview: &WebView) {}
-    pub fn go_back(_webview: &WebView) -> bool {
+    pub fn focus_webview<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn is_devtools_open<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
         false
     }
-    pub fn go_forward(_webview: &WebView) -> bool {
+    pub fn open_devtools<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn close_devtools<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
         false
     }
-    pub fn close_webview(_webview: &WebView) {}
-    pub fn reload(_webview: &WebView, _ignore_cache: bool) {}
-    pub fn stop(_webview: &WebView) {}
+    pub fn toggle_devtools<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
+        false
+    }
+    pub fn go_back<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
+        false
+    }
+    pub fn go_forward<W: AsWebViewRef + ?Sized>(_webview: &W) -> bool {
+        false
+    }
+    pub fn close_webview<W: AsWebViewRef + ?Sized>(webview: &W) {
+        webview.wv_close();
+    }
+    pub fn reload<W: AsWebViewRef + ?Sized>(_webview: &W, _ignore_cache: bool) {}
+    pub fn stop<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 }
 
+#[allow(unused_imports)]
 pub use nav_controls::{
-    close_webview, focus_webview, go_back, go_forward, is_webview_focused, open_devtools, reload,
-    stop,
+    close_devtools, close_webview, focus_webview, go_back, go_forward, is_devtools_open,
+    is_webview_focused, open_devtools, reload, stop, toggle_devtools,
 };
 
 #[cfg(test)]
@@ -440,5 +913,68 @@ mod tests {
         assert_eq!(map_process_failed_kind_raw(3), None);
         assert_eq!(map_process_failed_kind_raw(4), None);
         assert_eq!(map_process_failed_kind_raw(-1), None);
+    }
+
+    #[test]
+    fn as_webview_ref_trait_works_across_smart_pointers_and_devtools_titles_match() {
+        use super::{apply_site_boost_css, close_webview, AsWebViewRef};
+        use std::rc::Rc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct MockWebView {
+            evals: Mutex<Vec<String>>,
+            closed: AtomicBool,
+        }
+        impl MockWebView {
+            fn new() -> Self {
+                Self {
+                    evals: Mutex::new(Vec::new()),
+                    closed: AtomicBool::new(false),
+                }
+            }
+        }
+        impl AsWebViewRef for MockWebView {
+            #[cfg(target_os = "windows")]
+            fn wv_controller(
+                &self,
+            ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller>
+            {
+                None
+            }
+            fn wv_eval(&self, js: &str) -> Result<(), String> {
+                self.evals.lock().unwrap().push(js.to_string());
+                Ok(())
+            }
+            fn wv_close(&self) {
+                self.closed.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let direct = MockWebView::new();
+        apply_site_boost_css(&direct, "body { color: red; }");
+        assert_eq!(direct.evals.lock().unwrap().len(), 1);
+        close_webview(&direct);
+        assert!(direct.closed.load(Ordering::Relaxed));
+
+        let rc = Rc::new(MockWebView::new());
+        apply_site_boost_css(&rc, "a { opacity: 1; }");
+        assert_eq!(rc.evals.lock().unwrap().len(), 1);
+
+        let boxed = Box::new(MockWebView::new());
+        close_webview(&boxed);
+        assert!(boxed.closed.load(Ordering::Relaxed));
+
+        let arc = Arc::new(MockWebView::new());
+        close_webview(&arc);
+        assert!(arc.closed.load(Ordering::Relaxed));
+
+        #[cfg(target_os = "windows")]
+        {
+            use super::nav_controls::is_devtools_window_title;
+            assert!(is_devtools_window_title("DevTools - https://example.com/"));
+            assert!(is_devtools_window_title("Developer Tools"));
+            assert!(!is_devtools_window_title("Aether Browser"));
+        }
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     accelerators, context_menu, downloads, ipc_bridge, navigation_gate, permissions,
-    resource_filter, security_cert, theme_eco, DownloadSettings, ShortcutMap,
+    resource_filter, security_cert, theme_eco, AsWebViewRef, DownloadSettings, ShortcutMap,
 };
 use crate::app_runtime::{LocaleStrings, SharedShield};
 use crate::events::UserEvent;
@@ -9,7 +9,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
-use wry::WebView;
 
 /// Maps a `COREWEBVIEW2_PROCESS_FAILED_KIND` raw integer for fatal main-frame crashes/hangs,
 /// ignoring recoverable subframe, GPU, or utility process exits.
@@ -88,7 +87,6 @@ mod imp {
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use wry::WebViewExtWindows;
 
     fn read_favicon_stream_bytes(stream: &IStream) -> Vec<u8> {
         unsafe {
@@ -142,8 +140,8 @@ mod imp {
     }
 
     /// Hooks focus, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
-    pub fn attach_chrome_webview_hooks(
-        webview: &WebView,
+    pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         window_id: WindowId,
         shortcut_map: Arc<Mutex<ShortcutMap>>,
         proxy: EventLoopProxy<UserEvent>,
@@ -156,8 +154,10 @@ mod imp {
             shortcut_map,
             proxy.clone(),
         );
+        let Some(controller) = webview.wv_controller() else {
+            return;
+        };
         unsafe {
-            let controller = webview.controller();
             let focus_proxy = proxy.clone();
             let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
                 let _ = focus_proxy.send_event(UserEvent::ChromeWebViewFocused(window_id));
@@ -220,8 +220,8 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn attach_tab_hooks(
-        webview: &WebView,
+    pub fn attach_tab_hooks<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         tab_id: String,
         window_id: WindowId,
         workspace_id: String,
@@ -247,8 +247,10 @@ mod imp {
             proxy.clone(),
         );
 
+        let Some(controller) = webview.wv_controller() else {
+            return;
+        };
         unsafe {
-            let controller = webview.controller();
             let Ok(core) = controller.CoreWebView2() else {
                 return;
             };
@@ -590,8 +592,8 @@ mod imp {
         permissions::cancel_pending_permissions_for_tab(tab_id);
     }
 
-    pub fn attach_chrome_webview_hooks(
-        _webview: &WebView,
+    pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _window_id: WindowId,
         _shortcut_map: Arc<Mutex<ShortcutMap>>,
         _proxy: EventLoopProxy<UserEvent>,
@@ -599,8 +601,8 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn attach_tab_hooks(
-        _webview: &WebView,
+    pub fn attach_tab_hooks<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _tab_id: String,
         _window_id: WindowId,
         _workspace_id: String,

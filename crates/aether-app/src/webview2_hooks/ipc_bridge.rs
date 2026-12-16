@@ -1,7 +1,35 @@
+use super::AsWebViewRef;
 #[cfg(target_os = "windows")]
 use crate::app_runtime::LocaleStrings;
 use serde_json::{json, Value};
-use wry::WebView;
+
+/// Structured inline autofill trigger request posted by the closed Shadow-DOM autofill pill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineAutofillRequest {
+    pub origin: String,
+    pub kind: String,
+}
+
+/// Validates and parses an `inline_autofill_request` WebMessage payload.
+pub fn parse_inline_autofill_request(val: &Value) -> Option<InlineAutofillRequest> {
+    if val.get("type").and_then(|v| v.as_str()) != Some("inline_autofill_request") {
+        return None;
+    }
+    let origin = val
+        .get("origin")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))?
+        .to_string();
+    let kind = val.get("kind").and_then(|v| v.as_str())?;
+    if !matches!(kind, "password" | "card" | "address") {
+        return None;
+    }
+    Some(InlineAutofillRequest {
+        origin,
+        kind: kind.to_string(),
+    })
+}
 
 #[cfg(target_os = "windows")]
 const MAX_SELECTION_TEXT_LEN: usize = 8192;
@@ -29,14 +57,19 @@ pub fn format_ipc_event_json(channel: &str, payload: &Value) -> String {
 
 /// Posts a structured event envelope (`{"t":"ev","ch":channel,"p":payload}`) via
 /// `ICoreWebView2::PostWebMessageAsJson`. Returns `false` on non-Windows or error.
-pub fn post_chrome_event(webview: &WebView, channel: &str, payload: &Value) -> bool {
+pub fn post_chrome_event<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    channel: &str,
+    payload: &Value,
+) -> bool {
     let json_str = format_ipc_event_json(channel, payload);
     post_chrome_json(webview, &json_str)
 }
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{LocaleStrings, MAX_SELECTION_TEXT_LEN};
+    use super::super::AsWebViewRef;
+    use super::{parse_inline_autofill_request, LocaleStrings, MAX_SELECTION_TEXT_LEN};
     use crate::events::UserEvent;
     use serde_json::Value;
     use tao::event_loop::EventLoopProxy;
@@ -50,13 +83,12 @@ mod imp {
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
-    use wry::{WebView, WebViewExtWindows};
 
     /// Posts a JSON string directly to a WebView2 page via `ICoreWebView2::PostWebMessageAsJson`.
     /// Returns `false` on non-Windows or if `CoreWebView2` / `PostWebMessageAsJson` fails.
-    pub fn post_chrome_json(webview: &WebView, json: &str) -> bool {
+    pub fn post_chrome_json<W: AsWebViewRef + ?Sized>(webview: &W, json: &str) -> bool {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return false;
             };
             let json_h = HSTRING::from(json);
@@ -168,7 +200,7 @@ mod imp {
 
     /// Pastes clipboard text into the active focused element of `webview` via CDP `Input.insertText`,
     /// falling back to direct activeElement insertion for inputs, textareas, and contentEditable nodes.
-    pub fn paste_text_in_tab(webview: &WebView) {
+    pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(webview: &W) {
         let Some(text) = read_text_from_clipboard() else {
             return;
         };
@@ -176,7 +208,7 @@ mod imp {
             return;
         }
         let cdp_ok = unsafe {
-            if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Some(core) = webview.wv_core() {
                 let params_json = serde_json::json!({ "text": text }).to_string();
                 let params_h = HSTRING::from(params_json);
                 core.CallDevToolsProtocolMethod(
@@ -211,11 +243,11 @@ mod imp {
   }}
 }})()"#
             );
-            let _ = webview.evaluate_script(&js);
+            let _ = webview.wv_eval(&js);
         }
     }
 
-    pub fn show_selection_translation(webview: &WebView, translated: &str) {
+    pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(webview: &W, translated: &str) {
         let payload = serde_json::json!({
             "__aetherBridge": "selection-translation",
             "text": translated,
@@ -225,7 +257,10 @@ mod imp {
     }
 
     #[allow(dead_code)]
-    pub fn update_selection_toolbar_locale(webview: &WebView, locale: &LocaleStrings) {
+    pub fn update_selection_toolbar_locale<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        locale: &LocaleStrings,
+    ) {
         let payload = serde_json::json!({
             "__aetherBridge": "selection-labels",
             "labels": {
@@ -242,18 +277,26 @@ mod imp {
     /// Injects saved credentials into the active page's visible login form (top frame only),
     /// using `HTMLInputElement.prototype` native value setter and resetting React `_valueTracker`
     /// so React/Vue/SPA controlled inputs pick up the values without triggering user-input tracking.
-    pub fn fill_credentials_in_tab(webview: &WebView, username: &str, password: &str) {
+    pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        username: &str,
+        password: &str,
+    ) {
         fill_credentials_in_tab_impl(webview, username, password, false);
     }
 
     /// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
     #[allow(dead_code)]
-    pub fn fill_credentials_in_tab_if_empty(webview: &WebView, username: &str, password: &str) {
+    pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        username: &str,
+        password: &str,
+    ) {
         fill_credentials_in_tab_impl(webview, username, password, true);
     }
 
-    fn fill_credentials_in_tab_impl(
-        webview: &WebView,
+    fn fill_credentials_in_tab_impl<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         username: &str,
         password: &str,
         only_if_empty: bool,
@@ -370,12 +413,13 @@ mod imp {
   return changed;
 }})()"#
         );
-        let _ = webview.evaluate_script(&script);
+        let _ = webview.wv_eval(&script);
     }
 
-    /// Builds the top-frame Password Manager detector & submit-capture script using the same
-    /// closure-scoped per-tab CSPRNG `TOKEN_JSON` (never exposed on `window`).
-    fn build_password_manager_js(token: &str) -> String {
+    /// Builds the top-frame Password Manager & Autofill detector script using the same
+    /// closure-scoped per-tab CSPRNG `TOKEN_JSON` (never exposed on `window`), including
+    /// a closed Shadow-DOM inline autofill trigger pill for focused password, card, and address inputs.
+    pub(super) fn build_password_manager_js(token: &str) -> String {
         let token_literal = serde_json::to_string(&format!("\"{token}\""))
             .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
         format!(
@@ -613,22 +657,108 @@ mod imp {
     }}
   }}, true);
 
-  document.addEventListener('focusin', (e) => {{
-    if (!e.isTrusted) return;
-    const el = (e.composedPath && e.composedPath()[0]) || e.target;
-    if (!el || el.tagName !== 'INPUT' || !isVisible(el)) return;
-    const passFocused = isPasswordInput(el);
-    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+  let pillHost = null;
+  let pillShadow = null;
+  let pillTarget = null;
+
+  const removeAutofillPill = () => {{
+    if (pillHost && pillHost.parentNode) pillHost.parentNode.removeChild(pillHost);
+    pillHost = null;
+    pillShadow = null;
+    pillTarget = null;
+  }};
+
+  const classifyAutofillKind = (el) => {{
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) return null;
+    if (el.disabled || el.readOnly) return null;
     const t = (el.type || 'text').toLowerCase();
-    const userLike = !passFocused && (t === 'email' || ac.includes('username') || isUsernameLike(el));
-    if (!passFocused && !userLike) return;
+    if (el.tagName === 'INPUT' && (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'search')) return null;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
+    const passFocused = isPasswordInput(el);
     const rootNode = el.getRootNode ? el.getRootNode() : document;
     const hasPassOnPage = passFocused
       || (el.form && hasVisiblePasswordInput(el.form))
       || hasVisiblePasswordInput(rootNode)
       || (rootNode !== document && hasVisiblePasswordInput(document))
       || Boolean(lastPassEl && lastPassEl.isConnected && isPasswordInput(lastPassEl) && isVisible(lastPassEl));
-    if (!hasPassOnPage) return;
+    if (passFocused || (hasPassOnPage && (t === 'email' || ac.includes('username') || isUsernameLike(el)))) {{
+      return 'password';
+    }}
+    if (/\bcc-(?:name|number|exp|exp-month|exp-year|csc|type)\b/.test(ac)
+      || /(card.?number|cc.?num|credit.?card|debit.?card|cardholder|cvv|cvc|csc|expir|cc-exp|kart.?no|son.?kullanma)/i.test(hint)) {{
+      return 'card';
+    }}
+    if (/\b(street-address|address-line[12]|postal-code|country|address-level[12]|given-name|family-name|organization)\b/.test(ac)
+      || /(street|address|addr1|postal|zip.?code|postcode|city|state|province|country|adres|posta.?kodu|sehir)/i.test(hint)) {{
+      return 'address';
+    }}
+    return null;
+  }};
+
+  const sendInlineAutofillRequest = (kind, el) => {{
+    if (!postMsg || !TOKEN_JSON) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    if (kind !== 'password' && kind !== 'card' && kind !== 'address') return;
+    const originEnc = encodeField(location.origin, 256);
+    if (typeof originEnc !== 'string') return;
+    const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : {{ left: 0, bottom: 0, width: 0, height: 0 }};
+    postMsg(
+      '{{"__aetherToken":' + TOKEN_JSON +
+      ',"type":"inline_autofill_request","origin":' + originEnc +
+      ',"kind":"' + kind +
+      '","rect":{{"x":' + Math.round(r.left) +
+      ',"y":' + Math.round(r.bottom) +
+      ',"width":' + Math.round(r.width) +
+      ',"height":' + Math.round(r.height) + '}}}}'
+    );
+  }};
+
+  const showAutofillPill = (el, kind) => {{
+    if (!el || !kind || !isVisible(el)) {{ removeAutofillPill(); return; }}
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {{ removeAutofillPill(); return; }}
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 24 || r.height < 12) {{ removeAutofillPill(); return; }}
+
+    removeAutofillPill();
+    pillTarget = el;
+    pillHost = document.createElement('div');
+    pillHost.style.cssText = 'position:fixed;z-index:2147483647;top:0;left:0;pointer-events:none;';
+    pillShadow = pillHost.attachShadow({{ mode: 'closed' }});
+
+    const pillWidth = 86;
+    const pillHeight = 24;
+    const top = Math.max(4, Math.min(window.innerHeight - pillHeight - 4, r.top + (r.height - pillHeight) / 2));
+    const left = Math.max(4, Math.min(window.innerWidth - pillWidth - 4, r.right - pillWidth - 6));
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = kind === 'card' ? 'Card' : (kind === 'address' ? 'Address' : 'Autofill');
+    btn.setAttribute('aria-label', 'Aether Autofill');
+    btn.style.cssText = `position:fixed;top:${{Math.round(top)}}px;left:${{Math.round(left)}}px;height:${{pillHeight}}px;min-width:64px;padding:0 10px;pointer-events:auto;border-radius:9999px;border:1px solid rgba(129,140,248,0.45);background:rgba(18,21,31,0.94);color:#e0e7ff;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:11px;font-weight:600;line-height:22px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.35);display:inline-flex;align-items:center;justify-content:center;`;
+    btn.onmouseenter = () => {{ btn.style.background = 'rgba(49,46,129,0.96)'; }};
+    btn.onmouseleave = () => {{ btn.style.background = 'rgba(18,21,31,0.94)'; }};
+    btn.onmousedown = (ev) => {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      sendInlineAutofillRequest(kind, el);
+    }};
+
+    pillShadow.appendChild(btn);
+    (document.documentElement || document.body).appendChild(pillHost);
+  }};
+
+  document.addEventListener('focusin', (e) => {{
+    if (!e.isTrusted) return;
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    const kind = classifyAutofillKind(el);
+    if (!kind) {{
+      removeAutofillPill();
+      return;
+    }}
+    showAutofillPill(el, kind);
+    if (kind !== 'password') return;
     if (location.protocol === 'http:' || location.protocol === 'https:') {{
       lastDetectedHref = location.href;
       lastFormPresent = true;
@@ -639,6 +769,18 @@ mod imp {
       sendSimple('field-focused');
     }}
   }}, true);
+
+  document.addEventListener('focusout', () => {{
+    setTimeout(() => {{
+      const active = document.activeElement;
+      if (!active || active !== pillTarget) {{
+        removeAutofillPill();
+      }}
+    }}, 40);
+  }}, true);
+  window.addEventListener('scroll', removeAutofillPill, true);
+  window.addEventListener('resize', removeAutofillPill, true);
+  document.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') removeAutofillPill(); }}, true);
 
   const scanForPasswordForm = () => {{
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
@@ -1014,6 +1156,16 @@ mod imp {
                     if !token_ok {
                         return Ok(());
                     }
+                    if let Some(inline_req) = parse_inline_autofill_request(&val) {
+                        if inline_req.kind == "password" {
+                            let _ = proxy.send_event(UserEvent::PasswordFormDetected {
+                                tab_id: tab_id_msg.clone(),
+                                origin: inline_req.origin,
+                                focused: true,
+                            });
+                        }
+                        return Ok(());
+                    }
                     if let Some(action) = val.get("__aetherSelection").and_then(|v| v.as_str()) {
                         if !matches!(action, "copy" | "search" | "open" | "translate") {
                             return Ok(());
@@ -1122,9 +1274,9 @@ mod imp {
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use wry::WebView;
+    use super::AsWebViewRef;
 
-    pub fn post_chrome_json(_webview: &WebView, _json: &str) -> bool {
+    pub fn post_chrome_json<W: AsWebViewRef + ?Sized>(_webview: &W, _json: &str) -> bool {
         false
     }
     pub fn write_text_to_clipboard(_text: &str) -> bool {
@@ -1136,15 +1288,25 @@ mod imp {
     pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
         false
     }
-    pub fn paste_text_in_tab(_webview: &WebView) {}
-    pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
-    pub fn update_selection_toolbar_locale(
-        _webview: &WebView,
+    pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W) {}
+    pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(_webview: &W, _translated: &str) {}
+    pub fn update_selection_toolbar_locale<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _locale: &crate::app_runtime::LocaleStrings,
     ) {
     }
-    pub fn fill_credentials_in_tab(_webview: &WebView, _username: &str, _password: &str) {}
-    pub fn fill_credentials_in_tab_if_empty(_webview: &WebView, _username: &str, _password: &str) {}
+    pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _username: &str,
+        _password: &str,
+    ) {
+    }
+    pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _username: &str,
+        _password: &str,
+    ) {
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1159,9 +1321,11 @@ pub use imp::{
 mod tests {
     use super::imp::{
         bounded_utf16_nul_slice, build_combined_page_bridge_js, build_media_and_scroll_monitor_js,
-        build_selection_mini_toolbar_js,
+        build_password_manager_js, build_selection_mini_toolbar_js,
     };
+    use super::parse_inline_autofill_request;
     use crate::app_runtime::LocaleStrings;
+    use serde_json::json;
 
     #[test]
     fn bounded_utf16_nul_slice_stops_at_global_size_without_nul_terminator() {
@@ -1233,5 +1397,40 @@ mod tests {
                 "unexpected global leak marker {forbidden} in page bridge JS"
             );
         }
+    }
+
+    #[test]
+    fn password_autofill_pill_uses_closed_shadow_dom_and_zero_window_aether_globals() {
+        let js = build_password_manager_js("tok-autofill-01");
+        assert!(js.contains("attachShadow({ mode: 'closed' })"));
+        assert!(js.contains("inline_autofill_request"));
+        assert!(js.contains("classifyAutofillKind"));
+        assert!(js.contains("'password'"));
+        assert!(js.contains("'card'"));
+        assert!(js.contains("'address'"));
+        assert!(!js.contains("window.__aether"));
+        assert!(!js.contains("__aetherAutofill"));
+
+        assert_eq!(
+            parse_inline_autofill_request(&json!({
+                "type": "inline_autofill_request",
+                "origin": "https://shop.example",
+                "kind": "card",
+            }))
+            .map(|r| (r.origin, r.kind)),
+            Some(("https://shop.example".to_string(), "card".to_string()))
+        );
+        assert!(parse_inline_autofill_request(&json!({
+            "type": "inline_autofill_request",
+            "origin": "file:///etc/passwd",
+            "kind": "password",
+        }))
+        .is_none());
+        assert!(parse_inline_autofill_request(&json!({
+            "type": "inline_autofill_request",
+            "origin": "https://example.com",
+            "kind": "unknown",
+        }))
+        .is_none());
     }
 }

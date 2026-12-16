@@ -1,10 +1,10 @@
+use super::AsWebViewRef;
 use crate::events::UserEvent;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
-use wry::WebView;
 
 static RECORDING_SHORTCUT: AtomicBool = AtomicBool::new(false);
 
@@ -323,8 +323,8 @@ impl ShortcutMap {
 }
 
 #[cfg(target_os = "windows")]
-pub fn attach_accelerator_keys(
-    webview: &WebView,
+pub fn attach_accelerator_keys<W: AsWebViewRef + ?Sized>(
+    webview: &W,
     window_id: WindowId,
     tab_id: Option<String>,
     is_chrome_webview: bool,
@@ -338,14 +338,16 @@ pub fn attach_accelerator_keys(
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU, VK_SHIFT,
     };
-    use wry::WebViewExtWindows;
 
     if let Some(ref tid) = tab_id {
         register_tab_window_id(tid, window_id);
     }
 
+    let Some(controller) = webview.wv_controller() else {
+        return;
+    };
+
     unsafe {
-        let controller = webview.controller();
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_ctrl, args| {
             let Some(args) = args else {
                 return Ok(());
@@ -404,8 +406,8 @@ pub fn attach_accelerator_keys(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn attach_accelerator_keys(
-    _webview: &WebView,
+pub fn attach_accelerator_keys<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
     _window_id: WindowId,
     _tab_id: Option<String>,
     _is_chrome_webview: bool,

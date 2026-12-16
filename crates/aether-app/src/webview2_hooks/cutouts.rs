@@ -344,6 +344,7 @@ fn invalidate_hwnd_region_cache(hwnd_key: isize) {
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::{clamp_cutout_radius, OverlayCutoutRect};
     use tao::platform::windows::WindowExtWindows;
     use tao::window::Window;
@@ -354,14 +355,13 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     };
-    use wry::{WebView, WebViewExtWindows};
 
     /// Synchronously positions, sizes, and clips a tab WebView2 container HWND + controller in
     /// exact physical pixels without `SWP_ASYNCWINDOWPOS` or extra erase redraws (`bRedraw = false`),
     /// eliminating black boxes and resize/scroll flicker.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_tab_webview_bounds_and_cutouts_sync(
-        webview: &WebView,
+    pub fn set_tab_webview_bounds_and_cutouts_sync<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         phys_x: i32,
         phys_y: i32,
         phys_w: i32,
@@ -374,7 +374,9 @@ mod imp {
         let w = phys_w.max(1);
         let h = phys_h.max(1);
         unsafe {
-            let controller = webview.controller();
+            let Some(controller) = webview.wv_controller() else {
+                return;
+            };
             let mut hwnd = windows::Win32::Foundation::HWND::default();
             if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
                 let hwnd_key = hwnd.0 as isize;
@@ -529,8 +531,8 @@ mod imp {
     /// Win32 `SetWindowRgn` so floating Chrome UI popovers, dropdowns, context menus,
     /// modals, toasts, and status pills render live at 60 FPS above playing video without freezing.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_webview_cutouts(
-        webview: &WebView,
+    pub fn apply_webview_cutouts<W: AsWebViewRef + ?Sized>(
+        webview: &W,
         child_logical_x: f64,
         child_logical_y: f64,
         child_logical_w: f64,
@@ -540,10 +542,9 @@ mod imp {
         corner_radius: i32,
     ) {
         unsafe {
-            let mut hwnd = windows::Win32::Foundation::HWND::default();
-            if webview.controller().ParentWindow(&mut hwnd).is_err() || hwnd.is_invalid() {
+            let Some(hwnd) = webview.wv_hwnd() else {
                 return;
-            }
+            };
             if child_logical_w <= 0.0
                 || child_logical_h <= 0.0
                 || !scale_factor.is_finite()
@@ -577,14 +578,20 @@ mod imp {
     /// Synchronously resizes both the WebView2 container HWND and its `ICoreWebView2Controller`
     /// bounds to match the parent client rect `(width x height)`, bypassing wry's parent subclass
     /// which gets detached when sibling child webviews are dropped.
-    pub fn sync_webview_to_client_rect(webview: &WebView, width: u32, height: u32) {
+    pub fn sync_webview_to_client_rect<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        width: u32,
+        height: u32,
+    ) {
         if width == 0 || height == 0 {
             return;
         }
         let w = width.min(i32::MAX as u32) as i32;
         let h = height.min(i32::MAX as u32) as i32;
         unsafe {
-            let controller = webview.controller();
+            let Some(controller) = webview.wv_controller() else {
+                return;
+            };
             let mut hwnd = windows::Win32::Foundation::HWND::default();
             if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
                 let hwnd_key = hwnd.0 as isize;
@@ -612,16 +619,16 @@ mod imp {
 
     /// Notifies the WebView2 controller that its parent window moved so native popups/dropdowns
     /// remain anchored correctly.
-    pub fn notify_parent_position_changed(webview: &WebView) {
-        let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
+    pub fn notify_parent_position_changed<W: AsWebViewRef + ?Sized>(webview: &W) {
+        if let Some(ctrl) = webview.wv_controller() {
+            let _ = unsafe { ctrl.NotifyParentWindowPositionChanged() };
+        }
     }
 
-    pub fn send_webview_to_bottom(webview: &WebView) {
-        use windows::Win32::Foundation::HWND;
+    pub fn send_webview_to_bottom<W: AsWebViewRef + ?Sized>(webview: &W) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT, HWND_BOTTOM};
         unsafe {
-            let mut hwnd = HWND::default();
-            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+            if let Some(hwnd) = webview.wv_hwnd() {
                 if let Ok(next) = GetWindow(hwnd, GW_HWNDNEXT) {
                     if !next.is_invalid() {
                         let _ = SetWindowPos(
@@ -639,12 +646,10 @@ mod imp {
         }
     }
 
-    pub fn bring_webview_to_top(webview: &WebView) {
-        use windows::Win32::Foundation::HWND;
+    pub fn bring_webview_to_top<W: AsWebViewRef + ?Sized>(webview: &W) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
         unsafe {
-            let mut hwnd = HWND::default();
-            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+            if let Some(hwnd) = webview.wv_hwnd() {
                 if let Ok(prev) = GetWindow(hwnd, GW_HWNDPREV) {
                     if !prev.is_invalid() {
                         let _ = SetWindowPos(
@@ -665,7 +670,10 @@ mod imp {
     /// Reparents an existing live child WebView2 container HWND & controller into `new_window`
     /// directly via Win32 `SetParent` + `ICoreWebView2Controller::SetParentWindow`, bypassing
     /// `wry::reparent()`'s stale `self.parent` behavior and keeping live session/DOM/video intact.
-    pub fn reparent_tab_webview(webview: &WebView, new_window: &Window) -> Result<(), String> {
+    pub fn reparent_tab_webview<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        new_window: &Window,
+    ) -> Result<(), String> {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{SetParent, SWP_FRAMECHANGED};
 
@@ -674,7 +682,9 @@ mod imp {
             return Err("Target window HWND is invalid".into());
         }
         unsafe {
-            let controller = webview.controller();
+            let controller = webview
+                .wv_controller()
+                .ok_or_else(|| "WebView2 controller unavailable".to_string())?;
             let mut child_hwnd = HWND::default();
             controller
                 .ParentWindow(&mut child_hwnd)
@@ -685,6 +695,7 @@ mod imp {
             SetParent(child_hwnd, Some(new_parent_hwnd))
                 .map_err(|e| format!("SetParent failed: {e}"))?;
             let _ = controller.SetParentWindow(child_hwnd);
+            webview.wv_on_reparented(new_parent_hwnd);
             super::invalidate_hwnd_region_cache(child_hwnd.0 as isize);
             let _ = SetWindowRgn(child_hwnd, None, false);
             let _ = SetWindowPos(
@@ -701,25 +712,22 @@ mod imp {
         Ok(())
     }
 
-    pub fn invalidate_webview_region_cache(webview: &WebView) {
-        unsafe {
-            let mut hwnd = windows::Win32::Foundation::HWND::default();
-            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
-                super::invalidate_hwnd_region_cache(hwnd.0 as isize);
-            }
+    pub fn invalidate_webview_region_cache<W: AsWebViewRef + ?Sized>(webview: &W) {
+        if let Some(hwnd) = webview.wv_hwnd() {
+            super::invalidate_hwnd_region_cache(hwnd.0 as isize);
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
+    use super::super::AsWebViewRef;
     use super::OverlayCutoutRect;
     use tao::window::Window;
-    use wry::WebView;
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set_tab_webview_bounds_and_cutouts_sync(
-        _webview: &WebView,
+    pub fn set_tab_webview_bounds_and_cutouts_sync<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _phys_x: i32,
         _phys_y: i32,
         _phys_w: i32,
@@ -732,8 +740,8 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_webview_cutouts(
-        _webview: &WebView,
+    pub fn apply_webview_cutouts<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _child_logical_x: f64,
         _child_logical_y: f64,
         _child_logical_w: f64,
@@ -744,19 +752,27 @@ mod imp {
     ) {
     }
 
-    pub fn sync_webview_to_client_rect(_webview: &WebView, _width: u32, _height: u32) {}
+    pub fn sync_webview_to_client_rect<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _width: u32,
+        _height: u32,
+    ) {
+    }
 
-    pub fn notify_parent_position_changed(_webview: &WebView) {}
+    pub fn notify_parent_position_changed<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 
-    pub fn reparent_tab_webview(_webview: &WebView, _new_window: &Window) -> Result<(), String> {
+    pub fn reparent_tab_webview<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _new_window: &Window,
+    ) -> Result<(), String> {
         Err("reparent unsupported on non-Windows".into())
     }
 
-    pub fn send_webview_to_bottom(_webview: &WebView) {}
+    pub fn send_webview_to_bottom<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 
-    pub fn bring_webview_to_top(_webview: &WebView) {}
+    pub fn bring_webview_to_top<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 
-    pub fn invalidate_webview_region_cache(_webview: &WebView) {}
+    pub fn invalidate_webview_region_cache<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 }
 
 pub use imp::{

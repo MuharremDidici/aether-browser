@@ -107,6 +107,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
  "ed25519-dalek",
+ "flate2",
  "mime_guess",
  "rust-embed",
  "serde",

@@ -1,3 +1,4 @@
+use super::AsWebViewRef;
 use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
 use std::collections::{HashMap, VecDeque};
@@ -5,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
-use wry::WebView;
 
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -197,7 +197,6 @@ mod imp {
     use windows::Win32::System::Com::IStream;
     use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-    use wry::WebViewExtWindows;
 
     #[derive(Default)]
     struct ScriptSlot {
@@ -267,9 +266,13 @@ mod imp {
     /// Registers or clears the per-tab generic Shield cosmetic/anti-fingerprint script with a
     /// generation counter to avoid async COM script-ID races, and removes `<style id="aether-cosmetic-shield">`
     /// immediately on the live document when disabled/whitelisted.
-    pub fn refresh_tab_shield_script_with_js(webview: &WebView, tab_id: &str, cosmetic_js: &str) {
+    pub fn refresh_tab_shield_script_with_js<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        tab_id: &str,
+        cosmetic_js: &str,
+    ) {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let Some(core) = webview.wv_core() else {
                 return;
             };
             let active = !cosmetic_js.trim().is_empty();
@@ -283,7 +286,7 @@ mod imp {
                 let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
             }
             if !active {
-                let _ = webview.evaluate_script(
+                let _ = webview.wv_eval(
                     "(() => { const el = document.getElementById('aether-cosmetic-shield'); if (el) el.remove(); })()",
                 );
                 return;
@@ -692,8 +695,8 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::*;
-    pub fn refresh_tab_shield_script_with_js(
-        _webview: &WebView,
+    pub fn refresh_tab_shield_script_with_js<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
         _tab_id: &str,
         _cosmetic_js: &str,
     ) {
