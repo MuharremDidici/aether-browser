@@ -1,4 +1,4 @@
-use crate::models::{now_millis, EcoMode, ProcessMetric, SystemMetrics};
+use crate::models::{now_millis, EcoMode, GpuTelemetry, ProcessMetric, SystemMetrics};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -24,9 +24,11 @@ impl ProcessRole {
     }
 }
 
-/// Real OS-level CPU% & RAM telemetry matching Windows Task Manager semantics:
+/// Real OS-level CPU%, RAM, DXGI VRAM, and PDH GPU Engine % telemetry matching Windows Task Manager semantics:
 /// - Reports Windows `PrivateWorkingSetSize` when available (avoiding shared WebView2 DLL double-counting).
 /// - Normalizes CPU% by logical CPU count (0–100% total system scale).
+/// - Queries per-process dedicated VRAM via `IDXGIAdapter3::QueryVideoMemoryInfo` and
+///   GPU 3D/Video/Compute engine utilization % via Windows PDH (`\GPU Engine(*)\Utilization Percentage`).
 /// - Scoped strictly to Aether's own PID tree and explicitly registered WebView2 PIDs
 ///   so external apps' `msedgewebview2` processes (Teams, Outlook, Widgets) are NEVER included.
 /// - `gpu_cpu_percent` / `gpuProcessCpuPercent` reports Chromium's GPU-process CPU usage
@@ -40,6 +42,7 @@ pub struct TelemetryCollector {
     tracked_start_times: HashMap<u32, u64>,
     tick_count: u64,
     logical_cpus: f32,
+    pdh_gpu: win_gpu::PdhGpuMonitor,
 }
 
 fn normalize_cpu_percent(raw_cpu: f32, logical_cpus: f32) -> f32 {
@@ -181,6 +184,343 @@ mod win_mem {
 
 use win_mem::query_private_working_set_bytes;
 
+/// Parses the `pid_<N>_` segment from a Windows PDH GPU Engine instance name
+/// (e.g. `pid_12345_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`).
+pub(crate) fn parse_pdh_gpu_engine_pid(instance_name: &str) -> Option<u32> {
+    let rest = instance_name.strip_prefix("pid_")?;
+    let pid_part = rest.split('_').next()?;
+    if pid_part.is_empty() || !pid_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid_part.parse::<u32>().ok()
+}
+
+/// Extracts the GPU engine type suffix (e.g. `"3D"`, `"VideoDecode"`, `"Compute"`)
+/// from a Windows PDH GPU Engine instance name.
+pub(crate) fn parse_pdh_gpu_engine_type(instance_name: &str) -> &str {
+    instance_name
+        .rsplit_once("engtype_")
+        .map(|(_, eng)| eng)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("3D")
+}
+
+/// Aggregates PDH GPU Engine samples for `tracked_pids` by summing utilization per engine
+/// type across tracked browser processes and taking the peak engine utilization (Task Manager semantics).
+pub(crate) fn aggregate_pdh_gpu_samples<'a, I>(tracked_pids: &HashSet<u32>, samples: I) -> f32
+where
+    I: IntoIterator<Item = (&'a str, f64)>,
+{
+    if tracked_pids.is_empty() {
+        return 0.0;
+    }
+    let mut per_engine: HashMap<&'a str, f64> = HashMap::new();
+    for (instance_name, value) in samples {
+        if !value.is_finite() || value <= 0.0 {
+            continue;
+        }
+        let Some(pid) = parse_pdh_gpu_engine_pid(instance_name) else {
+            continue;
+        };
+        if !tracked_pids.contains(&pid) {
+            continue;
+        }
+        let eng = parse_pdh_gpu_engine_type(instance_name);
+        *per_engine.entry(eng).or_insert(0.0) += value;
+    }
+    let max_engine = per_engine.values().copied().fold(0.0_f64, f64::max);
+    round_tenths((max_engine as f32).clamp(0.0, 100.0))
+}
+
+#[cfg(windows)]
+mod win_gpu {
+    use super::{aggregate_pdh_gpu_samples, round_tenths};
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE,
+        DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+    };
+    use windows::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+        PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W,
+        PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    };
+
+    pub(super) struct PdhGpuMonitor {
+        query: usize,
+        counter: usize,
+        initialized: bool,
+        has_baseline: bool,
+    }
+
+    // SAFETY: `PdhGpuMonitor` owns the PDH query handle exclusively and is only mutated via `&mut self`.
+    unsafe impl Send for PdhGpuMonitor {}
+
+    impl PdhGpuMonitor {
+        pub(super) fn new() -> Self {
+            Self {
+                query: 0,
+                counter: 0,
+                initialized: false,
+                has_baseline: false,
+            }
+        }
+
+        fn ensure_initialized(&mut self) -> bool {
+            if self.initialized {
+                return self.query != 0 && self.counter != 0;
+            }
+            self.initialized = true;
+
+            let mut hquery = PDH_HQUERY::default();
+            // SAFETY: `hquery` is a valid stack out-pointer for `PdhOpenQueryW`.
+            let open_status = unsafe { PdhOpenQueryW(None, 0, &mut hquery) };
+            if open_status != 0 || hquery.is_invalid() {
+                return false;
+            }
+
+            let counter_path: Vec<u16> = "\\GPU Engine(*)\\Utilization Percentage\0"
+                .encode_utf16()
+                .collect();
+            let mut hcounter = PDH_HCOUNTER::default();
+            // SAFETY: `hquery` is open, `counter_path` is NUL-terminated UTF-16, and `hcounter` is valid.
+            let add_status = unsafe {
+                PdhAddEnglishCounterW(hquery, PCWSTR(counter_path.as_ptr()), 0, &mut hcounter)
+            };
+            if add_status != 0 || hcounter.is_invalid() {
+                // SAFETY: `hquery` was opened above and is closed once on failure.
+                unsafe {
+                    let _ = PdhCloseQuery(hquery);
+                }
+                return false;
+            }
+
+            // Initial baseline collect for rate/percentage counter calculation.
+            // SAFETY: `hquery` is a valid open PDH query handle.
+            let first_status = unsafe { PdhCollectQueryData(hquery) };
+            self.query = hquery.0 as usize;
+            self.counter = hcounter.0 as usize;
+            self.has_baseline = first_status == 0;
+            true
+        }
+
+        pub(super) fn sample_for_pids(&mut self, tracked_pids: &HashSet<u32>) -> f32 {
+            if tracked_pids.is_empty() || !self.ensure_initialized() {
+                return 0.0;
+            }
+            let hquery = PDH_HQUERY(self.query as *mut c_void);
+            let hcounter = PDH_HCOUNTER(self.counter as *mut c_void);
+
+            // SAFETY: `hquery` is a valid open PDH query handle.
+            if unsafe { PdhCollectQueryData(hquery) } != 0 {
+                return 0.0;
+            }
+            if !self.has_baseline {
+                self.has_baseline = true;
+                return 0.0;
+            }
+
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            // SAFETY: Passing `None` queries the required buffer size in bytes.
+            let size_status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    hcounter,
+                    PDH_FMT_DOUBLE,
+                    &mut buf_size,
+                    &mut item_count,
+                    None,
+                )
+            };
+            if (size_status != PDH_MORE_DATA && size_status != 0) || buf_size == 0 {
+                return 0.0;
+            }
+
+            let elem_count = (buf_size as usize)
+                .div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())
+                .max(1);
+            let mut items = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); elem_count];
+            let mut actual_buf_size =
+                (elem_count * size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()) as u32;
+            // SAFETY: `items` is properly aligned and sized for `actual_buf_size` bytes.
+            let read_status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    hcounter,
+                    PDH_FMT_DOUBLE,
+                    &mut actual_buf_size,
+                    &mut item_count,
+                    Some(items.as_mut_ptr()),
+                )
+            };
+            if read_status != 0 || item_count == 0 {
+                return 0.0;
+            }
+
+            let count = (item_count as usize).min(items.len());
+            let mut parsed: Vec<(String, f64)> = Vec::new();
+            for item in &items[..count] {
+                if item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA
+                    && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA
+                {
+                    continue;
+                }
+                if item.szName.is_null() {
+                    continue;
+                }
+                // SAFETY: `szName` is a NUL-terminated UTF-16 string inside `items` buffer.
+                let name = unsafe { wide_ptr_to_string(item.szName.0, 1024) };
+                // SAFETY: `PDH_FMT_DOUBLE` populates `doubleValue` in the union.
+                let val = unsafe { item.FmtValue.Anonymous.doubleValue };
+                if val.is_finite() && val > 0.0 {
+                    parsed.push((name, val));
+                }
+            }
+
+            aggregate_pdh_gpu_samples(
+                tracked_pids,
+                parsed.iter().map(|(name, val)| (name.as_str(), *val)),
+            )
+        }
+    }
+
+    impl Drop for PdhGpuMonitor {
+        fn drop(&mut self) {
+            if self.query != 0 {
+                // SAFETY: `self.query` is an open `PDH_HQUERY` owned solely by this struct.
+                unsafe {
+                    let _ = PdhCloseQuery(PDH_HQUERY(self.query as *mut c_void));
+                }
+                self.query = 0;
+                self.counter = 0;
+            }
+        }
+    }
+
+    unsafe fn wide_ptr_to_string(ptr: *const u16, max_len: usize) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < max_len {
+            // SAFETY: Caller guarantees `ptr` points to a NUL-terminated UTF-16 string within buffer.
+            if unsafe { *ptr.add(len) } == 0 {
+                break;
+            }
+            len += 1;
+        }
+        // SAFETY: `ptr` is valid for `len` `u16` elements.
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        String::from_utf16_lossy(slice)
+    }
+
+    /// Queries DXGI adapter name and current process local/dedicated VRAM usage (in MB)
+    /// via `IDXGIAdapter3::QueryVideoMemoryInfo`. Gracefully returns `(0.0, None)` if DXGI is unavailable.
+    pub(super) fn query_dxgi_vram_mb() -> (f64, Option<String>) {
+        // SAFETY: `CreateDXGIFactory1` initializes COM-free DXGI factory interface.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return (0.0, None);
+        };
+
+        let mut hw_vram_bytes: u64 = 0;
+        let mut hw_best_score: (u64, usize) = (0, 0);
+        let mut hw_adapter_name: Option<String> = None;
+
+        let mut sw_vram_bytes: u64 = 0;
+        let mut sw_adapter_name: Option<String> = None;
+        let mut has_hw = false;
+
+        let mut idx = 0u32;
+        loop {
+            // SAFETY: `EnumAdapters1` returns `Err` when index reaches adapter count.
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(idx) }) else {
+                break;
+            };
+            idx = idx.saturating_add(1);
+
+            // SAFETY: `GetDesc1` populates `DXGI_ADAPTER_DESC1`.
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..end])
+                .trim()
+                .to_string();
+
+            let is_software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0
+                || (desc.Flags & DXGI_ADAPTER_FLAG_REMOTE.0 as u32) != 0;
+
+            let mut usage_bytes = 0u64;
+            if let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() {
+                let mut mem_info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: `QueryVideoMemoryInfo` writes per-process local video memory stats.
+                if unsafe {
+                    adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut mem_info)
+                }
+                .is_ok()
+                {
+                    usage_bytes = mem_info.CurrentUsage;
+                }
+            }
+
+            if !is_software {
+                has_hw = true;
+                hw_vram_bytes = hw_vram_bytes.saturating_add(usage_bytes);
+                let score = (usage_bytes, desc.DedicatedVideoMemory);
+                if hw_adapter_name.is_none() || score > hw_best_score {
+                    hw_best_score = score;
+                    if !name.is_empty() {
+                        hw_adapter_name = Some(name);
+                    }
+                }
+            } else {
+                sw_vram_bytes = sw_vram_bytes.saturating_add(usage_bytes);
+                if sw_adapter_name.is_none() && !name.is_empty() {
+                    sw_adapter_name = Some(name);
+                }
+            }
+        }
+
+        let (vram_bytes, adapter_name) = if has_hw {
+            (hw_vram_bytes, hw_adapter_name)
+        } else {
+            (sw_vram_bytes, sw_adapter_name)
+        };
+        let vram_mb = round_tenths((vram_bytes as f64 / (1024.0 * 1024.0)) as f32) as f64;
+        (vram_mb, adapter_name)
+    }
+}
+
+#[cfg(not(windows))]
+mod win_gpu {
+    use std::collections::HashSet;
+
+    pub(super) struct PdhGpuMonitor;
+
+    impl PdhGpuMonitor {
+        pub(super) fn new() -> Self {
+            Self
+        }
+
+        pub(super) fn sample_for_pids(&mut self, _tracked_pids: &HashSet<u32>) -> f32 {
+            0.0
+        }
+    }
+
+    pub(super) fn query_dxgi_vram_mb() -> (f64, Option<String>) {
+        (0.0, None)
+    }
+}
+
+use win_gpu::{query_dxgi_vram_mb, PdhGpuMonitor};
+
 impl TelemetryCollector {
     /// Lightweight constructor: zero full-OS process scan on startup!
     pub fn new() -> Self {
@@ -199,6 +539,7 @@ impl TelemetryCollector {
             tracked_start_times: HashMap::new(),
             tick_count: 0,
             logical_cpus,
+            pdh_gpu: PdhGpuMonitor::new(),
         }
     }
 
@@ -489,18 +830,43 @@ impl TelemetryCollector {
 
         processes.sort_by_key(|p| Reverse(p.memory_kb));
 
+        let tracked_pid_set: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+        let (dxgi_vram_mb, gpu_adapter_name) = query_dxgi_vram_mb();
+        let gpu_usage_pct = self.pdh_gpu.sample_for_pids(&tracked_pid_set);
+        let gpu_vram_mb = if dxgi_vram_mb > 0.0 {
+            dxgi_vram_mb
+        } else {
+            (gpu_mem_kb / 1024) as f64
+        };
+        let gpu_memory_mb = (gpu_mem_kb / 1024).max(dxgi_vram_mb.round() as u64);
+
         SystemMetrics {
             timestamp: now_millis(),
             total_cpu_percent: round_tenths(total_cpu.clamp(0.0, 100.0)),
             total_memory_mb: total_mem_kb / 1024,
-            gpu_memory_mb: gpu_mem_kb / 1024,
+            gpu_memory_mb,
             gpu_cpu_percent: round_tenths(gpu_cpu.clamp(0.0, 100.0)),
+            gpu_vram_mb,
+            gpu_usage_pct,
+            gpu_adapter_name,
             active_tab_count,
             hibernated_tab_count,
             estimated_memory_saved_mb,
             estimated_cpu_saved_percent,
             eco_mode,
             processes,
+        }
+    }
+
+    /// Collects real DXGI VRAM + PDH GPU engine utilization % for currently tracked browser PIDs.
+    pub fn collect_gpu_telemetry(&mut self) -> GpuTelemetry {
+        let tracked_pid_set: HashSet<u32> = self.tracked_pids.iter().map(|p| p.as_u32()).collect();
+        let (gpu_memory_mb, gpu_adapter_name) = query_dxgi_vram_mb();
+        let gpu_usage_pct = self.pdh_gpu.sample_for_pids(&tracked_pid_set);
+        GpuTelemetry {
+            gpu_memory_mb,
+            gpu_usage_pct,
+            gpu_adapter_name,
         }
     }
 }
@@ -666,5 +1032,59 @@ mod tests {
         collector.rediscover_descendants();
         assert!(!collector.owned_pids.contains_key(&other_u32));
         assert!(!collector.tab_map.contains_key(&other_u32));
+    }
+
+    #[test]
+    fn parses_and_aggregates_pdh_gpu_engine_samples_strictly_by_tracked_pid() {
+        assert_eq!(
+            parse_pdh_gpu_engine_pid(
+                "pid_12345_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D"
+            ),
+            Some(12345)
+        );
+        assert_eq!(
+            parse_pdh_gpu_engine_type(
+                "pid_12345_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_VideoDecode"
+            ),
+            "VideoDecode"
+        );
+        assert_eq!(parse_pdh_gpu_engine_pid("other_123"), None);
+        assert_eq!(parse_pdh_gpu_engine_pid("pid_abc_engtype_3D"), None);
+
+        let mut tracked = HashSet::new();
+        tracked.insert(100);
+        tracked.insert(200);
+        let samples = vec![
+            ("pid_100_luid_0_phys_0_eng_0_engtype_3D", 14.24),
+            ("pid_200_luid_0_phys_0_eng_0_engtype_3D", 8.51),
+            ("pid_100_luid_0_phys_0_eng_1_engtype_VideoDecode", 5.0),
+            ("pid_999_luid_0_phys_0_eng_0_engtype_3D", 99.0),
+            ("pid_100_luid_0_phys_0_eng_2_engtype_Copy", f64::NAN),
+            ("pid_100_luid_0_phys_0_eng_3_engtype_Copy", -3.0),
+        ];
+        // 3D engine sums tracked PIDs (14.24 + 8.51 = 22.75 -> 22.8%), ignoring untracked PID 999
+        assert_eq!(aggregate_pdh_gpu_samples(&tracked, samples), 22.8);
+
+        let clamped = aggregate_pdh_gpu_samples(
+            &tracked,
+            vec![
+                ("pid_100_engtype_Compute", 70.0),
+                ("pid_200_engtype_Compute", 50.0),
+            ],
+        );
+        assert_eq!(clamped, 100.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dxgi_vram_and_pdh_gpu_monitor_query_gracefully_without_panicking() {
+        let (vram_mb, _adapter) = query_dxgi_vram_mb();
+        assert!(vram_mb.is_finite() && vram_mb >= 0.0);
+
+        let mut collector = TelemetryCollector::new();
+        let gpu1 = collector.collect_gpu_telemetry();
+        let gpu2 = collector.collect_gpu_telemetry();
+        assert!(gpu1.gpu_memory_mb.is_finite() && gpu1.gpu_memory_mb >= 0.0);
+        assert!(gpu2.gpu_usage_pct.is_finite() && (0.0..=100.0).contains(&gpu2.gpu_usage_pct));
     }
 }

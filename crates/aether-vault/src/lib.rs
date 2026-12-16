@@ -29,7 +29,10 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use aether_core::models::{
-    now_millis, TotpCode, VaultEntry, VaultEntrySummary, VaultHealthReport, VaultStatus,
+    detect_card_brand, extract_card_last4, now_millis, TotpCode, VaultHealthReport, VaultStatus,
+};
+pub use aether_core::models::{
+    VaultAddress, VaultCard, VaultCardSummary, VaultEntry, VaultEntrySummary,
 };
 #[cfg(test)]
 use aether_core::net::PUBLIC_SUFFIXES;
@@ -37,10 +40,10 @@ use aether_core::net::{host_matches_suffix, registrable_domain};
 
 use crypto::{
     build_persisted_vault, compute_lockout_mac, compute_vault_mac, constant_time_eq,
-    decrypt_bytes_with_aad, decrypt_persisted_entries, derive_key, persist_vault_atomic,
-    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, zeroize_entries_map,
-    zeroize_entry, KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R,
-    VAULT_VERSION,
+    decrypt_bytes_with_aad, decrypt_persisted_vault_data, derive_key, persist_vault_atomic,
+    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, zeroize_address,
+    zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map, zeroize_entry,
+    KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R, VAULT_VERSION,
 };
 
 const HELLO_VERIFIER_PLAINTEXT: &[u8] = b"aether-vault-v2-verified";
@@ -67,6 +70,8 @@ struct PersistedLockoutState {
 struct VaultSession {
     derived_key: Option<Zeroizing<[u8; KEY_LEN]>>,
     entries: HashMap<String, VaultEntry>,
+    cards: HashMap<String, VaultCard>,
+    addresses: HashMap<String, VaultAddress>,
     last_activity_ms: u64,
     last_activity_mono: Option<Instant>,
     last_activity_wall: Option<SystemTime>,
@@ -78,6 +83,8 @@ impl VaultSession {
             key.zeroize();
         }
         zeroize_entries_map(&mut self.entries);
+        zeroize_cards_map(&mut self.cards);
+        zeroize_addresses_map(&mut self.addresses);
         self.last_activity_ms = 0;
         self.last_activity_mono = None;
         self.last_activity_wall = None;
@@ -149,6 +156,8 @@ impl PasswordVault {
             session: Mutex::new(VaultSession {
                 derived_key: None,
                 entries: HashMap::new(),
+                cards: HashMap::new(),
+                addresses: HashMap::new(),
                 last_activity_ms: 0,
                 last_activity_mono: None,
                 last_activity_wall: None,
@@ -297,8 +306,16 @@ impl PasswordVault {
 
         let salt = random_salt();
         let key = derive_key(master_password, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
-        let empty = HashMap::new();
-        let persisted = build_persisted_vault(&empty, &key, KdfMeta::new_scrypt(&salt))?;
+        let empty_entries = HashMap::new();
+        let empty_cards = HashMap::new();
+        let empty_addresses = HashMap::new();
+        let persisted = build_persisted_vault(
+            &empty_entries,
+            &empty_cards,
+            &empty_addresses,
+            &key,
+            KdfMeta::new_scrypt(&salt),
+        )?;
 
         persist_vault_atomic(&self.vault_file_path, &persisted)?;
 
@@ -363,7 +380,8 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let decrypted_entries = decrypt_persisted_entries(&persisted, &candidate_key, is_v2)?;
+        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
+            decrypt_persisted_vault_data(&persisted, &candidate_key, is_v2)?;
 
         let mut active_key = candidate_key;
         let mut migrated_persisted = None;
@@ -374,26 +392,37 @@ impl PasswordVault {
                 match derive_key(master_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
                     Ok(k) => k,
                     Err(err) => {
-                        let mut to_zero = decrypted_entries;
-                        zeroize_entries_map(&mut to_zero);
+                        let (mut e, mut c, mut a) =
+                            (decrypted_entries, decrypted_cards, decrypted_addresses);
+                        zeroize_entries_map(&mut e);
+                        zeroize_cards_map(&mut c);
+                        zeroize_addresses_map(&mut a);
                         return Err(err);
                     }
                 };
             let upgraded = match build_persisted_vault(
                 &decrypted_entries,
+                &decrypted_cards,
+                &decrypted_addresses,
                 &upgraded_key,
                 KdfMeta::new_scrypt(&new_salt),
             ) {
                 Ok(p) => p,
                 Err(err) => {
-                    let mut to_zero = decrypted_entries;
-                    zeroize_entries_map(&mut to_zero);
+                    let (mut e, mut c, mut a) =
+                        (decrypted_entries, decrypted_cards, decrypted_addresses);
+                    zeroize_entries_map(&mut e);
+                    zeroize_cards_map(&mut c);
+                    zeroize_addresses_map(&mut a);
                     return Err(err);
                 }
             };
             if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                let mut to_zero = decrypted_entries;
-                zeroize_entries_map(&mut to_zero);
+                let (mut e, mut c, mut a) =
+                    (decrypted_entries, decrypted_cards, decrypted_addresses);
+                zeroize_entries_map(&mut e);
+                zeroize_cards_map(&mut c);
+                zeroize_addresses_map(&mut a);
                 return Err(err);
             }
             active_key = upgraded_key;
@@ -408,6 +437,8 @@ impl PasswordVault {
             let mut session = self.session_lock();
             session.derived_key = Some(active_key);
             session.entries = decrypted_entries;
+            session.cards = decrypted_cards;
+            session.addresses = decrypted_addresses;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
@@ -532,19 +563,22 @@ impl PasswordVault {
             return Ok(false);
         }
 
-        let decrypted_entries = match decrypt_persisted_entries(&persisted, derived_key, true) {
-            Ok(entries) => entries,
-            Err(err) => {
-                self.record_failed_attempt(now_ms);
-                return Err(err);
-            }
-        };
+        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
+            match decrypt_persisted_vault_data(&persisted, derived_key, true) {
+                Ok(data) => data,
+                Err(err) => {
+                    self.record_failed_attempt(now_ms);
+                    return Err(err);
+                }
+            };
 
         self.lock();
         {
             let mut session = self.session_lock();
             session.derived_key = Some(Zeroizing::new(*derived_key));
             session.entries = decrypted_entries;
+            session.cards = decrypted_cards;
+            session.addresses = decrypted_addresses;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
@@ -627,11 +661,11 @@ impl PasswordVault {
 
         self.check_auto_lock_monotonic();
         let was_unlocked = self.is_unlocked();
-        let mut temp_entries = if was_unlocked {
-            HashMap::new()
+        let (mut temp_entries, mut temp_cards, mut temp_addresses) = if was_unlocked {
+            (HashMap::new(), HashMap::new(), HashMap::new())
         } else {
             let is_v2 = persisted.version >= 2;
-            decrypt_persisted_entries(&persisted, &old_key, is_v2)?
+            decrypt_persisted_vault_data(&persisted, &old_key, is_v2)?
         };
         drop(old_key);
 
@@ -640,22 +674,32 @@ impl PasswordVault {
             Ok(key) => key,
             Err(err) => {
                 zeroize_entries_map(&mut temp_entries);
+                zeroize_cards_map(&mut temp_cards);
+                zeroize_addresses_map(&mut temp_addresses);
                 return Err(err);
             }
         };
 
         let new_persisted = {
             let session = self.session_lock();
-            let entries_ref = if was_unlocked {
-                &session.entries
+            let (entries_ref, cards_ref, addresses_ref) = if was_unlocked {
+                (&session.entries, &session.cards, &session.addresses)
             } else {
-                &temp_entries
+                (&temp_entries, &temp_cards, &temp_addresses)
             };
-            match build_persisted_vault(entries_ref, &new_key, KdfMeta::new_scrypt(&new_salt)) {
+            match build_persisted_vault(
+                entries_ref,
+                cards_ref,
+                addresses_ref,
+                &new_key,
+                KdfMeta::new_scrypt(&new_salt),
+            ) {
                 Ok(p) => p,
                 Err(err) => {
                     drop(session);
                     zeroize_entries_map(&mut temp_entries);
+                    zeroize_cards_map(&mut temp_cards);
+                    zeroize_addresses_map(&mut temp_addresses);
                     return Err(err);
                 }
             }
@@ -664,6 +708,8 @@ impl PasswordVault {
         // Persist BEFORE mutating in-memory key/persisted state so failures roll back cleanly.
         if let Err(err) = persist_vault_atomic(&self.vault_file_path, &new_persisted) {
             zeroize_entries_map(&mut temp_entries);
+            zeroize_cards_map(&mut temp_cards);
+            zeroize_addresses_map(&mut temp_addresses);
             return Err(err);
         }
 
@@ -679,6 +725,8 @@ impl PasswordVault {
             session.last_activity_wall = Some(SystemTime::now());
         } else {
             zeroize_entries_map(&mut temp_entries);
+            zeroize_cards_map(&mut temp_cards);
+            zeroize_addresses_map(&mut temp_addresses);
         }
 
         Ok(())
@@ -1028,6 +1076,248 @@ impl PasswordVault {
         totp::analyze_health_at(&session.entries, unlocked, now_ms)
     }
 
+    // ========================================================================
+    // Encrypted Payment Cards (`VaultCard`) & Addresses (`VaultAddress`)
+    // ========================================================================
+
+    /// Returns the number of stored payment cards (whether locked or unlocked).
+    pub fn card_count(&self) -> usize {
+        let mut session = self.session_lock();
+        if session.check_unlocked(self.auto_lock_minutes) {
+            session.cards.len()
+        } else {
+            self.persisted.as_ref().map(|p| p.cards.len()).unwrap_or(0)
+        }
+    }
+
+    /// Lists masked card summaries (`last4`, `brand`, `exp_month`, `exp_year`) without exposing
+    /// full `card_number` or `cvc`. Returns empty when locked.
+    pub fn list_cards(&self) -> Vec<VaultCardSummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return Vec::new();
+        }
+        let mut out: Vec<VaultCardSummary> =
+            session.cards.values().map(VaultCardSummary::from).collect();
+        out.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        out
+    }
+
+    /// Retrieves the full decrypted `VaultCard` (including `card_number` and `cvc`) when unlocked.
+    pub fn get_card(&self, id: &str) -> Option<VaultCard> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.cards.get(id).cloned()
+    }
+
+    /// Creates or updates a `VaultCard` inside the encrypted AEAD + HMAC-authenticated vault envelope.
+    pub fn save_card(&mut self, mut card: VaultCard) -> Result<VaultCardSummary, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            zeroize_card(&mut card);
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+
+            if card.id.trim().is_empty() {
+                card.id = Uuid::new_v4().to_string();
+                card.created_at = now;
+            } else if let Some(existing) = session.cards.get(&card.id) {
+                card.created_at = existing.created_at;
+            } else if card.created_at == 0 {
+                card.created_at = now;
+            }
+
+            card.label = card.label.trim().to_string();
+            card.cardholder_name = card.cardholder_name.trim().to_string();
+            card.card_number = card.card_number.trim().to_string();
+            card.cvc = card.cvc.trim().to_string();
+            let computed_last4 = extract_card_last4(&card.card_number);
+            if !computed_last4.is_empty() {
+                card.last4 = computed_last4;
+            } else {
+                card.last4 = card.last4.trim().to_string();
+            }
+            if card.brand.trim().is_empty() {
+                card.brand = detect_card_brand(&card.card_number).to_string();
+            } else {
+                card.brand = card.brand.trim().to_string();
+            }
+            card.updated_at = now;
+
+            session.cards.clone()
+        };
+
+        let summary = VaultCardSummary::from(&card);
+        if let Some(mut old) = staged.insert(card.id.clone(), card) {
+            zeroize_card(&mut old);
+        }
+        if let Err(err) = self.persist_staged_cards(&staged) {
+            zeroize_cards_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_cards = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.cards, staged)
+        };
+        zeroize_cards_map(&mut old_cards);
+        Ok(summary)
+    }
+
+    /// Deletes a `VaultCard` by ID, zeroizing its removed copy, and persists the updated vault.
+    pub fn delete_card(&mut self, id: &str) -> Result<bool, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if !session.cards.contains_key(id) {
+                return Ok(false);
+            }
+            session.cards.clone()
+        };
+        if let Some(mut removed) = staged.remove(id) {
+            zeroize_card(&mut removed);
+        }
+        if let Err(err) = self.persist_staged_cards(&staged) {
+            zeroize_cards_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_cards = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.cards, staged)
+        };
+        zeroize_cards_map(&mut old_cards);
+        Ok(true)
+    }
+
+    /// Returns the number of stored autofill addresses (whether locked or unlocked).
+    pub fn address_count(&self) -> usize {
+        let mut session = self.session_lock();
+        if session.check_unlocked(self.auto_lock_minutes) {
+            session.addresses.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.addresses.len())
+                .unwrap_or(0)
+        }
+    }
+
+    /// Lists all decrypted `VaultAddress` entries when unlocked (empty when locked).
+    pub fn list_addresses(&self) -> Vec<VaultAddress> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return Vec::new();
+        }
+        let mut out: Vec<VaultAddress> = session.addresses.values().cloned().collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+        out
+    }
+
+    /// Retrieves a decrypted `VaultAddress` by ID when unlocked.
+    pub fn get_address(&self, id: &str) -> Option<VaultAddress> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.addresses.get(id).cloned()
+    }
+
+    /// Creates or updates a `VaultAddress` inside the encrypted AEAD + HMAC-authenticated vault envelope.
+    pub fn save_address(&mut self, mut addr: VaultAddress) -> Result<VaultAddress, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            zeroize_address(&mut addr);
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+
+            if addr.id.trim().is_empty() {
+                addr.id = Uuid::new_v4().to_string();
+                addr.created_at = now;
+            } else if let Some(existing) = session.addresses.get(&addr.id) {
+                addr.created_at = existing.created_at;
+            } else if addr.created_at == 0 {
+                addr.created_at = now;
+            }
+
+            addr.label = addr.label.trim().to_string();
+            addr.full_name = addr.full_name.trim().to_string();
+            addr.email = addr.email.trim().to_string();
+            addr.phone = addr.phone.trim().to_string();
+            addr.line1 = addr.line1.trim().to_string();
+            addr.line2 = addr.line2.trim().to_string();
+            addr.city = addr.city.trim().to_string();
+            addr.state = addr.state.trim().to_string();
+            addr.postal_code = addr.postal_code.trim().to_string();
+            addr.country = addr.country.trim().to_string();
+            addr.updated_at = now;
+
+            session.addresses.clone()
+        };
+
+        let result = addr.clone();
+        if let Some(mut old) = staged.insert(addr.id.clone(), addr) {
+            zeroize_address(&mut old);
+        }
+        if let Err(err) = self.persist_staged_addresses(&staged) {
+            zeroize_addresses_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_addresses = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.addresses, staged)
+        };
+        zeroize_addresses_map(&mut old_addresses);
+        Ok(result)
+    }
+
+    /// Deletes a `VaultAddress` by ID, zeroizing its removed copy, and persists the updated vault.
+    pub fn delete_address(&mut self, id: &str) -> Result<bool, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if !session.addresses.contains_key(id) {
+                return Ok(false);
+            }
+            session.addresses.clone()
+        };
+        if let Some(mut removed) = staged.remove(id) {
+            zeroize_address(&mut removed);
+        }
+        if let Err(err) = self.persist_staged_addresses(&staged) {
+            zeroize_addresses_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_addresses = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.addresses, staged)
+        };
+        zeroize_addresses_map(&mut old_addresses);
+        Ok(true)
+    }
+
     pub fn vault_file_path(&self) -> &Path {
         &self.vault_file_path
     }
@@ -1329,7 +1619,55 @@ impl PasswordVault {
                 .derived_key
                 .as_ref()
                 .ok_or_else(|| "Password vault is locked".to_string())?;
-            build_persisted_vault(staged, key, kdf)?
+            build_persisted_vault(staged, &session.cards, &session.addresses, key, kdf)?
+        };
+        persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
+        self.persisted = Some(next_persisted);
+        Ok(())
+    }
+
+    fn persist_staged_cards(
+        &mut self,
+        staged_cards: &HashMap<String, VaultCard>,
+    ) -> Result<(), String> {
+        let kdf = self
+            .persisted
+            .as_ref()
+            .ok_or_else(|| "Vault metadata not initialized".to_string())?
+            .kdf
+            .clone();
+
+        let next_persisted = {
+            let session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            build_persisted_vault(&session.entries, staged_cards, &session.addresses, key, kdf)?
+        };
+        persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
+        self.persisted = Some(next_persisted);
+        Ok(())
+    }
+
+    fn persist_staged_addresses(
+        &mut self,
+        staged_addresses: &HashMap<String, VaultAddress>,
+    ) -> Result<(), String> {
+        let kdf = self
+            .persisted
+            .as_ref()
+            .ok_or_else(|| "Vault metadata not initialized".to_string())?
+            .kdf
+            .clone();
+
+        let next_persisted = {
+            let session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            build_persisted_vault(&session.entries, &session.cards, staged_addresses, key, kdf)?
         };
         persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
         self.persisted = Some(next_persisted);
@@ -2077,6 +2415,8 @@ pub(crate) mod tests {
                 id: "legacy-1".into(),
                 encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &key, b"").unwrap(),
             }],
+            cards: Vec::new(),
+            addresses: Vec::new(),
             updated_at: 1000,
             integrity_mac: None,
         };
@@ -2299,6 +2639,8 @@ pub(crate) mod tests {
                 id: "leg-1".into(),
                 encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &legacy_key, b"").unwrap(),
             }],
+            cards: Vec::new(),
+            addresses: Vec::new(),
             updated_at: 1000,
             integrity_mac: None,
         };

@@ -168,10 +168,22 @@ pub struct ProcessMetric {
     pub tab_title: Option<String>,
 }
 
+/// Real DXGI VRAM + PDH GPU engine utilization snapshot for the browser process tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GpuTelemetry {
+    #[serde(rename = "gpuMemoryMB", alias = "gpuMemoryMb")]
+    pub gpu_memory_mb: f64,
+    pub gpu_usage_pct: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_adapter_name: Option<String>,
+}
+
 /// Aggregated process & resource telemetry snapshot.
 ///
 /// Note: `gpu_cpu_percent` (`gpuCpuPercent` / `gpuProcessCpuPercent`) reports Chromium's
-/// GPU-process CPU usage percentage rather than DXGI GPU shader occupancy.
+/// GPU-process CPU usage percentage, while `gpu_usage_pct` / `gpu_vram_mb` / `gpu_adapter_name`
+/// report OS-level Windows PDH GPU engine utilization and DXGI per-process dedicated VRAM.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMetrics {
@@ -184,6 +196,15 @@ pub struct SystemMetrics {
     /// Chromium GPU-process CPU usage percentage (not DXGI shader occupancy).
     #[serde(alias = "gpuProcessCpuPercent")]
     pub gpu_cpu_percent: f32,
+    /// Real DXGI per-process dedicated VRAM usage in MB.
+    #[serde(default, rename = "gpuVramMB", alias = "gpuVramMb")]
+    pub gpu_vram_mb: f64,
+    /// Real PDH GPU 3D/Video/Compute engine utilization % for tracked browser PIDs.
+    #[serde(default)]
+    pub gpu_usage_pct: f32,
+    /// Primary DXGI hardware adapter description when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_adapter_name: Option<String>,
     pub active_tab_count: usize,
     pub hibernated_tab_count: usize,
     #[serde(
@@ -208,18 +229,37 @@ impl SystemMetrics {
     pub fn estimated_ram_saved_mb(&self) -> f64 {
         self.estimated_memory_saved_mb as f64
     }
+
+    /// Returns typed DXGI/PDH GPU telemetry derived from this snapshot.
+    pub fn gpu_telemetry(&self) -> GpuTelemetry {
+        GpuTelemetry {
+            gpu_memory_mb: if self.gpu_vram_mb > 0.0 {
+                self.gpu_vram_mb
+            } else {
+                self.gpu_memory_mb as f64
+            },
+            gpu_usage_pct: self.gpu_usage_pct,
+            gpu_adapter_name: self.gpu_adapter_name.clone(),
+        }
+    }
 }
 
 impl Serialize for SystemMetrics {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = serializer.serialize_struct("SystemMetrics", 13)?;
+        let field_count = 15 + usize::from(self.gpu_adapter_name.is_some());
+        let mut st = serializer.serialize_struct("SystemMetrics", field_count)?;
         st.serialize_field("timestamp", &self.timestamp)?;
         st.serialize_field("totalCpuPercent", &self.total_cpu_percent)?;
         st.serialize_field("totalMemoryMB", &self.total_memory_mb)?;
         st.serialize_field("gpuMemoryMB", &self.gpu_memory_mb)?;
         st.serialize_field("gpuCpuPercent", &self.gpu_cpu_percent)?;
         st.serialize_field("gpuProcessCpuPercent", &self.gpu_cpu_percent)?;
+        st.serialize_field("gpuVramMB", &self.gpu_vram_mb)?;
+        st.serialize_field("gpuUsagePct", &self.gpu_usage_pct)?;
+        if let Some(ref adapter) = self.gpu_adapter_name {
+            st.serialize_field("gpuAdapterName", adapter)?;
+        }
         st.serialize_field("activeTabCount", &self.active_tab_count)?;
         st.serialize_field("hibernatedTabCount", &self.hibernated_tab_count)?;
         st.serialize_field("estimatedMemorySavedMB", &self.estimated_memory_saved_mb)?;

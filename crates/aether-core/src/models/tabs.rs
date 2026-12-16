@@ -38,6 +38,8 @@ pub struct Tab {
     pub media_paused: bool,
     #[serde(default)]
     pub is_pip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

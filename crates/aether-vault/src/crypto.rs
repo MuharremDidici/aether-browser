@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use aether_core::models::{now_millis, VaultEntry};
+use aether_core::models::{now_millis, VaultAddress, VaultCard, VaultEntry};
 
 pub(crate) const VAULT_VERSION: u32 = 2;
 
@@ -85,6 +85,10 @@ pub(crate) struct PersistedVaultFile {
     pub(crate) kdf: KdfMeta,
     pub(crate) verifier: EncryptedBlob,
     pub(crate) entries: Vec<PersistedVaultEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cards: Vec<PersistedVaultEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) addresses: Vec<PersistedVaultEntry>,
     pub(crate) updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) integrity_mac: Option<String>,
@@ -146,81 +150,161 @@ pub(crate) fn verify_persisted_password(
     Ok(Some(candidate_key))
 }
 
-pub(crate) fn decrypt_persisted_entries(
-    persisted: &PersistedVaultFile,
+fn decrypt_persisted_collection<T, FId, FAad, FZero>(
+    items: &[PersistedVaultEntry],
     key: &[u8; KEY_LEN],
     is_v2: bool,
-) -> Result<HashMap<String, VaultEntry>, String> {
-    let mut decrypted_entries = HashMap::with_capacity(persisted.entries.len());
-    for item in &persisted.entries {
-        let entry_aad = if is_v2 {
-            entry_aad_bytes(&item.id)
+    get_id: FId,
+    make_aad: FAad,
+    zeroize_map: FZero,
+) -> Result<HashMap<String, T>, String>
+where
+    T: serde::de::DeserializeOwned,
+    FId: Fn(&T) -> &str,
+    FAad: Fn(&str) -> Vec<u8>,
+    FZero: Fn(&mut HashMap<String, T>),
+{
+    let mut decrypted = HashMap::with_capacity(items.len());
+    for item in items {
+        let aad = if is_v2 {
+            make_aad(&item.id)
         } else {
             Vec::new()
         };
-        let mut plaintext = match decrypt_bytes_with_aad(&item.encrypted, key, &entry_aad) {
+        let mut plaintext = match decrypt_bytes_with_aad(&item.encrypted, key, &aad) {
             Ok(pt) => pt,
             Err(err) => {
-                zeroize_entries_map(&mut decrypted_entries);
+                zeroize_map(&mut decrypted);
                 return Err(err);
             }
         };
-        let entry_res = serde_json::from_slice::<VaultEntry>(&plaintext);
+        let parsed_res = serde_json::from_slice::<T>(&plaintext);
         plaintext.zeroize();
-        let entry = match entry_res {
-            Ok(e) if !is_v2 || e.id == item.id => e,
+        let val = match parsed_res {
+            Ok(v) if !is_v2 || get_id(&v) == item.id => v,
             _ => {
-                zeroize_entries_map(&mut decrypted_entries);
+                zeroize_map(&mut decrypted);
                 return Err("Vault entry integrity check failed".to_string());
             }
         };
-        if decrypted_entries.contains_key(&entry.id) {
-            zeroize_entries_map(&mut decrypted_entries);
+        let id = get_id(&val).to_string();
+        if decrypted.contains_key(&id) {
+            zeroize_map(&mut decrypted);
             return Err("Duplicate vault entry ID detected".to_string());
         }
-        decrypted_entries.insert(entry.id.clone(), entry);
+        decrypted.insert(id, val);
     }
-    Ok(decrypted_entries)
+    Ok(decrypted)
+}
+
+fn encrypt_persisted_collection<T, FId, FAad>(
+    items: &HashMap<String, T>,
+    key: &[u8; KEY_LEN],
+    get_id: FId,
+    make_aad: FAad,
+) -> Result<Vec<PersistedVaultEntry>, String>
+where
+    T: Serialize,
+    FId: Fn(&T) -> &str,
+    FAad: Fn(&str) -> Vec<u8>,
+{
+    let mut encrypted_items = Vec::with_capacity(items.len());
+    for item in items.values() {
+        let mut json = Zeroizing::new(Vec::with_capacity(512));
+        serde_json::to_writer(&mut *json, item)
+            .map_err(|e| format!("Failed to serialize vault item: {e}"))?;
+        let id = get_id(item);
+        let aad = make_aad(id);
+        let encrypted = encrypt_bytes_with_aad(&json, key, &aad)?;
+        encrypted_items.push(PersistedVaultEntry {
+            id: id.to_string(),
+            encrypted,
+        });
+    }
+    encrypted_items.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(encrypted_items)
+}
+
+pub(crate) type DecryptedVaultData = (
+    HashMap<String, VaultEntry>,
+    HashMap<String, VaultCard>,
+    HashMap<String, VaultAddress>,
+);
+
+pub(crate) fn decrypt_persisted_vault_data(
+    persisted: &PersistedVaultFile,
+    key: &[u8; KEY_LEN],
+    is_v2: bool,
+) -> Result<DecryptedVaultData, String> {
+    let mut entries = decrypt_persisted_collection(
+        &persisted.entries,
+        key,
+        is_v2,
+        |e: &VaultEntry| e.id.as_str(),
+        entry_aad_bytes,
+        zeroize_entries_map,
+    )?;
+    let mut cards = match decrypt_persisted_collection(
+        &persisted.cards,
+        key,
+        is_v2,
+        |c: &VaultCard| c.id.as_str(),
+        card_aad_bytes,
+        zeroize_cards_map,
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            zeroize_entries_map(&mut entries);
+            return Err(err);
+        }
+    };
+    let addresses = match decrypt_persisted_collection(
+        &persisted.addresses,
+        key,
+        is_v2,
+        |a: &VaultAddress| a.id.as_str(),
+        address_aad_bytes,
+        zeroize_addresses_map,
+    ) {
+        Ok(a) => a,
+        Err(err) => {
+            zeroize_entries_map(&mut entries);
+            zeroize_cards_map(&mut cards);
+            return Err(err);
+        }
+    };
+    Ok((entries, cards, addresses))
 }
 
 pub(crate) fn build_persisted_vault(
     entries: &HashMap<String, VaultEntry>,
+    cards: &HashMap<String, VaultCard>,
+    addresses: &HashMap<String, VaultAddress>,
     key: &[u8; KEY_LEN],
     kdf: KdfMeta,
 ) -> Result<PersistedVaultFile, String> {
-    let mut encrypted_entries = Vec::with_capacity(entries.len());
-    for entry in entries.values() {
-        let est_cap = 256
-            + entry.id.len()
-            + entry.title.len()
-            + entry.origin.len()
-            + entry.username.len()
-            + entry.password.len().saturating_mul(2)
-            + entry
-                .notes
-                .as_ref()
-                .map_or(0, |s| s.len().saturating_mul(2))
-            + entry
-                .totp_secret
-                .as_ref()
-                .map_or(0, |s| s.len().saturating_mul(2));
-        let mut json = Zeroizing::new(Vec::with_capacity(est_cap));
-        serde_json::to_writer(&mut *json, entry)
-            .map_err(|e| format!("Failed to serialize vault entry: {e}"))?;
-        let aad = entry_aad_bytes(&entry.id);
-        let encrypted = encrypt_bytes_with_aad(&json, key, &aad)?;
-        encrypted_entries.push(PersistedVaultEntry {
-            id: entry.id.clone(),
-            encrypted,
-        });
-    }
-    encrypted_entries.sort_by(|a, b| a.id.cmp(&b.id));
+    let encrypted_entries = encrypt_persisted_collection(
+        entries,
+        key,
+        |e: &VaultEntry| e.id.as_str(),
+        entry_aad_bytes,
+    )?;
+    let encrypted_cards =
+        encrypt_persisted_collection(cards, key, |c: &VaultCard| c.id.as_str(), card_aad_bytes)?;
+    let encrypted_addresses = encrypt_persisted_collection(
+        addresses,
+        key,
+        |a: &VaultAddress| a.id.as_str(),
+        address_aad_bytes,
+    )?;
 
     let mut persisted = PersistedVaultFile {
         version: VAULT_VERSION,
         kdf,
         verifier: encrypt_bytes_with_aad(VERIFIER_PLAINTEXT, key, VERIFIER_AAD)?,
         entries: encrypted_entries,
+        cards: encrypted_cards,
+        addresses: encrypted_addresses,
         updated_at: now_millis(),
         integrity_mac: None,
     };
@@ -288,6 +372,14 @@ pub(crate) fn entry_aad_bytes(entry_id: &str) -> Vec<u8> {
     format!("aether-vault:v2:entry:{entry_id}").into_bytes()
 }
 
+pub(crate) fn card_aad_bytes(card_id: &str) -> Vec<u8> {
+    format!("aether-vault:v2:card:{card_id}").into_bytes()
+}
+
+pub(crate) fn address_aad_bytes(address_id: &str) -> Vec<u8> {
+    format!("aether-vault:v2:address:{address_id}").into_bytes()
+}
+
 pub(crate) fn zeroize_entry(entry: &mut VaultEntry) {
     entry.id.zeroize();
     entry.title.zeroize();
@@ -305,6 +397,44 @@ pub(crate) fn zeroize_entry(entry: &mut VaultEntry) {
 pub(crate) fn zeroize_entries_map(map: &mut HashMap<String, VaultEntry>) {
     for (_, mut entry) in map.drain() {
         zeroize_entry(&mut entry);
+    }
+}
+
+pub(crate) fn zeroize_card(card: &mut VaultCard) {
+    card.id.zeroize();
+    card.label.zeroize();
+    card.cardholder_name.zeroize();
+    card.brand.zeroize();
+    card.last4.zeroize();
+    card.card_number.zeroize();
+    card.cvc.zeroize();
+    card.exp_month = 0;
+    card.exp_year = 0;
+}
+
+pub(crate) fn zeroize_cards_map(map: &mut HashMap<String, VaultCard>) {
+    for (_, mut card) in map.drain() {
+        zeroize_card(&mut card);
+    }
+}
+
+pub(crate) fn zeroize_address(addr: &mut VaultAddress) {
+    addr.id.zeroize();
+    addr.label.zeroize();
+    addr.full_name.zeroize();
+    addr.email.zeroize();
+    addr.phone.zeroize();
+    addr.line1.zeroize();
+    addr.line2.zeroize();
+    addr.city.zeroize();
+    addr.state.zeroize();
+    addr.postal_code.zeroize();
+    addr.country.zeroize();
+}
+
+pub(crate) fn zeroize_addresses_map(map: &mut HashMap<String, VaultAddress>) {
+    for (_, mut addr) in map.drain() {
+        zeroize_address(&mut addr);
     }
 }
 
@@ -413,6 +543,23 @@ pub(crate) fn compute_vault_mac(
         msg.push(0);
         msg.extend_from_slice(item.encrypted.ciphertext.as_bytes());
         msg.push(0);
+    }
+
+    if !persisted.cards.is_empty() || !persisted.addresses.is_empty() {
+        msg.extend_from_slice(b"aether-vault:v2:cards-addresses");
+        for collection in [&persisted.cards, &persisted.addresses] {
+            let mut sorted: Vec<&PersistedVaultEntry> = collection.iter().collect();
+            sorted.sort_by(|a, b| a.id.cmp(&b.id));
+            msg.extend_from_slice(&(sorted.len() as u64).to_le_bytes());
+            for item in sorted {
+                msg.extend_from_slice(item.id.as_bytes());
+                msg.push(0);
+                msg.extend_from_slice(item.encrypted.iv.as_bytes());
+                msg.push(0);
+                msg.extend_from_slice(item.encrypted.ciphertext.as_bytes());
+                msg.push(0);
+            }
+        }
     }
 
     let mut tag = hmac_sha256(&mac_key, &msg);

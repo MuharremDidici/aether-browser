@@ -32,6 +32,10 @@ pub struct TunnelConfig {
     pub tor_exit_country: String,
     #[serde(default)]
     pub custom_proxy_url: String,
+    #[serde(default)]
+    pub tor_bridges: Vec<String>,
+    #[serde(default)]
+    pub tor_ephemeral_private: bool,
 }
 
 impl Default for TunnelConfig {
@@ -44,6 +48,8 @@ impl Default for TunnelConfig {
             block_lan_in_tor: true,
             tor_exit_country: String::new(),
             custom_proxy_url: String::new(),
+            tor_bridges: Vec::new(),
+            tor_ephemeral_private: false,
         }
     }
 }
@@ -83,6 +89,24 @@ impl TunnelConfig {
         } else {
             String::new()
         };
+        self.tor_bridges = self
+            .tor_bridges
+            .into_iter()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 512
+                    || trimmed
+                        .chars()
+                        .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
+                {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+            .take(64)
+            .collect();
         self
     }
 
@@ -463,6 +487,181 @@ impl From<&VaultEntry> for VaultEntrySummary {
                 .unwrap_or(false),
             password_updated_at: e.password_updated_at,
         }
+    }
+}
+
+pub(crate) fn zeroize_string_in_place(s: &mut String) {
+    if !s.is_empty() {
+        // SAFETY: writing zero bytes keeps valid UTF-8 before `clear()`.
+        unsafe {
+            crate::secrets::zeroize_bytes(s.as_bytes_mut());
+        }
+        s.clear();
+    }
+}
+
+/// Extracts the last up to 4 ASCII digits from a card number string.
+pub fn extract_card_last4(card_number: &str) -> String {
+    let digits: String = card_number.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 4 {
+        digits[digits.len() - 4..].to_string()
+    } else {
+        digits
+    }
+}
+
+/// Best-effort payment network detection from a card number prefix.
+pub fn detect_card_brand(card_number: &str) -> &'static str {
+    let digits: String = card_number.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.starts_with('4') {
+        "Visa"
+    } else if digits.starts_with("34") || digits.starts_with("37") {
+        "Amex"
+    } else if digits.starts_with("6011") || digits.starts_with("65") {
+        "Discover"
+    } else if digits
+        .get(..2)
+        .and_then(|p| p.parse::<u8>().ok())
+        .is_some_and(|n| (51..=55).contains(&n))
+        || digits
+            .get(..4)
+            .and_then(|p| p.parse::<u16>().ok())
+            .is_some_and(|n| (2221..=2720).contains(&n))
+    {
+        "Mastercard"
+    } else {
+        "Card"
+    }
+}
+
+/// Encrypted payment card stored inside the AEAD + HMAC-authenticated vault envelope.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCard {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub cardholder_name: String,
+    #[serde(default)]
+    pub brand: String,
+    #[serde(default)]
+    pub last4: String,
+    #[serde(default)]
+    pub card_number: String,
+    #[serde(default)]
+    pub exp_month: u8,
+    #[serde(default)]
+    pub exp_year: u16,
+    #[serde(default)]
+    pub cvc: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl Drop for VaultCard {
+    fn drop(&mut self) {
+        zeroize_string_in_place(&mut self.id);
+        zeroize_string_in_place(&mut self.label);
+        zeroize_string_in_place(&mut self.cardholder_name);
+        zeroize_string_in_place(&mut self.brand);
+        zeroize_string_in_place(&mut self.last4);
+        zeroize_string_in_place(&mut self.card_number);
+        zeroize_string_in_place(&mut self.cvc);
+        self.exp_month = 0;
+        self.exp_year = 0;
+    }
+}
+
+/// Masked card summary returned in vault listing APIs (never exposes full `card_number` or `cvc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCardSummary {
+    pub id: String,
+    pub label: String,
+    pub cardholder_name: String,
+    pub brand: String,
+    pub last4: String,
+    pub exp_month: u8,
+    pub exp_year: u16,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+impl From<&VaultCard> for VaultCardSummary {
+    fn from(c: &VaultCard) -> Self {
+        let last4 = if c.last4.trim().is_empty() {
+            extract_card_last4(&c.card_number)
+        } else {
+            c.last4.trim().to_string()
+        };
+        let brand = if c.brand.trim().is_empty() {
+            detect_card_brand(&c.card_number).to_string()
+        } else {
+            c.brand.trim().to_string()
+        };
+        Self {
+            id: c.id.clone(),
+            label: c.label.clone(),
+            cardholder_name: c.cardholder_name.clone(),
+            brand,
+            last4,
+            exp_month: c.exp_month,
+            exp_year: c.exp_year,
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+        }
+    }
+}
+
+/// Encrypted autofill address / identity profile stored inside the AEAD + HMAC-authenticated vault envelope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultAddress {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub full_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub line1: String,
+    #[serde(default)]
+    pub line2: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub postal_code: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl Drop for VaultAddress {
+    fn drop(&mut self) {
+        zeroize_string_in_place(&mut self.id);
+        zeroize_string_in_place(&mut self.label);
+        zeroize_string_in_place(&mut self.full_name);
+        zeroize_string_in_place(&mut self.email);
+        zeroize_string_in_place(&mut self.phone);
+        zeroize_string_in_place(&mut self.line1);
+        zeroize_string_in_place(&mut self.line2);
+        zeroize_string_in_place(&mut self.city);
+        zeroize_string_in_place(&mut self.state);
+        zeroize_string_in_place(&mut self.postal_code);
+        zeroize_string_in_place(&mut self.country);
     }
 }
 

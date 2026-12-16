@@ -1,10 +1,14 @@
 pub mod data;
+pub mod extensions;
+pub mod profiles;
 pub mod security;
 pub mod settings;
 pub mod tabs;
 pub mod telemetry;
 
 pub use data::*;
+pub use extensions::*;
+pub use profiles::*;
 pub use security::*;
 pub use settings::*;
 pub use tabs::*;

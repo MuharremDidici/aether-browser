@@ -8,9 +8,9 @@ pub use bookmarks::{decode_html_entities, parse_netscape_bookmarks_html};
 pub use history_downloads::is_transient_auth_or_redirect_url;
 
 use crate::models::{
-    default_workspaces, now_millis, Bookmark, BrowserSettings, DownloadItem, HistoryEntry,
-    ReadingListItem, SessionData, SessionSnapshot, SiteBoostConfig, SitePermissionEntry, TabGroup,
-    Workspace,
+    default_workspaces, now_millis, Bookmark, BrowserSettings, DownloadItem, ExtensionsManifest,
+    HistoryEntry, ProfilesManifest, ReadingListItem, SessionData, SessionSnapshot, SiteBoostConfig,
+    SitePermissionEntry, TabGroup, Workspace,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
@@ -208,6 +208,8 @@ pub struct StorageManager {
     pub(crate) downloads: Arc<Vec<DownloadItem>>,
     pub(crate) last_download_persist_at: Option<Instant>,
     pub(crate) downloads_dirty: bool,
+    pub(crate) profiles_manifest: ProfilesManifest,
+    pub(crate) extensions_manifest: ExtensionsManifest,
 }
 
 fn try_acquire_profile_lock(data_dir: &Path) -> std::io::Result<fs::File> {
@@ -340,7 +342,15 @@ impl StorageManager {
         }
         let (
             (bookmarks, history, reading_list, quick_notes, session_snapshots, downloads),
-            (mut workspaces, tab_groups, session, boosts, permissions),
+            (
+                mut workspaces,
+                tab_groups,
+                session,
+                boosts,
+                permissions,
+                profiles_manifest,
+                extensions_manifest,
+            ),
         ) = thread::scope(|s| {
             let dir = &data_dir;
             let secondary = s.spawn(move || {
@@ -358,8 +368,10 @@ impl StorageManager {
             let sess: Option<SessionData> = read_json(&dir.join("session.json"));
             let b = settings_workspaces::read_boosts_compat(&dir.join("boosts.json"));
             let perms = read_json(&dir.join("permissions.json")).unwrap_or_default();
+            let profs: ProfilesManifest = load_profiles_manifest(dir);
+            let exts: ExtensionsManifest = load_extensions_manifest(dir);
             let sec_res = secondary.join().unwrap_or_default();
-            (sec_res, (ws, tg, sess, b, perms))
+            (sec_res, (ws, tg, sess, b, perms, profs, exts))
         });
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -395,6 +407,8 @@ impl StorageManager {
             downloads: Arc::new(downloads),
             last_download_persist_at: None,
             downloads_dirty: false,
+            profiles_manifest,
+            extensions_manifest,
         };
         mgr.rebuild_history_index();
         mgr
@@ -446,6 +460,71 @@ impl StorageManager {
         self.flush();
         let _ = fs::remove_file(self.data_dir.join(SENTINEL_FILENAME));
     }
+
+    // --- Profiles & Extensions Manifests ---
+    pub fn profiles(&self) -> ProfilesManifest {
+        self.profiles_manifest.clone()
+    }
+
+    pub fn save_profiles(&mut self, manifest: ProfilesManifest) -> std::io::Result<()> {
+        save_profiles_manifest(&self.data_dir, &manifest)?;
+        self.profiles_manifest = manifest;
+        Ok(())
+    }
+
+    pub fn extensions(&self) -> ExtensionsManifest {
+        self.extensions_manifest.clone()
+    }
+
+    pub fn save_extensions(&mut self, manifest: ExtensionsManifest) -> std::io::Result<()> {
+        save_extensions_manifest(&self.data_dir, &manifest)?;
+        self.extensions_manifest = manifest;
+        Ok(())
+    }
+}
+
+/// Loads `profiles.json` from `data_dir`, returning the default manifest if absent or unreadable.
+pub fn load_profiles_manifest(data_dir: &Path) -> ProfilesManifest {
+    let mut manifest: ProfilesManifest =
+        read_json(&data_dir.join("profiles.json")).unwrap_or_default();
+    if manifest.profiles.is_empty() {
+        manifest = ProfilesManifest::default();
+    }
+    manifest
+}
+
+/// Atomically writes `profiles.json` inside `data_dir` and hardens user-only ACLs.
+pub fn save_profiles_manifest(data_dir: &Path, manifest: &ProfilesManifest) -> std::io::Result<()> {
+    let path = data_dir.join("profiles.json");
+    write_json_atomic(&path, manifest)?;
+    if let Err(err) = harden_path_user_only_acl(&path) {
+        eprintln!(
+            "[aether-storage] warning: could not harden ACL on {}: {err}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Loads `extensions.json` from `data_dir`, returning an empty manifest if absent or unreadable.
+pub fn load_extensions_manifest(data_dir: &Path) -> ExtensionsManifest {
+    read_json(&data_dir.join("extensions.json")).unwrap_or_default()
+}
+
+/// Atomically writes `extensions.json` inside `data_dir` and hardens user-only ACLs.
+pub fn save_extensions_manifest(
+    data_dir: &Path,
+    manifest: &ExtensionsManifest,
+) -> std::io::Result<()> {
+    let path = data_dir.join("extensions.json");
+    write_json_atomic(&path, manifest)?;
+    if let Err(err) = harden_path_user_only_acl(&path) {
+        eprintln!(
+            "[aether-storage] warning: could not harden ACL on {}: {err}",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 impl Drop for StorageManager {
@@ -552,6 +631,8 @@ fn is_sensitive_filename(path: &Path) -> bool {
         || name.eq_ignore_ascii_case("vault.lockout.key")
         || name.eq_ignore_ascii_case("sync.state.json")
         || name.eq_ignore_ascii_case("settings.json")
+        || name.eq_ignore_ascii_case("profiles.json")
+        || name.eq_ignore_ascii_case("extensions.json")
         || name.to_ascii_lowercase().ends_with(".aethersync")
 }
 

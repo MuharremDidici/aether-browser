@@ -106,6 +106,10 @@ fn default_chrome_style() -> String {
     "island".into()
 }
 
+fn default_shell_engine() -> String {
+    "aura-webview".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteBoostConfig {
@@ -331,6 +335,12 @@ pub struct BrowserSettings {
     pub shortcut_overrides: HashMap<String, String>,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default)]
+    pub mica_backdrop: bool,
+    #[serde(default = "default_shell_engine")]
+    pub shell_engine: String,
+    #[serde(default = "default_true")]
+    pub extensions_enabled: bool,
 }
 
 impl Default for BrowserSettings {
@@ -378,6 +388,9 @@ impl Default for BrowserSettings {
             vault_auto_lock_minutes: default_vault_auto_lock_minutes(),
             shortcut_overrides: HashMap::new(),
             onboarding_completed: false,
+            mica_backdrop: false,
+            shell_engine: default_shell_engine(),
+            extensions_enabled: true,
         }
     }
 }

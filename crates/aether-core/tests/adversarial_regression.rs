@@ -99,6 +99,7 @@ fn sample_tab(id: &str, url: &str, title: &str, workspace_id: &str, is_private: 
         is_suspended: false,
         media_paused: false,
         is_pip: false,
+        thumbnail_url: None,
     }
 }
 
