@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SETTINGS,
@@ -10,6 +10,9 @@ import {
 } from '../src/shared/constants';
 import { IPC_EVENTS } from '../src/shared/ipc';
 import type { BrowserSettings, Tab } from '../src/shared/types';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
+import { OnboardingModal } from '../src/renderer/src/components/OnboardingModal';
+import { PasswordPopover } from '../src/renderer/src/components/popovers/PasswordPopover';
 import * as aetherClient from '../src/renderer/src/services/aetherClient';
 import {
   createPreviewFallbackAPI,
@@ -17,6 +20,7 @@ import {
 } from '../src/renderer/src/services/aetherClient';
 import {
   BrowserProvider,
+  useOverlay,
   useTabMetrics,
   useTabsCore,
 } from '../src/renderer/src/store/useBrowserStore';
@@ -256,5 +260,101 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
     });
 
     expect(IPC_EVENTS.SETTINGS_UPDATED).toBe('event:settings-updated');
+  });
+
+  it('renders OnboardingModal 3-step flow and persists onboardingCompleted on finish', async () => {
+    await loadLocale('en');
+    const base = createPreviewFallbackAPI();
+    const updateSpy = vi.fn(async (patch: Partial<BrowserSettings>) => ({
+      ...DEFAULT_SETTINGS,
+      ...patch,
+    }));
+    const api = {
+      ...base,
+      settings: {
+        ...base.settings,
+        update: updateSpy,
+      },
+    };
+    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
+
+    const onClose = vi.fn();
+    render(
+      <BrowserProvider>
+        <I18nProvider>
+          <OnboardingModal isOpen onClose={onClose} />
+        </I18nProvider>
+      </BrowserProvider>
+    );
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText('Step 1 of 3')).toBeTruthy();
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => expect(screen.getByText('Step 2 of 3')).toBeTruthy());
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => expect(screen.getByText('Step 3 of 3')).toBeTruthy());
+    fireEvent.click(screen.getByText('Get Started'));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ onboardingCompleted: true });
+      expect(onClose).toHaveBeenCalled();
+    });
+    resetLocaleCache();
+  });
+
+  it('renders 1-click Windows Hello unlock inside PasswordPopover when vault is locked and enrolled', async () => {
+    await loadLocale('en');
+    const base = createPreviewFallbackAPI();
+    const unlockHelloSpy = vi.fn(async () => true);
+    const api = {
+      ...base,
+      vault: {
+        ...base.vault,
+        getAutofillState: vi.fn(async () => ({
+          tabId: 'tab-1',
+          origin: 'https://example.com',
+          hasForm: true,
+          locked: true,
+          initialized: true,
+          hasAnyEntries: true,
+          entries: [],
+          autoFilled: false,
+          showPicker: false,
+        })),
+        helloStatus: vi.fn(async () => ({
+          available: true,
+          enabled: true,
+          hardwareBacked: true,
+          biometricType: 'windows-hello' as const,
+        })),
+        unlockHello: unlockHelloSpy,
+      },
+    };
+    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
+
+    function OpenPasswordPopoverOnMount() {
+      const { setActivePopover } = useOverlay();
+      React.useEffect(() => {
+        setActivePopover('password');
+      }, [setActivePopover]);
+      return <PasswordPopover />;
+    }
+
+    render(
+      <BrowserProvider>
+        <I18nProvider>
+          <OpenPasswordPopoverOnMount />
+        </I18nProvider>
+      </BrowserProvider>
+    );
+
+    const helloBtn = await screen.findByText('Unlock with Windows Hello');
+    expect(screen.getByText('Hardware TPM')).toBeTruthy();
+    fireEvent.click(helloBtn);
+
+    await waitFor(() => {
+      expect(unlockHelloSpy).toHaveBeenCalledTimes(1);
+    });
+    resetLocaleCache();
   });
 });

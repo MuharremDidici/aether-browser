@@ -84,6 +84,10 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
         name: 'transition-all (banned non-compositor transition)',
         pattern: /\btransition-all\b/,
       },
+      {
+        name: 'transition-[width] (banned layout-thrashing width transition)',
+        pattern: /\btransition-\[(?:max-)?width\]/,
+      },
     ];
 
     const files = listFiles(RENDERER_SRC_DIR, ['.ts', '.tsx', '.css']);

@@ -131,6 +131,9 @@ const CommandPalette = lazy(() =>
 const RegionCaptureOverlay = lazy(() =>
   import('./components/RegionCaptureOverlay').then((m) => ({ default: m.RegionCaptureOverlay }))
 );
+const OnboardingModal = lazy(() =>
+  import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
+);
 
 /** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
 const StatusBarPill: React.FC = React.memo(() => {
@@ -1559,7 +1562,7 @@ OverlayCutoutSync.displayName = 'OverlayCutoutSync';
 
 const BrowserShell: React.FC = () => {
   const api = useApi();
-  const { settings } = useSettingsCore();
+  const { settings, hydrated } = useSettingsCore();
   const { windowState } = useWindowState();
   const {
     tabs,
@@ -2189,6 +2192,7 @@ const BrowserShell: React.FC = () => {
               {clearDataModalOpen && <ClearDataModal />}
               {commandPaletteOpen && <CommandPalette />}
               {tabContextMenu && <TabContextMenu />}
+              {hydrated && settings.onboardingCompleted === false && <OnboardingModal />}
               <PermissionPromptRegion isFullScreen={isFullScreen} />
               <UpdateBannerRegion isFullScreen={isFullScreen} />
             </>
