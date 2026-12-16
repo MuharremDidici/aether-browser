@@ -112,6 +112,7 @@ pub(crate) struct ShieldDetailStats {
     pub(crate) origin_block_seq: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedUrlParts<'a> {
     pub(crate) scheme: Cow<'a, str>,
@@ -527,8 +528,15 @@ impl ShieldEngine {
         source_url: &str,
         tab_id: Option<&str>,
     ) -> BlockDecision {
-        let is_main_frame = normalize_resource_type(resource_type) == "document";
-        self.check_request_with_frame(url, resource_type, source_url, tab_id, is_main_frame)
+        let normalized_type = normalize_resource_type(resource_type);
+        let is_main_frame = normalized_type == "document";
+        self.evaluate_network_request_normalized(
+            url,
+            normalized_type,
+            source_url,
+            tab_id,
+            is_main_frame,
+        )
     }
 
     /// Alias for `should_block`.
@@ -553,54 +561,66 @@ impl ShieldEngine {
         tab_id: Option<&str>,
         is_main_frame: bool,
     ) -> BlockDecision {
-        if !self.config.enabled {
-            return allow_decision();
-        }
+        self.evaluate_network_request_fast(url, resource_type, source_url, tab_id, is_main_frame)
+    }
 
-        if !url.starts_with("http://")
-            && !url.starts_with("https://")
-            && !url.starts_with("ws://")
-            && !url.starts_with("wss://")
-        {
-            return allow_decision();
-        }
-
-        // Extract source host via zero-allocation Cow fast path when HTTP(S); otherwise fall back to whitelist check.
-        let source_is_http =
-            source_url.starts_with("http://") || source_url.starts_with("https://");
-        let (parsed_source_host, source_whitelisted): (Option<Cow<'_, str>>, bool) =
-            if source_is_http {
-                let src_host = extract_host_fast_cow(source_url)
-                    .unwrap_or_else(|| Cow::Owned(normalize_hostname(source_url)));
-                let wl = self.is_whitelisted_host(src_host.as_ref());
-                (Some(src_host), wl)
-            } else {
-                let wl = !source_url.is_empty() && self.is_whitelisted(source_url);
-                (None, wl)
-            };
-
-        // Parse request URL once into scheme/host/path parts used across whitelist, exemption, and policy checks.
-        let Some(req_parts) = parse_url_parts(url) else {
-            return allow_decision();
-        };
-        if !matches!(req_parts.scheme.as_ref(), "http" | "https" | "ws" | "wss")
-            || req_parts.host.is_empty()
-            || is_local_host(req_parts.host.as_ref())
-        {
-            return allow_decision();
-        }
-
-        let (effective_source, effective_source_host) = match parsed_source_host.as_deref() {
-            Some(src_host) => (source_url, src_host),
-            None => ("", req_parts.host.as_ref()),
-        };
-
-        let policy = self.effective_policy_for_host(effective_source_host);
-
+    /// Single-pass network request decision helper.
+    ///
+    /// Performs URL validation, scheme/host normalization, local-host filtering, source
+    /// allowlist & per-site override policy resolution, built-in privacy/malware/exemption
+    /// checks, and `adblock-rust` filter matching in one normalized pass without redundant
+    /// string allocations or repeated URL parses.
+    pub fn evaluate_network_request_fast(
+        &self,
+        url: &str,
+        resource_type: &str,
+        source_url: &str,
+        tab_id: Option<&str>,
+        is_main_frame: bool,
+    ) -> BlockDecision {
         let mut normalized_type = normalize_resource_type(resource_type);
         if !is_main_frame && normalized_type == "document" {
             normalized_type = "subdocument";
         }
+        self.evaluate_network_request_normalized(
+            url,
+            normalized_type,
+            source_url,
+            tab_id,
+            is_main_frame,
+        )
+    }
+
+    fn evaluate_network_request_normalized(
+        &self,
+        url: &str,
+        normalized_type: &'static str,
+        source_url: &str,
+        tab_id: Option<&str>,
+        is_main_frame: bool,
+    ) -> BlockDecision {
+        if !self.config.enabled {
+            return allow_decision();
+        }
+
+        // Single-pass request URL validation and host/path extraction (borrowing when ASCII lowercase).
+        let Some(req) = parse_request_target_fast(url) else {
+            return allow_decision();
+        };
+        if is_local_host_fast(req.host.as_ref(), req.is_preparsed_safe) {
+            return allow_decision();
+        }
+
+        // Single-pass source host extraction + allowlist lookup.
+        let (parsed_source_host, source_is_preparsed_safe, source_whitelisted) =
+            parse_source_host_fast(source_url, &self.whitelist);
+
+        let (effective_source, effective_source_host) = match parsed_source_host.as_deref() {
+            Some(src_host) => (source_url.trim(), src_host),
+            None => ("", req.host.as_ref()),
+        };
+
+        let policy = self.effective_policy_for_host(effective_source_host);
 
         // Per-site "Block All Scripts" override (skipped for whitelisted or disabled-override sites)
         if !source_whitelisted
@@ -620,21 +640,52 @@ impl ShieldEngine {
             };
         }
 
-        let request = match Request::new(url, effective_source, normalized_type, "GET") {
-            Ok(r) => r,
-            Err(_) => return allow_decision(),
+        let should_check_malware =
+            (self.config.safe_browsing && policy.block_malware) || policy.block_cryptominers;
+        let should_check_subresource_lists = !source_whitelisted
+            && policy.enabled
+            && !is_main_frame
+            && (policy.block_ads
+                || policy.block_trackers
+                || policy.block_annoyances
+                || policy.block_cookie_banners);
+
+        if !should_check_malware && !should_check_subresource_lists {
+            return allow_decision();
+        }
+
+        let request = if req.is_preparsed_safe && source_is_preparsed_safe {
+            let src_host_str = parsed_source_host.as_deref().unwrap_or("");
+            let third_party = src_host_str.is_empty()
+                || !same_registrable_domain_fast(req.host.as_ref(), src_host_str);
+            Request::preparsed(
+                req.normalized_url.as_ref(),
+                req.host.as_ref(),
+                src_host_str,
+                normalized_type,
+                third_party,
+                "GET",
+            )
+        } else {
+            match Request::new(
+                req.normalized_url.as_ref(),
+                effective_source,
+                normalized_type,
+                "GET",
+            ) {
+                Ok(r) => r,
+                Err(_) => return allow_decision(),
+            }
         };
 
         // 1. Malware & Cryptominer engine (evaluates BEFORE whitelist/override early-allow and
         // `.well-known/` exemption so adblock whitelisting never disables Safe Browsing for
         // third-party subresources or malware payloads).
-        let should_check_malware =
-            (self.config.safe_browsing && policy.block_malware) || policy.block_cryptominers;
         if should_check_malware {
             let res = self.malware_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.as_deref());
-                let cat = if is_cryptominer(url, matched_rule) {
+                let cat = if is_cryptominer(req.normalized_url.as_ref(), matched_rule) {
                     "cryptominer"
                 } else {
                     "malware"
@@ -649,7 +700,7 @@ impl ShieldEngine {
                         cat,
                         matched_rule.map(str::to_string),
                         res.redirect.as_deref(),
-                        url,
+                        req.normalized_url.as_ref(),
                         normalized_type,
                         false, // never serve surrogate for malware
                     );
@@ -657,22 +708,18 @@ impl ShieldEngine {
             }
         }
 
-        if source_whitelisted || !policy.enabled {
+        if !should_check_subresource_lists {
             return allow_decision();
         }
 
         // Strict path-only exemption for standard ACME/OIDC `.well-known`, WAF challenges & SSO
+        let norm_path = req.normalized_path_cow();
         if is_exempt_infrastructure_path_parts(
-            req_parts.host.as_ref(),
-            req_parts.path.as_ref(),
+            req.host.as_ref(),
+            norm_path.as_ref(),
             parsed_source_host.as_deref().unwrap_or(""),
             normalized_type,
         ) {
-            return allow_decision();
-        }
-
-        // Top-level main_frame document navigations are never blocked by ad/tracker/annoyance lists
-        if is_main_frame {
             return allow_decision();
         }
 
@@ -686,7 +733,7 @@ impl ShieldEngine {
                     "ad",
                     matched_rule,
                     res.redirect.as_deref(),
-                    url,
+                    req.normalized_url.as_ref(),
                     normalized_type,
                     true,
                 );
@@ -703,7 +750,7 @@ impl ShieldEngine {
                     "tracker",
                     matched_rule,
                     res.redirect.as_deref(),
-                    url,
+                    req.normalized_url.as_ref(),
                     normalized_type,
                     true,
                 );
@@ -715,7 +762,8 @@ impl ShieldEngine {
             let res = self.annoyance_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.as_deref());
-                let is_cookie_cmp = is_cookie_banner_request(url, matched_rule);
+                let is_cookie_cmp =
+                    is_cookie_banner_request(req.normalized_url.as_ref(), matched_rule);
                 let should_enforce = if is_cookie_cmp {
                     policy.block_cookie_banners
                 } else {
@@ -728,7 +776,7 @@ impl ShieldEngine {
                         cat,
                         matched_rule.map(str::to_string),
                         res.redirect.as_deref(),
-                        url,
+                        req.normalized_url.as_ref(),
                         normalized_type,
                         true,
                     );
@@ -1003,29 +1051,241 @@ fn is_obfuscated_numeric_host(host: &str) -> bool {
 /// Borrows directly when already lowercase ASCII and falls back to `None` when userinfo (`@`),
 /// IPv6 brackets, obfuscated numeric IPv4 authorities, or non-ASCII IDNA are present.
 pub(crate) fn extract_host_fast_cow<'a>(raw_url: &'a str) -> Option<Cow<'a, str>> {
+    extract_host_and_dot_fast_cow(raw_url).map(|(host, _)| host)
+}
+
+#[inline]
+fn extract_host_and_dot_fast_cow<'a>(raw_url: &'a str) -> Option<(Cow<'a, str>, bool)> {
     let trimmed = raw_url.trim();
     if !trimmed.is_ascii() {
         return None;
     }
-    let after_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .or_else(|| trimmed.strip_prefix("wss://"))
-        .or_else(|| trimmed.strip_prefix("ws://"))?;
+    let (scheme_len, _, _) = match_network_scheme_prefix(trimmed)?;
+    let after_scheme = &trimmed[scheme_len..];
 
-    let authority = after_scheme.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') || authority.starts_with('[') {
+    let auth_end = after_scheme
+        .as_bytes()
+        .iter()
+        .position(|&b| matches!(b, b'/' | b'?' | b'#'))
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.starts_with('[')
+        || authority.bytes().any(|b| b.is_ascii_whitespace())
+    {
         return None;
     }
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.');
+    let raw_host = match authority.find(':') {
+        Some(idx) => &authority[..idx],
+        None => authority,
+    };
+    let has_trailing_dot = raw_host.ends_with('.');
+    let host = raw_host.trim_end_matches('.');
     if host.is_empty() || is_obfuscated_numeric_host(host) {
         return None;
     }
-    Some(ascii_lowercase_cow(host))
+    Some((ascii_lowercase_cow(host), has_trailing_dot))
+}
+
+/// Returns `(prefix_len, canonical_scheme_prefix, is_lowercase_scheme)` for `https://`, `http://`, `wss://`, `ws://`.
+#[inline]
+fn match_network_scheme_prefix(s: &str) -> Option<(usize, &'static str, bool)> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
+        Some((8, "https://", bytes[..5] == *b"https"))
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        Some((7, "http://", bytes[..4] == *b"http"))
+    } else if bytes.len() >= 6 && bytes[..6].eq_ignore_ascii_case(b"wss://") {
+        Some((6, "wss://", bytes[..3] == *b"wss"))
+    } else if bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"ws://") {
+        Some((5, "ws://", bytes[..2] == *b"ws"))
+    } else {
+        None
+    }
+}
+
+struct NormalizedRequestTarget<'a> {
+    normalized_url: Cow<'a, str>,
+    host: Cow<'a, str>,
+    raw_path: Cow<'a, str>,
+    is_preparsed_safe: bool,
+}
+
+impl<'a> NormalizedRequestTarget<'a> {
+    #[inline]
+    fn normalized_path_cow(&self) -> Cow<'_, str> {
+        ascii_lowercase_cow(self.raw_path.as_ref())
+    }
+}
+
+fn normalize_scheme_cow<'a>(
+    trimmed: &'a str,
+    scheme_len: usize,
+    canonical_prefix: &'static str,
+    is_lower_scheme: bool,
+) -> Cow<'a, str> {
+    if is_lower_scheme {
+        Cow::Borrowed(trimmed)
+    } else {
+        let mut s = String::with_capacity(trimmed.len());
+        s.push_str(canonical_prefix);
+        s.push_str(&trimmed[scheme_len..]);
+        Cow::Owned(s)
+    }
+}
+
+fn parse_request_target_fast<'a>(raw_url: &'a str) -> Option<NormalizedRequestTarget<'a>> {
+    let trimmed = raw_url.trim();
+    let (scheme_len, canonical_prefix, is_lower_scheme) = match_network_scheme_prefix(trimmed)?;
+
+    if trimmed.is_ascii() {
+        let rest = &trimmed[scheme_len..];
+        let auth_end = rest
+            .as_bytes()
+            .iter()
+            .position(|&b| matches!(b, b'/' | b'?' | b'#'))
+            .unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if !authority.is_empty()
+            && !authority.contains('@')
+            && !authority.starts_with('[')
+            && !authority.bytes().any(|b| b.is_ascii_whitespace())
+        {
+            let raw_host = match authority.find(':') {
+                Some(idx) => &authority[..idx],
+                None => authority,
+            };
+            let has_trailing_dot = raw_host.ends_with('.');
+            let host = raw_host.trim_end_matches('.');
+            if !host.is_empty() && !is_obfuscated_numeric_host(host) {
+                let after_auth = &rest[auth_end..];
+                let path_end = after_auth
+                    .as_bytes()
+                    .iter()
+                    .position(|&b| matches!(b, b'?' | b'#'))
+                    .unwrap_or(after_auth.len());
+                let raw_path = &after_auth[..path_end];
+                let path_slice = if raw_path.is_empty() { "/" } else { raw_path };
+                return Some(NormalizedRequestTarget {
+                    normalized_url: normalize_scheme_cow(
+                        trimmed,
+                        scheme_len,
+                        canonical_prefix,
+                        is_lower_scheme,
+                    ),
+                    host: ascii_lowercase_cow(host),
+                    raw_path: Cow::Borrowed(path_slice),
+                    is_preparsed_safe: !has_trailing_dot,
+                });
+            }
+        }
+    }
+
+    let normalized_url =
+        normalize_scheme_cow(trimmed, scheme_len, canonical_prefix, is_lower_scheme);
+    let parsed = url::Url::parse(normalized_url.as_ref()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let host = normalize_host_str(parsed.host_str()?);
+    if host.is_empty() {
+        return None;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    Some(NormalizedRequestTarget {
+        normalized_url,
+        host: Cow::Owned(host),
+        raw_path: Cow::Owned(path),
+        is_preparsed_safe: false,
+    })
+}
+
+fn parse_source_host_fast<'a>(
+    source_url: &'a str,
+    whitelist: &HashSet<String>,
+) -> (Option<Cow<'a, str>>, bool, bool) {
+    let trimmed = source_url.trim();
+    if trimmed.is_empty() {
+        return (None, true, false);
+    }
+    let is_http =
+        match_network_scheme_prefix(trimmed).is_some_and(|(len, _, _)| len == 7 || len == 8);
+    if is_http {
+        if let Some((src_host, has_trailing_dot)) = extract_host_and_dot_fast_cow(trimmed) {
+            let wl = !whitelist.is_empty() && matches_domain_set(src_host.as_ref(), whitelist);
+            return (Some(src_host), !has_trailing_dot, wl);
+        }
+        let norm = normalize_hostname(trimmed);
+        let wl = !whitelist.is_empty() && matches_domain_set(&norm, whitelist);
+        return (Some(Cow::Owned(norm)), false, wl);
+    }
+
+    if whitelist.is_empty()
+        || trimmed.eq_ignore_ascii_case("about:blank")
+        || trimmed.starts_with("aether://")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+    {
+        return (None, true, false);
+    }
+    let norm = normalize_hostname(trimmed);
+    let wl = !norm.is_empty() && matches_domain_set(&norm, whitelist);
+    (None, false, wl)
+}
+
+#[inline]
+fn last_two_labels(host: &str) -> &str {
+    if let Some(last_dot) = host.rfind('.') {
+        if let Some(prev_dot) = host[..last_dot].rfind('.') {
+            return &host[prev_dot + 1..];
+        }
+    }
+    host
+}
+
+fn registrable_domain_slice(host: &str) -> Option<&str> {
+    if host.is_empty() || !host.contains('.') {
+        return Some(host);
+    }
+    if let Some(ps) = aether_core::net::public_suffix_for_host(host) {
+        if host == ps {
+            return None;
+        }
+        if let Some(prefix_len) = host.len().checked_sub(ps.len() + 1) {
+            if host.as_bytes().get(prefix_len) == Some(&b'.') && host.ends_with(ps) {
+                let prefix = &host[..prefix_len];
+                let start = prefix.rfind('.').map(|i| i + 1).unwrap_or(0);
+                if start < prefix.len() {
+                    return Some(&host[start..]);
+                }
+            }
+        }
+    }
+    Some(last_two_labels(host))
+}
+
+fn same_registrable_domain_fast(host_a: &str, host_b: &str) -> bool {
+    if host_a.is_empty() || host_b.is_empty() {
+        return false;
+    }
+    if host_a == host_b {
+        return true;
+    }
+    let a_is_ip_like =
+        host_a.contains(':') || host_a.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let b_is_ip_like =
+        host_b.contains(':') || host_b.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if a_is_ip_like || b_is_ip_like {
+        return false;
+    }
+    if last_two_labels(host_a) != last_two_labels(host_b) {
+        return false;
+    }
+    matches!(
+        (registrable_domain_slice(host_a), registrable_domain_slice(host_b)),
+        (Some(a), Some(b)) if a == b
+    )
 }
 
 #[cfg(test)]
@@ -1033,6 +1293,7 @@ pub(crate) fn extract_host_fast(raw_url: &str) -> Option<String> {
     extract_host_fast_cow(raw_url).map(Cow::into_owned)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_url_parts<'a>(raw_url: &'a str) -> Option<ParsedUrlParts<'a>> {
     let trimmed = raw_url.trim();
     if trimmed.is_ascii() {
@@ -1164,6 +1425,10 @@ pub(crate) fn normalize_hostname(input: &str) -> String {
 }
 
 pub(crate) fn is_local_host(host: &str) -> bool {
+    is_local_host_fast(host, false)
+}
+
+pub(crate) fn is_local_host_fast(host: &str, skip_obfuscated_check: bool) -> bool {
     let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
     if bare == "localhost"
         || bare == "127.0.0.1"
@@ -1189,10 +1454,12 @@ pub(crate) fn is_local_host(host: &str) -> bool {
     {
         return true;
     }
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return is_private_or_local_ip(ip);
+    if bare.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) || bare.contains(':') {
+        if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+            return is_private_or_local_ip(ip);
+        }
     }
-    if is_obfuscated_numeric_host(bare) {
+    if !skip_obfuscated_check && is_obfuscated_numeric_host(bare) {
         if let Ok(parsed) = url::Url::parse(&format!("http://{bare}")) {
             if let Some(norm) = parsed.host_str() {
                 if let Ok(ip) = norm.parse::<std::net::IpAddr>() {

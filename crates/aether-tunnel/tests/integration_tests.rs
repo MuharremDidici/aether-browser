@@ -193,6 +193,7 @@ fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
         tor_exit_country: String::new(),
+        tor_bridges: Vec::new(),
         custom_proxy_url: String::new(),
     };
 
@@ -629,6 +630,7 @@ fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
         tor_exit_country: String::new(),
+        tor_bridges: Vec::new(),
         custom_proxy_url: String::new(),
     };
     let mgr = TunnelManager::start(
@@ -1408,21 +1410,206 @@ fn proxy_auth_rate_limits_repeated_407_failures_and_closes_socket() {
 }
 
 #[test]
-fn tor_mode_honestly_reports_and_rejects_unsupported_onion_targets() {
-    assert!(!aether_tunnel::is_onion_supported());
-    assert!(!aether_tunnel::tor::is_onion_supported());
-    assert!(!aether_tunnel::security::is_onion_supported());
+fn onion_v3_supported_in_tor_mode_and_blocked_in_non_tor_modes() {
+    assert!(aether_tunnel::is_onion_supported());
+    assert!(aether_tunnel::tor::is_onion_supported());
+    assert!(aether_tunnel::security::is_onion_supported());
 
-    let data_dir = TempDirGuard::new("tor-onion-reject");
+    let onion_v3 = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
+    let data_dir = TempDirGuard::new("tor-onion-gating");
     let mgr = TunnelManager::start(
         &data_dir,
-        TunnelMode::Tor,
+        TunnelMode::Off,
         TunnelRuntimeConfig::default(),
         "cloudflare",
         "",
         Arc::new(|_| {}),
     )
     .expect("TunnelManager::start");
+
+    let proxy_port = mgr.proxy_port();
+
+    // Every non-Tor mode MUST strictly block .onion (403) so OS DNS / DoH / upstream proxy never leaks it
+    for mode in [
+        TunnelMode::Off,
+        TunnelMode::Doh,
+        TunnelMode::FastDpi,
+        TunnelMode::Proxy,
+    ] {
+        mgr.set_mode(mode).expect("set_mode");
+
+        let mut c = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            c,
+            "CONNECT {onion_v3}:80 HTTP/1.1\r\nHost: {onion_v3}:80\r\n\r\n"
+        )
+        .unwrap();
+        let head = read_http_response_head(&mut c);
+        assert!(
+            head.starts_with("HTTP/1.1 403 "),
+            "mode {mode:?} expected 403 Forbidden for CONNECT .onion, got: {head}"
+        );
+
+        let mut plain = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+        plain
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            plain,
+            "GET http://{onion_v3}/ HTTP/1.1\r\nHost: {onion_v3}\r\n\r\n"
+        )
+        .unwrap();
+        let plain_head = read_http_response_head(&mut plain);
+        assert!(
+            plain_head.starts_with("HTTP/1.1 403 "),
+            "mode {mode:?} expected 403 Forbidden for plain HTTP .onion, got: {plain_head}"
+        );
+    }
+    assert!(mgr.status().blocked_leaks >= 8);
+
+    // Switch to Tor mode: valid v3 .onion passes security gating and fails closed with 503 while bootstrapping
+    mgr.set_mode(TunnelMode::Tor).expect("set_mode(Tor)");
+    let mut tor_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    tor_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        tor_client,
+        "CONNECT {onion_v3}:80 HTTP/1.1\r\nHost: {onion_v3}:80\r\nX-Aether-First-Party: https://news.example.com/\r\n\r\n"
+    )
+    .unwrap();
+    let tor_head = read_http_response_head(&mut tor_client);
+    assert!(
+        tor_head.starts_with("HTTP/1.1 503 "),
+        "Tor mode should allow valid v3 .onion past SSRF gate (503 while unbootstrapped), got: {tor_head}"
+    );
+
+    // Deprecated v2 .onion (16-char) MUST still be rejected with 403 in Tor mode
+    let mut v2_client = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    v2_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        v2_client,
+        "CONNECT 3g2upl4pq6kufc4m.onion:80 HTTP/1.1\r\nHost: 3g2upl4pq6kufc4m.onion:80\r\n\r\n"
+    )
+    .unwrap();
+    let v2_head = read_http_response_head(&mut v2_client);
+    assert!(
+        v2_head.starts_with("HTTP/1.1 403 "),
+        "Tor mode should reject deprecated v2 .onion with 403, got: {v2_head}"
+    );
+
+    mgr.shutdown();
+}
+
+#[test]
+fn tor_bridge_lines_parse_pluggable_transports_and_ignore_invalid_lines_gracefully() {
+    let data_dir = TempDirGuard::new("tor-bridges");
+    let raw_bridges = vec![
+        "   ".to_string(),
+        "# Tor bridge comment".to_string(),
+        "Bridge 38.229.33.83:80 0BAC39417268B96B9F514E7F63FA6FBA1A788955".to_string(),
+        "obfs4 192.0.2.55:38114 316E643333645F6D79216558614D3931657A5F5F cert=YXJlIGZyZXF1ZW50bHkgZnVsbCBvZiBsaXR0bGUgbWVzc2FnZXMgeW91IGNhbiBmaW5kLg iat-mode=0".to_string(),
+        "not-a-valid-bridge-line".to_string(),
+        "obfs4 192.0.2.55:38114\r\ninjected".to_string(),
+    ];
+
+    let parsed = aether_tunnel::tor::parse_tor_bridge_lines(&raw_bridges);
+    assert_eq!(parsed.valid_lines.len(), 2);
+    assert_eq!(parsed.builders.len(), 2);
+    assert_eq!(parsed.transports, vec!["obfs4".to_string()]);
+    assert_eq!(parsed.warnings.len(), 2);
+    assert_eq!(parsed.warnings[0].index, 4);
+    assert_eq!(parsed.warnings[1].index, 5);
+
+    // Real TorClientConfigBuilder builds cleanly with mixed direct + PT bridges
+    let (tor_cfg, built_parsed) =
+        aether_tunnel::tor::build_tor_client_config(data_dir.as_ref(), &raw_bridges)
+            .expect("build_tor_client_config should succeed ignoring invalid lines");
+    assert_eq!(built_parsed.valid_lines.len(), 2);
+    let _ = tor_cfg;
+
+    // Backwards-compatible TunnelRuntimeConfig JSON deserialization (without and with torBridges)
+    let legacy_cfg: TunnelRuntimeConfig =
+        serde_json::from_str(r#"{"mode":"off","dpiChunkSize":4}"#).expect("legacy json");
+    assert!(legacy_cfg.tor_bridges.is_empty());
+
+    let with_bridges_cfg: TunnelRuntimeConfig = serde_json::from_str(&format!(
+        r#"{{"mode":"off","torBridges":{}}}"#,
+        serde_json::to_string(&raw_bridges).unwrap()
+    ))
+    .expect("json with torBridges");
+    assert_eq!(with_bridges_cfg.tor_bridges.len(), raw_bridges.len());
+
+    let mgr = TunnelManager::start_lazy_off(
+        &data_dir,
+        with_bridges_cfg,
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("start_lazy_off with bridges");
+    assert_eq!(mgr.config().tor_bridges.len(), 2);
+    assert_eq!(mgr.tor_bridge_warnings().len(), 2);
+
+    mgr.shutdown();
+}
+
+#[test]
+fn lazy_off_mode_spawns_zero_background_threads_until_activated() {
+    let data_dir = TempDirGuard::new("lazy-off");
+    let mgr = TunnelManager::start_lazy_off(
+        &data_dir,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("start_lazy_off");
+
+    // 0 threads, 0 bound sockets, 0 Tor/DoH loops while in lazy Off
+    assert_eq!(mgr.status().mode, TunnelMode::Off);
+    assert_eq!(mgr.status().state, TunnelConnectionState::Off);
+    assert_eq!(mgr.proxy_port(), 0);
+    assert!(!mgr.is_runtime_active());
+
+    // Probing test_connection in lazy Off does not wake up any background runtime threads
+    let probe = mgr.test_connection();
+    assert!(probe.ok);
+    assert!(!probe.proxy_reachable);
+    assert!(!mgr.is_runtime_active());
+    assert_eq!(mgr.proxy_port(), 0);
+
+    // Updating config while Off keeps runtime dormant
+    let updated = mgr.update_config(TunnelRuntimeConfig {
+        dpi_chunk_size: 4,
+        ..TunnelRuntimeConfig::default()
+    });
+    assert_eq!(updated.mode, TunnelMode::Off);
+    assert!(!mgr.is_runtime_active());
+    assert_eq!(mgr.proxy_port(), 0);
+
+    // Activating a non-Off mode boots the runtime & loopback proxy lazily on demand
+    let active_status = mgr.set_mode(TunnelMode::Doh).expect("set_mode(Doh)");
+    assert_eq!(active_status.mode, TunnelMode::Doh);
+    assert_eq!(active_status.state, TunnelConnectionState::Connected);
+    assert!(mgr.is_runtime_active());
+    assert_ne!(active_status.proxy_port, 0);
+    assert_eq!(mgr.proxy_port(), active_status.proxy_port);
+
+    // Proxy works immediately after lazy activation
+    let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_handle = std::thread::spawn(move || {
+        let (mut conn, _) = echo_listener.accept().unwrap();
+        let mut buf = [0u8; 7];
+        conn.read_exact(&mut buf).unwrap();
+        conn.write_all(&buf).unwrap();
+        conn.flush().unwrap();
+    });
 
     let mut client =
         TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
@@ -1431,19 +1618,17 @@ fn tor_mode_honestly_reports_and_rejects_unsupported_onion_targets() {
         .unwrap();
     write!(
         client,
-        "CONNECT duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion:80 HTTP/1.1\r\nHost: duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion:80\r\nX-Aether-First-Party: https://news.example.com/\r\n\r\n"
+        "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n"
     )
     .unwrap();
-    let mut resp = String::new();
-    client.read_to_string(&mut resp).unwrap();
-    assert!(
-        resp.starts_with("HTTP/1.1 403 "),
-        "expected 403 Forbidden for unsupported .onion, got: {resp}"
-    );
-    assert!(
-        resp.contains(".onion") && resp.contains("not supported"),
-        "expected clear unsupported .onion message, got: {resp}"
-    );
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "got: {head}");
+    client.write_all(b"LAZY_OK").unwrap();
+    client.flush().unwrap();
+    let mut echoed = [0u8; 7];
+    client.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"LAZY_OK");
 
+    echo_handle.join().unwrap();
     mgr.shutdown();
 }

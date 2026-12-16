@@ -15,7 +15,38 @@ pub const MAX_HOSTNAME_LEN: usize = 255;
 ///
 /// Reflects whether `arti-client` was built with onion service client support.
 pub const fn is_onion_supported() -> bool {
-    false
+    true
+}
+
+/// Returns `true` if `host` is a syntactically valid Tor v3 `.onion` address
+/// (56 base32 `[a-z2-7]` characters in the `.onion` second-level label, with optional subdomains).
+pub fn is_valid_v3_onion_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !is_valid_hostname(&normalized) {
+        return false;
+    }
+    let Some(prefix) = normalized.strip_suffix(".onion") else {
+        return false;
+    };
+    let sld = prefix.rsplit('.').next().unwrap_or("");
+    sld.len() == 56 && sld.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+}
+
+/// Rejects `.onion` hidden service targets outside `TunnelMode::Tor` so clearnet OS DNS,
+/// DoH, or non-Tor upstream proxies never leak `.onion` hostnames.
+pub fn validate_non_tor_target(host: &str) -> Result<(), SecurityError> {
+    if is_onion_host(host) {
+        return Err(SecurityError::BlockedTarget(
+            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Returns `true` if `host` is the `.onion` TLD or a subdomain under `.onion`.
@@ -471,6 +502,11 @@ pub fn validate_tor_target(
                 .into(),
         ));
     }
+    if is_onion_host(host) && !is_valid_v3_onion_host(host) {
+        return Err(SecurityError::BlockedTarget(
+            "only valid Tor v3 (56-character base32) .onion addresses are supported".into(),
+        ));
+    }
     if is_cloud_metadata_target(host) {
         return Err(SecurityError::BlockedTarget(
             "cloud metadata targets are blocked in Tor mode".into(),
@@ -862,15 +898,33 @@ mod tests {
         assert!(validate_tor_target("metadata.google.internal", 80, false).is_err());
         assert!(validate_tor_target("192.168.1.10", 80, false).is_ok());
 
-        // Honest .onion capability reporting & rejection when onion-service-client is disabled
-        assert!(!is_onion_supported());
-        let onion_err = validate_tor_target(
+        // Honest .onion capability reporting, v3 validation in Tor mode, and non-Tor leak blocking
+        assert!(is_onion_supported());
+        assert!(validate_tor_target(
             "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
             80,
             true,
         )
+        .is_ok());
+        assert!(validate_tor_target(
+            "sub.duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+            443,
+            true,
+        )
+        .is_ok());
+
+        // Deprecated v2 (16-char) or malformed .onion addresses are rejected
+        let v2_err = validate_tor_target("3g2upl4pq6kufc4m.onion", 80, true).unwrap_err();
+        assert!(matches!(v2_err, SecurityError::BlockedTarget(_)));
+        assert!(v2_err.to_string().contains(".onion"));
+
+        // Non-Tor modes must unconditionally reject .onion targets to prevent clearnet DNS leaks
+        let non_tor_err = validate_non_tor_target(
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+        )
         .unwrap_err();
-        assert!(matches!(onion_err, SecurityError::BlockedTarget(_)));
-        assert!(onion_err.to_string().contains(".onion"));
+        assert!(matches!(non_tor_err, SecurityError::BlockedTarget(_)));
+        assert!(non_tor_err.to_string().contains(".onion"));
+        assert!(validate_non_tor_target("example.com").is_ok());
     }
 }

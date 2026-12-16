@@ -7,17 +7,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{
+    BoolOrAuto, BridgeConfigBuilder, CfgPath, PtTransportName, TorClientConfig,
+    TorClientConfigBuilder,
+};
 use arti_client::{
     BootstrapBehavior, CountryCode, DataStream, IsolationToken, StreamPrefs, TorClient,
 };
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tor_rtcompat::PreferredRuntime;
 
 pub use crate::security::is_onion_supported;
-use crate::security::{is_valid_hostname, prepare_tor_dirs, validate_tor_target, SecurityError};
+use crate::security::{
+    is_onion_host, is_valid_hostname, prepare_tor_dirs, validate_tor_target, SecurityError,
+};
 
 const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ISOLATION_ENTRIES: usize = 2048;
@@ -53,9 +60,107 @@ pub struct TorStateSnapshot {
     pub circuit_generation: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeLineError {
+    pub index: usize,
+    pub line: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedBridges {
+    pub valid_lines: Vec<String>,
+    pub builders: Vec<BridgeConfigBuilder>,
+    pub transports: Vec<String>,
+    pub warnings: Vec<BridgeLineError>,
+}
+
+fn default_pt_binary_for(transport: &str) -> &'static str {
+    match transport.to_ascii_lowercase().as_str() {
+        "obfs4" | "meek_lite" => "obfs4proxy",
+        "snowflake" => "snowflake-client",
+        "webtunnel" => "webtunnel-client",
+        "conjure" => "conjure-client",
+        _ => "obfs4proxy",
+    }
+}
+
+/// Parses Tor bridge / pluggable transport lines using Arti's `BridgeConfigBuilder`.
+/// Blank lines and `#` comments are skipped; malformed lines are ignored gracefully and
+/// returned as structured `BridgeLineError` warnings.
+pub fn parse_tor_bridge_lines(lines: &[String]) -> ParsedBridges {
+    let mut out = ParsedBridges::default();
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.chars().any(|c| c.is_control() && c != '\t') {
+            out.warnings.push(BridgeLineError {
+                index: idx,
+                line: trimmed.chars().take(120).collect(),
+                reason: "bridge line contains disallowed control characters".into(),
+            });
+            continue;
+        }
+        let builder = match BridgeConfigBuilder::from_str(trimmed) {
+            Ok(b) => b,
+            Err(err) => {
+                out.warnings.push(BridgeLineError {
+                    index: idx,
+                    line: trimmed.chars().take(120).collect(),
+                    reason: format!("invalid bridge line: {err}"),
+                });
+                continue;
+            }
+        };
+        let built = match builder.build() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                out.warnings.push(BridgeLineError {
+                    index: idx,
+                    line: trimmed.chars().take(120).collect(),
+                    reason: format!("invalid bridge configuration: {err}"),
+                });
+                continue;
+            }
+        };
+        let canonical = built.to_string();
+        if out
+            .valid_lines
+            .iter()
+            .any(|existing| existing == &canonical)
+        {
+            continue;
+        }
+        if let Some(tp) = builder.get_transport() {
+            let tp_clean = tp.trim();
+            if !tp_clean.is_empty()
+                && tp_clean != "-"
+                && !tp_clean.eq_ignore_ascii_case("bridge")
+                && !out
+                    .transports
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(tp_clean))
+            {
+                out.transports.push(tp_clean.to_string());
+            }
+        }
+        out.valid_lines.push(canonical);
+        out.builders.push(builder);
+    }
+    out
+}
+
+pub(crate) fn sanitize_bridge_lines(lines: &[String]) -> Vec<String> {
+    parse_tor_bridge_lines(lines).valid_lines
+}
+
 /// Manages the pure-Rust embedded Arti Tor client with lazy bootstrap, strict fail-closed behavior,
-/// SSRF/LAN blocking, 100% remote exit-node DNS resolution, per-origin `IsolationToken` circuit
-/// isolation, and epoch-broadcast circuit rotation that drops stale pooled Tor tunnels.
+/// SSRF/LAN blocking, 100% remote exit-node DNS resolution, `.onion` v3 hidden services,
+/// pluggable bridges, per-origin `IsolationToken` circuit isolation, and epoch-broadcast circuit
+/// rotation that drops stale pooled Tor tunnels.
 pub struct TorEngine {
     data_dir: PathBuf,
     client: RwLock<Option<Arc<TorClient<PreferredRuntime>>>>,
@@ -72,6 +177,8 @@ pub struct TorEngine {
     status_text: RwLock<String>,
     last_error: RwLock<Option<String>>,
     exit_country: RwLock<String>,
+    bridges: RwLock<Vec<String>>,
+    bridge_warnings: RwLock<Vec<BridgeLineError>>,
 }
 
 impl TorEngine {
@@ -94,7 +201,51 @@ impl TorEngine {
             status_text: RwLock::new("Tor idle".into()),
             last_error: RwLock::new(None),
             exit_country: RwLock::new(String::new()),
+            bridges: RwLock::new(Vec::new()),
+            bridge_warnings: RwLock::new(Vec::new()),
         }
+    }
+
+    pub fn bridges(&self) -> Vec<String> {
+        self.bridges.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn bridge_warnings(&self) -> Vec<BridgeLineError> {
+        self.bridge_warnings
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Parses and applies Tor bridge / pluggable transport lines, ignoring invalid lines
+    /// gracefully and recording structured `BridgeLineError` warnings.
+    /// Returns `(bridges_changed, warnings)`.
+    pub fn set_bridges(&self, raw_lines: &[String]) -> (bool, Vec<BridgeLineError>) {
+        let parsed = parse_tor_bridge_lines(raw_lines);
+        if let Ok(mut warn_guard) = self.bridge_warnings.write() {
+            *warn_guard = parsed.warnings.clone();
+        }
+        let changed = if let Ok(mut guard) = self.bridges.write() {
+            if *guard == parsed.valid_lines {
+                false
+            } else {
+                *guard = parsed.valid_lines;
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.abort_active_bootstrap();
+            self.ready.store(false, Ordering::Release);
+            self.bootstrapping.store(false, Ordering::Release);
+            self.bootstrap_percent.store(0, Ordering::Release);
+            if let Ok(mut client_guard) = self.client.write() {
+                *client_guard = None;
+            }
+            self.rotate_circuit();
+        }
+        (changed, parsed.warnings)
     }
 
     pub fn exit_country(&self) -> String {
@@ -306,8 +457,9 @@ impl TorEngine {
             Some(c) => c,
             None => {
                 let data_dir = self.data_dir.clone();
+                let bridge_lines = self.bridges();
                 let init_res = tokio::task::spawn_blocking(move || {
-                    create_unbootstrapped_client_for(&data_dir)
+                    create_unbootstrapped_client_for(&data_dir, &bridge_lines)
                 })
                 .await
                 .map_err(|e| format!("Tor initialization task panicked: {e}"))
@@ -498,8 +650,10 @@ impl TorEngine {
             .ok_or_else(|| TorConnectError::NotReady("Tor client unavailable".into()))?;
 
         let country_code = self.exit_country();
+        let is_onion = is_onion_host(host);
 
-        // 3. Pass `(host, port)` directly to Arti so DNS resolution happens remotely on exit node.
+        // 3. Pass `(host, port)` directly to Arti so DNS resolution happens remotely on exit node
+        // (or over v3 onion rendezvous circuit for `.onion` hosts).
         // If an exit relay fails or times out on the first try, invalidate this site's cached
         // IsolationToken and retry once on a fresh Tor circuit.
         let mut last_err = None;
@@ -507,7 +661,8 @@ impl TorEngine {
             let token = self.isolation_token_for_request(host, first_party);
             let mut prefs = StreamPrefs::new();
             prefs.set_isolation(token);
-            if !country_code.is_empty() {
+            prefs.connect_to_onion_services(BoolOrAuto::Explicit(true));
+            if !is_onion && !country_code.is_empty() {
                 let cc = CountryCode::from_str(&country_code).map_err(|e| {
                     TorConnectError::ConnectFailed(format!(
                         "invalid Tor exit country code '{country_code}': {e}"
@@ -604,9 +759,12 @@ impl TorEngine {
     }
 }
 
-fn create_unbootstrapped_client_for(
+/// Builds an Arti `TorClientConfig` with strict local-address blocking, `.onion` v3 client
+/// support enabled, and validated bridge / pluggable-transport entries wired in.
+pub fn build_tor_client_config(
     data_dir: &Path,
-) -> Result<Arc<TorClient<PreferredRuntime>>, String> {
+    bridge_lines: &[String],
+) -> Result<(TorClientConfig, ParsedBridges), String> {
     let (state_dir, cache_dir) = prepare_tor_dirs(data_dir).map_err(|e| e.to_string())?;
 
     let mut cfg_builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
@@ -615,11 +773,40 @@ fn create_unbootstrapped_client_for(
     cfg_builder
         .address_filter()
         .allow_local_addrs(false)
-        .allow_resolving_local_addrs(false);
+        .allow_resolving_local_addrs(false)
+        .allow_onion_addrs(true);
+
+    let parsed_bridges = parse_tor_bridge_lines(bridge_lines);
+    if !parsed_bridges.builders.is_empty() {
+        cfg_builder.bridges().enabled(BoolOrAuto::Explicit(true));
+        for bridge_builder in &parsed_bridges.builders {
+            cfg_builder.bridges().bridges().push(bridge_builder.clone());
+        }
+        for proto in &parsed_bridges.transports {
+            if let Ok(pt_name) = proto.parse::<PtTransportName>() {
+                let mut tc = TransportConfigBuilder::default();
+                tc.protocols(vec![pt_name])
+                    .path(CfgPath::new(default_pt_binary_for(proto).into()))
+                    .run_on_startup(true);
+                cfg_builder.bridges().transports().push(tc);
+            }
+        }
+    } else {
+        cfg_builder.bridges().enabled(BoolOrAuto::Auto);
+    }
 
     let tor_config = cfg_builder
         .build()
         .map_err(|e| format!("failed to build Tor configuration: {e}"))?;
+
+    Ok((tor_config, parsed_bridges))
+}
+
+fn create_unbootstrapped_client_for(
+    data_dir: &Path,
+    bridge_lines: &[String],
+) -> Result<Arc<TorClient<PreferredRuntime>>, String> {
+    let (tor_config, _) = build_tor_client_config(data_dir, bridge_lines)?;
 
     TorClient::builder()
         .config(tor_config)

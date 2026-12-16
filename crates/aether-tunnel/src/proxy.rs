@@ -14,8 +14,9 @@ use crate::doh::DohResolver;
 use crate::dpi::{read_tls_client_hello, write_initial_flight, write_initial_http_request};
 use crate::security::{
     check_resolved_socket_addr_ports, is_blocked_ip, is_cloud_metadata_target,
-    is_lan_or_local_host, is_self_loop_target_ports, parse_connect_target, parse_http_proxy_target,
-    SecurityError, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
+    is_lan_or_local_host, is_onion_host, is_self_loop_target_ports, parse_connect_target,
+    parse_http_proxy_target, validate_non_tor_target, SecurityError, MAX_CONCURRENT_CONNECTIONS,
+    MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
 use crate::upstream::{connect_via_upstream_ports, parse_upstream_proxy_url};
@@ -597,6 +598,9 @@ async fn connect_doh_or_direct(
     use_doh_if_public: bool,
     block_private_ips: bool,
 ) -> Result<TcpStream, TunnelConnectErr> {
+    if let Err(sec) = validate_non_tor_target(host) {
+        return Err(TunnelConnectErr::Connect(ConnectError::Security(sec)));
+    }
     let is_local_target = host.parse::<IpAddr>().is_ok() || is_lan_or_local_host(host);
     if use_doh_if_public && !is_local_target {
         let ips = doh
@@ -690,6 +694,18 @@ async fn handle_connect(
     let initial_mode_epoch = *mode_rx.borrow();
     let mode = state.current_mode();
     let cfg = state.current_config();
+
+    if mode != TunnelMode::Tor && is_onion_host(&host) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)",
+        )
+        .await?;
+        return Ok(());
+    }
 
     match mode {
         TunnelMode::Off => {
@@ -1049,6 +1065,18 @@ async fn handle_plain_http(
     let initial_mode_epoch = *mode_rx.borrow();
     let mode = state.current_mode();
     let cfg = state.current_config();
+
+    if mode != TunnelMode::Tor && is_onion_host(&parsed.host) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)",
+        )
+        .await?;
+        return Ok(());
+    }
 
     match mode {
         TunnelMode::Off => {
@@ -1614,6 +1642,7 @@ async fn connect_direct(
     local_proxy_ports: &[u16],
     block_private_ips: bool,
 ) -> Result<TcpStream, ConnectError> {
+    validate_non_tor_target(host).map_err(ConnectError::Security)?;
     let ips = resolve_host_ipv4_first(host, port)
         .await
         .map_err(ConnectError::Io)?;

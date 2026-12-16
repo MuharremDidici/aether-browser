@@ -108,6 +108,8 @@ pub struct TunnelRuntimeConfig {
     #[serde(default)]
     pub tor_exit_country: String,
     #[serde(default)]
+    pub tor_bridges: Vec<String>,
+    #[serde(default)]
     pub custom_proxy_url: String,
 }
 
@@ -120,6 +122,7 @@ impl Default for TunnelRuntimeConfig {
             dpi_chunk_size: 2,
             block_lan_in_tor: true,
             tor_exit_country: String::new(),
+            tor_bridges: Vec::new(),
             custom_proxy_url: String::new(),
         }
     }
@@ -134,6 +137,7 @@ impl TunnelRuntimeConfig {
             .to_string();
         self.tor_exit_country =
             crate::tor::parse_exit_country(&self.tor_exit_country).unwrap_or_default();
+        self.tor_bridges = crate::tor::sanitize_bridge_lines(&self.tor_bridges);
         self.custom_proxy_url = sanitize_upstream_proxy_url(&self.custom_proxy_url);
         self
     }
@@ -267,6 +271,9 @@ struct TunnelRuntimeSlot {
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     rt_handle: OnceLock<tokio::runtime::Handle>,
     pending_listener: Mutex<Option<std::net::TcpListener>>,
+    preferred_port: Option<u16>,
+    proxy_port: Arc<AtomicU16>,
+    lazy_dormant: AtomicBool,
     boot_lock: Mutex<()>,
     state: Arc<ProxySharedState>,
     shutdown_tx: watch::Sender<bool>,
@@ -275,7 +282,7 @@ struct TunnelRuntimeSlot {
 }
 
 impl TunnelRuntimeSlot {
-    /// Lazily builds the 4-worker Tokio runtime and adopts the pre-bound loopback TCP listener.
+    /// Lazily binds the loopback listener (if not yet bound) and builds the 4-worker Tokio runtime.
     fn ensure_runtime_handle(&self) -> Result<tokio::runtime::Handle, String> {
         if self.shutdown_called.load(Ordering::Acquire) {
             return Err("tunnel manager has been shut down".into());
@@ -291,6 +298,25 @@ impl TunnelRuntimeSlot {
             return Ok(handle.clone());
         }
 
+        let std_listener = {
+            let mut guard = self
+                .pending_listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match guard.take() {
+                Some(l) => l,
+                None => {
+                    let (listener, bound_port) = bind_std_loopback_listener(self.preferred_port)?;
+                    self.proxy_port.store(bound_port, Ordering::Release);
+                    self.state
+                        .local_proxy_port
+                        .store(bound_port, Ordering::Release);
+                    self.state.add_bound_proxy_port(bound_port);
+                    listener
+                }
+            }
+        };
+
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .thread_name("aether-tunnel")
@@ -301,30 +327,24 @@ impl TunnelRuntimeSlot {
         let handle = runtime.handle().clone();
         {
             let _enter = handle.enter();
-            if let Some(std_listener) = self
-                .pending_listener
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                match tokio::net::TcpListener::from_std(std_listener) {
-                    Ok(listener) => {
-                        spawn_listener_accept_loop(
-                            listener,
-                            Arc::clone(&self.state),
-                            self.shutdown_tx.subscribe(),
-                        );
-                    }
-                    Err(err) => {
-                        if let Ok(mut e) = self.last_error.write() {
-                            *e = Some(format!("failed to adopt loopback proxy listener: {err}"));
-                        }
+            match tokio::net::TcpListener::from_std(std_listener) {
+                Ok(listener) => {
+                    spawn_listener_accept_loop(
+                        listener,
+                        Arc::clone(&self.state),
+                        self.shutdown_tx.subscribe(),
+                    );
+                }
+                Err(err) => {
+                    if let Ok(mut e) = self.last_error.write() {
+                        *e = Some(format!("failed to adopt loopback proxy listener: {err}"));
                     }
                 }
             }
         }
 
         let _ = self.rt_handle.set(handle.clone());
+        self.lazy_dormant.store(false, Ordering::Release);
         *self.runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
         Ok(handle)
     }
@@ -381,6 +401,47 @@ impl TunnelManager {
         )
     }
 
+    /// Initializes the tunnel manager strictly in `TunnelMode::Off` with **0** background
+    /// Tokio runtime threads, **0** Tor tasks, and **0** DoH loops until a non-Off tunnel mode
+    /// (`Doh`, `FastDpi`, `Tor`, or `Proxy`) is activated.
+    pub fn start_lazy_off(
+        data_dir: impl AsRef<Path>,
+        initial_config: TunnelRuntimeConfig,
+        doh_provider: impl Into<String>,
+        doh_custom_url: impl Into<String>,
+        on_status_cb: StatusCallback,
+    ) -> Result<Self, String> {
+        Self::start_lazy_off_with_preferred_port(
+            data_dir,
+            initial_config,
+            doh_provider,
+            doh_custom_url,
+            on_status_cb,
+            None,
+        )
+    }
+
+    /// Variant of `start_lazy_off` that reserves `preferred_port` once a non-Off mode activates.
+    pub fn start_lazy_off_with_preferred_port(
+        data_dir: impl AsRef<Path>,
+        initial_config: TunnelRuntimeConfig,
+        doh_provider: impl Into<String>,
+        doh_custom_url: impl Into<String>,
+        on_status_cb: StatusCallback,
+        preferred_port: Option<u16>,
+    ) -> Result<Self, String> {
+        Self::start_internal(
+            data_dir,
+            TunnelMode::Off,
+            initial_config,
+            doh_provider,
+            doh_custom_url,
+            on_status_cb,
+            preferred_port,
+            true,
+        )
+    }
+
     /// Starts the local loopback proxy strictly on `127.0.0.1`, preferring `preferred_port`
     /// when supplied and falling back to an ephemeral port (`0`) if already bound.
     /// When `initial_mode == TunnelMode::Off`, the local TCP port is reserved synchronously
@@ -394,6 +455,29 @@ impl TunnelManager {
         on_status_cb: StatusCallback,
         preferred_port: Option<u16>,
     ) -> Result<Self, String> {
+        Self::start_internal(
+            data_dir,
+            initial_mode,
+            initial_config,
+            doh_provider,
+            doh_custom_url,
+            on_status_cb,
+            preferred_port,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_internal(
+        data_dir: impl AsRef<Path>,
+        initial_mode: TunnelMode,
+        initial_config: TunnelRuntimeConfig,
+        doh_provider: impl Into<String>,
+        doh_custom_url: impl Into<String>,
+        on_status_cb: StatusCallback,
+        preferred_port: Option<u16>,
+        lazy_off: bool,
+    ) -> Result<Self, String> {
         ensure_rustls_ring_provider();
 
         let data_dir_buf = data_dir.as_ref().to_path_buf();
@@ -401,16 +485,23 @@ impl TunnelManager {
             return Err("tunnel data_dir cannot be empty".into());
         }
 
-        let (std_listener, bound_port) = bind_std_loopback_listener(preferred_port)?;
+        let (pending_listener, bound_port) = if lazy_off && initial_mode == TunnelMode::Off {
+            (None, 0)
+        } else {
+            let (listener, port) = bind_std_loopback_listener(preferred_port)?;
+            (Some(listener), port)
+        };
 
         let doh_provider_str = doh_provider.into();
         let doh_custom_str = doh_custom_url.into();
         let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
         let tor = Arc::new(TorEngine::new(data_dir_buf));
         let proxy_config_err = validate_custom_proxy_url_error(&initial_config.custom_proxy_url);
+        let raw_bridges = initial_config.tor_bridges.clone();
         let mut clean_cfg = initial_config.sanitized();
         clean_cfg.mode = initial_mode.as_str().to_string();
         tor.set_exit_country(&clean_cfg.tor_exit_country);
+        let _ = tor.set_bridges(&raw_bridges);
 
         let (mode_epoch_tx, _) = watch::channel(1u64);
         let state = Arc::new(ProxySharedState {
@@ -439,10 +530,14 @@ impl TunnelManager {
         let (shutdown_tx, _) = watch::channel(false);
         let shutdown_called = Arc::new(AtomicBool::new(false));
         let last_error = Arc::new(RwLock::new(None));
+        let proxy_port = Arc::new(AtomicU16::new(bound_port));
         let slot = Arc::new(TunnelRuntimeSlot {
             runtime: Mutex::new(None),
             rt_handle: OnceLock::new(),
-            pending_listener: Mutex::new(Some(std_listener)),
+            pending_listener: Mutex::new(pending_listener),
+            preferred_port,
+            proxy_port: Arc::clone(&proxy_port),
+            lazy_dormant: AtomicBool::new(lazy_off && initial_mode == TunnelMode::Off),
             boot_lock: Mutex::new(()),
             state: Arc::clone(&state),
             shutdown_tx: shutdown_tx.clone(),
@@ -453,7 +548,7 @@ impl TunnelManager {
         let manager = Self {
             slot: Arc::clone(&slot),
             state,
-            proxy_port: Arc::new(AtomicU16::new(bound_port)),
+            proxy_port,
             shutdown_tx,
             shutdown_called,
             on_status_cb,
@@ -461,15 +556,17 @@ impl TunnelManager {
         };
 
         if initial_mode == TunnelMode::Off {
-            let boot_slot = Arc::clone(&slot);
-            if std::thread::Builder::new()
-                .name("aether-tunnel-boot".into())
-                .spawn(move || {
-                    let _ = boot_slot.ensure_runtime_handle();
-                })
-                .is_err()
-            {
-                slot.ensure_runtime_handle()?;
+            if !lazy_off {
+                let boot_slot = Arc::clone(&slot);
+                if std::thread::Builder::new()
+                    .name("aether-tunnel-boot".into())
+                    .spawn(move || {
+                        let _ = boot_slot.ensure_runtime_handle();
+                    })
+                    .is_err()
+                {
+                    slot.ensure_runtime_handle()?;
+                }
             }
         } else {
             slot.ensure_runtime_handle()?;
@@ -482,9 +579,23 @@ impl TunnelManager {
         Ok(manager)
     }
 
+    /// Returns `true` once the background Tokio runtime and loopback proxy accept loop have started.
+    pub fn is_runtime_active(&self) -> bool {
+        self.slot.rt_handle.get().is_some()
+    }
+
+    /// Returns structured parse warnings for any invalid entries in `tor_bridges`.
+    pub fn tor_bridge_warnings(&self) -> Vec<crate::tor::BridgeLineError> {
+        self.state.tor.bridge_warnings()
+    }
+
     /// Watches `port` on `127.0.0.1` and binds it once freed by a prior owner process.
     pub fn adopt_port_when_free(&self, port: u16, on_adopted: Arc<dyn Fn(u16) + Send + Sync>) {
-        if self.shutdown_called.load(Ordering::Acquire) || port == 0 || port == self.proxy_port() {
+        if self.shutdown_called.load(Ordering::Acquire)
+            || port == 0
+            || port == self.proxy_port()
+            || self.slot.lazy_dormant.load(Ordering::Acquire)
+        {
             return;
         }
         let Ok(handle) = self.slot.ensure_runtime_handle() else {
@@ -578,6 +689,7 @@ impl TunnelManager {
         self.state
             .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
         let exit_country_err = crate::tor::parse_exit_country(&config.tor_exit_country).err();
+        let raw_bridges = config.tor_bridges.clone();
         let mut sanitized = config.sanitized();
         // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
         sanitized.mode = self.state.current_mode().as_str().to_string();
@@ -591,6 +703,7 @@ impl TunnelManager {
                 .tor
                 .try_set_exit_country(&sanitized.tor_exit_country);
         }
+        let (bridges_changed, _) = self.state.tor.set_bridges(&raw_bridges);
         let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
             let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
             *guard = sanitized;
@@ -600,6 +713,10 @@ impl TunnelManager {
         };
         if proxy_changed && self.state.current_mode() == TunnelMode::Proxy {
             self.state.bump_mode_epoch();
+        }
+        if bridges_changed && self.state.current_mode() == TunnelMode::Tor {
+            self.state.bump_mode_epoch();
+            self.trigger_tor_bootstrap();
         }
         let status = self.status();
         (self.on_status_cb)(status.clone());
@@ -621,12 +738,14 @@ impl TunnelManager {
         let target_mode = next_mode.unwrap_or(prev_mode);
         self.state
             .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
+        let raw_bridges = config.tor_bridges.clone();
         let mut sanitized = config.sanitized();
         sanitized.mode = target_mode.as_str().to_string();
         sanitized.tor_exit_country = validated_country;
         self.state
             .tor
             .try_set_exit_country(&sanitized.tor_exit_country)?;
+        let (bridges_changed, _) = self.state.tor.set_bridges(&raw_bridges);
 
         let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
             let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
@@ -644,7 +763,10 @@ impl TunnelManager {
             }
         }
 
-        if prev_mode != target_mode || (proxy_changed && target_mode == TunnelMode::Proxy) {
+        if prev_mode != target_mode
+            || (proxy_changed && target_mode == TunnelMode::Proxy)
+            || (bridges_changed && target_mode == TunnelMode::Tor)
+        {
             self.state.bump_mode_epoch();
         }
         if prev_mode != target_mode {
@@ -658,7 +780,10 @@ impl TunnelManager {
                     self.state.tor.pause();
                 }
             }
-        } else if next_mode == Some(TunnelMode::Tor) && !self.state.tor.is_ready() {
+        } else if (next_mode == Some(TunnelMode::Tor) || bridges_changed)
+            && target_mode == TunnelMode::Tor
+            && !self.state.tor.is_ready()
+        {
             self.trigger_tor_bootstrap();
         } else if target_mode != TunnelMode::Off {
             self.slot.ensure_runtime_handle()?;
@@ -742,6 +867,18 @@ impl TunnelManager {
                 proxy_reachable: false,
             };
         }
+        if mode == TunnelMode::Off && self.slot.lazy_dormant.load(Ordering::Acquire) {
+            return TunnelTestResult {
+                ok: true,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: "Tunnel idle (lazy Off, 0 background threads)".into(),
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
+            };
+        }
         let rt_handle = match self.slot.ensure_runtime_handle() {
             Ok(h) => h,
             Err(err) => {
@@ -808,6 +945,18 @@ impl TunnelManager {
                 latency_ms: None,
                 doh_ok: false,
                 message: "Tunnel manager has been shut down".into(),
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
+            };
+        }
+        if mode == TunnelMode::Off && self.slot.lazy_dormant.load(Ordering::Acquire) {
+            return TunnelTestResult {
+                ok: true,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: "Tunnel idle (lazy Off, 0 background threads)".into(),
                 doh_latency_ms: None,
                 doh_provider,
                 proxy_reachable: false,
