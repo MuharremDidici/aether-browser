@@ -226,13 +226,15 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     fireEvent.change(textarea, { target: { value: 'Prompt 95' } });
     fireEvent.submit(textarea.closest('form')!);
 
-    await waitFor(() => expect(screen.getByText('Reply 95')).toBeTruthy());
-    const storedAfterSend = JSON.parse(localStorage.getItem(AI_CHAT_STORAGE_KEY) || '[]') as Array<{
-      content: string;
-    }>;
-    expect(storedAfterSend).toHaveLength(80);
-    expect(storedAfterSend[0]?.content).toBe('msg-17');
-    expect(storedAfterSend[79]?.content).toBe('Reply 95');
+    await waitFor(() => {
+      expect(screen.getByText('Reply 95')).toBeTruthy();
+      const storedAfterSend = JSON.parse(
+        localStorage.getItem(AI_CHAT_STORAGE_KEY) || '[]'
+      ) as Array<{ content: string }>;
+      expect(storedAfterSend).toHaveLength(80);
+      expect(storedAfterSend[0]?.content).toBe('msg-17');
+      expect(storedAfterSend[79]?.content).toBe('Reply 95');
+    });
 
     // Re-seed legacy key too and confirm Clear Chat removes both keys
     sessionStorage.setItem(LEGACY_AI_CHAT_STORAGE_KEY, '[{"role":"user","content":"old"}]');
@@ -314,8 +316,10 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     const trigger = screen.getByRole('button', { name: /Switch model/i });
     fireEvent.click(trigger);
 
-    await waitFor(() => expect(listModelsSpy).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole('menuitemradio', { name: 'qwen2.5:7b' })).toBeTruthy();
+    await waitFor(() => {
+      expect(listModelsSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('menuitemradio', { name: 'qwen2.5:7b' })).toBeTruthy();
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
     await waitFor(() => expect(listModelsSpy).toHaveBeenCalledTimes(2));

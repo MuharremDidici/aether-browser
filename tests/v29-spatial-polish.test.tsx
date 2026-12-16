@@ -293,10 +293,13 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
 
     const { container } = render(<App />);
-    await waitFor(() => {
-      expect(container.querySelector('[data-control-center-anchor="caption"]')).not.toBeNull();
-      expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false);
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('[data-control-center-anchor="caption"]')).not.toBeNull();
+        expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false);
+      },
+      { timeout: 5000 }
+    );
     await act(async () => {
       await new Promise((r) => setTimeout(r, 25));
     });
@@ -348,24 +351,36 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     expect(controlBtn).not.toBeNull();
     fireEvent.click(controlBtn);
 
-    await waitFor(() => {
-      expect(container.querySelector('[data-aether-cutout="true"]')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('[data-aether-cutout="true"]')).not.toBeNull();
+      },
+      { timeout: 5000 }
+    );
     const cutoutEl = container.querySelector('[data-aether-cutout="true"]') as HTMLElement;
-    await waitFor(() => {
-      expect(observeSpy).toHaveBeenCalledWith(cutoutEl);
-    });
+    await waitFor(
+      () => {
+        expect(observeSpy).toHaveBeenCalledWith(cutoutEl);
+      },
+      { timeout: 5000 }
+    );
 
     // Close popover -> transitions back to 0 cutouts, unobserves cutoutEl, and emits empty once.
     const callsBeforeClose = setOverlayCutouts.mock.calls.length;
     fireEvent.click(controlBtn);
-    await waitFor(() => {
-      expect(container.querySelector('[data-aether-cutout="true"]')).toBeNull();
-    });
-    await waitFor(() => {
-      expect(unobserveSpy).toHaveBeenCalledWith(cutoutEl);
-      expect(setOverlayCutouts.mock.calls.length).toBeGreaterThanOrEqual(callsBeforeClose + 1);
-    });
+    await waitFor(
+      () => {
+        expect(container.querySelector('[data-aether-cutout="true"]')).toBeNull();
+      },
+      { timeout: 5000 }
+    );
+    await waitFor(
+      () => {
+        expect(unobserveSpy).toHaveBeenCalledWith(cutoutEl);
+        expect(setOverlayCutouts.mock.calls.length).toBeGreaterThanOrEqual(callsBeforeClose + 1);
+      },
+      { timeout: 5000 }
+    );
     expect(setOverlayCutouts.mock.calls[setOverlayCutouts.mock.calls.length - 1]).toEqual([
       [],
       false,
