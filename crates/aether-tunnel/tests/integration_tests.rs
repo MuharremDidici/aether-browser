@@ -1350,3 +1350,100 @@ fn chunked_decoder_supports_http_trailers_and_rejects_missing_chunk_crlf() {
     assert!(decode_chunked_body(b"5\r\nhelloXX0\r\n\r\n").is_err());
     assert!(decode_chunked_body(b"5\r\nhello\r\n0\r\nX-Checksum: abc123\r\n").is_err());
 }
+
+#[test]
+fn proxy_auth_rate_limits_repeated_407_failures_and_closes_socket() {
+    let data_dir = TempDirGuard::new("proxy-auth-ratelimit");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+    mgr.set_proxy_auth_credentials(
+        Some("top-secret-token".to_string()),
+        Some("Aether Test".to_string()),
+    );
+
+    let proxy_port = mgr.proxy_port();
+    // Failures 1..=5 return minimal 407 Proxy-Authenticate: Basic realm="Aether Test"
+    for attempt in 1..=5 {
+        let mut c = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            c,
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic d3Jvbmc=\r\n\r\n"
+        )
+        .unwrap();
+        let head = read_http_response_head(&mut c);
+        assert!(
+            head.starts_with("HTTP/1.1 407 "),
+            "attempt {attempt} expected 407, got: {head}"
+        );
+        assert!(
+            head.contains("Proxy-Authenticate: Basic realm=\"Aether Test\"\r\n"),
+            "attempt {attempt} missing minimal Basic realm header: {head}"
+        );
+    }
+
+    // 6th failure exceeds threshold -> backoff + immediate close without 407
+    let mut c6 = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    c6.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        c6,
+        "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic d3Jvbmc=\r\n\r\n"
+    )
+    .unwrap();
+    let mut closed_buf = String::new();
+    let _ = c6.read_to_string(&mut closed_buf);
+    assert!(
+        closed_buf.is_empty(),
+        "expected closed socket after repeated 407 failures, got: {closed_buf}"
+    );
+
+    mgr.shutdown();
+}
+
+#[test]
+fn tor_mode_honestly_reports_and_rejects_unsupported_onion_targets() {
+    assert!(!aether_tunnel::is_onion_supported());
+    assert!(!aether_tunnel::tor::is_onion_supported());
+    assert!(!aether_tunnel::security::is_onion_supported());
+
+    let data_dir = TempDirGuard::new("tor-onion-reject");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Tor,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion:80 HTTP/1.1\r\nHost: duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion:80\r\nX-Aether-First-Party: https://news.example.com/\r\n\r\n"
+    )
+    .unwrap();
+    let mut resp = String::new();
+    client.read_to_string(&mut resp).unwrap();
+    assert!(
+        resp.starts_with("HTTP/1.1 403 "),
+        "expected 403 Forbidden for unsupported .onion, got: {resp}"
+    );
+    assert!(
+        resp.contains(".onion") && resp.contains("not supported"),
+        "expected clear unsupported .onion message, got: {resp}"
+    );
+
+    mgr.shutdown();
+}

@@ -16,7 +16,8 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tor_rtcompat::PreferredRuntime;
 
-use crate::security::{prepare_tor_dirs, validate_tor_target, SecurityError};
+pub use crate::security::is_onion_supported;
+use crate::security::{is_valid_hostname, prepare_tor_dirs, validate_tor_target, SecurityError};
 
 const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ISOLATION_ENTRIES: usize = 2048;
@@ -190,9 +191,31 @@ impl TorEngine {
         }
     }
 
+    /// Invalidates the cached `IsolationToken` for `(host, first_party)` using first-party
+    /// isolation when `first_party` is valid, falling back to `host`'s registrable domain.
+    pub fn invalidate_isolation_request(&self, host: &str, first_party: Option<&str>) {
+        let key = effective_isolation_key(host, first_party);
+        if let Ok(mut guard) = self.isolation_tokens.write() {
+            guard.remove(&key);
+        }
+    }
+
     /// Returns the deterministic per-origin `IsolationToken` for `host`, allocating one if absent.
     pub fn isolation_token_for(&self, host: &str) -> IsolationToken {
-        let key = normalize_isolation_host(host);
+        self.isolation_token_for_key(normalize_isolation_host(host))
+    }
+
+    /// Returns the `IsolationToken` scoped to `first_party` eTLD+1 when provided and valid,
+    /// falling back to destination `host` eTLD+1 otherwise.
+    pub fn isolation_token_for_request(
+        &self,
+        host: &str,
+        first_party: Option<&str>,
+    ) -> IsolationToken {
+        self.isolation_token_for_key(effective_isolation_key(host, first_party))
+    }
+
+    fn isolation_token_for_key(&self, key: String) -> IsolationToken {
         if let Ok(guard) = self.isolation_tokens.read() {
             if let Some(&token) = guard.get(&key) {
                 return token;
@@ -439,6 +462,19 @@ impl TorEngine {
         port: u16,
         block_lan_in_tor: bool,
     ) -> Result<DataStream, TorConnectError> {
+        self.connect_with_first_party(host, port, block_lan_in_tor, None)
+            .await
+    }
+
+    /// Connects strictly over Tor, isolating circuits by `first_party` eTLD+1 when supplied
+    /// (e.g. from `X-Aether-First-Party`) and falling back to destination `host` eTLD+1.
+    pub async fn connect_with_first_party(
+        &self,
+        host: &str,
+        port: u16,
+        block_lan_in_tor: bool,
+        first_party: Option<&str>,
+    ) -> Result<DataStream, TorConnectError> {
         // 1. Strict SSRF & target validation BEFORE touching Tor or network.
         if let Err(err) = validate_tor_target(host, port, block_lan_in_tor) {
             return match err {
@@ -468,7 +504,7 @@ impl TorEngine {
         // IsolationToken and retry once on a fresh Tor circuit.
         let mut last_err = None;
         for attempt in 0..2u8 {
-            let token = self.isolation_token_for(host);
+            let token = self.isolation_token_for_request(host, first_party);
             let mut prefs = StreamPrefs::new();
             prefs.set_isolation(token);
             if !country_code.is_empty() {
@@ -501,7 +537,7 @@ impl TorEngine {
                         "Tor connect failed: {e}"
                     )));
                     if attempt == 0 {
-                        self.invalidate_isolation_host(host);
+                        self.invalidate_isolation_request(host, first_party);
                     }
                 }
                 Err(_) => {
@@ -509,7 +545,7 @@ impl TorEngine {
                         "Tor stream connect timeout".into(),
                     ));
                     if attempt == 0 {
-                        self.invalidate_isolation_host(host);
+                        self.invalidate_isolation_request(host, first_party);
                     }
                 }
             }
@@ -627,11 +663,33 @@ fn sanitize_exit_country(raw: &str) -> String {
     parse_exit_country(raw).unwrap_or_default()
 }
 
-/// Normalizes a hostname to its registrable site domain (eTLD+1) so subdomains belonging to the
-/// same site (e.g. `kick.com`, `api.kick.com`, `files.kick.com`) share the SAME Tor circuit and
-/// exit IP instead of triggering Cloudflare/Kick geo-IP mismatches across random circuits.
+/// Normalizes a hostname (or URL / `host:port`) to its registrable site domain (eTLD+1) so
+/// subdomains belonging to the same site share the SAME Tor circuit and exit IP.
 fn normalize_isolation_host(host: &str) -> String {
-    let cleaned = host
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let host_part = if trimmed.contains("://") {
+        match url::Url::parse(trimmed) {
+            Ok(u) => u.host_str().unwrap_or("").to_string(),
+            Err(_) => return String::new(),
+        }
+    } else if let Some(rest) = trimmed.strip_prefix('[') {
+        match rest.find(']') {
+            Some(end) => rest[..end].to_string(),
+            None => trimmed.to_string(),
+        }
+    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+            h.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let cleaned = host_part
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -641,6 +699,17 @@ fn normalize_isolation_host(host: &str) -> String {
         return cleaned;
     }
     aether_core::net::registrable_domain(&cleaned).unwrap_or(cleaned)
+}
+
+fn effective_isolation_key(dest_host: &str, first_party: Option<&str>) -> String {
+    if let Some(fp_raw) = first_party {
+        let norm_fp = normalize_isolation_host(fp_raw);
+        if !norm_fp.is_empty() && (norm_fp.parse::<IpAddr>().is_ok() || is_valid_hostname(&norm_fp))
+        {
+            return norm_fp;
+        }
+    }
+    normalize_isolation_host(dest_host)
 }
 
 async fn wait_for_generation_cancel(rx: &mut watch::Receiver<u64>, current_gen: u64) {
@@ -782,5 +851,30 @@ mod tests {
             assert!(engine.bootstrapping.load(Ordering::Acquire));
         }
         assert!(!engine.bootstrapping.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn first_party_isolation_scopes_circuits_by_top_site_with_dest_fallback() {
+        let dir = std::env::temp_dir().join(format!("aether-tor-fpi-{}", std::process::id()));
+        let engine = TorEngine::new(dir);
+
+        // Same third-party CDN under two different first-party sites gets distinct Tor circuits
+        let tok_site_a =
+            engine.isolation_token_for_request("cdn.jsdelivr.net", Some("https://site-a.com/app"));
+        let tok_site_b = engine.isolation_token_for_request("cdn.jsdelivr.net", Some("site-b.com"));
+        assert_ne!(tok_site_a, tok_site_b);
+
+        // Different third-party hosts under the same first-party site share one Tor circuit
+        let tok_api_on_a =
+            engine.isolation_token_for_request("api.metrics.org", Some("sub.site-a.com:8443"));
+        assert_eq!(tok_site_a, tok_api_on_a);
+
+        // Missing or invalid first-party header falls back cleanly to destination eTLD+1
+        let tok_dest_only = engine.isolation_token_for_request("api.example.org", None);
+        let tok_dest_empty = engine.isolation_token_for_request("www.example.org", Some("   "));
+        let tok_dest_invalid =
+            engine.isolation_token_for_request("static.example.org", Some("not a host!"));
+        assert_eq!(tok_dest_only, tok_dest_empty);
+        assert_eq!(tok_dest_only, tok_dest_invalid);
     }
 }

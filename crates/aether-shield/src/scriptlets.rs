@@ -587,7 +587,8 @@ pub fn build_anti_fingerprint_script_with_exclusions(
         r#"(function(){{
   try {{
     if (document.contentType && !document.contentType.includes('html') && !document.contentType.includes('xml')) return;
-    if (window.__aetherAntiFpV2) return;
+    var fpGuardSym = typeof Symbol === 'function' ? Symbol() : null;
+    if (fpGuardSym && window[fpGuardSym]) return;
 
     // Never tamper with prototypes on user-whitelisted sites, strict auth/SSO, or CAPTCHA challenge origins
     var excludedHosts = {excluded_json};
@@ -628,12 +629,18 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     }};
     if (isExcludedHost(excludedHosts) || isExcludedHost(authChallengeHosts)) return;
 
-    Object.defineProperty(window, '__aetherAntiFpV2', {{ value: true, enumerable: false, configurable: false }});
+    if (fpGuardSym) {{
+      try {{ Object.defineProperty(window, fpGuardSym, {{ value: true, enumerable: false, configurable: false }}); }} catch (_) {{}}
+    }}
 
     // Preserve native [native code] signature on patched prototype methods
     var nativeNames = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+    var maskedToStrings = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+    var maskedToStringSym = typeof Symbol === 'function' ? Symbol() : null;
     try {{
-      if (nativeNames && !Function.prototype.toString.__aetherMasked) {{
+      if (nativeNames
+          && !(maskedToStrings && maskedToStrings.has(Function.prototype.toString))
+          && !(maskedToStringSym && Function.prototype.toString[maskedToStringSym])) {{
         var origFnToString = Function.prototype.toString;
         var wrappedToString = function toString() {{
           var maskedName = nativeNames.get(this);
@@ -643,7 +650,10 @@ pub fn build_anti_fingerprint_script_with_exclusions(
           return origFnToString.apply(this, arguments);
         }};
         nativeNames.set(wrappedToString, 'toString');
-        Object.defineProperty(wrappedToString, '__aetherMasked', {{ value: true, enumerable: false }});
+        if (maskedToStrings) maskedToStrings.add(wrappedToString);
+        if (maskedToStringSym) {{
+          try {{ Object.defineProperty(wrappedToString, maskedToStringSym, {{ value: true, enumerable: false }}); }} catch (_) {{}}
+        }}
         Object.defineProperty(Function.prototype, 'toString', {{
           value: wrappedToString,
           writable: true,
@@ -846,10 +856,20 @@ pub fn build_anti_fingerprint_script_with_exclusions(
       }});
     }}
 
-    // 5. WebGL 1 & 2 Farbling (readPixels farbling + extension order shuffle without synthetic renderer mismatches)
+    // 5. WebGL 1 & 2 Farbling (safe WEBGL_debug_renderer_info normalization + readPixels farbling + extension order shuffle)
     try {{
       var patchGL = function(proto) {{
         if (!proto) return;
+        if (proto.getParameter) {{
+          var origGetParam = proto.getParameter;
+          proto.getParameter = maskNative(function(p) {{
+            var res = origGetParam.apply(this, arguments);
+            if ((p === 0x9245 || p === 0x9246) && typeof res === 'string' && res.length > 0) {{
+              return p === 0x9245 ? 'Google Inc. (ANGLE)' : 'ANGLE (Generic GPU)';
+            }}
+            return res;
+          }}, 'getParameter');
+        }}
         if (proto.readPixels) {{
           var origReadPixels = proto.readPixels;
           proto.readPixels = maskNative(function(x, y, width, height, format, type, pixels) {{
@@ -883,18 +903,27 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     // 6. Audio Fingerprint Farbling (getChannelData, copyFromChannel, AnalyserNode)
     try {{
       var audioDelta = (makePrng(0xA0D10F01)() - 0.5) * 1e-6;
+      var farbledAudio = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+      var farbledAudioSym = typeof Symbol === 'function' ? Symbol() : null;
       if (typeof AudioBuffer !== 'undefined') {{
         if (AudioBuffer.prototype.getChannelData) {{
           var origChannel = AudioBuffer.prototype.getChannelData;
           AudioBuffer.prototype.getChannelData = maskNative(function() {{
             var data = origChannel.apply(this, arguments);
             try {{
-              if (data && data.length > 0 && !data.__aetherFarbled) {{
+              var alreadyFarbled = farbledAudio
+                ? farbledAudio.has(data)
+                : (farbledAudioSym ? !!data[farbledAudioSym] : false);
+              if (data && data.length > 0 && !alreadyFarbled) {{
                 var step = Math.max(1, Math.floor(data.length / 32));
                 for (var i = 0; i < data.length; i += step) {{
                   data[i] = data[i] + audioDelta;
                 }}
-                Object.defineProperty(data, '__aetherFarbled', {{ value: true, enumerable: false }});
+                if (farbledAudio) {{
+                  farbledAudio.add(data);
+                }} else if (farbledAudioSym) {{
+                  Object.defineProperty(data, farbledAudioSym, {{ value: true, enumerable: false }});
+                }}
               }}
             }} catch (_) {{}}
             return data;
@@ -2263,9 +2292,99 @@ assert.strictEqual(window.sessionStorage.store.k1, undefined);
         assert!(js.contains(
             "'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"
         ));
-        assert!(!js.contains("proto.getParameter = maskNative"));
+        assert!(!js.contains("__aether"));
+        assert!(!js.contains("Symbol.for("));
+        assert!(js.contains("new WeakSet()"));
+        assert!(js.contains("new WeakMap()"));
+        assert!(js.contains("0x9245"));
+        assert!(js.contains("0x9246"));
+        assert!(js.contains("Google Inc. (ANGLE)"));
+        assert!(js.contains("ANGLE (Generic GPU)"));
         assert!(js.contains("TextMetrics.prototype, 'width'"));
         assert!(JSON_PRUNE_FETCH_RESPONSE_JS.contains("content-type"));
         assert!(TRUSTED_REPLACE_FETCH_RESPONSE_JS.contains("event-stream"));
+    }
+
+    #[test]
+    fn anti_fingerprint_script_leaves_zero_aether_keys_and_normalizes_webgl() {
+        let js = build_anti_fingerprint_script_with_exclusions(0x1234_5678_9abc_def0, &[]);
+        assert!(!js.contains("__aether"));
+
+        let Ok(check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !check.status.success() {
+            return;
+        }
+
+        let probe = format!(
+            r#"
+const assert = require('assert');
+const window = {{ top: null, location: {{ hostname: 'example.com' }} }};
+window.top = window;
+window.window = window;
+const location = window.location;
+const document = {{ contentType: 'text/html', referrer: '' }};
+function Navigator() {{}}
+const navigator = new Navigator();
+Object.defineProperty(navigator, 'hardwareConcurrency', {{ value: 16, configurable: true }});
+function TextMetrics() {{}}
+Object.defineProperty(TextMetrics.prototype, 'width', {{ get() {{ return 10; }}, configurable: true }});
+function WebGLRenderingContext() {{}}
+WebGLRenderingContext.prototype.getParameter = function(p) {{
+  if (p === 0x9245) return 'NVIDIA Corporation';
+  if (p === 0x9246) return 'ANGLE (NVIDIA GeForce RTX 4090)';
+  if (p === 0x1F00) return 'WebKit';
+  return null;
+}};
+WebGLRenderingContext.prototype.getSupportedExtensions = function() {{
+  return ['OES_texture_float', 'WEBGL_debug_renderer_info'];
+}};
+const rawAudioBuf = new Float32Array(64);
+function AudioBuffer() {{}}
+AudioBuffer.prototype.getChannelData = function() {{ return rawAudioBuf; }};
+
+{js}
+
+assert.strictEqual(
+  Object.getOwnPropertyNames(window).some((k) => k.includes('__aether')),
+  false
+);
+assert.strictEqual(
+  Object.getOwnPropertyNames(Function.prototype.toString).some((k) => k.includes('__aether')),
+  false
+);
+assert.strictEqual(Symbol.keyFor(Object.getOwnPropertySymbols(window)[0]), undefined);
+
+const gl = new WebGLRenderingContext();
+assert.strictEqual(gl.getParameter(0x9245), 'Google Inc. (ANGLE)');
+assert.strictEqual(gl.getParameter(0x9246), 'ANGLE (Generic GPU)');
+assert.strictEqual(gl.getParameter(0x1F00), 'WebKit');
+assert.strictEqual(gl.getParameter(0xDEAD), null);
+assert.ok(gl.getSupportedExtensions().includes('WEBGL_debug_renderer_info'));
+assert.ok(gl.getParameter.toString().includes('[native code]'));
+
+const ab = new AudioBuffer();
+const d1 = ab.getChannelData(0);
+const valAfterFirst = d1[0];
+assert.notStrictEqual(valAfterFirst, 0);
+const d2 = ab.getChannelData(0);
+assert.strictEqual(d2[0], valAfterFirst);
+assert.strictEqual(Object.getOwnPropertyNames(d1).some((k) => k.includes('__aether')), false);
+assert.strictEqual(Object.getOwnPropertySymbols(d1).length, 0);
+"#
+        );
+
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&probe)
+            .output()
+            .expect("node execution");
+        assert!(
+            output.status.success(),
+            "Node.js anti-FP probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

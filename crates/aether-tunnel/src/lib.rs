@@ -5,6 +5,7 @@ pub mod security;
 pub mod tor;
 pub mod upstream;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -29,6 +30,7 @@ use crate::upstream::{
 };
 
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
+pub use crate::security::is_onion_supported;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -431,6 +433,7 @@ impl TunnelManager {
             proxy_auth_token: RwLock::new(None),
             proxy_auth_realm: RwLock::new(None),
             proxy_config_error: RwLock::new(proxy_config_err),
+            auth_failures: Mutex::new(HashMap::new()),
         });
 
         let (shutdown_tx, _) = watch::channel(false);

@@ -138,6 +138,7 @@ pub struct ShieldEngine {
     pub(crate) session_seed: u64,
     pub(crate) cached_anti_fp_script: String,
     pub(crate) cached_wildcard_cosmetic_script: String,
+    pub(crate) last_snapshot_fast_boot: bool,
 }
 
 impl ShieldEngine {
@@ -247,7 +248,14 @@ impl ShieldEngine {
             session_seed: generate_session_seed(),
             cached_anti_fp_script: String::new(),
             cached_wildcard_cosmetic_script: String::new(),
+            last_snapshot_fast_boot: false,
         }
+    }
+
+    /// Returns `true` if the most recent `load_snapshot_from_disk` call used the fast
+    /// `(len, mtime)` warm-boot path and skipped reading/hashing raw `.txt` filter files.
+    pub fn last_snapshot_used_fast_boot(&self) -> bool {
+        self.last_snapshot_fast_boot
     }
 
     pub fn session_seed(&self) -> u64 {
@@ -1625,7 +1633,10 @@ mod tests {
         let script = shield.cosmetic_script("https://www.youtube.com/watch?v=abc");
         // Must NOT bail out inside iframes!
         assert!(!script.contains("if (window !== window.top) return;"));
-        assert!(script.contains("__aetherAntiFpV2"));
+        assert!(!script.contains("__aetherAntiFpV2"));
+        assert!(!script.contains("__aetherMasked"));
+        assert!(!script.contains("__aetherFarbled"));
+        assert!(script.contains("globalPrivacyControl"));
         assert!(script.contains("toDataURL"));
         assert!(script.contains("toBlob"));
         assert!(script.contains("OffscreenCanvas"));
@@ -1946,7 +1957,9 @@ mod tests {
     fn cosmetic_script_cache_invalidates_on_whitelist_and_delta_skips_generic_boilerplate() {
         let mut shield = ShieldEngine::new(ShieldConfig::default());
         let initial_wildcard = shield.cosmetic_script("*");
-        assert!(initial_wildcard.contains("__aetherAntiFpV2"));
+        assert!(initial_wildcard.contains("globalPrivacyControl"));
+        assert!(!initial_wildcard.contains("__aetherAntiFpV2"));
+        assert!(!shield.cached_anti_fp_script.contains("__aether"));
         assert!(!initial_wildcard.contains("safe.example.org"));
 
         shield.toggle_whitelist("safe.example.org");
@@ -1961,7 +1974,7 @@ mod tests {
 
         let yt_delta = shield.site_cosmetic_delta_script("https://www.youtube.com/watch?v=abc");
         assert!(!yt_delta.is_empty());
-        assert!(!yt_delta.contains("__aetherAntiFpV2"));
+        assert!(!yt_delta.contains("globalPrivacyControl"));
         assert!(!yt_delta.contains("aether-cosmetic-shield\""));
     }
 
@@ -2193,7 +2206,10 @@ mod tests {
                 )
                 .blocked
         );
-        assert!(restored.cosmetic_script("*").contains("__aetherAntiFpV2"));
+        assert!(restored
+            .cosmetic_script("*")
+            .contains("globalPrivacyControl"));
+        assert!(!restored.cached_anti_fp_script.contains("__aether"));
     }
 
     #[test]

@@ -11,6 +11,24 @@ pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 /// Maximum DNS hostname length per RFC 1035 / RFC 1123.
 pub const MAX_HOSTNAME_LEN: usize = 255;
 
+/// Returns whether `.onion` hidden service connections are supported in this build.
+///
+/// Reflects whether `arti-client` was built with onion service client support.
+pub const fn is_onion_supported() -> bool {
+    false
+}
+
+/// Returns `true` if `host` is the `.onion` TLD or a subdomain under `.onion`.
+pub fn is_onion_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    normalized == "onion" || normalized.ends_with(".onion")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecurityError {
     InvalidTarget(String),
@@ -447,6 +465,12 @@ pub fn validate_tor_target(
     if host.parse::<IpAddr>().is_err() && !is_valid_hostname(host) {
         return Err(SecurityError::InvalidTarget("invalid hostname".into()));
     }
+    if !is_onion_supported() && is_onion_host(host) {
+        return Err(SecurityError::BlockedTarget(
+            ".onion hidden services are not supported in this build (arti-client onion-service-client feature is disabled)"
+                .into(),
+        ));
+    }
     if is_cloud_metadata_target(host) {
         return Err(SecurityError::BlockedTarget(
             "cloud metadata targets are blocked in Tor mode".into(),
@@ -837,5 +861,16 @@ mod tests {
         assert!(validate_tor_target("169.254.169.254", 80, false).is_err());
         assert!(validate_tor_target("metadata.google.internal", 80, false).is_err());
         assert!(validate_tor_target("192.168.1.10", 80, false).is_ok());
+
+        // Honest .onion capability reporting & rejection when onion-service-client is disabled
+        assert!(!is_onion_supported());
+        let onion_err = validate_tor_target(
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+            80,
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(onion_err, SecurityError::BlockedTarget(_)));
+        assert!(onion_err.to_string().contains(".onion"));
     }
 }

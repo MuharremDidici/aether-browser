@@ -27,6 +27,8 @@ const MAX_DOH_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_DNS_CACHE_ENTRIES: usize = 2048;
 const MIN_CACHE_TTL_SECS: u32 = 30;
 const MAX_CACHE_TTL_SECS: u32 = 3600;
+const DOH_POOL_MAX_IDLE_PER_ENDPOINT: usize = 4;
+const DOH_POOL_IDLE_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DohError {
@@ -376,13 +378,119 @@ impl Drop for InFlightGuard<'_> {
     }
 }
 
+type DohPoolKey = (IpAddr, u16, String);
+
+struct PooledDohStream {
+    stream: tokio_rustls::client::TlsStream<TcpStream>,
+    idle_since: Instant,
+}
+
+/// Lightweight keep-alive TLS connection pool for DoH endpoints (max 4 idle streams per
+/// `(IpAddr, port, sni_host)`, 45s idle TTL).
+#[derive(Clone, Default)]
+pub(crate) struct DohConnPool {
+    inner: Arc<Mutex<HashMap<DohPoolKey, Vec<PooledDohStream>>>>,
+}
+
+impl DohConnPool {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn take(
+        &self,
+        key: &DohPoolKey,
+    ) -> Option<tokio_rustls::client::TlsStream<TcpStream>> {
+        self.take_at(key, Instant::now())
+    }
+
+    fn take_at(
+        &self,
+        key: &DohPoolKey,
+        now: Instant,
+    ) -> Option<tokio_rustls::client::TlsStream<TcpStream>> {
+        let mut guard = self.inner.lock().ok()?;
+        let stream = {
+            let list = guard.get_mut(key)?;
+            list.retain(|entry| {
+                now.saturating_duration_since(entry.idle_since) < DOH_POOL_IDLE_TTL
+            });
+            list.pop().map(|entry| entry.stream)
+        };
+        if guard.get(key).is_some_and(Vec::is_empty) {
+            guard.remove(key);
+        }
+        stream
+    }
+
+    pub(crate) fn put(&self, key: DohPoolKey, stream: tokio_rustls::client::TlsStream<TcpStream>) {
+        self.put_at(key, stream, Instant::now());
+    }
+
+    fn put_at(
+        &self,
+        key: DohPoolKey,
+        stream: tokio_rustls::client::TlsStream<TcpStream>,
+        now: Instant,
+    ) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if guard.len() > 32 && !guard.contains_key(&key) {
+            guard.retain(|_, list| {
+                list.retain(|entry| {
+                    now.saturating_duration_since(entry.idle_since) < DOH_POOL_IDLE_TTL
+                });
+                !list.is_empty()
+            });
+        }
+        let list = guard.entry(key).or_default();
+        list.retain(|entry| now.saturating_duration_since(entry.idle_since) < DOH_POOL_IDLE_TTL);
+        if list.len() >= DOH_POOL_MAX_IDLE_PER_ENDPOINT {
+            list.remove(0);
+        }
+        list.push(PooledDohStream {
+            stream,
+            idle_since: now,
+        });
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_count_at(&self, key: &DohPoolKey, now: Instant) -> usize {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.get(key).map(|list| {
+                    list.iter()
+                        .filter(|e| now.saturating_duration_since(e.idle_since) < DOH_POOL_IDLE_TTL)
+                        .count()
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_count(&self, key: &DohPoolKey) -> usize {
+        self.idle_count_at(key, Instant::now())
+    }
+}
+
 /// Thread-safe DoH resolver with hardcoded dual-stack bootstrap IPs, strict TLS verification,
-/// TTL cache, provider-generation isolation, cancel-safe request coalescing, and telemetry.
+/// persistent HTTP/1.1 keep-alive TLS pooling, TTL cache, provider-generation isolation,
+/// cancel-safe request coalescing, and telemetry.
 pub struct DohResolver {
     endpoint: RwLock<DohEndpoint>,
     cache: DnsCache,
     bootstrap_cache: DnsCache,
     tls: TlsConnector,
+    conn_pool: DohConnPool,
     next_tx_id: AtomicU16,
     enabled: AtomicBool,
     provider_generation: AtomicU64,
@@ -401,6 +509,7 @@ impl DohResolver {
             cache: DnsCache::new(),
             bootstrap_cache: DnsCache::new(),
             tls: build_strict_tls_connector(),
+            conn_pool: DohConnPool::new(),
             next_tx_id: AtomicU16::new(1),
             enabled: AtomicBool::new(true),
             provider_generation: AtomicU64::new(1),
@@ -460,6 +569,7 @@ impl DohResolver {
         self.provider_generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
         self.bootstrap_cache.clear();
+        self.conn_pool.clear();
         Ok(())
     }
 
@@ -747,6 +857,7 @@ impl DohResolver {
                 let ip = ips[idx];
                 idx += 1;
                 let tls = self.tls.clone();
+                let pool = self.conn_pool.clone();
                 let port = endpoint.port;
                 let sni = endpoint.hostname.clone();
                 let path = endpoint.path.clone();
@@ -754,7 +865,8 @@ impl DohResolver {
                 let host_owned = host.to_string();
                 set.spawn(async move {
                     let wire_resp =
-                        send_doh_with_fallback_inner(&tls, ip, port, &sni, &path, &q).await?;
+                        send_doh_with_fallback_inner(&tls, &pool, ip, port, &sni, &path, &q)
+                            .await?;
                     decode_dns_response_doh(&wire_resp, tx_id, &host_owned)
                 });
             }
@@ -798,37 +910,70 @@ impl DohResolver {
         path: &str,
         dns_wire: &[u8],
     ) -> Result<Vec<u8>, DohError> {
-        send_doh_with_fallback_inner(&self.tls, bootstrap_ip, port, sni_host, path, dns_wire).await
+        send_doh_with_fallback_inner(
+            &self.tls,
+            &self.conn_pool,
+            bootstrap_ip,
+            port,
+            sni_host,
+            path,
+            dns_wire,
+        )
+        .await
     }
 }
 
 async fn send_doh_with_fallback_inner(
     tls: &TlsConnector,
+    pool: &DohConnPool,
     bootstrap_ip: IpAddr,
     port: u16,
     sni_host: &str,
     path: &str,
     dns_wire: &[u8],
 ) -> Result<Vec<u8>, DohError> {
-    match send_doh_http_request(tls, bootstrap_ip, port, sni_host, path, dns_wire, false).await {
+    match send_doh_http_request(
+        tls,
+        pool,
+        bootstrap_ip,
+        port,
+        sni_host,
+        path,
+        dns_wire,
+        false,
+    )
+    .await
+    {
         Ok(resp) => Ok(resp),
         Err(DohError::HttpStatus(405 | 415 | 501)) => {
             // Automatic RFC 8484 GET ?dns=<base64url> fallback for GET-only custom DoH servers.
-            send_doh_http_request(tls, bootstrap_ip, port, sni_host, path, dns_wire, true).await
+            send_doh_http_request(
+                tls,
+                pool,
+                bootstrap_ip,
+                port,
+                sni_host,
+                path,
+                dns_wire,
+                true,
+            )
+            .await
         }
         Err(e) => Err(e),
     }
 }
 
-async fn send_doh_http_request(
+enum DohAttemptError {
+    StalePooledStream,
+    Fatal(DohError),
+}
+
+async fn connect_doh_tls_stream(
     tls: &TlsConnector,
     bootstrap_ip: IpAddr,
     port: u16,
     sni_host: &str,
-    path: &str,
-    dns_wire: &[u8],
-    use_get: bool,
-) -> Result<Vec<u8>, DohError> {
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, DohError> {
     let addr = SocketAddr::new(bootstrap_ip, port);
     let tcp = tokio::time::timeout(DOH_IO_TIMEOUT, TcpStream::connect(addr))
         .await
@@ -840,11 +985,23 @@ async fn send_doh_http_request(
     let server_name = ServerName::try_from(sni_host.to_string())
         .map_err(|_| DohError::Tls("invalid SNI hostname for DoH endpoint".into()))?;
 
-    let mut tls_stream = tokio::time::timeout(DOH_IO_TIMEOUT, tls.connect(server_name, tcp))
+    tokio::time::timeout(DOH_IO_TIMEOUT, tls.connect(server_name, tcp))
         .await
         .map_err(|_| DohError::Tls("TLS handshake timeout".into()))?
-        .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))?;
+        .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))
+}
 
+#[allow(clippy::too_many_arguments)]
+async fn send_doh_http_request(
+    tls: &TlsConnector,
+    pool: &DohConnPool,
+    bootstrap_ip: IpAddr,
+    port: u16,
+    sni_host: &str,
+    path: &str,
+    dns_wire: &[u8],
+    use_get: bool,
+) -> Result<Vec<u8>, DohError> {
     let host_disp = if sni_host.contains(':') && !sni_host.starts_with('[') {
         format!("[{sni_host}]")
     } else {
@@ -863,7 +1020,7 @@ async fn send_doh_http_request(
             "GET {path}{sep}dns={encoded} HTTP/1.1\r\n\
              Host: {host_header}\r\n\
              Accept: application/dns-message\r\n\
-             Connection: close\r\n\r\n"
+             Connection: keep-alive\r\n\r\n"
         );
         (req, &[])
     } else {
@@ -873,61 +1030,126 @@ async fn send_doh_http_request(
              Accept: application/dns-message\r\n\
              Content-Type: application/dns-message\r\n\
              Content-Length: {}\r\n\
-             Connection: close\r\n\r\n",
+             Connection: keep-alive\r\n\r\n",
             dns_wire.len()
         );
         (req, dns_wire)
     };
 
-    tokio::time::timeout(DOH_IO_TIMEOUT, async {
+    let key: DohPoolKey = (bootstrap_ip, port, sni_host.to_string());
+    if let Some(pooled_stream) = pool.take(&key) {
+        match send_doh_http_on_stream(pooled_stream, pool, &key, &req_head, body, true).await {
+            Ok(resp) => return Ok(resp),
+            Err(DohAttemptError::StalePooledStream) => {
+                // Stale pooled TLS connection closed by remote peer; discard and retry once on a fresh stream.
+            }
+            Err(DohAttemptError::Fatal(e)) => return Err(e),
+        }
+    }
+
+    let fresh_stream = connect_doh_tls_stream(tls, bootstrap_ip, port, sni_host).await?;
+    match send_doh_http_on_stream(fresh_stream, pool, &key, &req_head, body, false).await {
+        Ok(resp) => Ok(resp),
+        Err(DohAttemptError::Fatal(e)) => Err(e),
+        Err(DohAttemptError::StalePooledStream) => Err(DohError::Transport(
+            "DoH connection closed unexpectedly".into(),
+        )),
+    }
+}
+
+async fn send_doh_http_on_stream(
+    mut tls_stream: tokio_rustls::client::TlsStream<TcpStream>,
+    pool: &DohConnPool,
+    pool_key: &DohPoolKey,
+    req_head: &str,
+    body: &[u8],
+    is_pooled: bool,
+) -> Result<Vec<u8>, DohAttemptError> {
+    let write_res = tokio::time::timeout(DOH_IO_TIMEOUT, async {
         tls_stream.write_all(req_head.as_bytes()).await?;
         if !body.is_empty() {
             tls_stream.write_all(body).await?;
         }
         tls_stream.flush().await
     })
-    .await
-    .map_err(|_| DohError::Transport("DoH request write timeout".into()))?
-    .map_err(|e| DohError::Transport(format!("DoH request write failed: {e}")))?;
+    .await;
+
+    match write_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            if is_pooled {
+                return Err(DohAttemptError::StalePooledStream);
+            }
+            return Err(DohAttemptError::Fatal(DohError::Transport(format!(
+                "DoH request write failed: {e}"
+            ))));
+        }
+        Err(_) => {
+            if is_pooled {
+                return Err(DohAttemptError::StalePooledStream);
+            }
+            return Err(DohAttemptError::Fatal(DohError::Transport(
+                "DoH request write timeout".into(),
+            )));
+        }
+    }
 
     // Incremental HTTP/1.1 reader: returns immediately as soon as Content-Length or chunked
     // framing completes instead of stalling until remote TCP FIN / TLS close_notify.
     let mut raw = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
-    let mut parsed_meta: Option<(usize, HttpBodyFraming)> = None;
+    let mut parsed_meta: Option<(usize, HttpBodyFraming, bool)> = None;
     let mut chunked_tracker = IncrementalChunkedTracker::new(MAX_DOH_RESPONSE_BYTES);
+    let mut reusable = false;
 
-    tokio::time::timeout(DOH_IO_TIMEOUT, async {
+    let read_res = tokio::time::timeout(DOH_IO_TIMEOUT, async {
         loop {
-            let n = tls_stream.read(&mut chunk).await?;
-            if n == 0 {
-                break;
-            }
+            let n = match tls_stream.read(&mut chunk).await {
+                Ok(0) => {
+                    if is_pooled && raw.is_empty() {
+                        return Err(DohAttemptError::StalePooledStream);
+                    }
+                    break;
+                }
+                Ok(n) => n,
+                Err(e) => {
+                    if is_pooled && raw.is_empty() {
+                        return Err(DohAttemptError::StalePooledStream);
+                    }
+                    return Err(DohAttemptError::Fatal(DohError::Transport(format!(
+                        "DoH response read failed: {e}"
+                    ))));
+                }
+            };
             if raw.len() + n > MAX_DOH_RESPONSE_BYTES {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "DoH response exceeded 64 KiB cap",
-                ));
+                return Err(DohAttemptError::Fatal(DohError::Transport(
+                    "DoH response exceeded 64 KiB cap".into(),
+                )));
             }
             raw.extend_from_slice(&chunk[..n]);
 
             if parsed_meta.is_none() {
                 if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let framing = inspect_http_framing(&raw[..header_end]).map_err(|e| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-                    })?;
-                    parsed_meta = Some((header_end, framing));
+                    let (framing, server_wants_close) =
+                        inspect_http_response_headers(&raw[..header_end])
+                            .map_err(DohAttemptError::Fatal)?;
+                    parsed_meta = Some((header_end, framing, server_wants_close));
                 }
             }
-            if let Some((header_end, framing)) = parsed_meta {
+            if let Some((header_end, framing, server_wants_close)) = parsed_meta {
                 let body_slice = &raw[header_end + 4..];
                 match framing {
-                    HttpBodyFraming::ContentLength(len) if body_slice.len() >= len => break,
+                    HttpBodyFraming::ContentLength(len) if body_slice.len() >= len => {
+                        reusable = !server_wants_close && body_slice.len() == len;
+                        break;
+                    }
                     HttpBodyFraming::Chunked => {
-                        let complete = chunked_tracker.advance(body_slice).map_err(|e| {
-                            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-                        })?;
+                        let complete = chunked_tracker
+                            .advance(body_slice)
+                            .map_err(DohAttemptError::Fatal)?;
                         if complete {
+                            reusable = !server_wants_close
+                                && chunked_tracker.consumed() == body_slice.len();
                             break;
                         }
                     }
@@ -935,13 +1157,25 @@ async fn send_doh_http_request(
                 }
             }
         }
-        Ok::<(), std::io::Error>(())
+        Ok(())
     })
-    .await
-    .map_err(|_| DohError::Transport("DoH response read timeout".into()))?
-    .map_err(|e| DohError::Transport(format!("DoH response read failed: {e}")))?;
+    .await;
 
-    parse_http_doh_response(&raw)
+    match read_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(DohAttemptError::Fatal(DohError::Transport(
+                "DoH response read timeout".into(),
+            )));
+        }
+    }
+
+    let parsed = parse_http_doh_response(&raw);
+    if reusable && (parsed.is_ok() || matches!(parsed, Err(DohError::HttpStatus(_)))) {
+        pool.put(pool_key.clone(), tls_stream);
+    }
+    parsed.map_err(DohAttemptError::Fatal)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -949,6 +1183,37 @@ enum HttpBodyFraming {
     ContentLength(usize),
     Chunked,
     ReadUntilEof,
+}
+
+fn inspect_http_response_headers(header_bytes: &[u8]) -> Result<(HttpBodyFraming, bool), DohError> {
+    let framing = inspect_http_framing(header_bytes)?;
+    let headers_str = std::str::from_utf8(header_bytes)
+        .map_err(|_| DohError::Transport("non-UTF8 DoH HTTP headers".into()))?;
+    let mut lines = headers_str.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let is_http_10 = status_line.starts_with("HTTP/1.0");
+    let mut has_close = false;
+    let mut has_keep_alive = false;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("connection") {
+                for tok in val.split(',') {
+                    let t = tok.trim().to_ascii_lowercase();
+                    if t == "close" {
+                        has_close = true;
+                    } else if t == "keep-alive" {
+                        has_keep_alive = true;
+                    }
+                }
+            }
+        }
+    }
+    let server_wants_close = if is_http_10 {
+        !has_keep_alive || has_close
+    } else {
+        has_close
+    };
+    Ok((framing, server_wants_close))
 }
 
 fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError> {
@@ -1058,6 +1323,10 @@ impl IncrementalChunkedTracker {
             max_bytes,
             phase: ChunkPhase::ExpectSize,
         }
+    }
+
+    pub(crate) fn consumed(&self) -> usize {
+        self.pos
     }
 
     pub(crate) fn advance(&mut self, body: &[u8]) -> Result<bool, DohError> {
@@ -1767,5 +2036,267 @@ mod tests {
             assert!(!tracker.advance(&full[..end]).unwrap());
         }
         assert!(tracker.advance(full).unwrap());
+    }
+
+    fn test_tls_connector_and_acceptor() -> (TlsConnector, tokio_rustls::TlsAcceptor) {
+        use base64::Engine as _;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+        const CA_B64: &str = "MIIBdDCCARqgAwIBAgIUBTHLdfiVm8ilf4p4e++NrUzXFPkwCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMQWV0aGVyVGVzdENBMCAXDTI2MTIxNjEwNTUyMVoYDzIwNTQwNTAyMTA1NTIxWjAXMRUwEwYDVQQDDAxBZXRoZXJUZXN0Q0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATw7wEb7BXVHzG4Y/OwKORUbSZBE1FOgIqItFDVUQZQ2oehwDxSnLPvKQAUO6kxUKX9ulvpgaHLr12bydQ6E4rUo0IwQDAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQU3/Daqf0EBSDOE1xS+XgDmxxP45swCgYIKoZIzj0EAwIDSAAwRQIgC6pusi3l/ue0HEuQXTxU8mOSQ7dUr0KB6aLBBd8/FXwCIQD8IANyjhpCpyRZt69J4v1gzKWEmQgPd5jpNjqIrueLtA==";
+        const LEAF_B64: &str = "MIIBwjCCAWigAwIBAgIUGD+gJsztbYhgGbwCVyYhfO0ont0wCgYIKoZIzj0EAwIwFzEVMBMGA1UEAwwMQWV0aGVyVGVzdENBMCAXDTI2MTIxNjEwNTUyMloYDzIwNTQwNTAyMTA1NTIyWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAT/kUVuBEnoDzFFkeRbqmDaHCS/gSpG4eqPrtd9UTw2WjG5i9OBH+wcWZCjS7tZ3TXmTPuMZvFLANtQnGmApl7wo4GSMIGPMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcEfwAAATAdBgNVHQ4EFgQUTBLsofKgR8tn0IxeghQzC80ES8wwHwYDVR0jBBgwFoAU3/Daqf0EBSDOE1xS+XgDmxxP45swCgYIKoZIzj0EAwIDSAAwRQIgPHZ3oSak4aFxonjyfXGelKVGB0UDtUunSaRgA40T3owCIQDmD29rcn4clV3LRGr0zguK4SU/25F0SedscPGv+tx3hg==";
+        const KEY_B64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4NhsoMl5EIB6WPprQ0UrIiGgIrG+Wg61iThqxUvvCA+hRANCAAT/kUVuBEnoDzFFkeRbqmDaHCS/gSpG4eqPrtd9UTw2WjG5i9OBH+wcWZCjS7tZ3TXmTPuMZvFLANtQnGmApl7w";
+
+        ensure_rustls_ring_provider();
+        let ca_der = base64::engine::general_purpose::STANDARD
+            .decode(CA_B64)
+            .unwrap();
+        let leaf_der = base64::engine::general_purpose::STANDARD
+            .decode(LEAF_B64)
+            .unwrap();
+        let key_der = base64::engine::general_purpose::STANDARD
+            .decode(KEY_B64)
+            .unwrap();
+        let ca_cert = CertificateDer::from(ca_der);
+        let leaf_cert = CertificateDer::from(leaf_der);
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+
+        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf_cert], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.add(ca_cert).unwrap();
+        let client_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_cfg));
+
+        (connector, acceptor)
+    }
+
+    fn make_synthetic_dns_a_response(query: &[u8], ip: [u8; 4]) -> Vec<u8> {
+        let mut resp = query.to_vec();
+        resp[2] = 0x81;
+        resp[3] = 0x80;
+        resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        resp.extend_from_slice(&4u16.to_be_bytes());
+        resp.extend_from_slice(&ip);
+        resp
+    }
+
+    async fn read_one_http_request(
+        stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    ) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        let header_end = loop {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let headers = std::str::from_utf8(&buf[..header_end]).ok()?.to_string();
+        let content_len = headers
+            .split("\r\n")
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let mut body = buf[header_end + 4..].to_vec();
+        while body.len() < content_len {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(content_len);
+        Some((headers, body))
+    }
+
+    #[tokio::test]
+    async fn doh_conn_pool_reuses_keepalive_and_retries_stale_stream() {
+        let (connector, acceptor) = test_tls_connector_and_acceptor();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_ip: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let tcp_accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tcp_accepts_srv = Arc::clone(&tcp_accepts);
+
+        let srv_handle = tokio::spawn(async move {
+            // Connection #1: serves 2 keep-alive requests (1 Content-Length, 1 chunked), then closes abruptly
+            let (tcp1, _) = listener.accept().await.unwrap();
+            tcp_accepts_srv.fetch_add(1, Ordering::Relaxed);
+            let mut tls1 = acceptor.accept(tcp1).await.unwrap();
+
+            // Req 1: Content-Length + Connection: keep-alive
+            let (h1, q1) = read_one_http_request(&mut tls1).await.unwrap();
+            assert!(h1.to_ascii_lowercase().contains("connection: keep-alive"));
+            let r1 = make_synthetic_dns_a_response(&q1, [93, 184, 216, 34]);
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                r1.len()
+            );
+            tls1.write_all(resp1.as_bytes()).await.unwrap();
+            tls1.write_all(&r1).await.unwrap();
+            tls1.flush().await.unwrap();
+
+            // Req 2 (same TLS stream!): Chunked + keep-alive
+            let (_h2, q2) = read_one_http_request(&mut tls1).await.unwrap();
+            let r2 = make_synthetic_dns_a_response(&q2, [93, 184, 216, 35]);
+            let chunk_hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                r2.len()
+            );
+            tls1.write_all(chunk_hdr.as_bytes()).await.unwrap();
+            tls1.write_all(&r2).await.unwrap();
+            tls1.write_all(b"\r\n0\r\n\r\n").await.unwrap();
+            tls1.flush().await.unwrap();
+
+            // Wait briefly for client to pool tls1, then close tls1 from server side to simulate stale keep-alive
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = tls1.shutdown().await;
+            drop(tls1);
+
+            // Connection #2: triggered automatically when client discards stale stream & retries
+            let (tcp2, _) = listener.accept().await.unwrap();
+            tcp_accepts_srv.fetch_add(1, Ordering::Relaxed);
+            let mut tls2 = acceptor.accept(tcp2).await.unwrap();
+            let (_h3, q3) = read_one_http_request(&mut tls2).await.unwrap();
+            let r3 = make_synthetic_dns_a_response(&q3, [93, 184, 216, 36]);
+            let resp3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                r3.len()
+            );
+            tls2.write_all(resp3.as_bytes()).await.unwrap();
+            tls2.write_all(&r3).await.unwrap();
+            tls2.flush().await.unwrap();
+            let _ = tls2.shutdown().await;
+        });
+
+        let pool = DohConnPool::new();
+        let key: DohPoolKey = (server_ip, port, "localhost".to_string());
+
+        // Query 1 -> opens TCP+TLS #1, returns stream to pool
+        let q1 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x1111).unwrap();
+        let raw1 = send_doh_http_request(
+            &connector,
+            &pool,
+            server_ip,
+            port,
+            "localhost",
+            "/dns-query",
+            &q1,
+            false,
+        )
+        .await
+        .unwrap();
+        let (ips1, _) = decode_dns_response_doh(&raw1, 0x1111, "example.com").unwrap();
+        assert_eq!(ips1, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+        assert_eq!(tcp_accepts.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.idle_count(&key), 1);
+
+        // Query 2 -> reuses pooled TLS stream #1 (still only 1 TCP accept!)
+        let q2 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x2222).unwrap();
+        let raw2 = send_doh_http_request(
+            &connector,
+            &pool,
+            server_ip,
+            port,
+            "localhost",
+            "/dns-query",
+            &q2,
+            false,
+        )
+        .await
+        .unwrap();
+        let (ips2, _) = decode_dns_response_doh(&raw2, 0x2222, "example.com").unwrap();
+        assert_eq!(ips2, vec!["93.184.216.35".parse::<IpAddr>().unwrap()]);
+        assert_eq!(tcp_accepts.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.idle_count(&key), 1);
+
+        // Let server close idle stream #1 so it becomes stale
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // Query 3 -> takes stale stream, hits close/EOF, transparently retries on TCP+TLS #2!
+        // Server responds with `Connection: close` -> NOT returned to pool.
+        let q3 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x3333).unwrap();
+        let raw3 = send_doh_http_request(
+            &connector,
+            &pool,
+            server_ip,
+            port,
+            "localhost",
+            "/dns-query",
+            &q3,
+            false,
+        )
+        .await
+        .unwrap();
+        let (ips3, _) = decode_dns_response_doh(&raw3, 0x3333, "example.com").unwrap();
+        assert_eq!(ips3, vec!["93.184.216.36".parse::<IpAddr>().unwrap()]);
+        assert_eq!(tcp_accepts.load(Ordering::Relaxed), 2);
+        assert_eq!(pool.idle_count(&key), 0);
+
+        srv_handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn doh_conn_pool_caps_at_4_idle_and_expires_after_45s() {
+        let (connector, acceptor) = test_tls_connector_and_acceptor();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_ip: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let srv_handle = tokio::spawn(async move {
+            for _ in 0..5 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let tls = acceptor.accept(tcp).await.unwrap();
+                tokio::spawn(async move {
+                    let _keep = tls;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                });
+            }
+        });
+
+        let pool = DohConnPool::new();
+        let key: DohPoolKey = (server_ip, port, "localhost".to_string());
+        let t0 = Instant::now();
+
+        for _ in 0..5 {
+            let s = connect_doh_tls_stream(&connector, server_ip, port, "localhost")
+                .await
+                .unwrap();
+            pool.put_at(key.clone(), s, t0);
+        }
+        assert_eq!(pool.idle_count_at(&key, t0 + Duration::from_secs(10)), 4);
+        assert_eq!(pool.idle_count_at(&key, t0 + Duration::from_secs(45)), 0);
+        assert!(pool.take_at(&key, t0 + Duration::from_secs(45)).is_none());
+
+        srv_handle.abort();
     }
 }

@@ -4,6 +4,7 @@ use std::path::Path;
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::Engine;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use aether_core::models::ShieldConfig;
@@ -18,7 +19,25 @@ use crate::{
 };
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"AETHSH04";
+const SNAPSHOT_META_MAGIC: &[u8; 8] = b"AETHMD01";
 const SNAPSHOT_TRAILER_LEN: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SnapshotFileMeta {
+    filename: String,
+    exists: bool,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SnapshotWarmMeta {
+    has_disk_meta: bool,
+    lists_fp: [u8; 32],
+    statuses: Vec<FilterListStatus>,
+    files: Vec<SnapshotFileMeta>,
+}
 
 pub(crate) struct CompiledEngines {
     pub(crate) ad_engine: Engine,
@@ -173,17 +192,6 @@ impl ShieldEngine {
             self.malware_engine.serialize(),
             self.annoyance_engine.serialize(),
         ];
-        let total_size = SNAPSHOT_MAGIC.len()
-            + 8
-            + blobs.iter().map(|b| 4 + b.len()).sum::<usize>()
-            + SNAPSHOT_TRAILER_LEN;
-        let mut out = Vec::with_capacity(total_size);
-        out.extend_from_slice(SNAPSHOT_MAGIC);
-        out.extend_from_slice(&(self.total_rule_count as u64).to_le_bytes());
-        for blob in &blobs {
-            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-            out.extend_from_slice(blob);
-        }
         let (disk_lists, disk_statuses);
         let (lists_ref, statuses_ref) = if !self.cached_lists.is_empty() {
             (&self.cached_lists[..], &self.filter_statuses[..])
@@ -194,12 +202,53 @@ impl ShieldEngine {
         } else {
             (&self.cached_lists[..], &self.filter_statuses[..])
         };
-        let trailer = compute_snapshot_trailer_with_lists(
+
+        let lists_fp = cached_lists_fingerprint(lists_ref, statuses_ref);
+        let warm_statuses: Vec<FilterListStatus> = statuses_ref
+            .iter()
+            .filter(|s| s.id != "aether-embedded")
+            .cloned()
+            .collect();
+        let (has_disk_meta, files) = if let Some(ref cache_dir) = self.cache_dir {
+            let metas = updater::cached_metadata_filenames(cache_dir)
+                .into_iter()
+                .map(|name| collect_snapshot_file_meta(cache_dir, &name))
+                .collect();
+            (true, metas)
+        } else {
+            (false, Vec::new())
+        };
+        let warm_meta = SnapshotWarmMeta {
+            has_disk_meta,
+            lists_fp,
+            statuses: warm_statuses,
+            files,
+        };
+        let meta_bytes = serde_json::to_vec(&warm_meta).unwrap_or_default();
+
+        let total_size = SNAPSHOT_MAGIC.len()
+            + 8
+            + blobs.iter().map(|b| 4 + b.len()).sum::<usize>()
+            + SNAPSHOT_META_MAGIC.len()
+            + 4
+            + meta_bytes.len()
+            + SNAPSHOT_TRAILER_LEN;
+        let mut out = Vec::with_capacity(total_size);
+        out.extend_from_slice(SNAPSHOT_MAGIC);
+        out.extend_from_slice(&(self.total_rule_count as u64).to_le_bytes());
+        for blob in &blobs {
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        out.extend_from_slice(SNAPSHOT_META_MAGIC);
+        out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&meta_bytes);
+
+        let trailer = compute_snapshot_trailer_with_fp(
             &out,
             &self.config.custom_blocklist,
             &self.config.disabled_filter_lists,
-            lists_ref,
-            statuses_ref,
+            lists_fp,
         );
         out.extend_from_slice(&trailer);
         out
@@ -218,59 +267,27 @@ impl ShieldEngine {
         cached_lists: &[CategorizedRuleList],
         filter_statuses: &[FilterListStatus],
     ) -> Result<(), String> {
-        if data.len() < SNAPSHOT_MAGIC.len() + 8 + SNAPSHOT_TRAILER_LEN {
-            return Err("Invalid or truncated Aether Shield snapshot".to_string());
-        }
-        let payload_len = data.len() - SNAPSHOT_TRAILER_LEN;
-        let (payload, trailer) = data.split_at(payload_len);
-        if &payload[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
-            return Err("Invalid Aether Shield snapshot header".to_string());
-        }
+        let parsed = parse_snapshot_bytes(data)?;
         let expected_trailer = compute_snapshot_trailer_with_lists(
-            payload,
+            parsed.payload,
             &self.config.custom_blocklist,
             &self.config.disabled_filter_lists,
             cached_lists,
             filter_statuses,
         );
-        let diff = trailer
-            .iter()
-            .zip(expected_trailer.iter())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-        if diff != 0 {
+        if !ct_eq_32(parsed.trailer, &expected_trailer) {
             return Err("Snapshot integrity check failed or config changed".to_string());
         }
 
-        let mut cursor = SNAPSHOT_MAGIC.len();
-        let rule_count = u64::from_le_bytes(
-            payload[cursor..cursor + 8]
-                .try_into()
-                .map_err(|_| "Truncated snapshot rule count".to_string())?,
-        ) as usize;
-        cursor += 8;
+        self.install_parsed_snapshot(parsed.rule_count, &parsed.slices, false)
+    }
 
-        let mut slices: Vec<&[u8]> = Vec::with_capacity(4);
-        for _ in 0..4 {
-            if cursor + 4 > payload_len {
-                return Err("Truncated snapshot engine length".to_string());
-            }
-            let len = u32::from_le_bytes(
-                payload[cursor..cursor + 4]
-                    .try_into()
-                    .map_err(|_| "Invalid snapshot length".to_string())?,
-            ) as usize;
-            cursor += 4;
-            let next_cursor = cursor
-                .checked_add(len)
-                .filter(|&end| end <= payload_len)
-                .ok_or_else(|| "Truncated snapshot engine payload".to_string())?;
-            slices.push(&payload[cursor..next_cursor]);
-            cursor = next_cursor;
-        }
-        if cursor != payload_len {
-            return Err("Unexpected trailing bytes in snapshot payload".to_string());
-        }
-
+    fn install_parsed_snapshot(
+        &mut self,
+        rule_count: usize,
+        slices: &[&[u8]],
+        fast_boot: bool,
+    ) -> Result<(), String> {
         let resources = scriptlets::standard_ubo_scriptlets();
         let mut ad_engine = Engine::default();
         ad_engine
@@ -300,6 +317,7 @@ impl ShieldEngine {
         self.malware_engine = malware_engine;
         self.annoyance_engine = annoyance_engine;
         self.total_rule_count = rule_count;
+        self.last_snapshot_fast_boot = fast_boot;
         self.rebuild_script_caches();
         Ok(())
     }
@@ -311,9 +329,37 @@ impl ShieldEngine {
     }
 
     /// Loads a binary engine snapshot from `path`.
+    /// On warm startup, if every cached `.txt` filter file and metadata file matches the
+    /// `(len, mtime_secs, mtime_nanos)` recorded in the snapshot header and the snapshot's
+    /// integrity trailer verifies cleanly, skips reading and SHA-256-hashing raw `.txt` files.
     pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
         if let Some(parent) = path.parent() {
+            let parsed = parse_snapshot_bytes(&bytes)?;
+            if parsed.warm_meta.has_disk_meta
+                && warm_meta_matches_disk(
+                    &parsed.warm_meta,
+                    parent,
+                    &self.config.disabled_filter_lists,
+                )
+            {
+                let expected_trailer = compute_snapshot_trailer_with_fp(
+                    parsed.payload,
+                    &self.config.custom_blocklist,
+                    &self.config.disabled_filter_lists,
+                    parsed.warm_meta.lists_fp,
+                );
+                if !ct_eq_32(parsed.trailer, &expected_trailer) {
+                    return Err("Snapshot integrity check failed or config changed".to_string());
+                }
+                let statuses = parsed.warm_meta.statuses;
+                self.install_parsed_snapshot(parsed.rule_count, &parsed.slices, true)?;
+                self.cache_dir = Some(parent.to_path_buf());
+                self.cached_lists.clear();
+                self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
+                return Ok(());
+            }
+
             let (categorized, statuses) =
                 self.load_filtered_cached_lists(parent, &self.config.disabled_filter_lists);
             self.load_engine_snapshot_with_lists(&bytes, &categorized, &statuses)?;
@@ -387,8 +433,9 @@ pub(crate) fn compile_categorized_engines(
     collect_exception_rules(ANNOYANCES_COOKIES, &mut annoyance_exceptions);
 
     // Downloaded / Cached Lists routed by category:
-    // ONLY lists with explicit `is_trusted == true` AND matching an official community list ID
-    // receive `trusted_opts`; custom URLs & untrusted lists get `untrusted_opts` (`PermissionMask::default()`).
+    // ONLY built-in bundled lists embedded in the binary receive `trusted_opts`.
+    // ALL downloaded community lists and custom URLs (even if marked `is_trusted` or
+    // matching `COMMUNITY_FILTER_LISTS`) receive `untrusted_opts` (`PermissionMask::default()`).
     for list in extra_lists {
         if list.content.trim().is_empty()
             || config.disabled_filter_lists.iter().any(|id| id == &list.id)
@@ -398,11 +445,7 @@ pub(crate) fn compile_categorized_engines(
         let is_official_community = list.is_trusted
             && !list.id.starts_with("custom-")
             && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == list.id);
-        let list_opts = if is_official_community {
-            trusted_opts
-        } else {
-            untrusted_opts
-        };
+        let list_opts = untrusted_opts;
         total_rules += count_active_rules(&list.content);
         match list.category {
             FilterCategory::Ad => {
@@ -614,6 +657,143 @@ pub(crate) fn compute_snapshot_trailer(
     compute_snapshot_trailer_with_lists(payload, custom_blocklist, disabled_filter_lists, &[], &[])
 }
 
+struct ParsedSnapshot<'a> {
+    payload: &'a [u8],
+    trailer: &'a [u8],
+    rule_count: usize,
+    slices: Vec<&'a [u8]>,
+    warm_meta: SnapshotWarmMeta,
+}
+
+fn parse_snapshot_bytes(data: &[u8]) -> Result<ParsedSnapshot<'_>, String> {
+    if data.len() < SNAPSHOT_MAGIC.len() + 8 + SNAPSHOT_TRAILER_LEN {
+        return Err("Invalid or truncated Aether Shield snapshot".to_string());
+    }
+    let payload_len = data.len() - SNAPSHOT_TRAILER_LEN;
+    let (payload, trailer) = data.split_at(payload_len);
+    if &payload[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
+        return Err("Invalid Aether Shield snapshot header".to_string());
+    }
+
+    let mut cursor = SNAPSHOT_MAGIC.len();
+    let rule_count = u64::from_le_bytes(
+        payload[cursor..cursor + 8]
+            .try_into()
+            .map_err(|_| "Truncated snapshot rule count".to_string())?,
+    ) as usize;
+    cursor += 8;
+
+    let mut slices: Vec<&[u8]> = Vec::with_capacity(4);
+    for _ in 0..4 {
+        if cursor + 4 > payload_len {
+            return Err("Truncated snapshot engine length".to_string());
+        }
+        let len = u32::from_le_bytes(
+            payload[cursor..cursor + 4]
+                .try_into()
+                .map_err(|_| "Invalid snapshot length".to_string())?,
+        ) as usize;
+        cursor += 4;
+        let next_cursor = cursor
+            .checked_add(len)
+            .filter(|&end| end <= payload_len)
+            .ok_or_else(|| "Truncated snapshot engine payload".to_string())?;
+        slices.push(&payload[cursor..next_cursor]);
+        cursor = next_cursor;
+    }
+
+    if cursor + SNAPSHOT_META_MAGIC.len() + 4 > payload_len {
+        return Err("Truncated snapshot warm-boot metadata header".to_string());
+    }
+    if &payload[cursor..cursor + SNAPSHOT_META_MAGIC.len()] != SNAPSHOT_META_MAGIC {
+        return Err("Invalid snapshot warm-boot metadata header".to_string());
+    }
+    cursor += SNAPSHOT_META_MAGIC.len();
+    let meta_len = u32::from_le_bytes(
+        payload[cursor..cursor + 4]
+            .try_into()
+            .map_err(|_| "Invalid snapshot metadata length".to_string())?,
+    ) as usize;
+    cursor += 4;
+    let meta_end = cursor
+        .checked_add(meta_len)
+        .filter(|&end| end <= payload_len)
+        .ok_or_else(|| "Truncated snapshot metadata payload".to_string())?;
+    let warm_meta: SnapshotWarmMeta = serde_json::from_slice(&payload[cursor..meta_end])
+        .map_err(|e| format!("Corrupt snapshot metadata: {e}"))?;
+    cursor = meta_end;
+
+    if cursor != payload_len {
+        return Err("Unexpected trailing bytes in snapshot payload".to_string());
+    }
+
+    Ok(ParsedSnapshot {
+        payload,
+        trailer,
+        rule_count,
+        slices,
+        warm_meta,
+    })
+}
+
+fn ct_eq_32(a: &[u8], b: &[u8; 32]) -> bool {
+    a.len() == 32
+        && a.iter()
+            .zip(b.iter())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn collect_snapshot_file_meta(dir: &Path, filename: &str) -> SnapshotFileMeta {
+    let path = dir.join(filename);
+    match std::fs::metadata(&path) {
+        Ok(meta) => {
+            let (mtime_secs, mtime_nanos) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .unwrap_or((0, 0));
+            SnapshotFileMeta {
+                filename: filename.to_string(),
+                exists: true,
+                len: meta.len(),
+                mtime_secs,
+                mtime_nanos,
+            }
+        }
+        Err(_) => SnapshotFileMeta {
+            filename: filename.to_string(),
+            exists: false,
+            len: 0,
+            mtime_secs: 0,
+            mtime_nanos: 0,
+        },
+    }
+}
+
+fn warm_meta_matches_disk(
+    warm_meta: &SnapshotWarmMeta,
+    dir: &Path,
+    disabled_ids: &[String],
+) -> bool {
+    if !warm_meta.has_disk_meta || warm_meta.files.is_empty() {
+        return false;
+    }
+    for status in &warm_meta.statuses {
+        if disabled_ids.iter().any(|d| d == &status.id) && status.enabled {
+            return false;
+        }
+    }
+    warm_meta.files.iter().all(|expected| {
+        let current = collect_snapshot_file_meta(dir, &expected.filename);
+        current.exists == expected.exists
+            && current.len == expected.len
+            && current.mtime_secs == expected.mtime_secs
+            && current.mtime_nanos == expected.mtime_nanos
+    })
+}
+
 pub(crate) fn compute_snapshot_trailer_with_lists(
     payload: &[u8],
     custom_blocklist: &[String],
@@ -621,9 +801,18 @@ pub(crate) fn compute_snapshot_trailer_with_lists(
     cached_lists: &[CategorizedRuleList],
     filter_statuses: &[FilterListStatus],
 ) -> [u8; 32] {
+    let lists_fp = cached_lists_fingerprint(cached_lists, filter_statuses);
+    compute_snapshot_trailer_with_fp(payload, custom_blocklist, disabled_filter_lists, lists_fp)
+}
+
+fn compute_snapshot_trailer_with_fp(
+    payload: &[u8],
+    custom_blocklist: &[String],
+    disabled_filter_lists: &[String],
+    lists_fp: [u8; 32],
+) -> [u8; 32] {
     let config_fp = custom_blocklist_fingerprint(custom_blocklist, disabled_filter_lists);
     let embedded_fp = embedded_filters_fingerprint();
-    let lists_fp = cached_lists_fingerprint(cached_lists, filter_statuses);
     let mut hasher = Sha256::new();
     hasher.update(payload);
     hasher.update(config_fp);
@@ -637,12 +826,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_lists_cannot_activate_trusted_scriptlets_while_official_lists_can() {
-        // 1. Custom filter list (custom-*) and custom_blocklist must NOT inject trusted-replace-fetch-response
+    fn remote_community_and_custom_lists_cannot_activate_trusted_scriptlets() {
+        // 1. Custom filter list (custom-*) and custom_blocklist must NOT inject trusted scriptlets
         let cfg = ShieldConfig {
             custom_blocklist: vec![
                 "example.org##+js(trusted-replace-fetch-response, a, b)".to_string(),
                 "example.org##+js(trusted-replace-xhr-response, a, b)".to_string(),
+                "example.org##+js(trusted-set-cookie, consent, accepted)".to_string(),
             ],
             ..Default::default()
         };
@@ -652,6 +842,8 @@ mod tests {
             content: concat!(
                 "example.com##+js(trusted-replace-fetch-response, foo, bar)\n",
                 "example.com##+js(trusted-replace-xhr-response, foo, bar)\n",
+                "example.com##+js(trusted-set-cookie, evil, 1)\n",
+                "example.com##+js(set-attr, div, data-x, 1)\n",
             )
             .to_string(),
             is_trusted: false,
@@ -674,6 +866,16 @@ mod tests {
             "custom list must NOT inject trusted-replace-xhr-response: {}",
             res_custom.injected_script
         );
+        assert!(
+            !res_custom.injected_script.contains("aetherSetCookie"),
+            "custom list must NOT inject trusted-set-cookie: {}",
+            res_custom.injected_script
+        );
+        assert!(
+            !res_custom.injected_script.contains("aetherSetAttr"),
+            "custom list must NOT inject set-attr: {}",
+            res_custom.injected_script
+        );
         let res_blocklist = untrusted_compiled
             .ad_engine
             .url_cosmetic_resources("https://example.org/page");
@@ -689,48 +891,73 @@ mod tests {
                 .contains("aetherReplaceXhrResponse"),
             "custom_blocklist must NOT inject trusted-replace-xhr-response"
         );
+        assert!(
+            !res_blocklist.injected_script.contains("aetherSetCookie"),
+            "custom_blocklist must NOT inject trusted-set-cookie"
+        );
 
-        // 2. Built-in / official community list DOES inject trusted-replace-fetch-response
-        let trusted_lists = vec![CategorizedRuleList {
-            id: "ublock-filters".to_string(),
-            category: FilterCategory::Ad,
-            content: "example.com##+js(trusted-replace-fetch-response, foo, bar)\nexample.com##+js(trusted-replace-xhr-response, baz, qux)\n".to_string(),
-            is_trusted: true,
-        }];
-        let trusted_compiled =
-            compile_categorized_engines(&ShieldConfig::default(), &trusted_lists);
-        let res_trusted = trusted_compiled
+        // 2. Unsigned remote community lists (even if `is_trusted: true` and matching
+        // `COMMUNITY_FILTER_LISTS`) MUST also receive `PermissionMask::default()` and NEVER
+        // execute trusted scriptlets.
+        let remote_community_lists = vec![
+            CategorizedRuleList {
+                id: "ublock-filters".to_string(),
+                category: FilterCategory::Ad,
+                content: concat!(
+                    "example.com##+js(trusted-replace-fetch-response, foo, bar)\n",
+                    "example.com##+js(trusted-replace-xhr-response, baz, qux)\n",
+                    "example.com##+js(trusted-set-cookie, session, hijack)\n",
+                    "example.com##+js(set-local-storage-item, token, evil)\n",
+                    "example.com##+js(set-constant, harmless, true)\n",
+                )
+                .to_string(),
+                is_trusted: true,
+            },
+            CategorizedRuleList {
+                id: "ublock-annoyances-cookies".to_string(),
+                category: FilterCategory::Annoyance,
+                content: "example.com##+js(trusted-set-cookie, gdpr, 1)\n".to_string(),
+                is_trusted: true,
+            },
+        ];
+        let remote_compiled =
+            compile_categorized_engines(&ShieldConfig::default(), &remote_community_lists);
+        let res_remote_ad = remote_compiled
             .ad_engine
             .url_cosmetic_resources("https://example.com/page");
-        assert!(
-            res_trusted
-                .injected_script
-                .contains("aetherReplaceFetchResponse"),
-            "official community list should inject trusted-replace-fetch-response: {}",
-            res_trusted.injected_script
-        );
-        assert!(
-            res_trusted
-                .injected_script
-                .contains("aetherReplaceXhrResponse"),
-            "official community list should inject trusted-replace-xhr-response: {}",
-            res_trusted.injected_script
-        );
-
-        // 3. Even if `id` matches an official list, `is_trusted: false` denies trusted scriptlets
-        let spoofed_id_list = vec![CategorizedRuleList {
-            id: "ublock-filters".to_string(),
-            category: FilterCategory::Ad,
-            content: "example.com##+js(trusted-replace-fetch-response, foo, bar)\n".to_string(),
-            is_trusted: false,
-        }];
-        let spoofed_compiled =
-            compile_categorized_engines(&ShieldConfig::default(), &spoofed_id_list);
-        assert!(!spoofed_compiled
-            .ad_engine
-            .url_cosmetic_resources("https://example.com/page")
+        assert!(!res_remote_ad
             .injected_script
             .contains("aetherReplaceFetchResponse"));
+        assert!(!res_remote_ad
+            .injected_script
+            .contains("aetherReplaceXhrResponse"));
+        assert!(!res_remote_ad.injected_script.contains("aetherSetCookie"));
+        assert!(!res_remote_ad
+            .injected_script
+            .contains("aetherSetLocalStorageItem"));
+        // Untrusted standard scriptlets (like set-constant) still work on community lists
+        assert!(res_remote_ad.injected_script.contains("aetherSetConstant"));
+        let res_remote_ann = remote_compiled
+            .annoyance_engine
+            .url_cosmetic_resources("https://example.com/page");
+        assert!(!res_remote_ann.injected_script.contains("aetherSetCookie"));
+
+        // 3. Built-in embedded FilterSet compiled with `TRUSTED_SCRIPTLET_PERMISSION` CAN inject them
+        let mut embedded_set = FilterSet::new(true);
+        embedded_set.add_filter_list(
+            "example.com##+js(trusted-replace-fetch-response, foo, bar)\nexample.com##+js(trusted-set-cookie, consent, accepted)\n".to_string(),
+            ParseOptions {
+                permissions: scriptlets::TRUSTED_SCRIPTLET_PERMISSION,
+                ..ParseOptions::default()
+            },
+        );
+        let mut embedded_engine = Engine::new_with_filter_set(embedded_set);
+        embedded_engine.use_resources(scriptlets::standard_ubo_scriptlets());
+        let res_embedded = embedded_engine.url_cosmetic_resources("https://example.com/page");
+        assert!(res_embedded
+            .injected_script
+            .contains("aetherReplaceFetchResponse"));
+        assert!(res_embedded.injected_script.contains("aetherSetCookie"));
     }
 
     #[test]
@@ -979,6 +1206,47 @@ mod tests {
                 )
                 .blocked
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warm_boot_skips_raw_file_hashing_when_metadata_matches_and_falls_back_on_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-warm-boot-{}",
+            aether_core::models::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("easylist.txt"), "||warm-boot-ad.example^\n").unwrap();
+        let snap_path = dir.join("shield_snapshot.bin");
+
+        let mut source = ShieldEngine::new_empty(ShieldConfig::default());
+        source.load_cached_lists(&dir);
+        source.save_snapshot_to_disk(&snap_path).unwrap();
+
+        // Warm load with matching (len, mtime) takes fast path without hashing raw .txt files
+        let mut warm = ShieldEngine::new_empty(ShieldConfig::default());
+        warm.load_snapshot_from_disk(&snap_path).unwrap();
+        assert!(warm.last_snapshot_used_fast_boot());
+        assert!(
+            warm.check_request_with_frame(
+                "https://warm-boot-ad.example/ad.js",
+                "script",
+                "https://news.example/",
+                None,
+                false,
+            )
+            .blocked
+        );
+
+        // Changing a .txt file triggers fallback full hash check and rejects the stale snapshot
+        std::fs::write(
+            dir.join("easylist.txt"),
+            "||warm-boot-ad-changed-len.example^\n",
+        )
+        .unwrap();
+        let mut stale = ShieldEngine::new_empty(ShieldConfig::default());
+        assert!(stale.load_snapshot_from_disk(&snap_path).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

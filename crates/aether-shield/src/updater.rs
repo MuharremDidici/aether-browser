@@ -212,6 +212,22 @@ fn read_custom_entries(cache_dir: &Path) -> Vec<CustomFilterListEntry> {
     entries
 }
 
+/// Returns all cache filenames inspected by `read_cached_categorized_lists_with_disabled`
+/// so snapshot warm-boot validation can stat them without reading or hashing `.txt` bodies.
+pub(crate) fn cached_metadata_filenames(cache_dir: &Path) -> Vec<String> {
+    let custom_entries = read_custom_entries(cache_dir);
+    let mut names = Vec::with_capacity(2 + COMMUNITY_FILTER_LISTS.len() + custom_entries.len());
+    names.push("metadata.json".to_string());
+    names.push("custom_lists.json".to_string());
+    for spec in COMMUNITY_FILTER_LISTS {
+        names.push(format!("{}.txt", spec.id));
+    }
+    for custom in custom_entries {
+        names.push(format!("{}.txt", custom.id));
+    }
+    names
+}
+
 fn save_custom_entries(cache_dir: &Path, entries: &[CustomFilterListEntry]) -> std::io::Result<()> {
     fs::create_dir_all(cache_dir)?;
     let raw = serde_json::to_string_pretty(entries)

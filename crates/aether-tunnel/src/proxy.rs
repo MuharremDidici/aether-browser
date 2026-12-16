@@ -1,8 +1,10 @@
-use std::net::{IpAddr, SocketAddr};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -24,7 +26,20 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 const MAX_CONNECT_CANDIDATES: usize = 6;
 const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const RELAY_BUF_SIZE: usize = 64 * 1024;
+const RELAY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_OVERLOAD_RESPONDER_TASKS: usize = 32;
+const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(30);
+const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(10);
+const AUTH_MAX_FAILURES_BEFORE_CLOSE: u32 = 5;
+const AUTH_MAX_TRACKED_SOURCES: usize = 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AuthFailureEntry {
+    failures: u32,
+    window_started: Instant,
+    locked_until: Option<Instant>,
+}
 
 /// Shared runtime state read by the local loopback HTTP/1.1 switchboard proxy.
 pub struct ProxySharedState {
@@ -43,6 +58,7 @@ pub struct ProxySharedState {
     pub proxy_auth_token: RwLock<Option<String>>,
     pub proxy_auth_realm: RwLock<Option<String>>,
     pub proxy_config_error: RwLock<Option<String>>,
+    pub auth_failures: Mutex<HashMap<IpAddr, AuthFailureEntry>>,
 }
 
 /// Alias for `ProxySharedState`.
@@ -68,6 +84,67 @@ impl ProxySharedState {
     pub fn set_proxy_auth_token(&self, token: Option<String>) {
         if let Ok(mut guard) = self.proxy_auth_token.write() {
             *guard = token.filter(|t| !t.is_empty());
+        }
+        if let Ok(mut failures) = self.auth_failures.lock() {
+            failures.clear();
+        }
+    }
+
+    pub(crate) fn check_auth_rate_limit(&self, peer_ip: IpAddr) -> Option<Duration> {
+        let now = Instant::now();
+        let mut guard = self.auth_failures.lock().ok()?;
+        let entry = guard.get(&peer_ip).copied()?;
+        if let Some(until) = entry.locked_until {
+            if until > now {
+                return Some(Duration::from_millis(150));
+            }
+            guard.remove(&peer_ip);
+        }
+        None
+    }
+
+    pub(crate) fn record_auth_failure(&self, peer_ip: IpAddr) -> (bool, Duration) {
+        let now = Instant::now();
+        let Ok(mut guard) = self.auth_failures.lock() else {
+            return (false, Duration::ZERO);
+        };
+        if guard.len() >= AUTH_MAX_TRACKED_SOURCES && !guard.contains_key(&peer_ip) {
+            guard.retain(|_, v| {
+                v.locked_until.is_some_and(|u| u > now)
+                    || now.saturating_duration_since(v.window_started) < AUTH_FAILURE_WINDOW
+            });
+            if guard.len() >= AUTH_MAX_TRACKED_SOURCES {
+                guard.clear();
+            }
+        }
+        let entry = guard.entry(peer_ip).or_insert(AuthFailureEntry {
+            failures: 0,
+            window_started: now,
+            locked_until: None,
+        });
+        if now.saturating_duration_since(entry.window_started) >= AUTH_FAILURE_WINDOW {
+            entry.failures = 0;
+            entry.window_started = now;
+            entry.locked_until = None;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures > AUTH_MAX_FAILURES_BEFORE_CLOSE {
+            entry.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
+            (true, Duration::from_millis(150))
+        } else {
+            let backoff = if entry.failures <= 2 {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(50 * u64::from(entry.failures - 2))
+                    .min(Duration::from_millis(250))
+            };
+            (false, backoff)
+        }
+    }
+
+    pub(crate) fn clear_auth_failures(&self, peer_ip: IpAddr) {
+        if let Ok(mut guard) = self.auth_failures.lock() {
+            guard.remove(&peer_ip);
         }
     }
 
@@ -345,6 +422,17 @@ pub async fn start_loopback_proxy_with_preferred_port(
 
 async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> std::io::Result<()> {
     let _ = client.set_nodelay(true);
+    let peer_ip = client
+        .peer_addr()
+        .map(|addr| addr.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+    if state.current_proxy_auth_token().is_some() {
+        if let Some(backoff) = state.check_auth_rate_limit(peer_ip) {
+            tokio::time::sleep(backoff).await;
+            return Ok(());
+        }
+    }
 
     let (head_bytes, leftover) = match read_http_head(&mut client).await {
         Ok(Some(res)) => res,
@@ -417,15 +505,32 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
 
     if let Some(expected_token) = state.current_proxy_auth_token() {
         if !verify_proxy_auth_header(&header_lines, &expected_token) {
+            let (should_close, backoff) = state.record_auth_failure(peer_ip);
+            if !backoff.is_zero() {
+                tokio::time::sleep(backoff).await;
+            }
+            if should_close {
+                return Ok(());
+            }
             let realm = state.current_proxy_auth_realm();
             write_proxy_auth_required(&mut client, realm.as_deref()).await?;
             return Ok(());
         }
+        state.clear_auth_failures(peer_ip);
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {
         let strict_no_lan = has_strict_no_lan_header(&header_lines);
-        handle_connect(client, target, leftover, state, strict_no_lan).await
+        let first_party = extract_first_party_header(&header_lines);
+        handle_connect(
+            client,
+            target,
+            leftover,
+            state,
+            strict_no_lan,
+            first_party.as_deref(),
+        )
+        .await
     } else {
         handle_plain_http(
             client,
@@ -468,6 +573,20 @@ fn has_strict_no_lan_header(header_lines: &[&str]) -> bool {
                 && matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true")
         })
     })
+}
+
+fn extract_first_party_header(header_lines: &[&str]) -> Option<String> {
+    for line in header_lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("x-aether-first-party") {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn connect_doh_or_direct(
@@ -535,6 +654,7 @@ async fn handle_connect(
     leftover: Vec<u8>,
     state: Arc<ProxySharedState>,
     strict_no_lan: bool,
+    first_party: Option<&str>,
 ) -> std::io::Result<()> {
     let (host, port) = match parse_connect_target(target) {
         Ok(parsed) => parsed,
@@ -600,6 +720,7 @@ async fn handle_connect(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -639,6 +760,7 @@ async fn handle_connect(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -708,6 +830,7 @@ async fn handle_connect(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -717,19 +840,23 @@ async fn handle_connect(
             // Fail-closed: NEVER resolve locally or fall back to direct/DoH/FastDpi.
             let mut tor_stream = match state
                 .tor
-                .connect(&host, port, cfg.block_lan_in_tor || strict_no_lan)
+                .connect_with_first_party(
+                    &host,
+                    port,
+                    cfg.block_lan_in_tor || strict_no_lan,
+                    first_party,
+                )
                 .await
             {
                 Ok(s) => s,
-                Err(TorConnectError::BlockedTarget(_)) => {
+                Err(TorConnectError::BlockedTarget(msg)) => {
                     state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                    write_http_error(
-                        &mut client,
-                        403,
-                        "Forbidden",
-                        "Target blocked by Tor LAN/SSRF protection",
-                    )
-                    .await?;
+                    let err_body = if msg.contains(".onion") {
+                        msg.as_str()
+                    } else {
+                        "Target blocked by Tor LAN/SSRF protection"
+                    };
+                    write_http_error(&mut client, 403, "Forbidden", err_body).await?;
                     return Ok(());
                 }
                 Err(TorConnectError::NotReady(_)) => {
@@ -773,6 +900,7 @@ async fn handle_connect(
                 &mut mode_rx,
                 initial_mode_epoch,
                 Some((&mut circuit_rx, initial_circuit_epoch)),
+                true,
             )
             .await
         }
@@ -842,6 +970,7 @@ async fn handle_connect(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -858,6 +987,7 @@ async fn handle_plain_http(
     state: Arc<ProxySharedState>,
 ) -> std::io::Result<()> {
     let strict_no_lan = has_strict_no_lan_header(header_lines);
+    let first_party = extract_first_party_header(header_lines);
     if !method.bytes().all(|b| b.is_ascii_alphabetic()) {
         write_http_error(&mut client, 400, "Bad Request", "Invalid HTTP method").await?;
         return Ok(());
@@ -951,6 +1081,7 @@ async fn handle_plain_http(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -986,6 +1117,7 @@ async fn handle_plain_http(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -1036,6 +1168,7 @@ async fn handle_plain_http(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -1044,23 +1177,23 @@ async fn handle_plain_http(
             let initial_circuit_epoch = *circuit_rx.borrow();
             let mut tor_stream = match state
                 .tor
-                .connect(
+                .connect_with_first_party(
                     &parsed.host,
                     parsed.port,
                     cfg.block_lan_in_tor || strict_no_lan,
+                    first_party.as_deref(),
                 )
                 .await
             {
                 Ok(s) => s,
-                Err(TorConnectError::BlockedTarget(_)) => {
+                Err(TorConnectError::BlockedTarget(msg)) => {
                     state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                    write_http_error(
-                        &mut client,
-                        403,
-                        "Forbidden",
-                        "Target blocked by Tor LAN/SSRF protection",
-                    )
-                    .await?;
+                    let err_body = if msg.contains(".onion") {
+                        msg.as_str()
+                    } else {
+                        "Target blocked by Tor LAN/SSRF protection"
+                    };
+                    write_http_error(&mut client, 403, "Forbidden", err_body).await?;
                     return Ok(());
                 }
                 Err(TorConnectError::NotReady(_)) => {
@@ -1104,6 +1237,7 @@ async fn handle_plain_http(
                 &mut mode_rx,
                 initial_mode_epoch,
                 Some((&mut circuit_rx, initial_circuit_epoch)),
+                true,
             )
             .await
         }
@@ -1173,6 +1307,7 @@ async fn handle_plain_http(
                 &mut mode_rx,
                 initial_mode_epoch,
                 None,
+                false,
             )
             .await
         }
@@ -1625,82 +1760,113 @@ async fn connect_ips_happy_eyeballs_checked(
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+struct RelayCopyConfig<'a> {
+    bytes_counter: &'a AtomicU64,
+    epoch: std::time::Instant,
+    last_activity_ms: &'a Arc<AtomicU64>,
+    idle_timeout: Duration,
+    shutdown_timeout: Duration,
+    flush_per_chunk: bool,
+}
+
 async fn copy_half_with_idle<R, W>(
     reader: &mut R,
     writer: &mut W,
-    bytes_counter: &AtomicU64,
-    epoch: std::time::Instant,
-    last_activity_ms: &Arc<AtomicU64>,
-    idle_timeout: Duration,
+    cfg: RelayCopyConfig<'_>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    copy_half_with_idle_with_shutdown_timeout(
-        reader,
-        writer,
-        bytes_counter,
-        epoch,
-        last_activity_ms,
-        idle_timeout,
-        SHUTDOWN_TIMEOUT,
-    )
-    .await
+    copy_half_with_idle_with_shutdown_timeout(reader, writer, cfg).await
 }
 
 async fn copy_half_with_idle_with_shutdown_timeout<R, W>(
     reader: &mut R,
     writer: &mut W,
-    bytes_counter: &AtomicU64,
-    epoch: std::time::Instant,
-    last_activity_ms: &Arc<AtomicU64>,
-    idle_timeout: Duration,
-    shutdown_timeout: Duration,
+    cfg: RelayCopyConfig<'_>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut buf = Box::new([0u8; 16 * 1024]);
+    let RelayCopyConfig {
+        bytes_counter,
+        epoch,
+        last_activity_ms,
+        idle_timeout,
+        shutdown_timeout,
+        flush_per_chunk,
+    } = cfg;
+    let mut buf = Box::new([0u8; RELAY_BUF_SIZE]);
+    let watchdog_period = idle_timeout
+        .min(RELAY_WATCHDOG_INTERVAL)
+        .max(Duration::from_millis(10));
+    let start = tokio::time::Instant::now() + watchdog_period;
+    let mut watchdog = tokio::time::interval_at(start, watchdog_period);
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         let n = loop {
-            let now_ms = epoch.elapsed().as_millis() as u64;
-            let last_ms = last_activity_ms.load(Ordering::Acquire);
-            let idle_elapsed = Duration::from_millis(now_ms.saturating_sub(last_ms));
-            if idle_elapsed >= idle_timeout {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "proxy relay idle timeout",
-                ));
-            }
-            let remaining = idle_timeout.saturating_sub(idle_elapsed);
-            match tokio::time::timeout(remaining, reader.read(&mut buf[..])).await {
-                Ok(Ok(0)) => {
-                    let _ = tokio::time::timeout(shutdown_timeout, writer.shutdown()).await;
-                    return Ok(());
+            tokio::select! {
+                biased;
+                read_res = reader.read(&mut buf[..]) => {
+                    match read_res {
+                        Ok(0) => {
+                            let _ = tokio::time::timeout(shutdown_timeout, writer.shutdown()).await;
+                            return Ok(());
+                        }
+                        Ok(n) => {
+                            last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
+                            break n;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
-                Ok(Ok(n)) => {
-                    last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
-                    break n;
-                }
-                Ok(Err(e)) => return Err(e),
-                Err(_) => {
-                    // Re-check shared `last_activity_ms`: the opposite direction may have
-                    // transferred data recently (e.g. long >180s download or upload).
-                    continue;
+                _ = watchdog.tick() => {
+                    let now_ms = epoch.elapsed().as_millis() as u64;
+                    let last_ms = last_activity_ms.load(Ordering::Acquire);
+                    if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= idle_timeout {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "proxy relay idle timeout",
+                        ));
+                    }
                 }
             }
         };
-        tokio::time::timeout(idle_timeout, async {
+
+        let write_fut = async {
             writer.write_all(&buf[..n]).await?;
-            // Flushing ensures buffered streams like Arti Tor DataStream transmit cells immediately.
-            writer.flush().await
-        })
-        .await
-        .map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy relay write timeout")
-        })??;
+            if flush_per_chunk {
+                // Flushing ensures buffered streams like Arti Tor DataStream transmit cells immediately.
+                writer.flush().await?;
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        tokio::pin!(write_fut);
+
+        loop {
+            tokio::select! {
+                biased;
+                write_res = &mut write_fut => {
+                    write_res?;
+                    break;
+                }
+                _ = watchdog.tick() => {
+                    let now_ms = epoch.elapsed().as_millis() as u64;
+                    let last_ms = last_activity_ms.load(Ordering::Acquire);
+                    if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= idle_timeout {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "proxy relay write timeout",
+                        ));
+                    }
+                }
+            }
+        }
+
         last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
         bytes_counter.fetch_add(n as u64, Ordering::Relaxed);
     }
@@ -1713,6 +1879,7 @@ async fn relay_until_mode_change<A, B>(
     mode_rx: &mut watch::Receiver<u64>,
     initial_mode_epoch: u64,
     circuit_watch: Option<(&mut watch::Receiver<u64>, u64)>,
+    flush_upstream_per_chunk: bool,
 ) -> std::io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
@@ -1723,13 +1890,13 @@ where
             tokio::select! {
                 _ = wait_for_epoch_change(mode_rx, initial_mode_epoch) => Ok(()),
                 _ = wait_for_epoch_change(circuit_rx, initial_circuit) => Ok(()),
-                res = relay_bidirectional(client, upstream, bytes_counter) => res,
+                res = relay_bidirectional(client, upstream, bytes_counter, flush_upstream_per_chunk) => res,
             }
         }
         None => {
             tokio::select! {
                 _ = wait_for_epoch_change(mode_rx, initial_mode_epoch) => Ok(()),
-                res = relay_bidirectional(client, upstream, bytes_counter) => res,
+                res = relay_bidirectional(client, upstream, bytes_counter, flush_upstream_per_chunk) => res,
             }
         }
     }
@@ -1739,12 +1906,21 @@ async fn relay_bidirectional<A, B>(
     client: &mut A,
     upstream: &mut B,
     bytes_counter: &AtomicU64,
+    flush_upstream_per_chunk: bool,
 ) -> std::io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    relay_bidirectional_with_timeout(client, upstream, bytes_counter, RELAY_IDLE_TIMEOUT).await
+    relay_bidirectional_inner(
+        client,
+        upstream,
+        bytes_counter,
+        RELAY_IDLE_TIMEOUT,
+        flush_upstream_per_chunk,
+        false,
+    )
+    .await
 }
 
 /// Relays bytes bidirectionally using a single shared `Arc<AtomicU64>` last-activity
@@ -1759,6 +1935,21 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
+    relay_bidirectional_inner(client, upstream, bytes_counter, idle_timeout, false, false).await
+}
+
+async fn relay_bidirectional_inner<A, B>(
+    client: &mut A,
+    upstream: &mut B,
+    bytes_counter: &AtomicU64,
+    idle_timeout: Duration,
+    flush_upstream_per_chunk: bool,
+    flush_client_per_chunk: bool,
+) -> std::io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
     let epoch = std::time::Instant::now();
     let last_activity_ms = Arc::new(AtomicU64::new(0));
     let (mut c_read, mut c_write) = tokio::io::split(client);
@@ -1767,18 +1958,26 @@ where
         copy_half_with_idle(
             &mut c_read,
             &mut u_write,
-            bytes_counter,
-            epoch,
-            &last_activity_ms,
-            idle_timeout,
+            RelayCopyConfig {
+                bytes_counter,
+                epoch,
+                last_activity_ms: &last_activity_ms,
+                idle_timeout,
+                shutdown_timeout: SHUTDOWN_TIMEOUT,
+                flush_per_chunk: flush_upstream_per_chunk,
+            },
         ),
         copy_half_with_idle(
             &mut u_read,
             &mut c_write,
-            bytes_counter,
-            epoch,
-            &last_activity_ms,
-            idle_timeout,
+            RelayCopyConfig {
+                bytes_counter,
+                epoch,
+                last_activity_ms: &last_activity_ms,
+                idle_timeout,
+                shutdown_timeout: SHUTDOWN_TIMEOUT,
+                flush_per_chunk: flush_client_per_chunk,
+            },
         ),
     );
     match res {
@@ -1889,14 +2088,7 @@ async fn write_proxy_auth_required(
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
-    let mut acc: u8 = if a.len() == b.len() { 0 } else { 1 };
-    for i in 0..max_len {
-        let ba = a.get(i).copied().unwrap_or(0);
-        let bb = b.get(i).copied().unwrap_or(0);
-        acc |= std::hint::black_box(ba ^ bb);
-    }
-    std::hint::black_box(acc) == 0
+    bool::from(a.ct_eq(b))
 }
 
 fn decode_base64(input: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
@@ -2121,6 +2313,7 @@ pub(crate) fn build_forwarded_http_request(
                         | "te"
                         | "trailer"
                         | "x-aether-no-lan"
+                        | "x-aether-first-party"
                 )
                 || hop_by_hop.iter().any(|h| h == &name_lc)
             {
@@ -2454,13 +2647,127 @@ mod tests {
         let res = copy_half_with_idle_with_shutdown_timeout(
             &mut reader,
             &mut writer,
-            &bytes_counter,
-            epoch,
-            &last_activity_ms,
-            Duration::from_secs(30),
-            Duration::from_millis(20),
+            RelayCopyConfig {
+                bytes_counter: &bytes_counter,
+                epoch,
+                last_activity_ms: &last_activity_ms,
+                idle_timeout: Duration::from_secs(30),
+                shutdown_timeout: Duration::from_millis(20),
+                flush_per_chunk: false,
+            },
         )
         .await;
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn forwarded_http_request_strips_x_aether_first_party_header() {
+        let headers = [
+            "Host: cdn.tracker.test",
+            "X-Aether-First-Party: https://news.example.com/article",
+            "x-aether-no-lan: 1",
+            "Accept: */*",
+        ];
+        let req = build_forwarded_http_request(
+            "GET",
+            "/script.js",
+            "HTTP/1.1",
+            "cdn.tracker.test",
+            80,
+            &headers,
+        );
+        assert!(!req.to_ascii_lowercase().contains("x-aether-first-party"));
+        assert!(!req.to_ascii_lowercase().contains("x-aether-no-lan"));
+        assert!(req.contains("Accept: */*\r\n"));
+    }
+
+    #[tokio::test]
+    async fn copy_half_with_idle_relays_bulk_64k_chunks_with_optional_flush() {
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicUsize;
+        use std::task::{Context, Poll};
+
+        struct CountingWriter {
+            written: Vec<u8>,
+            flush_count: Arc<AtomicUsize>,
+        }
+        impl AsyncWrite for CountingWriter {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                self.written.extend_from_slice(buf);
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                self.flush_count.fetch_add(1, Ordering::Relaxed);
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let payload = vec![0x5Au8; 256 * 1024 + 123];
+
+        // 1. Raw TcpStream mode (flush_per_chunk = false): zero per-chunk flushes
+        let flushes_no = Arc::new(AtomicUsize::new(0));
+        let mut reader_no = std::io::Cursor::new(payload.clone());
+        let mut writer_no = CountingWriter {
+            written: Vec::new(),
+            flush_count: Arc::clone(&flushes_no),
+        };
+        let bytes_no = AtomicU64::new(0);
+        let last_no = Arc::new(AtomicU64::new(0));
+        copy_half_with_idle(
+            &mut reader_no,
+            &mut writer_no,
+            RelayCopyConfig {
+                bytes_counter: &bytes_no,
+                epoch: std::time::Instant::now(),
+                last_activity_ms: &last_no,
+                idle_timeout: Duration::from_secs(10),
+                shutdown_timeout: SHUTDOWN_TIMEOUT,
+                flush_per_chunk: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(writer_no.written.len(), payload.len());
+        assert_eq!(bytes_no.load(Ordering::Relaxed) as usize, payload.len());
+        assert_eq!(flushes_no.load(Ordering::Relaxed), 0);
+
+        // 2. Arti DataStream mode (flush_per_chunk = true): flushes once per 64 KiB chunk (5 chunks)
+        let flushes_yes = Arc::new(AtomicUsize::new(0));
+        let mut reader_yes = std::io::Cursor::new(payload.clone());
+        let mut writer_yes = CountingWriter {
+            written: Vec::new(),
+            flush_count: Arc::clone(&flushes_yes),
+        };
+        let bytes_yes = AtomicU64::new(0);
+        let last_yes = Arc::new(AtomicU64::new(0));
+        copy_half_with_idle(
+            &mut reader_yes,
+            &mut writer_yes,
+            RelayCopyConfig {
+                bytes_counter: &bytes_yes,
+                epoch: std::time::Instant::now(),
+                last_activity_ms: &last_yes,
+                idle_timeout: Duration::from_secs(10),
+                shutdown_timeout: SHUTDOWN_TIMEOUT,
+                flush_per_chunk: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(writer_yes.written.len(), payload.len());
+        assert_eq!(flushes_yes.load(Ordering::Relaxed), 5);
     }
 }
