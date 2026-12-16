@@ -833,9 +833,9 @@ pub fn parse_ed25519_public_key_hex(raw: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
-        let s = std::str::from_utf8(chunk).ok()?;
-        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = &trimmed[idx * 2..idx * 2 + 2];
+        *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(out)
 }
