@@ -14,6 +14,7 @@ import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 
 describe('I18nProvider & useI18n (lazy locale loading)', () => {
   const origStorage = globalThis.localStorage;
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 
   beforeEach(() => {
     resetLocaleCache();
@@ -23,6 +24,9 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     resetLocaleCache();
     resetAetherAPICache();
     Object.defineProperty(globalThis, 'localStorage', { value: origStorage, configurable: true });
+    if (origNavigator) {
+      Object.defineProperty(globalThis, 'navigator', origNavigator);
+    }
   });
 
   it('throws outside I18nProvider', () => {
@@ -56,6 +60,11 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     expect(getCachedLocale('en')).toBeDefined();
     expect(translateCached('tr', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
 
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { language: 'ja-JP' },
+      configurable: true,
+    });
+
     const fallbackHtml = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
@@ -63,7 +72,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
         React.createElement(I18nProvider, null, React.createElement(Probe))
       )
     );
-    expect(fallbackHtml).toContain('data-lang="tr"');
+    expect(fallbackHtml).toContain('data-lang="en"');
     expect(fallbackHtml).toContain('data-locales="5"');
     expect(fallbackHtml).toContain('data-repeated="Restored 4 tabs"');
     expect(fallbackHtml).toContain('data-unknown="missing.key.7"');
@@ -97,6 +106,14 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     expect(getCachedLocale('fr')).toBeDefined();
     expect(getCachedLocale('es')).toBeDefined();
 
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => (key === 'aether.language' ? 'tr' : null),
+        setItem: () => {},
+      },
+      configurable: true,
+    });
+
     function Probe() {
       const { t } = useI18n();
       return React.createElement('div', {
@@ -115,6 +132,14 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
   });
 
   it('replaces multiple identical placeholder occurrences in a single template', () => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (key: string) => (key === 'aether.language' ? 'tr' : null),
+        setItem: () => {},
+      },
+      configurable: true,
+    });
+
     function Probe() {
       const { t } = useI18n();
       return React.createElement('span', null, t('{x} + {x} = 2*{x}', { x: 5 }));

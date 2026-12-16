@@ -228,6 +228,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     const settings: BrowserSettings = structuredClone({
       ...DEFAULT_SETTINGS,
       language: 'en',
+      onboardingCompleted: true,
       tabLayout: 'vertical',
       chromeStyle: 'spatial',
     });

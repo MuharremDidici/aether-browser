@@ -62,6 +62,9 @@ export interface ShieldConfig {
   disabledFilterLists?: string[];
   customFilterUrls?: string[];
   siteOverrides: Record<string, SiteShieldOverride>;
+  smartscreenEnabled?: boolean;
+  strictOriginIsolation?: boolean;
+  strictTrackingPrevention?: boolean;
 }
 
 export interface PermissionPromptPayload {
@@ -174,6 +177,7 @@ export interface VaultHelloStatus {
   biometricType?: 'windows-hello' | 'pin-or-credential' | 'none';
   unavailableReason?: VaultHelloUnavailableReason;
   clearOnLock?: boolean;
+  hardwareBacked?: boolean;
 }
 
 export interface VaultStatus {
@@ -290,7 +294,15 @@ export interface SecurityAuditSummary {
   antiFingerprint: boolean;
   shieldEnabled: boolean;
   vaultStatus: VaultStatus;
+  smartscreenEnabled?: boolean;
+  strictTrackingPrevention?: boolean;
+  strictOriginIsolation?: boolean;
+  ed25519KeyConfigured?: boolean;
+  authenticodeSigned?: boolean;
+  helloHardwareBacked?: boolean;
 }
+
+export type SecurityAudit = SecurityAuditSummary;
 
 export type TunnelMode = 'off' | 'doh' | 'fast-dpi' | 'tor' | 'proxy';
 
@@ -327,6 +339,8 @@ export interface TunnelStatus {
   dpiActive?: boolean;
   torExitCountry?: string;
   customProxyDisplay?: string;
+  onionSupported?: boolean;
+  firstPartyIsolation?: boolean;
 }
 
 export interface TunnelTestResult {
@@ -345,7 +359,12 @@ export interface SyncCollectionsConfig {
   settings: boolean;
   workspaces: boolean;
   readingList: boolean;
+  history?: boolean;
+  openTabs?: boolean;
+  vault?: boolean;
 }
+
+export type SyncEntitySelection = SyncCollectionsConfig;
 
 export interface SyncCounts {
   bookmarks: number;

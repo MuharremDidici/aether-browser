@@ -73,6 +73,7 @@ function createHarnessNativeApi(initial?: {
 }) {
   let settings: BrowserSettings = structuredClone({
     ...DEFAULT_SETTINGS,
+    onboardingCompleted: true,
     ...(initial?.settings ?? {}),
   });
   let tabs: Tab[] = initial?.tabs ?? [makeTab()];

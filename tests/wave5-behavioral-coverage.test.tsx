@@ -536,6 +536,7 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       let settings: BrowserSettings = structuredClone({
         ...DEFAULT_SETTINGS,
         language: 'en',
+        onboardingCompleted: true,
         ...initialSettings,
       });
       let windowState: WindowState = {

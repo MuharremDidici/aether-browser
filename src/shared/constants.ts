@@ -8,10 +8,27 @@ import type {
   ResourceLimiterConfig,
   SearchEngine,
   SidebarApp,
+  SupportedLocale,
   TabGroupColor,
   Workspace,
 } from './types';
 import type { ShieldConfig } from './security-types';
+
+/**
+ * Detects the initial UI locale from `navigator.language`, mapping supported
+ * prefixes (`tr`, `de`, `fr`, `es`) and defaulting to `'en'` for all others.
+ */
+export function detectBrowserLanguage(): SupportedLocale {
+  const raw =
+    typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+      ? navigator.language.trim().toLowerCase()
+      : '';
+  if (raw.startsWith('tr')) return 'tr';
+  if (raw.startsWith('de')) return 'de';
+  if (raw.startsWith('fr')) return 'fr';
+  if (raw.startsWith('es')) return 'es';
+  return 'en';
+}
 
 export const APP_NAME = 'Aether Browser';
 export const APP_VERSION = '2.9.2';
@@ -42,6 +59,9 @@ export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   disabledFilterLists: [],
   customFilterUrls: [],
   siteOverrides: {},
+  smartscreenEnabled: true,
+  strictOriginIsolation: false,
+  strictTrackingPrevention: false,
 };
 
 export const DEFAULT_RESOURCE_LIMITER: ResourceLimiterConfig = {
@@ -148,7 +168,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   defaultZoomFactor: 1.0,
   downloadDirectory: '',
   askWhereToSave: false,
-  language: 'tr',
+  language: detectBrowserLanguage(),
   customSearchEngines: [],
   userAgentPreset: 'default',
   mouseGesturesEnabled: false,
@@ -175,6 +195,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   strictUpdateSignature: true,
   vaultAutoLockMinutes: 15,
   shortcutOverrides: {},
+  onboardingCompleted: false,
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [

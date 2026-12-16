@@ -514,8 +514,10 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       const baseSettings = useSettingsCore();
       const settingsCtx = {
         ...baseSettings,
+        hydrated: true,
         settings: {
           ...baseSettings.settings,
+          language: 'tr',
           eco: {
             ...baseSettings.settings.eco,
             mode: ecoReducedMotion ? ('eco' as const) : ('balanced' as const),
@@ -613,12 +615,23 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(errToolbar).toContain('Aether Tüneli: Bağlantı Hatası');
     expect(errToolbar).toContain('border-[var(--aether-danger-border)]');
 
-    const privacyHtml = renderToStaticMarkup(
-      React.createElement(
-        BrowserProvider,
-        null,
+    function TurkishPrivacyHarness() {
+      const baseSettings = useSettingsCore();
+      return React.createElement(
+        SettingsCoreContext.Provider,
+        {
+          value: {
+            ...baseSettings,
+            hydrated: true,
+            settings: { ...baseSettings.settings, language: 'tr' },
+          },
+        },
         React.createElement(I18nProvider, null, React.createElement(PrivacySecuritySection))
-      )
+      );
+    }
+
+    const privacyHtml = renderToStaticMarkup(
+      React.createElement(BrowserProvider, null, React.createElement(TurkishPrivacyHarness))
     );
     expect(privacyHtml).toContain('Aether Tüneli');
     expect(privacyHtml).toContain('Tarayıcı açılışında otomatik bağlan');

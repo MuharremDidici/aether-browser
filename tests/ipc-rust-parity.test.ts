@@ -85,6 +85,7 @@ const ALLOWED_RUST_INVOKE_ALIASES = new Set([
   'window:toggle-fullscreen',
   'vault:fill',
   'vault:update',
+  'vault:unlock-with-hello',
   'tab:reader-mode',
   'tab:screenshot',
   'tab:reopen-in-workspace',
@@ -99,6 +100,7 @@ const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
   'event:chrome-theme-changed',
   'event:fullscreen-changed',
   'event:tab-unresponsive',
+  'event:tab-metrics-updated',
 ]);
 
 function extractEmittedRustEvents(source: string): Set<string> {

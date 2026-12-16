@@ -164,8 +164,16 @@ export const BookmarksContext = createContext<BookmarksContextValue | null>(null
 export const BookmarksActionsContext = createContext<BookmarksActionsContextValue | null>(null);
 export const FindResultContext = createContext<FindResultContextValue | null>(null);
 export const TranslateStatesContext = createContext<TranslateStatesContextValue | null>(null);
+export interface TabMetricEntry {
+  memoryKb: number;
+  cpuPercent: number;
+}
+
+export type TabMetricsMap = Record<string, TabMetricEntry>;
+
 export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
 export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
+export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
 
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 export const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
@@ -412,6 +420,22 @@ export function useTabsRef(): React.RefObject<Tab[]> {
   const ctx = useContext(TabsRefContext);
   if (!ctx) throw new Error('useTabsRef must be used inside BrowserProvider');
   return ctx;
+}
+
+export function useTabMetrics(): TabMetricsMap {
+  const ctx = useContext(TabMetricsContext);
+  if (!ctx) throw new Error('useTabMetrics must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function getEffectiveTabMetrics(
+  tab: Pick<Tab, 'id' | 'memoryKB' | 'cpuPercent'>,
+  tabMetrics?: TabMetricsMap | null
+): { memoryKb: number; memoryKB: number; cpuPercent: number } {
+  const live = tabMetrics?.[tab.id];
+  const memoryKb = live ? live.memoryKb : tab.memoryKB;
+  const cpuPercent = live ? live.cpuPercent : tab.cpuPercent;
+  return { memoryKb, memoryKB: memoryKb, cpuPercent };
 }
 
 /**

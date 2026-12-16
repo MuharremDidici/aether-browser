@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, detectBrowserLanguage } from '@shared/constants';
 import type {
   Bookmark,
   BrowserSettings,
@@ -59,6 +59,8 @@ import {
   ShieldStatsContext,
   SiteSecurityContext,
   StatusBarContext,
+  TabMetricsContext,
+  type TabMetricsMap,
   TabsCoreContext,
   TabsRefContext,
   TelemetryDispatchContext,
@@ -328,7 +330,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   useEffect(() => {
     if (typeof document === 'undefined' || !settingsHydrated) return;
     void scheduleTick;
-    const ecoReduced = settingEcoMode === 'eco' || settingEcoMode === 'ultra-eco';
+    const ecoReduced = settingEcoMode === 'ultra-eco';
     const highContrast = Boolean(settingHighContrast);
     const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
       resolveEffectiveThemeAndAccent(
@@ -533,7 +535,7 @@ const TelemetryProvider: React.FC<{
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
   const settingsDispatch = useContext(SettingsDispatchContext);
-  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang(detectBrowserLanguage()));
   const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [shieldStats, setShieldStats] = useState<ShieldStats>(DEFAULT_SHIELD_STATS);
@@ -1457,6 +1459,132 @@ export async function executeSiteSecurityRefresh(params: {
   }
 }
 
+export function mergeTabMetricDeltas(prev: TabMetricsMap, rawDeltas: unknown): TabMetricsMap {
+  if (!rawDeltas || typeof rawDeltas !== 'object' || Array.isArray(rawDeltas)) {
+    return prev;
+  }
+  let next: TabMetricsMap | null = null;
+  for (const [tabId, rawEntry] of Object.entries(rawDeltas as Record<string, unknown>)) {
+    if (!tabId || !rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      continue;
+    }
+    const entryObj = rawEntry as {
+      memoryKb?: unknown;
+      memoryKB?: unknown;
+      cpuPercent?: unknown;
+    };
+    const prevEntry = prev[tabId];
+    const memoryKb =
+      typeof entryObj.memoryKb === 'number' && Number.isFinite(entryObj.memoryKb)
+        ? entryObj.memoryKb
+        : typeof entryObj.memoryKB === 'number' && Number.isFinite(entryObj.memoryKB)
+          ? entryObj.memoryKB
+          : (prevEntry?.memoryKb ?? 0);
+    const cpuPercent =
+      typeof entryObj.cpuPercent === 'number' && Number.isFinite(entryObj.cpuPercent)
+        ? entryObj.cpuPercent
+        : (prevEntry?.cpuPercent ?? 0);
+    if (!prevEntry || prevEntry.memoryKb !== memoryKb || prevEntry.cpuPercent !== cpuPercent) {
+      if (!next) next = { ...prev };
+      next[tabId] = { memoryKb, cpuPercent };
+    }
+  }
+  return next ?? prev;
+}
+
+const TabMetricsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const [tabMetrics, setTabMetrics] = useState<TabMetricsMap>({});
+
+  useEffect(() => {
+    const applyDeltas = (deltas: unknown) => {
+      setTabMetrics((prev) => mergeTabMetricDeltas(prev, deltas));
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    const onWithTabMetrics = api.on as unknown as {
+      tabMetricsUpdated?: (cb: (payload: TabMetricsMap) => void) => () => void;
+    };
+    if (typeof onWithTabMetrics.tabMetricsUpdated === 'function') {
+      unsubs.push(onWithTabMetrics.tabMetricsUpdated(applyDeltas));
+    }
+
+    unsubs.push(
+      api.on.tabsUpdated((payload) => {
+        setTabMetrics((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length === 0) return prev;
+          const openIds = new Set(payload.tabs.map((t) => t.id));
+          let changed = false;
+          const next: TabMetricsMap = {};
+          for (const k of keys) {
+            if (openIds.has(k)) {
+              next[k] = prev[k]!;
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      })
+    );
+
+    if (typeof window !== 'undefined') {
+      const webview = (
+        window as unknown as {
+          chrome?: {
+            webview?: {
+              addEventListener?: (type: 'message', listener: (ev: { data: unknown }) => void) => void;
+              removeEventListener?: (
+                type: 'message',
+                listener: (ev: { data: unknown }) => void
+              ) => void;
+            };
+          };
+        }
+      ).chrome?.webview;
+
+      if (webview && typeof webview.addEventListener === 'function') {
+        const handleWebViewMessage = (event: { data: unknown }) => {
+          let rawData: unknown = event?.data;
+          if (typeof rawData === 'string') {
+            try {
+              rawData = JSON.parse(rawData);
+            } catch {
+              return;
+            }
+          }
+          if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return;
+          const envelope = rawData as { t?: unknown; ch?: unknown; p?: unknown };
+          if (envelope.t === 'ev' && envelope.ch === 'event:tab-metrics-updated') {
+            applyDeltas(envelope.p);
+          }
+        };
+        webview.addEventListener('message', handleWebViewMessage);
+        unsubs.push(() => webview.removeEventListener?.('message', handleWebViewMessage));
+      }
+
+      const handleCustomEvent = (event: Event) => {
+        const custom = event as CustomEvent<unknown>;
+        applyDeltas(custom.detail);
+      };
+      window.addEventListener('aether:tab-metrics-updated', handleCustomEvent);
+      unsubs.push(() => window.removeEventListener('aether:tab-metrics-updated', handleCustomEvent));
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [api]);
+
+  return <TabMetricsContext.Provider value={tabMetrics}>{children}</TabMetricsContext.Provider>;
+};
+
 export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useMemo(() => getAetherAPI(), []);
   const toastRef = useRef<(msg: string, tone?: ToastTone) => void>(() => {});
@@ -1473,7 +1601,9 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
               <PermissionPromptProvider>
                 <AppUpdateProvider>
                   <TunnelProvider>
-                    <TabsProvider>{children}</TabsProvider>
+                    <TabMetricsProvider>
+                      <TabsProvider>{children}</TabsProvider>
+                    </TabMetricsProvider>
                   </TunnelProvider>
                 </AppUpdateProvider>
               </PermissionPromptProvider>

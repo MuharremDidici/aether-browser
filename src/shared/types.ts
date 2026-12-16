@@ -17,6 +17,7 @@ export type {
   TunnelTestResult,
 };
 
+export type SupportedLocale = 'tr' | 'en' | 'de' | 'fr' | 'es';
 export type EcoMode = 'performance' | 'balanced' | 'eco' | 'ultra-eco';
 export type ThemeMode =
   | 'dark'
@@ -189,9 +190,11 @@ export interface SystemMetrics {
   totalMemoryMB: number;
   gpuMemoryMB: number;
   gpuCpuPercent: number;
+  gpuProcessCpuPercent?: number;
   activeTabCount: number;
   hibernatedTabCount: number;
   estimatedMemorySavedMB: number;
+  estimatedRamSavedMb?: number;
   estimatedCpuSavedPercent: number;
   ecoMode: EcoMode;
   processes: ProcessMetric[];
@@ -522,6 +525,7 @@ export interface BrowserSettings {
   strictUpdateSignature: boolean;
   vaultAutoLockMinutes?: number;
   shortcutOverrides?: Record<string, string>;
+  onboardingCompleted?: boolean;
 }
 
 export type AppUpdateStatus =

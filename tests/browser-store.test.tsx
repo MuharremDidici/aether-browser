@@ -17,10 +17,13 @@ import {
   OverlayCoreContext,
   SettingsCoreContext,
   SiteSecurityContext,
+  TabMetricsContext,
   TabsCoreContext,
   TranslateStatesContext,
   WindowStateContext,
   executeSiteSecurityRefresh,
+  getEffectiveTabMetrics,
+  mergeTabMetricDeltas,
   resolveEffectiveThemeAndAccent,
   useApi,
   useAutofillOverlay,
@@ -35,6 +38,7 @@ import {
   useSettings,
   useSettingsCore,
   useSiteSecurity,
+  useTabMetrics,
   useTabs,
   useTabsCore,
   useTranslateStates,
@@ -59,6 +63,7 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       ['useBookmarks', useBookmarks, 'useBookmarks must be used inside BrowserProvider'],
       ['useFindResult', useFindResult, 'useFindResult must be used inside BrowserProvider'],
       ['useTranslateStates', useTranslateStates, 'useTranslateStates must be used inside BrowserProvider'],
+      ['useTabMetrics', useTabMetrics, 'useTabMetrics must be used inside BrowserProvider'],
       ['useTabsCore', useTabsCore, 'useTabsCore must be used inside BrowserProvider'],
       ['useOmniboxOverlay', useOmniboxOverlay, 'useOmniboxOverlay must be used inside BrowserProvider'],
       ['useApi', useApi, 'useApi must be used inside BrowserProvider'],
@@ -90,6 +95,7 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       BookmarksContext,
       FindResultContext,
       TranslateStatesContext,
+      TabMetricsContext,
       TabsCoreContext,
       OmniboxOverlayContext,
       CutoutVersionContext,
@@ -97,7 +103,7 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       OverlayCoreContext,
       OverlayContext,
     ]);
-    expect(distinctContexts.size).toBe(15);
+    expect(distinctContexts.size).toBe(16);
 
     function GoodProbe() {
       const api = useApi();
@@ -486,5 +492,22 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(storeSrc).toContain("localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount))");
     expect(storeSrc).toContain('playFocusChime()');
     expect(storeSrc).toContain("new CustomEvent('aether:focus-timer-completed'");
+  });
+
+  it('merges live tab metric deltas cleanly and falls back to Tab snapshot fields', () => {
+    const prev = { t1: { memoryKb: 10_000, cpuPercent: 0.5 } };
+    expect(mergeTabMetricDeltas(prev, { t1: { memoryKb: 10_000, cpuPercent: 0.5 } })).toBe(prev);
+
+    const updated = mergeTabMetricDeltas(prev, { t2: { memoryKb: 48_000, cpuPercent: 2.2 } });
+    expect(updated).not.toBe(prev);
+    expect(updated.t1).toEqual({ memoryKb: 10_000, cpuPercent: 0.5 });
+    expect(updated.t2).toEqual({ memoryKb: 48_000, cpuPercent: 2.2 });
+
+    expect(
+      getEffectiveTabMetrics({ id: 't2', memoryKB: 12_000, cpuPercent: 0.1 }, updated)
+    ).toEqual({ memoryKb: 48_000, memoryKB: 48_000, cpuPercent: 2.2 });
+    expect(
+      getEffectiveTabMetrics({ id: 't3', memoryKB: 12_000, cpuPercent: 0.1 }, updated)
+    ).toEqual({ memoryKb: 12_000, memoryKB: 12_000, cpuPercent: 0.1 });
   });
 });

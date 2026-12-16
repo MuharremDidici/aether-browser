@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { detectBrowserLanguage } from '../src/shared/constants';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATIONS,
@@ -150,5 +151,97 @@ describe('i18n 5-Locale Translation Parity', () => {
     }
 
     expect(missing).toEqual([]);
+  });
+
+  it('includes all 46 Wave 3 onboarding, vault, security audit, sync scope, perf, translate, and tunnel keys across all 5 locales', () => {
+    const wave3Keys = [
+      'onboarding.stepCounter',
+      'onboarding.welcomeTitle',
+      'onboarding.welcomeSubtitle',
+      'onboarding.languageLabel',
+      'onboarding.themeLabel',
+      'onboarding.layoutTitle',
+      'onboarding.layoutSubtitle',
+      'onboarding.layoutIsland',
+      'onboarding.layoutIslandDesc',
+      'onboarding.layoutSpatial',
+      'onboarding.layoutSpatialDesc',
+      'onboarding.layoutClassic',
+      'onboarding.layoutClassicDesc',
+      'onboarding.importTitle',
+      'onboarding.importSubtitle',
+      'onboarding.importNow',
+      'onboarding.importing',
+      'onboarding.importDone',
+      'onboarding.skip',
+      'onboarding.back',
+      'onboarding.next',
+      'onboarding.finish',
+      'vault.helloUnlockBtn',
+      'vault.helloUnlocking',
+      'vault.helloHardwareBadge',
+      'vault.helloDpapiBadge',
+      'settings.smartscreenLabel',
+      'settings.smartscreenDesc',
+      'settings.strictTrackingLabel',
+      'settings.strictTrackingDesc',
+      'settings.strictOriginIsolationLabel',
+      'settings.strictOriginIsolationDesc',
+      'settings.auditEd25519',
+      'settings.auditAuthenticode',
+      'settings.auditHelloHardware',
+      'settings.auditConfigured',
+      'settings.auditUnconfigured',
+      'settings.auditUnsigned',
+      'sync.scopeHistory',
+      'sync.scopeOpenTabs',
+      'sync.scopeVault',
+      'perf.gpuProcessCpu',
+      'perf.estRamSaved',
+      'translate.externalDisclosure',
+      'tunnel.torNotice',
+      'tunnel.torOnionUnsupported',
+    ];
+
+    for (const key of wave3Keys) {
+      const enVal = TRANSLATIONS.en[key] ?? '';
+      const expectedVars = extractPlaceholders(enVal);
+      for (const loc of LOCALES) {
+        const val = TRANSLATIONS[loc][key] ?? '';
+        expect(val.trim().length, `Expected non-empty ${loc}.${key}`).toBeGreaterThan(0);
+        expect(extractPlaceholders(val), `Placeholder mismatch for ${loc}.${key}`).toEqual(
+          expectedVars
+        );
+      }
+    }
+  });
+});
+
+describe('detectBrowserLanguage OS locale mapping', () => {
+  const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  afterEach(() => {
+    if (origNavigator) {
+      Object.defineProperty(globalThis, 'navigator', origNavigator);
+    }
+  });
+
+  function withNavigatorLanguage(lang: string | undefined, fn: () => void) {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: lang === undefined ? undefined : { language: lang },
+      configurable: true,
+    });
+    fn();
+  }
+
+  it('maps supported locale prefixes and defaults to en for unknown or missing locales', () => {
+    withNavigatorLanguage('tr-TR', () => expect(detectBrowserLanguage()).toBe('tr'));
+    withNavigatorLanguage('de-AT', () => expect(detectBrowserLanguage()).toBe('de'));
+    withNavigatorLanguage('fr-CA', () => expect(detectBrowserLanguage()).toBe('fr'));
+    withNavigatorLanguage('es-MX', () => expect(detectBrowserLanguage()).toBe('es'));
+    withNavigatorLanguage('en-GB', () => expect(detectBrowserLanguage()).toBe('en'));
+    withNavigatorLanguage('ja-JP', () => expect(detectBrowserLanguage()).toBe('en'));
+    withNavigatorLanguage('', () => expect(detectBrowserLanguage()).toBe('en'));
+    withNavigatorLanguage(undefined, () => expect(detectBrowserLanguage()).toBe('en'));
   });
 });

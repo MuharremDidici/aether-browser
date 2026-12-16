@@ -508,6 +508,7 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
   describe('App.tsx Private Mode Class, Ctrl+Shift+N & Maximized cornerRadius: 0', () => {
     it('toggles html.aether-private-mode, opens Private Window on Ctrl+Shift+N, and sends cornerRadius: 0 when maximized', async () => {
       const api = createPreviewFallbackAPI();
+      await api.settings.update({ onboardingCompleted: true });
       const newWindowSpy = vi.spyOn(api.window, 'newWindow');
       const setInsetsSpy = vi.spyOn(api.window, 'setInsets');
       let shortcutHandler: ((shortcutId: string) => void) | null = null;
@@ -676,6 +677,7 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
   describe('Chrome, Menus & Omnibox Private Mode Contracts', () => {
     it('renders private pill in Omnibox, data-tab-private in TabItem, and Private Window + Private Tab actions in BrowserMenuPopover and CommandPalette', async () => {
       const api = createPreviewFallbackAPI();
+      await api.settings.update({ onboardingCompleted: true });
       const newWindowSpy = vi.spyOn(api.window, 'newWindow');
       const createTabSpy = vi.spyOn(api.tabs, 'create');
 

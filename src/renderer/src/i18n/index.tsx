@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { detectBrowserLanguage } from '@shared/constants';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATE_TARGET_LANGUAGES,
@@ -48,7 +49,7 @@ function getSavedLang(): LanguageCode {
   } catch {
     // ignore
   }
-  return 'tr';
+  return detectBrowserLanguage();
 }
 
 export interface I18nContextValue {

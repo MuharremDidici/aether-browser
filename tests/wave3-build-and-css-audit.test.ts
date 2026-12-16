@@ -80,6 +80,10 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
         name: 'invalid rgba(var(--aether-surface-rgb), ...)',
         pattern: /rgba\(\s*var\(--aether-surface-rgb\)\s*,/,
       },
+      {
+        name: 'transition-all (banned non-compositor transition)',
+        pattern: /\btransition-all\b/,
+      },
     ];
 
     const files = listFiles(RENDERER_SRC_DIR, ['.ts', '.tsx', '.css']);
