@@ -38,10 +38,14 @@ import { normalizeLang, translateCached } from '../i18n/localeCache';
 import type { LanguageCode } from '../i18n/types';
 import {
   AppUpdateProvider,
+  ExtensionsProvider,
   OmniboxOverlayProvider,
   OverlayProvider,
   PermissionPromptProvider,
+  ProfilesProvider,
+  SidebarAppProvider,
   TunnelProvider,
+  VaultAutofillProvider,
 } from './auxiliaryProviders';
 import {
   ApiContext,
@@ -1601,9 +1605,17 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
               <PermissionPromptProvider>
                 <AppUpdateProvider>
                   <TunnelProvider>
-                    <TabMetricsProvider>
-                      <TabsProvider>{children}</TabsProvider>
-                    </TabMetricsProvider>
+                    <ExtensionsProvider>
+                      <ProfilesProvider>
+                        <SidebarAppProvider>
+                          <VaultAutofillProvider>
+                            <TabMetricsProvider>
+                              <TabsProvider>{children}</TabsProvider>
+                            </TabMetricsProvider>
+                          </VaultAutofillProvider>
+                        </SidebarAppProvider>
+                      </ProfilesProvider>
+                    </ExtensionsProvider>
                   </TunnelProvider>
                 </AppUpdateProvider>
               </PermissionPromptProvider>

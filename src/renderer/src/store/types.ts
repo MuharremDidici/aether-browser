@@ -3,11 +3,17 @@ import type { AetherAPI } from '@shared/ipc';
 import type {
   AppUpdateState,
   Bookmark,
+  BrowserProfile,
   BrowserSettings,
   DownloadItem,
+  ExtensionInstallResult,
   FindInPageResult,
+  InstalledExtension,
+  ProfileSwitchResult,
+  ProfilesManifest,
   ReaderModeContent,
   ScreenshotResult,
+  SidebarAppState,
   SidebarPanel,
   SiteBoostConfig,
   SplitViewState,
@@ -24,6 +30,9 @@ import type { LanguageCode } from '../i18n/types';
 import type {
   BlockedRequestEvent,
   ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillRequest,
+  InlineAutofillResult,
   PermissionDecision,
   PermissionPromptPayload,
   ShieldStats,
@@ -32,7 +41,12 @@ import type {
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
   VaultAutofillStatePayload,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultPasswordPromptPayload,
 } from '@shared/security-types';
 
@@ -363,7 +377,66 @@ export interface TunnelContextValue {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Backwards-Compatible Aggregated Context
+// 8. Wave 7 Contexts (Extensions, Profiles, Docked Sidebar App, Vault Cards/Addresses & Inline Autofill)
+// ---------------------------------------------------------------------------
+
+export interface ExtensionsContextValue {
+  extensions: InstalledExtension[];
+  extensionsLoading: boolean;
+  refreshExtensions: () => Promise<InstalledExtension[]>;
+  installUnpackedExtension: (path?: string) => Promise<ExtensionInstallResult | null>;
+  installArchiveExtension: (path?: string) => Promise<ExtensionInstallResult | null>;
+  toggleExtension: (id: string, enabled: boolean) => Promise<boolean>;
+  removeExtension: (id: string) => Promise<boolean>;
+}
+
+export interface ProfilesContextValue {
+  profilesManifest: ProfilesManifest;
+  profiles: BrowserProfile[];
+  activeProfileId: string;
+  activeProfile: BrowserProfile | null;
+  refreshProfiles: () => Promise<ProfilesManifest | null>;
+  createProfile: (
+    input: string | { name: string; avatarColor?: string; avatarEmoji?: string }
+  ) => Promise<BrowserProfile | null>;
+  updateProfile: (patch: {
+    id: string;
+    name?: string;
+    avatarColor?: string;
+    avatarEmoji?: string;
+  }) => Promise<BrowserProfile | null>;
+  deleteProfile: (id: string) => Promise<boolean>;
+  switchProfile: (id: string) => Promise<ProfileSwitchResult | null>;
+}
+
+export interface SidebarAppContextValue {
+  sidebarAppState: SidebarAppState;
+  openSidebarApp: (appId: string, url: string, width?: number) => Promise<SidebarAppState | null>;
+  closeSidebarApp: () => Promise<SidebarAppState | null>;
+  resizeSidebarApp: (width: number) => Promise<SidebarAppState | null>;
+  navigateSidebarApp: (url: string) => Promise<SidebarAppState | null>;
+}
+
+export interface VaultAutofillContextValue {
+  vaultCards: VaultCardSummary[];
+  vaultAddresses: VaultAddress[];
+  inlineAutofillPrompt: InlineAutofillRequest | null;
+  refreshVaultCardsAndAddresses: () => Promise<void>;
+  getVaultCard: (id: string) => Promise<VaultCard | null>;
+  saveVaultCard: (card: VaultCardInput) => Promise<VaultCardSummary | null>;
+  deleteVaultCard: (id: string) => Promise<boolean>;
+  saveVaultAddress: (address: VaultAddressInput) => Promise<VaultAddress | null>;
+  deleteVaultAddress: (id: string) => Promise<boolean>;
+  triggerInlineAutofill: (params: {
+    tabId?: string;
+    kind: InlineAutofillKind;
+    itemId?: string;
+  }) => Promise<InlineAutofillResult>;
+  dismissInlineAutofillPrompt: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// 9. Backwards-Compatible Aggregated Context
 // ---------------------------------------------------------------------------
 
 export interface BrowserContextValue
@@ -371,7 +444,11 @@ export interface BrowserContextValue
     TelemetryContextValue,
     OmniboxOverlayContextValue,
     Omit<OverlayContextValue, 'closeAllOverlays' | 'focusOmnibox'>,
-    TabsContextValue {
+    TabsContextValue,
+    ExtensionsContextValue,
+    ProfilesContextValue,
+    SidebarAppContextValue,
+    VaultAutofillContextValue {
   updateSiteBoost: (origin: string, config: SiteBoostConfig) => Promise<void>;
   resetSiteBoost: (origin: string) => Promise<void>;
   closeAllOverlays: () => void;

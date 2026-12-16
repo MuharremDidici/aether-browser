@@ -30,6 +30,7 @@ export type ThemeMode =
   | 'paper';
 export type TabLayoutMode = 'horizontal' | 'vertical';
 export type ChromeStyleMode = 'island' | 'spatial' | 'classic';
+export type ShellEngine = 'aura-webview' | 'native-d2d';
 export type SidebarPanel =
   | 'none'
   | 'bookmarks'
@@ -80,6 +81,7 @@ export interface Tab {
   isSuspended?: boolean;
   mediaPaused?: boolean;
   isPip?: boolean;
+  thumbnailUrl?: string;
 }
 
 export interface ClosedTabEntry {
@@ -191,6 +193,9 @@ export interface SystemMetrics {
   gpuMemoryMB: number;
   gpuCpuPercent: number;
   gpuProcessCpuPercent?: number;
+  gpuVramMB?: number;
+  gpuUsagePct?: number;
+  gpuAdapterName?: string;
   activeTabCount: number;
   hibernatedTabCount: number;
   estimatedMemorySavedMB: number;
@@ -302,6 +307,78 @@ export interface SidebarApp {
   url: string;
   icon: string;
   enabled: boolean;
+}
+
+export interface SidebarAppState {
+  open: boolean;
+  appId: string | null;
+  url: string | null;
+  width: number;
+}
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  avatarColor: string;
+  avatarEmoji: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+export interface ProfilesManifest {
+  activeProfileId: string;
+  profiles: BrowserProfile[];
+}
+
+export interface ProfileSwitchResult {
+  ok: boolean;
+  profileId: string;
+  pid: number;
+  manifest: ProfilesManifest;
+}
+
+export type ExtensionPermission =
+  | 'tabs'
+  | 'activeTab'
+  | 'storage'
+  | 'scripting'
+  | 'webRequest'
+  | 'cookies'
+  | 'bookmarks'
+  | 'history'
+  | 'downloads'
+  | 'contextMenus'
+  | 'notifications'
+  | 'clipboardRead'
+  | 'clipboardWrite'
+  | 'alarms'
+  | 'declarativeNetRequest'
+  | 'sidePanel'
+  | 'offscreen'
+  | '<all_urls>'
+  | (string & {});
+
+export interface InstalledExtension {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  manifestVersion: number;
+  permissions: ExtensionPermission[];
+  installPath: string;
+  installedAt: number;
+  iconUrl?: string;
+}
+
+export interface ExtensionsManifest {
+  extensions: InstalledExtension[];
+}
+
+export interface ExtensionInstallResult {
+  canceled?: boolean;
+  extension?: InstalledExtension;
+  manifest?: ExtensionsManifest;
 }
 
 export interface NtpWidgetConfig {
@@ -526,6 +603,9 @@ export interface BrowserSettings {
   vaultAutoLockMinutes?: number;
   shortcutOverrides?: Record<string, string>;
   onboardingCompleted?: boolean;
+  micaBackdrop?: boolean;
+  shellEngine?: ShellEngine;
+  extensionsEnabled?: boolean;
 }
 
 export type AppUpdateStatus =

@@ -10,12 +10,15 @@ import type {
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
+  BrowserProfile,
   ChromeLayoutInsets,
   ClosedTabEntry,
   DetectedBrowser,
   DownloadItem,
   EcoMode,
   EcoPolicy,
+  ExtensionInstallResult,
+  ExtensionsManifest,
   FilterListInfo,
   FilterListsStatus,
   FindInPageResult,
@@ -25,6 +28,8 @@ import type {
   MediaSessionInfo,
   OmniboxSuggestion,
   OverlayCutoutRect,
+  ProfileSwitchResult,
+  ProfilesManifest,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -32,6 +37,7 @@ import type {
   ScreenshotMode,
   ScreenshotResult,
   SessionSnapshot,
+  SidebarAppState,
   SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
@@ -48,6 +54,9 @@ import type {
   ClearBrowsingDataOptions,
   FolderPickResult,
   ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillRequest,
+  InlineAutofillResult,
   PasswordGenOptions,
   PermissionDecision,
   PermissionPromptPayload,
@@ -64,8 +73,13 @@ import type {
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
   VaultAutofillStatePayload,
   VaultBreachReport,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -255,6 +269,35 @@ export const IPC_INVOKE = {
   VAULT_HELLO_ENABLE: 'vault:hello-enable',
   VAULT_HELLO_DISABLE: 'vault:hello-disable',
   VAULT_UNLOCK_HELLO: 'vault:unlock-hello',
+  VAULT_GET_CARDS: 'vault:get-cards',
+  VAULT_GET_CARD: 'vault:get-card',
+  VAULT_SAVE_CARD: 'vault:save-card',
+  VAULT_DELETE_CARD: 'vault:delete-card',
+  VAULT_GET_ADDRESSES: 'vault:get-addresses',
+  VAULT_SAVE_ADDRESS: 'vault:save-address',
+  VAULT_DELETE_ADDRESS: 'vault:delete-address',
+  VAULT_AUTOFILL_INLINE: 'vault:autofill-inline',
+
+  // Extensions (MV3)
+  EXTENSIONS_LIST: 'extensions:list',
+  EXTENSIONS_INSTALL_UNPACKED: 'extensions:install-unpacked',
+  EXTENSIONS_INSTALL_ARCHIVE: 'extensions:install-archive',
+  EXTENSIONS_TOGGLE: 'extensions:toggle',
+  EXTENSIONS_REMOVE: 'extensions:remove',
+
+  // Profiles
+  PROFILES_LIST: 'profiles:list',
+  PROFILES_CREATE: 'profiles:create',
+  PROFILES_UPDATE: 'profiles:update',
+  PROFILES_DELETE: 'profiles:delete',
+  PROFILES_SWITCH: 'profiles:switch',
+
+  // Docked Sidebar App WebView
+  SIDEBAR_GET_STATE: 'sidebar:get-state',
+  SIDEBAR_OPEN_APP: 'sidebar:open-app',
+  SIDEBAR_CLOSE_APP: 'sidebar:close-app',
+  SIDEBAR_RESIZE: 'sidebar:resize',
+  SIDEBAR_NAVIGATE: 'sidebar:navigate',
 
   // Boosts, Reading List, Notes & Sessions
   BOOSTS_LIST: 'boosts:list',
@@ -300,6 +343,7 @@ export const IPC_INVOKE = {
 
   // Aether Tunnel (DPI Bypass & Embedded Tor)
   TUNNEL_GET_STATUS: 'tunnel:get-status',
+  TUNNEL_GET_CONFIG: 'tunnel:get-config',
   TUNNEL_SET_MODE: 'tunnel:set-mode',
   TUNNEL_UPDATE_CONFIG: 'tunnel:update-config',
   TUNNEL_NEW_TOR_CIRCUIT: 'tunnel:new-tor-circuit',
@@ -338,6 +382,12 @@ export const IPC_EVENTS = {
   VAULT_STATUS: 'event:vault-status',
   VAULT_PASSWORD_PROMPT: 'event:vault-password-prompt',
   VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
+  VAULT_CARDS_UPDATED: 'event:vault-cards-updated',
+  VAULT_ADDRESSES_UPDATED: 'event:vault-addresses-updated',
+  INLINE_AUTOFILL_REQUESTED: 'event:inline-autofill-requested',
+  EXTENSIONS_UPDATED: 'event:extensions-updated',
+  PROFILES_UPDATED: 'event:profiles-updated',
+  SIDEBAR_UPDATED: 'event:sidebar-updated',
   PERMISSION_PROMPT: 'event:permission-prompt',
   APP_UPDATE_STATE: 'event:app-update-state',
   TUNNEL_STATUS_CHANGED: 'event:tunnel-status-changed',
@@ -617,6 +667,46 @@ export interface AetherAPI {
     helloEnable(masterPassword?: string, clearOnLock?: boolean): Promise<VaultHelloStatus>;
     helloDisable(): Promise<VaultHelloStatus>;
     unlockHello(): Promise<boolean>;
+    getCards(): Promise<VaultCardSummary[]>;
+    getCard(id: string): Promise<VaultCard | null>;
+    saveCard(card: VaultCardInput): Promise<VaultCardSummary>;
+    deleteCard(id: string): Promise<boolean>;
+    getAddresses(): Promise<VaultAddress[]>;
+    saveAddress(address: VaultAddressInput): Promise<VaultAddress>;
+    deleteAddress(id: string): Promise<boolean>;
+    autofillInline(payload: {
+      tabId?: string;
+      kind: InlineAutofillKind;
+      itemId?: string;
+    }): Promise<InlineAutofillResult>;
+  };
+  extensions: {
+    list(): Promise<ExtensionsManifest>;
+    installUnpacked(path?: string): Promise<ExtensionInstallResult>;
+    installArchive(path?: string): Promise<ExtensionInstallResult>;
+    toggle(id: string, enabled: boolean): Promise<ExtensionsManifest>;
+    remove(id: string): Promise<ExtensionsManifest>;
+  };
+  profiles: {
+    list(): Promise<ProfilesManifest>;
+    create(
+      payload: string | { name: string; avatarColor?: string; avatarEmoji?: string }
+    ): Promise<BrowserProfile>;
+    update(patch: {
+      id: string;
+      name?: string;
+      avatarColor?: string;
+      avatarEmoji?: string;
+    }): Promise<BrowserProfile>;
+    delete(id: string): Promise<ProfilesManifest>;
+    switch(id: string): Promise<ProfileSwitchResult>;
+  };
+  sidebar: {
+    getState(): Promise<SidebarAppState>;
+    openApp(payload: { appId: string; url: string; width?: number }): Promise<SidebarAppState>;
+    closeApp(): Promise<SidebarAppState>;
+    resize(width: number): Promise<SidebarAppState>;
+    navigate(url: string): Promise<SidebarAppState>;
   };
   boosts: {
     list(): Promise<Record<string, SiteBoostConfig>>;
@@ -684,6 +774,7 @@ export interface AetherAPI {
   };
   tunnel: {
     getStatus(): Promise<TunnelStatus>;
+    getConfig(): Promise<TunnelConfig>;
     setMode(mode: TunnelMode): Promise<TunnelStatus>;
     updateConfig(patch: Partial<TunnelConfig>): Promise<TunnelStatus>;
     newTorCircuit(): Promise<{ ok: boolean }>;
@@ -728,6 +819,12 @@ export interface AetherAPI {
     vaultStatus(cb: (status: VaultStatus) => void): () => void;
     vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
     vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
+    vaultCardsUpdated(cb: (cards: VaultCardSummary[]) => void): () => void;
+    vaultAddressesUpdated(cb: (addresses: VaultAddress[]) => void): () => void;
+    inlineAutofillRequested(cb: (payload: InlineAutofillRequest) => void): () => void;
+    extensionsUpdated(cb: (manifest: ExtensionsManifest) => void): () => void;
+    profilesUpdated(cb: (manifest: ProfilesManifest) => void): () => void;
+    sidebarUpdated(cb: (state: SidebarAppState) => void): () => void;
     permissionPrompt(cb: (payload: PermissionPromptPayload) => void): () => void;
     appUpdateState(cb: (state: AppUpdateState) => void): () => void;
     tunnelStatusChanged(cb: (status: TunnelStatus) => void): () => void;

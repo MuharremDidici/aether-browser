@@ -17,21 +17,28 @@ import type {
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
+  BrowserProfile,
   ClosedTabEntry,
   DownloadItem,
   EcoMode,
   EcoPolicy,
+  ExtensionInstallResult,
+  ExtensionsManifest,
   FilterListsStatus,
   HistoryEntry,
   ImportOptions,
   ImportResult,
+  InstalledExtension,
   OmniboxSuggestion,
+  ProfileSwitchResult,
+  ProfilesManifest,
   ReadingListItem,
   ResourceLimiterConfig,
   ScreenshotClip,
   ScreenshotMode,
   ScreenshotResult,
   SessionSnapshot,
+  SidebarAppState,
   SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
@@ -46,6 +53,9 @@ import type {
   ClearBrowsingDataOptions,
   FolderPickResult,
   ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillRequest,
+  InlineAutofillResult,
   PasswordGenOptions,
   PermissionDecision,
   PermissionPromptResponsePayload,
@@ -60,9 +70,14 @@ import type {
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
   VaultAutofillStatePayload,
   VaultBreachEntry,
   VaultBreachReport,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -170,6 +185,26 @@ function formatRedactedProxyDisplay(raw: string): string {
   }
 }
 
+function detectCardBrand(cardNumber: string): string {
+  const digits = cardNumber.replace(/\D/g, '');
+  if (digits.startsWith('4')) return 'Visa';
+  if (digits.startsWith('34') || digits.startsWith('37')) return 'Amex';
+  if (digits.startsWith('6011') || digits.startsWith('65')) return 'Discover';
+  const two = Number(digits.slice(0, 2));
+  const four = Number(digits.slice(0, 4));
+  if ((two >= 51 && two <= 55) || (four >= 2221 && four <= 2720)) return 'Mastercard';
+  return 'Card';
+}
+
+function sanitizeTorBridges(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v): v is string => typeof v === 'string')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s.length <= 512 && !/[\r\n\0]/.test(s))
+    .slice(0, 64);
+}
+
 function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
   const cc = typeof cfg.torExitCountry === 'string' ? cfg.torExitCountry.trim().toUpperCase() : '';
   return {
@@ -180,6 +215,10 @@ function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
     blockLanInTor: Boolean(cfg.blockLanInTor),
     torExitCountry: /^[A-Z]{2}$/.test(cc) ? cc : '',
     customProxyUrl: sanitizeCustomProxyUrl(cfg.customProxyUrl),
+    ...(cfg.torBridges !== undefined ? { torBridges: sanitizeTorBridges(cfg.torBridges) } : {}),
+    ...(cfg.torEphemeralPrivate !== undefined
+      ? { torEphemeralPrivate: Boolean(cfg.torEphemeralPrivate) }
+      : {}),
   };
 }
 
@@ -291,6 +330,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
     dpiActive: false,
     torExitCountry: '',
     customProxyDisplay: '',
+    onionSupported: true,
+    firstPartyIsolation: true,
+    torBridges: [],
+    torEphemeralPrivate: false,
+    quicDirect: true,
   };
   let shieldStats: ShieldStats = {
     totalBlocked: 0,
@@ -314,6 +358,28 @@ export function createPreviewFallbackAPI(): AetherAPI {
   let vaultHelloClearOnLock = false;
   let vaultAutoLockMinutes = settings.vaultAutoLockMinutes ?? 15;
   let vaultEntries: VaultEntry[] = [];
+  let vaultCards: VaultCard[] = [];
+  let vaultAddresses: VaultAddress[] = [];
+  let extensionsList: InstalledExtension[] = [];
+  let profilesManifest: ProfilesManifest = {
+    activeProfileId: 'default',
+    profiles: [
+      {
+        id: 'default',
+        name: 'Default',
+        avatarColor: '#6366f1',
+        avatarEmoji: '🌐',
+        createdAt: Date.now(),
+        lastUsedAt: Date.now(),
+      },
+    ],
+  };
+  let sidebarAppState: SidebarAppState = {
+    open: false,
+    appId: null,
+    url: null,
+    width: 360,
+  };
   let telemetryActive = false;
   let boostsMap: Record<string, SiteBoostConfig> = readStorageJson(BOOSTS_STORAGE_KEY, {});
   let readingList: ReadingListItem[] = readStorageJson(READING_LIST_KEY, []);
@@ -345,6 +411,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
     if (route === 'downloads') return 'Downloads';
     if (route === 'vault') return 'Password Vault';
     if (route === 'performance') return 'Performance';
+    if (route === 'extensions') return 'Extensions';
+    if (route === 'profiles') return 'Profiles';
     if (route === 'error') return 'Page Error';
     return 'New Tab';
   };
@@ -397,6 +465,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
     shieldStats: new Set<(s: ShieldStats) => void>(),
     tunnelStatus: new Set<(s: TunnelStatus) => void>(),
     vaultStatus: new Set<(s: VaultStatus) => void>(),
+    vaultCards: new Set<(c: VaultCardSummary[]) => void>(),
+    vaultAddresses: new Set<(a: VaultAddress[]) => void>(),
+    inlineAutofill: new Set<(p: InlineAutofillRequest) => void>(),
+    extensions: new Set<(m: ExtensionsManifest) => void>(),
+    profiles: new Set<(m: ProfilesManifest) => void>(),
+    sidebar: new Set<(s: SidebarAppState) => void>(),
     aiStreamChunk: new Set<(p: AiStreamChunkPayload) => void>(),
     aiStreamDone: new Set<(p: AiStreamDonePayload) => void>(),
     syncStatus: new Set<(s: SyncStatus) => void>(),
@@ -452,6 +526,30 @@ export function createPreviewFallbackAPI(): AetherAPI {
     };
     listeners.vaultStatus.forEach((cb) => cb(status));
   };
+  const summarizeCards = (): VaultCardSummary[] =>
+    vaultCards.map(({ cardNumber: _n, cvc: _c, ...summary }) => summary);
+  const emitVaultCards = () => {
+    const summaries = summarizeCards();
+    listeners.vaultCards.forEach((cb) => cb(summaries));
+  };
+  const emitVaultAddresses = () => {
+    const list = vaultAddresses.map((a) => ({ ...a }));
+    listeners.vaultAddresses.forEach((cb) => cb(list));
+  };
+  const emitExtensions = () => {
+    const manifest: ExtensionsManifest = { extensions: extensionsList.map((e) => ({ ...e })) };
+    listeners.extensions.forEach((cb) => cb(manifest));
+  };
+  const emitProfiles = () => {
+    const manifest: ProfilesManifest = {
+      activeProfileId: profilesManifest.activeProfileId,
+      profiles: profilesManifest.profiles.map((p) => ({ ...p })),
+    };
+    listeners.profiles.forEach((cb) => cb(manifest));
+  };
+  const emitSidebar = () => {
+    listeners.sidebar.forEach((cb) => cb({ ...sidebarAppState }));
+  };
 
   const applyTunnelModeState = (mode: TunnelMode) => {
     const valid = normalizeTunnelMode(mode);
@@ -467,6 +565,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         torStatusText: 'Off',
         lastError: null,
         dpiActive: false,
+        quicDirect: true,
       };
     } else if (valid === 'doh') {
       tunnelStatus = {
@@ -481,6 +580,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         dohQueriesTotal: (tunnelStatus.dohQueriesTotal ?? 0) + 1,
         dohLastLatencyMs: 18,
         dpiActive: false,
+        quicDirect: false,
       };
     } else if (valid === 'fast-dpi') {
       tunnelStatus = {
@@ -495,6 +595,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         dohQueriesTotal: (tunnelStatus.dohQueriesTotal ?? 0) + 1,
         dohLastLatencyMs: 22,
         dpiActive: Boolean(tunnelConfig.dpiSplitSni),
+        quicDirect: false,
       };
     } else if (valid === 'proxy') {
       const display = formatRedactedProxyDisplay(tunnelConfig.customProxyUrl ?? '');
@@ -508,6 +609,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         lastError: display ? null : 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL',
         dpiActive: false,
         customProxyDisplay: display,
+        quicDirect: false,
       };
     } else {
       tunnelStatus = {
@@ -521,8 +623,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
         torCircuitGeneration: Math.max(1, tunnelStatus.torCircuitGeneration ?? 0),
         torEngine: 'arti-embedded',
         dpiActive: false,
+        quicDirect: false,
       };
     }
+    tunnelStatus = {
+      ...tunnelStatus,
+      onionSupported: true,
+      firstPartyIsolation: true,
+      torBridges: [...(tunnelConfig.torBridges ?? [])],
+      torEphemeralPrivate: Boolean(tunnelConfig.torEphemeralPrivate),
+    };
     emitTunnelStatus();
   };
 
@@ -532,6 +642,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
     totalMemoryMB: 48,
     gpuMemoryMB: 8,
     gpuCpuPercent: 0.1,
+    gpuVramMB: 8,
+    gpuUsagePct: 0.4,
+    gpuAdapterName: 'Preview Virtual GPU',
     activeTabCount: tabs.filter((t) => !t.isHibernated).length,
     hibernatedTabCount: tabs.filter((t) => t.isHibernated).length,
     estimatedMemorySavedMB: tabs.filter((t) => t.isHibernated).length * 95,
@@ -2096,6 +2209,354 @@ export function createPreviewFallbackAPI(): AetherAPI {
           checkedAt: Date.now(),
         };
       },
+      async getCards(): Promise<VaultCardSummary[]> {
+        if (!vaultUnlocked) return [];
+        return summarizeCards();
+      },
+      async getCard(id: string): Promise<VaultCard | null> {
+        if (!vaultUnlocked) return null;
+        return vaultCards.find((c) => c.id === id) ?? null;
+      },
+      async saveCard(card: VaultCardInput): Promise<VaultCardSummary> {
+        if (!vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const now = Date.now();
+        const digits = (card.cardNumber ?? '').replace(/\D/g, '');
+        const last4 = card.last4?.trim() || (digits.length >= 4 ? digits.slice(-4) : digits);
+        const brand = card.brand?.trim() || detectCardBrand(card.cardNumber ?? '');
+        const existing = card.id ? vaultCards.find((c) => c.id === card.id) : undefined;
+        const saved: VaultCard = {
+          id: existing?.id ?? nextId('card'),
+          label: card.label ?? '',
+          cardholderName: card.cardholderName ?? '',
+          brand,
+          last4,
+          cardNumber: card.cardNumber ?? existing?.cardNumber ?? '',
+          expMonth: Number(card.expMonth) || 1,
+          expYear: Number(card.expYear) || 2028,
+          cvc: card.cvc ?? existing?.cvc ?? '',
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        vaultCards = existing
+          ? vaultCards.map((c) => (c.id === existing.id ? saved : c))
+          : [saved, ...vaultCards];
+        emitVaultCards();
+        const { cardNumber: _n, cvc: _c, ...summary } = saved;
+        return summary;
+      },
+      async deleteCard(id: string): Promise<boolean> {
+        if (!vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const before = vaultCards.length;
+        vaultCards = vaultCards.filter((c) => c.id !== id);
+        const deleted = vaultCards.length < before;
+        emitVaultCards();
+        return deleted;
+      },
+      async getAddresses(): Promise<VaultAddress[]> {
+        if (!vaultUnlocked) return [];
+        return vaultAddresses.map((a) => ({ ...a }));
+      },
+      async saveAddress(address: VaultAddressInput): Promise<VaultAddress> {
+        if (!vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const now = Date.now();
+        const existing = address.id ? vaultAddresses.find((a) => a.id === address.id) : undefined;
+        const saved: VaultAddress = {
+          id: existing?.id ?? nextId('addr'),
+          label: address.label ?? '',
+          fullName: address.fullName ?? '',
+          email: address.email ?? '',
+          phone: address.phone ?? '',
+          line1: address.line1 ?? '',
+          line2: address.line2 ?? '',
+          city: address.city ?? '',
+          state: address.state ?? '',
+          postalCode: address.postalCode ?? '',
+          country: address.country ?? '',
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        vaultAddresses = existing
+          ? vaultAddresses.map((a) => (a.id === existing.id ? saved : a))
+          : [saved, ...vaultAddresses];
+        emitVaultAddresses();
+        return { ...saved };
+      },
+      async deleteAddress(id: string): Promise<boolean> {
+        if (!vaultUnlocked) {
+          throw new Error('Password vault is locked');
+        }
+        const before = vaultAddresses.length;
+        vaultAddresses = vaultAddresses.filter((a) => a.id !== id);
+        const deleted = vaultAddresses.length < before;
+        emitVaultAddresses();
+        return deleted;
+      },
+      async autofillInline(payload: {
+        tabId?: string;
+        kind: InlineAutofillKind;
+        itemId?: string;
+      }): Promise<InlineAutofillResult> {
+        if (!vaultUnlocked) {
+          return { ok: false, reason: 'vault-locked' };
+        }
+        const targetTab = tabs.find((t) => t.id === (payload.tabId || activeTabId));
+        if (!targetTab) {
+          return { ok: false, reason: 'tab-not-found' };
+        }
+        if (targetTab.isPrivate || (tunnelStatus.mode === 'tor' && tunnelConfig.torEphemeralPrivate)) {
+          return { ok: false, reason: 'disallowed-context' };
+        }
+        return { ok: true, kind: payload.kind };
+      },
+    },
+    extensions: {
+      async list(): Promise<ExtensionsManifest> {
+        return { extensions: extensionsList.map((e) => ({ ...e })) };
+      },
+      async installUnpacked(path?: string): Promise<ExtensionInstallResult> {
+        if (!path?.trim()) {
+          return { canceled: true };
+        }
+        const cleanPath = path.trim();
+        const folderName = cleanPath.split(/[\\/]/).filter(Boolean).pop() || 'Unpacked Extension';
+        const ext: InstalledExtension = {
+          id: `ext-${folderName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}`,
+          name: folderName,
+          version: '1.0.0',
+          description: 'Preview unpacked extension',
+          enabled: true,
+          manifestVersion: 3,
+          permissions: ['storage'],
+          installPath: cleanPath,
+          installedAt: Date.now(),
+        };
+        extensionsList = [...extensionsList.filter((e) => e.id !== ext.id), ext];
+        const manifest = { extensions: extensionsList.map((e) => ({ ...e })) };
+        emitExtensions();
+        return { canceled: false, extension: ext, manifest };
+      },
+      async installArchive(path?: string): Promise<ExtensionInstallResult> {
+        if (!path?.trim()) {
+          return { canceled: true };
+        }
+        const cleanPath = path.trim();
+        const fileName = (cleanPath.split(/[\\/]/).filter(Boolean).pop() || 'extension.zip').replace(
+          /\.(zip|crx)$/i,
+          ''
+        );
+        const ext: InstalledExtension = {
+          id: `ext-${fileName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}`,
+          name: fileName,
+          version: '1.0.0',
+          description: 'Preview packaged extension',
+          enabled: true,
+          manifestVersion: 3,
+          permissions: ['tabs', 'storage'],
+          installPath: cleanPath,
+          installedAt: Date.now(),
+        };
+        extensionsList = [...extensionsList.filter((e) => e.id !== ext.id), ext];
+        const manifest = { extensions: extensionsList.map((e) => ({ ...e })) };
+        emitExtensions();
+        return { canceled: false, extension: ext, manifest };
+      },
+      async toggle(id: string, enabled: boolean): Promise<ExtensionsManifest> {
+        if (!extensionsList.some((e) => e.id === id)) {
+          throw new Error(`Extension not found: ${id}`);
+        }
+        extensionsList = extensionsList.map((e) => (e.id === id ? { ...e, enabled } : e));
+        emitExtensions();
+        return { extensions: extensionsList.map((e) => ({ ...e })) };
+      },
+      async remove(id: string): Promise<ExtensionsManifest> {
+        if (!extensionsList.some((e) => e.id === id)) {
+          throw new Error(`Extension not found: ${id}`);
+        }
+        extensionsList = extensionsList.filter((e) => e.id !== id);
+        emitExtensions();
+        return { extensions: extensionsList.map((e) => ({ ...e })) };
+      },
+    },
+    profiles: {
+      async list(): Promise<ProfilesManifest> {
+        return {
+          activeProfileId: profilesManifest.activeProfileId,
+          profiles: profilesManifest.profiles.map((p) => ({ ...p })),
+        };
+      },
+      async create(
+        payload: string | { name: string; avatarColor?: string; avatarEmoji?: string }
+      ): Promise<BrowserProfile> {
+        const raw = typeof payload === 'string' ? { name: payload } : payload;
+        const name = raw.name.trim();
+        if (!name) {
+          throw new Error('Profile name cannot be empty');
+        }
+        const now = Date.now();
+        const slug = name
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'profile';
+        let id = slug === 'default' ? 'profile' : slug;
+        if (profilesManifest.profiles.some((p) => p.id === id)) {
+          id = `${id}-${profilesManifest.profiles.length + 1}`;
+        }
+        const created: BrowserProfile = {
+          id,
+          name: name.slice(0, 64),
+          avatarColor: raw.avatarColor || '#6366f1',
+          avatarEmoji: raw.avatarEmoji || '🌐',
+          createdAt: now,
+          lastUsedAt: now,
+        };
+        profilesManifest = {
+          ...profilesManifest,
+          profiles: [...profilesManifest.profiles, created],
+        };
+        emitProfiles();
+        return { ...created };
+      },
+      async update(patch: {
+        id: string;
+        name?: string;
+        avatarColor?: string;
+        avatarEmoji?: string;
+      }): Promise<BrowserProfile> {
+        const existing = profilesManifest.profiles.find((p) => p.id === patch.id);
+        if (!existing) {
+          throw new Error(`Profile not found: ${patch.id}`);
+        }
+        if (patch.name !== undefined && !patch.name.trim()) {
+          throw new Error('Profile name cannot be empty');
+        }
+        const updated: BrowserProfile = {
+          ...existing,
+          ...(patch.name !== undefined ? { name: patch.name.trim().slice(0, 64) } : {}),
+          ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
+          ...(patch.avatarEmoji !== undefined ? { avatarEmoji: patch.avatarEmoji } : {}),
+        };
+        profilesManifest = {
+          ...profilesManifest,
+          profiles: profilesManifest.profiles.map((p) => (p.id === patch.id ? updated : p)),
+        };
+        emitProfiles();
+        return { ...updated };
+      },
+      async delete(id: string): Promise<ProfilesManifest> {
+        const cleanId = id.trim();
+        if (!cleanId) throw new Error('Missing profile id');
+        if (cleanId.toLowerCase() === 'default') {
+          throw new Error('Cannot delete the default profile');
+        }
+        if (!profilesManifest.profiles.some((p) => p.id === cleanId)) {
+          throw new Error(`Cannot remove profile: ${cleanId}`);
+        }
+        const remaining = profilesManifest.profiles.filter((p) => p.id !== cleanId);
+        profilesManifest = {
+          activeProfileId:
+            profilesManifest.activeProfileId === cleanId
+              ? (remaining[0]?.id ?? 'default')
+              : profilesManifest.activeProfileId,
+          profiles: remaining,
+        };
+        emitProfiles();
+        return {
+          activeProfileId: profilesManifest.activeProfileId,
+          profiles: profilesManifest.profiles.map((p) => ({ ...p })),
+        };
+      },
+      async switch(id: string): Promise<ProfileSwitchResult> {
+        const target = profilesManifest.profiles.find((p) => p.id === id);
+        if (!target) {
+          throw new Error(`Profile not found: ${id}`);
+        }
+        const now = Date.now();
+        profilesManifest = {
+          activeProfileId: id,
+          profiles: profilesManifest.profiles.map((p) =>
+            p.id === id ? { ...p, lastUsedAt: now } : p
+          ),
+        };
+        emitProfiles();
+        return {
+          ok: true,
+          profileId: id,
+          pid: 9999,
+          manifest: {
+            activeProfileId: profilesManifest.activeProfileId,
+            profiles: profilesManifest.profiles.map((p) => ({ ...p })),
+          },
+        };
+      },
+    },
+    sidebar: {
+      async getState(): Promise<SidebarAppState> {
+        return { ...sidebarAppState };
+      },
+      async openApp(payload: {
+        appId: string;
+        url: string;
+        width?: number;
+      }): Promise<SidebarAppState> {
+        const appId = payload.appId?.trim();
+        if (!appId) throw new Error('Invalid or missing sidebar appId');
+        let parsed: URL;
+        try {
+          parsed = new URL(payload.url.trim());
+        } catch {
+          throw new Error('Invalid sidebar URL');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error('Sidebar apps only allow http:// or https:// URLs');
+        }
+        sidebarAppState = {
+          open: true,
+          appId,
+          url: parsed.toString(),
+          width:
+            payload.width !== undefined
+              ? Math.round(clamp(payload.width, 260, 640))
+              : sidebarAppState.width,
+        };
+        emitSidebar();
+        return { ...sidebarAppState };
+      },
+      async closeApp(): Promise<SidebarAppState> {
+        sidebarAppState = { ...sidebarAppState, open: false };
+        emitSidebar();
+        return { ...sidebarAppState };
+      },
+      async resize(width: number): Promise<SidebarAppState> {
+        sidebarAppState = {
+          ...sidebarAppState,
+          width: Math.round(clamp(width, 260, 640)),
+        };
+        emitSidebar();
+        return { ...sidebarAppState };
+      },
+      async navigate(url: string): Promise<SidebarAppState> {
+        let parsed: URL;
+        try {
+          parsed = new URL(url.trim());
+        } catch {
+          throw new Error('Invalid sidebar URL');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error('Sidebar apps only allow http:// or https:// URLs');
+        }
+        sidebarAppState = {
+          ...sidebarAppState,
+          url: parsed.toString(),
+        };
+        emitSidebar();
+        return { ...sidebarAppState };
+      },
     },
     boosts: {
       async list() {
@@ -2548,6 +3009,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async getStatus(): Promise<TunnelStatus> {
         return { ...tunnelStatus };
       },
+      async getConfig(): Promise<TunnelConfig> {
+        return {
+          ...tunnelConfig,
+          torBridges: [...(tunnelConfig.torBridges ?? [])],
+        };
+      },
       async setMode(mode: TunnelMode): Promise<TunnelStatus> {
         applyTunnelModeState(mode);
         emitSettings();
@@ -2578,6 +3045,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
             dpiActive: tunnelStatus.mode === 'fast-dpi' && Boolean(tunnelConfig.dpiSplitSni),
             torExitCountry: tunnelConfig.torExitCountry ?? '',
             customProxyDisplay: display,
+            onionSupported: true,
+            firstPartyIsolation: true,
+            torBridges: [...(tunnelConfig.torBridges ?? [])],
+            torEphemeralPrivate: Boolean(tunnelConfig.torEphemeralPrivate),
+            quicDirect: tunnelStatus.mode === 'off',
           };
           emitTunnelStatus();
         }
@@ -2878,6 +3350,30 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       vaultPasswordPrompt: noopUnsub,
       vaultAutofillState: noopUnsub,
+      vaultCardsUpdated(cb) {
+        listeners.vaultCards.add(cb);
+        return () => listeners.vaultCards.delete(cb);
+      },
+      vaultAddressesUpdated(cb) {
+        listeners.vaultAddresses.add(cb);
+        return () => listeners.vaultAddresses.delete(cb);
+      },
+      inlineAutofillRequested(cb) {
+        listeners.inlineAutofill.add(cb);
+        return () => listeners.inlineAutofill.delete(cb);
+      },
+      extensionsUpdated(cb) {
+        listeners.extensions.add(cb);
+        return () => listeners.extensions.delete(cb);
+      },
+      profilesUpdated(cb) {
+        listeners.profiles.add(cb);
+        return () => listeners.profiles.delete(cb);
+      },
+      sidebarUpdated(cb) {
+        listeners.sidebar.add(cb);
+        return () => listeners.sidebar.delete(cb);
+      },
       permissionPrompt: noopUnsub,
       appUpdateState: noopUnsub,
       tunnelStatusChanged(cb) {

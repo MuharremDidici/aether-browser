@@ -33,6 +33,8 @@ export function detectBrowserLanguage(): SupportedLocale {
 export const APP_NAME = 'Aether Browser';
 export const APP_VERSION = '2.9.2';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
+export const INTERNAL_EXTENSIONS_URL = 'aether://extensions';
+export const INTERNAL_PROFILES_URL = 'aether://profiles';
 export const INTERNAL_PROTOCOL = 'aether:';
 export const BOOKMARKS_BAR_FOLDER_ID = 'Bookmarks Bar';
 
@@ -196,6 +198,9 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   vaultAutoLockMinutes: 15,
   shortcutOverrides: {},
   onboardingCompleted: false,
+  micaBackdrop: false,
+  shellEngine: 'aura-webview',
+  extensionsEnabled: true,
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [

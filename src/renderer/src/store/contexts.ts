@@ -4,6 +4,8 @@ import { APP_VERSION } from '@shared/constants';
 import type {
   AppUpdateState,
   BrowserSettings,
+  ProfilesManifest,
+  SidebarAppState,
   SiteBoostConfig,
   Tab,
   ThemeMode,
@@ -21,6 +23,7 @@ import type {
   BrowserContextValue,
   CutoutVersionContextValue,
   DownloadsContextValue,
+  ExtensionsContextValue,
   FindResultContextValue,
   FocusTimerContextValue,
   MetricsContextValue,
@@ -30,10 +33,12 @@ import type {
   OverlayCoreContextValue,
   OverlayInternalDispatch,
   PermissionPromptContextValue,
+  ProfilesContextValue,
   SettingsContextValue,
   SettingsCoreContextValue,
   SettingsInternalDispatch,
   ShieldStatsContextValue,
+  SidebarAppContextValue,
   SiteSecurityContextValue,
   StatusBarContextValue,
   TabsContextValue,
@@ -44,6 +49,7 @@ import type {
   ToastListContextValue,
   TranslateStatesContextValue,
   TunnelContextValue,
+  VaultAutofillContextValue,
   WindowStateContextValue,
 } from './types';
 
@@ -93,6 +99,18 @@ export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {
   lastError: null,
   torExitCountry: '',
   customProxyDisplay: '',
+};
+
+export const DEFAULT_PROFILES_MANIFEST: ProfilesManifest = {
+  activeProfileId: 'default',
+  profiles: [],
+};
+
+export const DEFAULT_SIDEBAR_APP_STATE: SidebarAppState = {
+  open: false,
+  appId: null,
+  url: null,
+  width: 360,
 };
 
 /**
@@ -178,6 +196,10 @@ export const TabMetricsContext = createContext<TabMetricsMap | null>(null);
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 export const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
 export const TunnelContext = createContext<TunnelContextValue | null>(null);
+export const ExtensionsContext = createContext<ExtensionsContextValue | null>(null);
+export const ProfilesContext = createContext<ProfilesContextValue | null>(null);
+export const SidebarAppContext = createContext<SidebarAppContextValue | null>(null);
+export const VaultAutofillContext = createContext<VaultAutofillContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
 // Granular Slice Hooks
@@ -499,6 +521,74 @@ export function useTunnel(): TunnelContextValue {
   return ctx;
 }
 
+export function useExtensions(): ExtensionsContextValue {
+  const ctx = useContext(ExtensionsContext);
+  if (!ctx) throw new Error('useExtensions must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useProfiles(): ProfilesContextValue {
+  const ctx = useContext(ProfilesContext);
+  if (!ctx) throw new Error('useProfiles must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useSidebarApp(): SidebarAppContextValue {
+  const ctx = useContext(SidebarAppContext);
+  if (!ctx) throw new Error('useSidebarApp must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useVaultAutofill(): VaultAutofillContextValue {
+  const ctx = useContext(VaultAutofillContext);
+  if (!ctx) throw new Error('useVaultAutofill must be used inside BrowserProvider');
+  return ctx;
+}
+
+const FALLBACK_EXTENSIONS_CTX: ExtensionsContextValue = {
+  extensions: [],
+  extensionsLoading: false,
+  refreshExtensions: async () => [],
+  installUnpackedExtension: async () => null,
+  installArchiveExtension: async () => null,
+  toggleExtension: async () => false,
+  removeExtension: async () => false,
+};
+
+const FALLBACK_PROFILES_CTX: ProfilesContextValue = {
+  profilesManifest: DEFAULT_PROFILES_MANIFEST,
+  profiles: [],
+  activeProfileId: 'default',
+  activeProfile: null,
+  refreshProfiles: async () => null,
+  createProfile: async () => null,
+  updateProfile: async () => null,
+  deleteProfile: async () => false,
+  switchProfile: async () => null,
+};
+
+const FALLBACK_SIDEBAR_APP_CTX: SidebarAppContextValue = {
+  sidebarAppState: DEFAULT_SIDEBAR_APP_STATE,
+  openSidebarApp: async () => null,
+  closeSidebarApp: async () => null,
+  resizeSidebarApp: async () => null,
+  navigateSidebarApp: async () => null,
+};
+
+const FALLBACK_VAULT_AUTOFILL_CTX: VaultAutofillContextValue = {
+  vaultCards: [],
+  vaultAddresses: [],
+  inlineAutofillPrompt: null,
+  refreshVaultCardsAndAddresses: async () => {},
+  getVaultCard: async () => null,
+  saveVaultCard: async () => null,
+  deleteVaultCard: async () => false,
+  saveVaultAddress: async () => null,
+  deleteVaultAddress: async () => false,
+  triggerInlineAutofill: async () => ({ ok: false, reason: 'unavailable' }),
+  dismissInlineAutofillPrompt: () => {},
+};
+
 // ---------------------------------------------------------------------------
 // Backwards-Compatible Aggregated Hook (`useBrowser` & `useBrowserStore`)
 // ---------------------------------------------------------------------------
@@ -509,6 +599,10 @@ export function useBrowser(): BrowserContextValue {
   const omniboxOverlayCtx = useOmniboxOverlay();
   const overlayCtx = useOverlay();
   const tabsCtx = useTabs();
+  const extensionsCtx = useContext(ExtensionsContext) ?? FALLBACK_EXTENSIONS_CTX;
+  const profilesCtx = useContext(ProfilesContext) ?? FALLBACK_PROFILES_CTX;
+  const sidebarAppCtx = useContext(SidebarAppContext) ?? FALLBACK_SIDEBAR_APP_CTX;
+  const vaultAutofillCtx = useContext(VaultAutofillContext) ?? FALLBACK_VAULT_AUTOFILL_CTX;
 
   const updateSiteBoost = useCallback(
     (origin: string, config: SiteBoostConfig) =>
@@ -533,6 +627,10 @@ export function useBrowser(): BrowserContextValue {
       ...overlayCtx,
       ...omniboxOverlayCtx,
       ...tabsCtx,
+      ...extensionsCtx,
+      ...profilesCtx,
+      ...sidebarAppCtx,
+      ...vaultAutofillCtx,
       updateSiteBoost,
       resetSiteBoost,
       closeAllOverlays,
@@ -543,6 +641,10 @@ export function useBrowser(): BrowserContextValue {
       overlayCtx,
       omniboxOverlayCtx,
       tabsCtx,
+      extensionsCtx,
+      profilesCtx,
+      sidebarAppCtx,
+      vaultAutofillCtx,
       updateSiteBoost,
       resetSiteBoost,
       closeAllOverlays,

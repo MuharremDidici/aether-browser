@@ -11,12 +11,15 @@ import type {
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
+  BrowserProfile,
   ChromeLayoutInsets,
   ClosedTabEntry,
   DetectedBrowser,
   DownloadItem,
   EcoMode,
   EcoPolicy,
+  ExtensionInstallResult,
+  ExtensionsManifest,
   FilterListInfo,
   FilterListsStatus,
   FindInPageResult,
@@ -26,6 +29,8 @@ import type {
   MediaSessionInfo,
   OmniboxSuggestion,
   OverlayCutoutRect,
+  ProfileSwitchResult,
+  ProfilesManifest,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -33,6 +38,7 @@ import type {
   ScreenshotMode,
   ScreenshotResult,
   SessionSnapshot,
+  SidebarAppState,
   SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
@@ -49,6 +55,9 @@ import type {
   ClearBrowsingDataOptions,
   FolderPickResult,
   ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillRequest,
+  InlineAutofillResult,
   PasswordGenOptions,
   PermissionDecision,
   PermissionPromptPayload,
@@ -65,8 +74,13 @@ import type {
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
   VaultAutofillStatePayload,
   VaultBreachReport,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -89,6 +103,8 @@ const RPC_TIMEOUT_LONG_MS = 120_000;
 export function getChannelTimeoutMs(channel: string): number {
   if (
     channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
+    channel === IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED ||
+    channel === IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE ||
     channel === IPC_INVOKE.SYNC_EXPORT_BUNDLE ||
     channel === IPC_INVOKE.SYNC_IMPORT_BUNDLE
   ) {
@@ -1095,6 +1111,47 @@ export function createNativeRustAPI(
         ),
       helloDisable: () => invoke<VaultHelloStatus>(IPC_INVOKE.VAULT_HELLO_DISABLE),
       unlockHello: () => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK_HELLO),
+      getCards: () => invoke<VaultCardSummary[]>(IPC_INVOKE.VAULT_GET_CARDS),
+      getCard: (id: string) => invoke<VaultCard | null>(IPC_INVOKE.VAULT_GET_CARD, id),
+      saveCard: (card: VaultCardInput) => invoke<VaultCardSummary>(IPC_INVOKE.VAULT_SAVE_CARD, card),
+      deleteCard: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_CARD, id),
+      getAddresses: () => invoke<VaultAddress[]>(IPC_INVOKE.VAULT_GET_ADDRESSES),
+      saveAddress: (address: VaultAddressInput) =>
+        invoke<VaultAddress>(IPC_INVOKE.VAULT_SAVE_ADDRESS, address),
+      deleteAddress: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_ADDRESS, id),
+      autofillInline: (payload: { tabId?: string; kind: InlineAutofillKind; itemId?: string }) =>
+        invoke<InlineAutofillResult>(IPC_INVOKE.VAULT_AUTOFILL_INLINE, payload),
+    },
+    extensions: {
+      list: () => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_LIST),
+      installUnpacked: (path?: string) =>
+        path
+          ? invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED, { path })
+          : invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED),
+      installArchive: (path?: string) =>
+        path
+          ? invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE, { path })
+          : invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE),
+      toggle: (id: string, enabled: boolean) =>
+        invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_TOGGLE, { id, enabled }),
+      remove: (id: string) => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_REMOVE, id),
+    },
+    profiles: {
+      list: () => invoke<ProfilesManifest>(IPC_INVOKE.PROFILES_LIST),
+      create: (payload: string | { name: string; avatarColor?: string; avatarEmoji?: string }) =>
+        invoke<BrowserProfile>(IPC_INVOKE.PROFILES_CREATE, payload),
+      update: (patch: { id: string; name?: string; avatarColor?: string; avatarEmoji?: string }) =>
+        invoke<BrowserProfile>(IPC_INVOKE.PROFILES_UPDATE, patch),
+      delete: (id: string) => invoke<ProfilesManifest>(IPC_INVOKE.PROFILES_DELETE, id),
+      switch: (id: string) => invoke<ProfileSwitchResult>(IPC_INVOKE.PROFILES_SWITCH, id),
+    },
+    sidebar: {
+      getState: () => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_GET_STATE),
+      openApp: (payload: { appId: string; url: string; width?: number }) =>
+        invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_OPEN_APP, payload),
+      closeApp: () => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_CLOSE_APP),
+      resize: (width: number) => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_RESIZE, width),
+      navigate: (url: string) => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_NAVIGATE, url),
     },
     boosts: {
       list: async () => {
@@ -1280,6 +1337,7 @@ export function createNativeRustAPI(
     },
     tunnel: {
       getStatus: () => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_GET_STATUS),
+      getConfig: () => invoke<TunnelConfig>(IPC_INVOKE.TUNNEL_GET_CONFIG),
       setMode: (mode: TunnelMode) => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_SET_MODE, mode),
       updateConfig: (patch: Partial<TunnelConfig>) =>
         invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_UPDATE_CONFIG, patch),
@@ -1352,6 +1410,16 @@ export function createNativeRustAPI(
         subscribe<VaultPasswordPromptPayload | null>(IPC_EVENTS.VAULT_PASSWORD_PROMPT, cb),
       vaultAutofillState: (cb) =>
         subscribe<VaultAutofillStatePayload>(IPC_EVENTS.VAULT_AUTOFILL_STATE, cb),
+      vaultCardsUpdated: (cb) =>
+        subscribe<VaultCardSummary[]>(IPC_EVENTS.VAULT_CARDS_UPDATED, cb),
+      vaultAddressesUpdated: (cb) =>
+        subscribe<VaultAddress[]>(IPC_EVENTS.VAULT_ADDRESSES_UPDATED, cb),
+      inlineAutofillRequested: (cb) =>
+        subscribe<InlineAutofillRequest>(IPC_EVENTS.INLINE_AUTOFILL_REQUESTED, cb),
+      extensionsUpdated: (cb) =>
+        subscribe<ExtensionsManifest>(IPC_EVENTS.EXTENSIONS_UPDATED, cb),
+      profilesUpdated: (cb) => subscribe<ProfilesManifest>(IPC_EVENTS.PROFILES_UPDATED, cb),
+      sidebarUpdated: (cb) => subscribe<SidebarAppState>(IPC_EVENTS.SIDEBAR_UPDATED, cb),
       permissionPrompt: (cb) =>
         subscribe<PermissionPromptPayload>(IPC_EVENTS.PERMISSION_PROMPT, cb),
       appUpdateState: (cb) =>

@@ -1,15 +1,33 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { AppUpdateState, ReaderModeContent, ScreenshotResult } from '@shared/types';
+import type {
+  AppUpdateState,
+  BrowserProfile,
+  ExtensionInstallResult,
+  InstalledExtension,
+  ProfileSwitchResult,
+  ProfilesManifest,
+  ReaderModeContent,
+  ScreenshotResult,
+  SidebarAppState,
+} from '@shared/types';
 import type {
   ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillRequest,
+  InlineAutofillResult,
   PermissionDecision,
   PermissionPromptPayload,
   TunnelConfig,
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
   VaultAutofillStatePayload,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
   VaultPasswordPromptPayload,
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../i18n/localeCache';
@@ -21,18 +39,24 @@ import {
   AutofillOverlayContext,
   CutoutVersionContext,
   DEFAULT_APP_UPDATE_STATE,
+  DEFAULT_PROFILES_MANIFEST,
+  DEFAULT_SIDEBAR_APP_STATE,
   DEFAULT_TUNNEL_CONFIG,
   DEFAULT_TUNNEL_STATUS,
+  ExtensionsContext,
   OmniboxOverlayContext,
   OmniboxOverlayDispatchContext,
   OverlayCoreContext,
   OverlayDispatchContext,
   PermissionPromptContext,
+  ProfilesContext,
   SettingsContext,
   SettingsCoreContext,
   SettingsDispatchContext,
+  SidebarAppContext,
   TelemetryDispatchContext,
   TunnelContext,
+  VaultAutofillContext,
   useApi,
 } from './contexts';
 import type {
@@ -41,13 +65,17 @@ import type {
   AutofillOverlayContextValue,
   CutoutVersionContextValue,
   ExtendedSidebarPanel,
+  ExtensionsContextValue,
   OmniboxOverlayContextValue,
   OmniboxOverlayInternalDispatch,
   OverlayCoreContextValue,
   OverlayInternalDispatch,
   PermissionPromptContextValue,
+  ProfilesContextValue,
+  SidebarAppContextValue,
   TabContextMenuState,
   TunnelContextValue,
+  VaultAutofillContextValue,
 } from './types';
 
 export const OmniboxOverlayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -605,6 +633,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   const tunnelCfgBlockLan = settingsTunnelCfg?.blockLanInTor;
   const tunnelCfgTorExit = settingsTunnelCfg?.torExitCountry;
   const tunnelCfgProxyUrl = settingsTunnelCfg?.customProxyUrl;
+  const tunnelCfgTorBridges = settingsTunnelCfg?.torBridges;
+  const tunnelCfgTorEphemeralPrivate = settingsTunnelCfg?.torEphemeralPrivate;
   const hasSettingsTunnelCfg = Boolean(settingsTunnelCfg);
   const fallbackTunnelMode = hasSettingsTunnelCfg ? undefined : tunnelStatus.mode;
   const tunnelConfig = useMemo<TunnelConfig>(() => {
@@ -622,6 +652,9 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
       blockLanInTor: tunnelCfgBlockLan ?? DEFAULT_TUNNEL_CONFIG.blockLanInTor,
       torExitCountry: tunnelCfgTorExit ?? DEFAULT_TUNNEL_CONFIG.torExitCountry,
       customProxyUrl: tunnelCfgProxyUrl ?? DEFAULT_TUNNEL_CONFIG.customProxyUrl,
+      torBridges: tunnelCfgTorBridges ?? DEFAULT_TUNNEL_CONFIG.torBridges,
+      torEphemeralPrivate:
+        tunnelCfgTorEphemeralPrivate ?? DEFAULT_TUNNEL_CONFIG.torEphemeralPrivate,
     };
   }, [
     hasSettingsTunnelCfg,
@@ -633,6 +666,8 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
     tunnelCfgBlockLan,
     tunnelCfgTorExit,
     tunnelCfgProxyUrl,
+    tunnelCfgTorBridges,
+    tunnelCfgTorEphemeralPrivate,
   ]);
 
   useEffect(() => {
@@ -813,6 +848,16 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
                 ...(next.customProxyDisplay !== undefined
                   ? { customProxyUrl: next.customProxyDisplay }
                   : {}),
+                ...(next.torBridges !== undefined
+                  ? { torBridges: next.torBridges }
+                  : patch.torBridges !== undefined
+                    ? { torBridges: patch.torBridges }
+                    : {}),
+                ...(next.torEphemeralPrivate !== undefined
+                  ? { torEphemeralPrivate: Boolean(next.torEphemeralPrivate) }
+                  : patch.torEphemeralPrivate !== undefined
+                    ? { torEphemeralPrivate: Boolean(patch.torEphemeralPrivate) }
+                    : {}),
               },
             };
           });
@@ -913,4 +958,722 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   );
 
   return <TunnelContext.Provider value={value}>{children}</TunnelContext.Provider>;
+};
+
+export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
+
+  const [extensions, setExtensions] = useState<InstalledExtension[]>([]);
+  const [extensionsLoading, setExtensionsLoading] = useState(false);
+  const epochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const startEpoch = epochRef.current;
+    const unsub = api.on.extensionsUpdated((manifest) => {
+      epochRef.current += 1;
+      setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+    });
+
+    api.extensions
+      .list()
+      .then((manifest) => {
+        if (active && epochRef.current === startEpoch) {
+          setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [api]);
+
+  const refreshExtensions = useCallback(async (): Promise<InstalledExtension[]> => {
+    const reqEpoch = ++epochRef.current;
+    setExtensionsLoading(true);
+    try {
+      const manifest = await api.extensions.list();
+      const list = Array.isArray(manifest?.extensions) ? manifest.extensions : [];
+      if (mountedRef.current && epochRef.current === reqEpoch) {
+        setExtensions(list);
+      }
+      return list;
+    } catch {
+      return [];
+    } finally {
+      if (mountedRef.current) setExtensionsLoading(false);
+    }
+  }, [api]);
+
+  const installUnpackedExtension = useCallback(
+    async (path?: string): Promise<ExtensionInstallResult | null> => {
+      try {
+        const res = await api.extensions.installUnpacked(path);
+        if (res?.manifest && mountedRef.current) {
+          epochRef.current += 1;
+          setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
+        }
+        return res;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const installArchiveExtension = useCallback(
+    async (path?: string): Promise<ExtensionInstallResult | null> => {
+      try {
+        const res = await api.extensions.installArchive(path);
+        if (res?.manifest && mountedRef.current) {
+          epochRef.current += 1;
+          setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
+        }
+        return res;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const toggleExtension = useCallback(
+    async (id: string, enabled: boolean): Promise<boolean> => {
+      try {
+        const manifest = await api.extensions.toggle(id, enabled);
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+        }
+        return true;
+      } catch {
+        telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
+        return false;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const removeExtension = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const manifest = await api.extensions.remove(id);
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
+        }
+        return true;
+      } catch {
+        telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
+        return false;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const value = useMemo<ExtensionsContextValue>(
+    () => ({
+      extensions,
+      extensionsLoading,
+      refreshExtensions,
+      installUnpackedExtension,
+      installArchiveExtension,
+      toggleExtension,
+      removeExtension,
+    }),
+    [
+      extensions,
+      extensionsLoading,
+      refreshExtensions,
+      installUnpackedExtension,
+      installArchiveExtension,
+      toggleExtension,
+      removeExtension,
+    ]
+  );
+
+  return <ExtensionsContext.Provider value={value}>{children}</ExtensionsContext.Provider>;
+};
+
+export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
+
+  const [profilesManifest, setProfilesManifest] = useState<ProfilesManifest>(
+    DEFAULT_PROFILES_MANIFEST
+  );
+  const epochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const startEpoch = epochRef.current;
+    const unsub = api.on.profilesUpdated((manifest) => {
+      if (!manifest) return;
+      epochRef.current += 1;
+      setProfilesManifest(manifest);
+    });
+
+    api.profiles
+      .list()
+      .then((manifest) => {
+        if (active && manifest && epochRef.current === startEpoch) {
+          setProfilesManifest(manifest);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [api]);
+
+  const refreshProfiles = useCallback(async (): Promise<ProfilesManifest | null> => {
+    const reqEpoch = ++epochRef.current;
+    try {
+      const manifest = await api.profiles.list();
+      if (mountedRef.current && epochRef.current === reqEpoch) {
+        setProfilesManifest(manifest);
+      }
+      return manifest;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const createProfile = useCallback(
+    async (
+      input: string | { name: string; avatarColor?: string; avatarEmoji?: string }
+    ): Promise<BrowserProfile | null> => {
+      try {
+        const created = await api.profiles.create(input);
+        const manifest = await api.profiles.list().catch(() => null);
+        if (manifest && mountedRef.current) {
+          epochRef.current += 1;
+          setProfilesManifest(manifest);
+        }
+        return created;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const updateProfile = useCallback(
+    async (patch: {
+      id: string;
+      name?: string;
+      avatarColor?: string;
+      avatarEmoji?: string;
+    }): Promise<BrowserProfile | null> => {
+      try {
+        const updated = await api.profiles.update(patch);
+        const manifest = await api.profiles.list().catch(() => null);
+        if (manifest && mountedRef.current) {
+          epochRef.current += 1;
+          setProfilesManifest(manifest);
+        }
+        return updated;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const deleteProfile = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const manifest = await api.profiles.delete(id);
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setProfilesManifest(manifest);
+        }
+        return true;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return false;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const switchProfile = useCallback(
+    async (id: string): Promise<ProfileSwitchResult | null> => {
+      try {
+        const res = await api.profiles.switch(id);
+        if (res?.manifest && mountedRef.current) {
+          epochRef.current += 1;
+          setProfilesManifest(res.manifest);
+        }
+        return res;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const profiles = profilesManifest.profiles;
+  const activeProfileId = profilesManifest.activeProfileId;
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null,
+    [profiles, activeProfileId]
+  );
+
+  const value = useMemo<ProfilesContextValue>(
+    () => ({
+      profilesManifest,
+      profiles,
+      activeProfileId,
+      activeProfile,
+      refreshProfiles,
+      createProfile,
+      updateProfile,
+      deleteProfile,
+      switchProfile,
+    }),
+    [
+      profilesManifest,
+      profiles,
+      activeProfileId,
+      activeProfile,
+      refreshProfiles,
+      createProfile,
+      updateProfile,
+      deleteProfile,
+      switchProfile,
+    ]
+  );
+
+  return <ProfilesContext.Provider value={value}>{children}</ProfilesContext.Provider>;
+};
+
+export const SidebarAppProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
+
+  const [sidebarAppState, setSidebarAppState] = useState<SidebarAppState>(
+    DEFAULT_SIDEBAR_APP_STATE
+  );
+  const epochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const startEpoch = epochRef.current;
+    const unsub = api.on.sidebarUpdated((state) => {
+      if (!state) return;
+      epochRef.current += 1;
+      setSidebarAppState(state);
+    });
+
+    api.sidebar
+      .getState()
+      .then((state) => {
+        if (active && state && epochRef.current === startEpoch) {
+          setSidebarAppState(state);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [api]);
+
+  const openSidebarApp = useCallback(
+    async (appId: string, url: string, width?: number): Promise<SidebarAppState | null> => {
+      try {
+        const next = await api.sidebar.openApp({ appId, url, width });
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setSidebarAppState(next);
+        }
+        return next;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const closeSidebarApp = useCallback(async (): Promise<SidebarAppState | null> => {
+    try {
+      const next = await api.sidebar.closeApp();
+      if (mountedRef.current) {
+        epochRef.current += 1;
+        setSidebarAppState(next);
+      }
+      return next;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const resizeSidebarApp = useCallback(
+    async (width: number): Promise<SidebarAppState | null> => {
+      try {
+        const next = await api.sidebar.resize(width);
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setSidebarAppState(next);
+        }
+        return next;
+      } catch {
+        return null;
+      }
+    },
+    [api]
+  );
+
+  const navigateSidebarApp = useCallback(
+    async (url: string): Promise<SidebarAppState | null> => {
+      try {
+        const next = await api.sidebar.navigate(url);
+        if (mountedRef.current) {
+          epochRef.current += 1;
+          setSidebarAppState(next);
+        }
+        return next;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const value = useMemo<SidebarAppContextValue>(
+    () => ({
+      sidebarAppState,
+      openSidebarApp,
+      closeSidebarApp,
+      resizeSidebarApp,
+      navigateSidebarApp,
+    }),
+    [sidebarAppState, openSidebarApp, closeSidebarApp, resizeSidebarApp, navigateSidebarApp]
+  );
+
+  return <SidebarAppContext.Provider value={value}>{children}</SidebarAppContext.Provider>;
+};
+
+export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
+
+  const [vaultCards, setVaultCards] = useState<VaultCardSummary[]>([]);
+  const [vaultAddresses, setVaultAddresses] = useState<VaultAddress[]>([]);
+  const [inlineAutofillPrompt, setInlineAutofillPrompt] = useState<InlineAutofillRequest | null>(
+    null
+  );
+  const epochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshVaultCardsAndAddresses = useCallback(async () => {
+    const reqEpoch = ++epochRef.current;
+    try {
+      const [cards, addresses] = await Promise.all([
+        api.vault.getCards().catch(() => [] as VaultCardSummary[]),
+        api.vault.getAddresses().catch(() => [] as VaultAddress[]),
+      ]);
+      if (mountedRef.current && epochRef.current === reqEpoch) {
+        setVaultCards(Array.isArray(cards) ? cards : []);
+        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
+      }
+    } catch {
+      // ignore
+    }
+  }, [api]);
+
+  useEffect(() => {
+    let active = true;
+    const startEpoch = epochRef.current;
+    const unsubs = [
+      api.on.vaultCardsUpdated((cards) => {
+        epochRef.current += 1;
+        setVaultCards(Array.isArray(cards) ? cards : []);
+      }),
+      api.on.vaultAddressesUpdated((addresses) => {
+        epochRef.current += 1;
+        setVaultAddresses(Array.isArray(addresses) ? addresses : []);
+      }),
+      api.on.inlineAutofillRequested((req) => {
+        setInlineAutofillPrompt(req ?? null);
+      }),
+      api.on.dismissOverlays(() => {
+        setInlineAutofillPrompt(null);
+      }),
+      api.on.vaultStatus((status) => {
+        if (!status?.unlocked) {
+          epochRef.current += 1;
+          setVaultCards([]);
+          setVaultAddresses([]);
+          setInlineAutofillPrompt(null);
+        } else {
+          void refreshVaultCardsAndAddresses();
+        }
+      }),
+    ];
+
+    api.vault
+      .getStatus()
+      .then((status) => {
+        if (active && status?.unlocked && epochRef.current === startEpoch) {
+          void refreshVaultCardsAndAddresses();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsubs.forEach((u) => u());
+    };
+  }, [api, refreshVaultCardsAndAddresses]);
+
+  const getVaultCard = useCallback(
+    async (id: string): Promise<VaultCard | null> => {
+      try {
+        return await api.vault.getCard(id);
+      } catch {
+        return null;
+      }
+    },
+    [api]
+  );
+
+  const saveVaultCard = useCallback(
+    async (card: VaultCardInput): Promise<VaultCardSummary | null> => {
+      try {
+        const saved = await api.vault.saveCard(card);
+        const list = await api.vault.getCards().catch(() => null);
+        if (list && mountedRef.current) {
+          epochRef.current += 1;
+          setVaultCards(list);
+        }
+        return saved;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const deleteVaultCard = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const ok = await api.vault.deleteCard(id);
+        const list = await api.vault.getCards().catch(() => null);
+        if (list && mountedRef.current) {
+          epochRef.current += 1;
+          setVaultCards(list);
+        }
+        return ok;
+      } catch {
+        telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
+        return false;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const saveVaultAddress = useCallback(
+    async (address: VaultAddressInput): Promise<VaultAddress | null> => {
+      try {
+        const saved = await api.vault.saveAddress(address);
+        const list = await api.vault.getAddresses().catch(() => null);
+        if (list && mountedRef.current) {
+          epochRef.current += 1;
+          setVaultAddresses(list);
+        }
+        return saved;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : translateCached(langRef.current, 'common.actionFailed');
+        telemetryDispatch?.showToast(msg, 'error');
+        return null;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const deleteVaultAddress = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const ok = await api.vault.deleteAddress(id);
+        const list = await api.vault.getAddresses().catch(() => null);
+        if (list && mountedRef.current) {
+          epochRef.current += 1;
+          setVaultAddresses(list);
+        }
+        return ok;
+      } catch {
+        telemetryDispatch?.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
+        return false;
+      }
+    },
+    [api, telemetryDispatch, langRef]
+  );
+
+  const triggerInlineAutofill = useCallback(
+    async (params: {
+      tabId?: string;
+      kind: InlineAutofillKind;
+      itemId?: string;
+    }): Promise<InlineAutofillResult> => {
+      try {
+        const res = await api.vault.autofillInline(params);
+        if (res.ok) {
+          setInlineAutofillPrompt(null);
+        }
+        return res;
+      } catch {
+        return { ok: false, reason: 'ipc-error' };
+      }
+    },
+    [api]
+  );
+
+  const dismissInlineAutofillPrompt = useCallback(() => {
+    setInlineAutofillPrompt(null);
+  }, []);
+
+  const value = useMemo<VaultAutofillContextValue>(
+    () => ({
+      vaultCards,
+      vaultAddresses,
+      inlineAutofillPrompt,
+      refreshVaultCardsAndAddresses,
+      getVaultCard,
+      saveVaultCard,
+      deleteVaultCard,
+      saveVaultAddress,
+      deleteVaultAddress,
+      triggerInlineAutofill,
+      dismissInlineAutofillPrompt,
+    }),
+    [
+      vaultCards,
+      vaultAddresses,
+      inlineAutofillPrompt,
+      refreshVaultCardsAndAddresses,
+      getVaultCard,
+      saveVaultCard,
+      deleteVaultCard,
+      saveVaultAddress,
+      deleteVaultAddress,
+      triggerInlineAutofill,
+      dismissInlineAutofillPrompt,
+    ]
+  );
+
+  return <VaultAutofillContext.Provider value={value}>{children}</VaultAutofillContext.Provider>;
 };

@@ -160,6 +160,66 @@ export interface VaultEntry {
   lastUsedAt?: number;
 }
 
+export type VaultCardInput = Omit<VaultCard, 'id' | 'createdAt' | 'updatedAt' | 'brand' | 'last4'> & {
+  id?: string;
+  brand?: string;
+  last4?: string;
+};
+
+export interface VaultCard {
+  id: string;
+  label: string;
+  cardholderName: string;
+  brand: string;
+  last4: string;
+  cardNumber: string;
+  expMonth: number;
+  expYear: number;
+  cvc: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type VaultCardSummary = Omit<VaultCard, 'cardNumber' | 'cvc'>;
+
+export interface VaultAddress {
+  id: string;
+  label: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  line1: string;
+  line2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type VaultAddressInput = Omit<VaultAddress, 'id' | 'createdAt' | 'updatedAt'> & {
+  id?: string;
+};
+
+export type InlineAutofillKind = 'password' | 'card' | 'address';
+
+export interface InlineAutofillRequest {
+  tabId: string;
+  origin: string;
+  kind: InlineAutofillKind;
+  locked: boolean;
+  entries?: VaultEntrySummary[];
+  cards?: VaultCardSummary[];
+  addresses?: VaultAddress[];
+}
+
+export interface InlineAutofillResult {
+  ok: boolean;
+  kind?: InlineAutofillKind;
+  reason?: string;
+}
+
 export type VaultEntrySummary = Omit<VaultEntry, 'password' | 'totpSecret'> & {
   hasTotp?: boolean;
 };
@@ -316,6 +376,8 @@ export interface TunnelConfig {
   blockLanInTor: boolean;
   torExitCountry?: string;
   customProxyUrl?: string;
+  torBridges?: string[];
+  torEphemeralPrivate?: boolean;
 }
 
 export interface TunnelStatus {
@@ -341,6 +403,9 @@ export interface TunnelStatus {
   customProxyDisplay?: string;
   onionSupported?: boolean;
   firstPartyIsolation?: boolean;
+  torBridges?: string[];
+  torEphemeralPrivate?: boolean;
+  quicDirect?: boolean;
 }
 
 export interface TunnelTestResult {
