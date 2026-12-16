@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { DEFAULT_SETTINGS } from '@shared/constants';
+import { DEFAULT_SETTINGS, detectBrowserLanguage } from '@shared/constants';
 import type { ThemeMode } from '@shared/types';
 import { App } from './App';
 import { loadLocale, normalizeLang } from './i18n/localeCache';
@@ -30,7 +30,7 @@ function applyInitialTheme(): void {
 
 async function bootstrapRenderer(): Promise<void> {
   applyInitialTheme();
-  let initialLang = normalizeLang();
+  let initialLang = detectBrowserLanguage();
   try {
     const storedLang = localStorage.getItem('aether.language');
     if (storedLang) {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   eventToKeyCombo,
@@ -112,11 +113,16 @@ describe('Shared Keyboard Shortcuts (src/shared/shortcuts.ts)', () => {
 });
 
 describe('ErrorPage SSR rendering across error kinds', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
     resetLocaleCache();
     resetAetherAPICache();
   });

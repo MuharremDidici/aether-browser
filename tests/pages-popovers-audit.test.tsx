@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { BrowserSettings, Tab } from '../src/shared/types';
 import type {
@@ -158,11 +159,16 @@ function makeSettingsValue(
 }
 
 describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
     resetLocaleCache();
     resetAetherAPICache();
   });

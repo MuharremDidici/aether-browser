@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import { BrowserProvider, OverlayContext } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
@@ -17,11 +18,16 @@ import {
 } from '../src/renderer/src/components/pages/NewTabPage';
 
 describe('Aether Spatial Studio Design Overhaul', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
     resetLocaleCache();
     resetAetherAPICache();
   });

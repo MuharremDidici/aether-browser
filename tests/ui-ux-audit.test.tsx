@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
 import {
@@ -127,8 +128,16 @@ function walkTsxFiles(dir: string): string[] {
 }
 
 describe('UI/UX, Security, Accessibility & Performance Audit', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
+  });
+
+  afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
   });
 
   it('validates bookmark URLs strictly in BookmarksBar (blocks javascript:/data:/file:)', () => {
@@ -895,6 +904,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       api: createPreviewFallbackAPI(),
       settings: {
         ...DEFAULT_SETTINGS,
+        language: 'tr',
         chromeStyle: 'classic',
         tabLayout: 'vertical',
       },
@@ -924,7 +934,12 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         <SettingsContext.Provider
           value={{
             ...classicVerticalSettings,
-            settings: { ...DEFAULT_SETTINGS, chromeStyle: 'spatial', tabLayout: 'vertical' },
+            settings: {
+              ...DEFAULT_SETTINGS,
+              language: 'tr',
+              chromeStyle: 'spatial',
+              tabLayout: 'vertical',
+            },
           }}
         >
           <I18nProvider>

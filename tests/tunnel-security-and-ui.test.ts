@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import {
   BrowserProvider,
   DEFAULT_TUNNEL_CONFIG,
@@ -264,12 +265,17 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
 });
 
 describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     resetLocaleCache();
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
     resetAetherAPICache();
     resetLocaleCache();
   });

@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
 import {
@@ -126,11 +127,16 @@ function makeTabsCoreValue(tabs: Tab[]): TabsCoreContextValue {
 }
 
 describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
+  let restoreNavigator: (() => void) | null = null;
+
   beforeEach(async () => {
+    restoreNavigator = pinNavigatorLanguage('tr-TR');
     await loadLocale('tr');
   });
 
   afterEach(() => {
+    restoreNavigator?.();
+    restoreNavigator = null;
     resetLocaleCache();
     resetAetherAPICache();
   });
