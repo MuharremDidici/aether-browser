@@ -511,6 +511,31 @@ pub(crate) fn handle_user_event_ops(
                 }
             }
         }
+        UserEvent::TabThumbnailCaptured {
+            window_id,
+            tab_id,
+            png_bytes,
+        } => {
+            if let Some(thumb_url) = crate::assets::register_tab_thumbnail_png(&tab_id, png_bytes) {
+                if let Some(bw) = state.windows.get_mut(&window_id) {
+                    if let Some(tab) = bw.engine.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.thumbnail_url = Some(thumb_url);
+                    }
+                }
+            }
+        }
+        UserEvent::InlineAutofillRequested {
+            window_id,
+            tab_id,
+            origin,
+            kind,
+        } => {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                if kind == "password" && bw.engine.has_tab(&tab_id) {
+                    bw.engine.on_password_form_detected(tab_id, origin, true);
+                }
+            }
+        }
         _ => {}
     }
 }

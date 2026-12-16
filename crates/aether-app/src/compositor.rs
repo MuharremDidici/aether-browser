@@ -3,13 +3,15 @@
 
 use aether_shell_native::{
     BackdropMaterial, CornerStyle, DwmWindowPolicy, ThemeModifiers, ThemePreset,
-    WindowGeometryFlags,
+    Win32DwmCompositor, WindowGeometryFlags,
 };
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 static WINDOW_BG_COLORREFS: LazyLock<Mutex<HashMap<isize, u32>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static MICA_ACTIVE_HWNDS: LazyLock<Mutex<HashSet<isize>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub fn set_window_bg_colorref(raw_hwnd: isize, colorref: u32) {
     if raw_hwnd == 0 {
@@ -37,6 +39,82 @@ pub fn clear_window_bg_colorref(raw_hwnd: isize) {
     if let Ok(mut map) = WINDOW_BG_COLORREFS.lock() {
         map.remove(&raw_hwnd);
     }
+    if let Ok(mut set) = MICA_ACTIVE_HWNDS.lock() {
+        set.remove(&raw_hwnd);
+    }
+}
+
+fn set_hwnd_mica_active(raw_hwnd: isize, active: bool) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    if let Ok(mut set) = MICA_ACTIVE_HWNDS.lock() {
+        if active {
+            set.insert(raw_hwnd);
+        } else {
+            set.remove(&raw_hwnd);
+        }
+    }
+}
+
+fn is_hwnd_mica_active(raw_hwnd: isize) -> bool {
+    raw_hwnd != 0
+        && MICA_ACTIVE_HWNDS
+            .lock()
+            .map(|set| set.contains(&raw_hwnd))
+            .unwrap_or(false)
+}
+
+/// Minimum Windows 11 OS build number (`22000`) supporting `DWMWA_SYSTEMBACKDROP_TYPE` Mica.
+pub const WINDOWS_11_MIN_BUILD: u32 = 22_000;
+
+/// Pure helper checking whether `(major_version, build_number)` represents Windows 11 or newer.
+#[inline]
+pub const fn is_windows_11_build_or_newer(major_version: u32, build_number: u32) -> bool {
+    major_version > 10 || (major_version == 10 && build_number >= WINDOWS_11_MIN_BUILD)
+}
+
+/// Returns `true` when running on Windows 11 (build >= 22000) via `RtlGetVersion`.
+pub fn is_windows_11_or_newer() -> bool {
+    static WIN11_OR_NEWER: OnceLock<bool> = OnceLock::new();
+    *WIN11_OR_NEWER.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            #[repr(C)]
+            struct OsVersionInfoW {
+                dw_os_version_info_size: u32,
+                dw_major_version: u32,
+                dw_minor_version: u32,
+                dw_build_number: u32,
+                dw_platform_id: u32,
+                sz_csd_version: [u16; 128],
+            }
+            #[link(name = "ntdll")]
+            extern "system" {
+                fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
+            }
+            let mut info = OsVersionInfoW {
+                dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+                dw_major_version: 0,
+                dw_minor_version: 0,
+                dw_build_number: 0,
+                dw_platform_id: 0,
+                sz_csd_version: [0u16; 128],
+            };
+            let status = unsafe { RtlGetVersion(&mut info) };
+            status == 0 && is_windows_11_build_or_newer(info.dw_major_version, info.dw_build_number)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    })
+}
+
+/// Returns `true` when hardware Mica should be enabled (`requested && is_windows_11_or_newer()`).
+#[inline]
+pub fn should_enable_mica_backdrop(requested: bool) -> bool {
+    requested && is_windows_11_or_newer()
 }
 
 /// Canonical DWM system backdrop value for Mica (`DWMSBT_MAINWINDOW`).
@@ -132,7 +210,13 @@ mod imp {
         let use_dark: i32 = i32::from(spec.use_dark_mode);
         let corner = spec.corner_preference;
         let backdrop = spec.backdrop_type;
-        super::set_window_bg_colorref(raw_hwnd, spec.colorref);
+        if super::is_hwnd_mica_active(raw_hwnd) {
+            if let Ok(mut map) = super::WINDOW_BG_COLORREFS.lock() {
+                map.remove(&raw_hwnd);
+            }
+        } else {
+            super::set_window_bg_colorref(raw_hwnd, spec.colorref);
+        }
         unsafe {
             if IsWindowVisible(hwnd).as_bool() {
                 let _ = InvalidateRect(Some(hwnd), None, true);
@@ -205,6 +289,61 @@ mod imp {
             );
         }
     }
+
+    pub fn apply_hwnd_mica_pre_webview(window: &Window, theme: &str, enabled: bool) -> bool {
+        let raw_hwnd = window.hwnd();
+        let hwnd = HWND(raw_hwnd as *mut _);
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let mica_active = super::should_enable_mica_backdrop(enabled);
+        let is_fullscreen = crate::window_subclass::is_window_fullscreen(window);
+        let is_maximized = window.is_maximized();
+        let policy = super::DwmWindowPolicy::derive(
+            super::ThemePreset::from_name(theme),
+            super::ThemeModifiers::default(),
+            super::WindowGeometryFlags {
+                is_maximized,
+                is_fullscreen,
+                preferred_backdrop: Some(if mica_active {
+                    super::BackdropMaterial::Mica
+                } else {
+                    super::BackdropMaterial::Solid
+                }),
+            },
+        );
+        let mut compositor = super::Win32DwmCompositor::new();
+        let _ = compositor.apply_policy_checked(raw_hwnd, policy);
+        if mica_active {
+            let _ = compositor.extend_sheet_of_glass(raw_hwnd);
+            super::set_hwnd_mica_active(raw_hwnd, true);
+            if let Ok(mut map) = super::WINDOW_BG_COLORREFS.lock() {
+                map.remove(&raw_hwnd);
+            }
+        } else {
+            let _ = compositor.extend_frame_into_client_area(raw_hwnd, 0, 0, 0, 0);
+            super::set_hwnd_mica_active(raw_hwnd, false);
+            super::set_window_bg_colorref(raw_hwnd, policy.bg_colorref);
+        }
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = InvalidateRect(Some(hwnd), None, true);
+            }
+        }
+        mica_active
+    }
+
+    pub fn apply_window_mica_policy<W: crate::webview2_hooks::AsWebViewRef + ?Sized>(
+        window: &Window,
+        chrome_webview: &W,
+        theme: &str,
+        enabled: bool,
+    ) -> bool {
+        let mica_active = apply_hwnd_mica_pre_webview(window, theme, enabled);
+        let _ =
+            crate::webview2_hooks::set_webview_transparent_background(chrome_webview, mica_active);
+        mica_active
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -216,11 +355,23 @@ mod imp {
     pub fn flush_initial_window_paint(_window: &Window) {}
     pub fn apply_dwm_system_backdrop(_window: &Window) {}
     pub fn set_hwnd_corner_preference(_raw_hwnd: isize, _corner_preference: i32) {}
+    pub fn apply_hwnd_mica_pre_webview(_window: &Window, _theme: &str, _enabled: bool) -> bool {
+        false
+    }
+    pub fn apply_window_mica_policy<W: crate::webview2_hooks::AsWebViewRef + ?Sized>(
+        _window: &Window,
+        _chrome_webview: &W,
+        _theme: &str,
+        _enabled: bool,
+    ) -> bool {
+        false
+    }
 }
 
 pub use imp::{
     apply_dwm_system_backdrop, apply_dwm_window_theme, apply_dwm_window_theme_inner,
-    flush_initial_window_paint, set_hwnd_corner_preference,
+    apply_hwnd_mica_pre_webview, apply_window_mica_policy, flush_initial_window_paint,
+    set_hwnd_corner_preference,
 };
 
 #[cfg(test)]
@@ -293,5 +444,15 @@ mod tests {
         assert_eq!(super::get_window_bg_colorref(101), None);
         assert_eq!(super::get_window_bg_colorref(202), Some(0x00E0_EDF3));
         super::clear_window_bg_colorref(202);
+    }
+
+    #[test]
+    fn windows_11_build_check_and_mica_gate_work() {
+        assert!(!super::is_windows_11_build_or_newer(10, 19045));
+        assert!(!super::is_windows_11_build_or_newer(10, 21999));
+        assert!(super::is_windows_11_build_or_newer(10, 22000));
+        assert!(super::is_windows_11_build_or_newer(10, 26100));
+        assert!(super::is_windows_11_build_or_newer(11, 0));
+        assert!(!super::should_enable_mica_backdrop(false));
     }
 }

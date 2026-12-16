@@ -282,5 +282,18 @@ pub enum UserEvent {
         browser_id: String,
         result: ImportedBrowserData,
     },
+    #[allow(dead_code)]
+    TabThumbnailCaptured {
+        window_id: WindowId,
+        tab_id: String,
+        png_bytes: Vec<u8>,
+    },
+    #[allow(dead_code)]
+    InlineAutofillRequested {
+        window_id: WindowId,
+        tab_id: String,
+        origin: String,
+        kind: String,
+    },
     QuitApp,
 }

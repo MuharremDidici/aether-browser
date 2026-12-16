@@ -49,7 +49,8 @@ pub struct WindowManagerState {
     pub exit_armed: bool,
 }
 
-pub use crate::compositor::apply_dwm_window_theme;
+#[allow(unused_imports)]
+pub use crate::compositor::{apply_dwm_window_theme, apply_window_mica_policy};
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
 
 pub(crate) fn resolve_initial_window_theme(
@@ -339,10 +340,34 @@ impl WindowManagerState {
         } else {
             "Aether Browser"
         };
+        let (mica_requested, initial_theme) = if is_private_window {
+            let mica = self
+                .runtime
+                .storage
+                .lock()
+                .map(|s| s.settings_ref().mica_backdrop)
+                .unwrap_or(false);
+            (mica, "dark".into())
+        } else {
+            self.runtime
+                .storage
+                .lock()
+                .map(|s| {
+                    let cfg = s.settings_ref();
+                    (
+                        cfg.mica_backdrop,
+                        resolve_initial_window_theme(cfg, detached_live.as_ref()),
+                    )
+                })
+                .unwrap_or_else(|_| (false, "dark".into()))
+        };
+        let mica_active = compositor::should_enable_mica_backdrop(mica_requested);
+
         let mut wb = WindowBuilder::new()
             .with_title(initial_title)
             .with_decorations(false)
             .with_visible(false)
+            .with_transparent(mica_active)
             .with_inner_size(LogicalSize::new(1320.0, 840.0))
             .with_min_inner_size(LogicalSize::new(520.0, 420.0));
         if let Some(icon) = instance_bootstrap::load_window_icon() {
@@ -389,20 +414,17 @@ impl WindowManagerState {
             browser::clamp_window_to_monitor(&window);
         }
 
-        let initial_theme = if is_private_window {
-            "dark".into()
+        if mica_active {
+            compositor::apply_hwnd_mica_pre_webview(&window, &initial_theme, true);
         } else {
-            self.runtime
-                .storage
-                .lock()
-                .map(|s| resolve_initial_window_theme(s.settings_ref(), detached_live.as_ref()))
-                .unwrap_or_else(|_| "dark".into())
-        };
-        compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
+            compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
+        }
         window_subclass::install_frameless_subclasses(&window);
         window.set_visible(true);
         compositor::flush_initial_window_paint(&window);
-        compositor::apply_dwm_system_backdrop(&window);
+        if !mica_active {
+            compositor::apply_dwm_system_backdrop(&window);
+        }
         let initially_visible = window.is_visible();
 
         let window_id = window.id();
@@ -421,6 +443,10 @@ impl WindowManagerState {
                 return Err(detached_live.map(Box::new));
             }
         };
+        if mica_active {
+            let _ =
+                compositor::apply_window_mica_policy(&window, &*chrome_wv, &initial_theme, true);
+        }
         window_subclass::subclass_tab_webview_child(&chrome_wv, &window);
         webview2_hooks::send_webview_to_bottom(&chrome_wv);
 
@@ -539,6 +565,15 @@ impl WindowManagerState {
         ) {
             Ok(new_wv) => {
                 let rc = Rc::new(new_wv);
+                let mica_requested = self
+                    .runtime
+                    .storage
+                    .lock()
+                    .map(|s| s.settings_ref().mica_backdrop)
+                    .unwrap_or(false);
+                if compositor::should_enable_mica_backdrop(mica_requested) {
+                    let _ = webview2_hooks::set_webview_transparent_background(&*rc, true);
+                }
                 window_subclass::subclass_tab_webview_child(&rc, &bw.window);
                 webview2_hooks::send_webview_to_bottom(&rc);
                 bw.chrome_webview = Rc::clone(&rc);

@@ -8,14 +8,22 @@ use crate::locale_strings::GLOBAL_LOCALE;
 pub use crate::locale_strings::{current_global_locale, LocaleStrings};
 use crate::translator;
 use crate::updater;
-use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore, ShortcutMap};
+use crate::webview2_hooks::{
+    self, DownloadSettings, PermissionsStore, SharedTabEnvManager, ShortcutMap, TabEnvConfig,
+};
 use aether_core::hibernation::HibernationEngine;
-use aether_core::models::{BrowserSettings, APP_VERSION};
-use aether_core::storage::{write_json_atomic, StorageManager};
+use aether_core::models::{
+    now_millis, BrowserProfile, BrowserSettings, ExtensionsManifest, InstalledExtension,
+    ProfilesManifest, APP_VERSION,
+};
+use aether_core::storage::{
+    load_extensions_manifest, load_profiles_manifest, save_extensions_manifest,
+    save_profiles_manifest, write_json_atomic, StorageManager,
+};
 use aether_shield::ShieldEngine;
 use aether_tunnel::{
-    TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig, TunnelStatus,
-    DEFAULT_PREFERRED_PROXY_PORT,
+    StatusCallback, TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig,
+    TunnelStatus, DEFAULT_PREFERRED_PROXY_PORT,
 };
 use aether_vault::PasswordVault;
 use std::collections::HashMap;
@@ -59,8 +67,15 @@ impl SharedShield {
 
 /// Shared process-wide application state referenced across all in-process `BrowserWindow`s.
 pub struct AppRuntime {
+    pub base_data_dir: PathBuf,
     pub data_dir: PathBuf,
+    #[allow(dead_code)]
+    pub profile_id: String,
     pub storage: Arc<Mutex<StorageManager>>,
+    pub profiles: Mutex<ProfilesManifest>,
+    pub extensions: Mutex<ExtensionsManifest>,
+    pub tab_env_config: Mutex<TabEnvConfig>,
+    tab_env_manager: Mutex<Option<Arc<Mutex<SharedTabEnvManager>>>>,
     pub vault: Arc<Mutex<PasswordVault>>,
     pub vault_kdf_lock: Arc<Mutex<()>>,
     pub vault_write_gen: Arc<AtomicU64>,
@@ -99,11 +114,30 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
+    #[allow(dead_code)]
     pub fn initialize(
         data_dir: PathBuf,
         proxy: EventLoopProxy<UserEvent>,
         external_webview2_args: bool,
     ) -> Arc<Self> {
+        Self::initialize_for_profile(
+            data_dir.clone(),
+            data_dir,
+            "default".to_string(),
+            proxy,
+            external_webview2_args,
+        )
+    }
+
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub fn initialize_for_profile(
+        base_data_dir: PathBuf,
+        data_dir: PathBuf,
+        profile_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+        external_webview2_args: bool,
+    ) -> Arc<Self> {
+        let clean_profile_id = sanitize_profile_id(&profile_id);
         let mut storage_mgr = StorageManager::new(data_dir.clone());
         let profile_locked = storage_mgr.is_profile_locked();
         if !profile_locked {
@@ -111,9 +145,26 @@ impl AppRuntime {
             let hardware_acceleration = settings.eco.hardware_acceleration;
             let init_locale = LocaleStrings::for_language(&settings.language);
             let telemetry_tx = browser::spawn_telemetry_worker(proxy);
+            let profiles_manifest = load_profiles_manifest(&base_data_dir);
+            let extensions_manifest = load_extensions_manifest(&data_dir);
+            let tab_env_cfg = TabEnvConfig {
+                data_root: data_dir.join("Profiles").join("shared-tabs"),
+                shield_config: settings.shield.clone(),
+                hardware_acceleration,
+                external_args: std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok(),
+                enable_browser_extensions: settings.extensions_enabled,
+                fluent_overlay_scrollbars: false,
+                custom_schemes: Vec::new(),
+            };
             return Arc::new(Self {
+                base_data_dir,
                 data_dir: data_dir.clone(),
+                profile_id: clean_profile_id,
                 storage: Arc::new(Mutex::new(storage_mgr)),
+                profiles: Mutex::new(profiles_manifest),
+                extensions: Mutex::new(extensions_manifest),
+                tab_env_config: Mutex::new(tab_env_cfg),
+                tab_env_manager: Mutex::new(None),
                 vault: Arc::new(Mutex::new(PasswordVault::new(
                     data_dir.join("vault.enc.json"),
                 ))),
@@ -196,17 +247,30 @@ impl AppRuntime {
             custom_proxy_url: clean_tunnel_cfg.custom_proxy_url.clone(),
         };
         let tunnel_proxy = proxy.clone();
-        let (tunnel, tunnel_startup_error) = match TunnelManager::start_with_preferred_port(
-            &data_dir,
-            initial_tunnel_mode,
-            runtime_tunnel_cfg,
-            settings.shield.doh_provider.clone(),
-            settings.shield.doh_custom_url.clone(),
-            Arc::new(move |status| {
-                let _ = tunnel_proxy.send_event(UserEvent::TunnelStatusChanged(status));
-            }),
-            Some(DEFAULT_PREFERRED_PROXY_PORT),
-        ) {
+        let status_cb: StatusCallback = Arc::new(move |status| {
+            let _ = tunnel_proxy.send_event(UserEvent::TunnelStatusChanged(status));
+        });
+        let tunnel_start_res = if initial_tunnel_mode == TunnelMode::Off {
+            TunnelManager::start_lazy_off_with_preferred_port(
+                &data_dir,
+                runtime_tunnel_cfg,
+                settings.shield.doh_provider.clone(),
+                settings.shield.doh_custom_url.clone(),
+                status_cb,
+                Some(DEFAULT_PREFERRED_PROXY_PORT),
+            )
+        } else {
+            TunnelManager::start_with_preferred_port(
+                &data_dir,
+                initial_tunnel_mode,
+                runtime_tunnel_cfg,
+                settings.shield.doh_provider.clone(),
+                settings.shield.doh_custom_url.clone(),
+                status_cb,
+                Some(DEFAULT_PREFERRED_PROXY_PORT),
+            )
+        };
+        let (tunnel, tunnel_startup_error) = match tunnel_start_res {
             Ok(mgr) => (Some(Arc::new(mgr)), None),
             Err(err) => {
                 eprintln!("[aether] tunnel startup failed: {err}");
@@ -324,9 +388,37 @@ impl AppRuntime {
 
         let telemetry_tx = browser::spawn_telemetry_worker(proxy.clone());
 
+        let mut profiles_manifest = load_profiles_manifest(&base_data_dir);
+        let now = now_millis();
+        if let Some(p) = profiles_manifest
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == clean_profile_id)
+        {
+            p.last_used_at = now;
+            let _ = save_profiles_manifest(&base_data_dir, &profiles_manifest);
+        }
+        let extensions_manifest = load_extensions_manifest(&data_dir);
+        let ext_env_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        let tab_env_cfg = TabEnvConfig {
+            data_root: data_dir.join("Profiles").join("shared-tabs"),
+            shield_config: settings.shield.clone(),
+            hardware_acceleration: settings.eco.hardware_acceleration,
+            external_args: ext_env_args,
+            enable_browser_extensions: settings.extensions_enabled,
+            fluent_overlay_scrollbars: false,
+            custom_schemes: Vec::new(),
+        };
+
         let runtime = Arc::new(Self {
+            base_data_dir,
             data_dir: data_dir.clone(),
+            profile_id: clean_profile_id,
             storage: Arc::new(Mutex::new(storage_mgr)),
+            profiles: Mutex::new(profiles_manifest),
+            extensions: Mutex::new(extensions_manifest),
+            tab_env_config: Mutex::new(tab_env_cfg),
+            tab_env_manager: Mutex::new(None),
             vault,
             vault_kdf_lock: Arc::new(Mutex::new(())),
             vault_write_gen: Arc::new(AtomicU64::new(0)),
@@ -597,6 +689,333 @@ impl AppRuntime {
             map.remove(partition);
         }
     }
+
+    // --- Profile Management (`profiles.json` in `base_data_dir`) ---
+
+    #[allow(dead_code)]
+    pub fn get_profiles(&self) -> ProfilesManifest {
+        self.profiles
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| load_profiles_manifest(&self.base_data_dir))
+    }
+
+    #[allow(dead_code)]
+    pub fn create_profile(
+        &self,
+        name: &str,
+        avatar_color: Option<&str>,
+        avatar_emoji: Option<&str>,
+    ) -> Result<BrowserProfile, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Profile name cannot be empty".to_string());
+        }
+        let clean_name: String = trimmed.chars().take(64).collect();
+        let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        let base_slug = sanitize_profile_slug(&clean_name);
+        let mut candidate = if base_slug == "default" {
+            "profile".to_string()
+        } else {
+            base_slug.clone()
+        };
+        let mut suffix = 2usize;
+        while guard.profiles.iter().any(|p| p.id == candidate) {
+            candidate = format!("{base_slug}-{suffix}");
+            suffix += 1;
+        }
+        let now = now_millis();
+        let profile = BrowserProfile {
+            id: candidate,
+            name: clean_name,
+            avatar_color: avatar_color
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("#6366f1")
+                .chars()
+                .take(32)
+                .collect(),
+            avatar_emoji: avatar_emoji
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("🌐")
+                .chars()
+                .take(8)
+                .collect(),
+            created_at: now,
+            last_used_at: now,
+        };
+        guard.upsert_profile(profile.clone());
+        save_profiles_manifest(&self.base_data_dir, &guard)
+            .map_err(|e| format!("Failed to save profiles manifest: {e}"))?;
+        Ok(profile)
+    }
+
+    #[allow(dead_code)]
+    pub fn update_profile(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        avatar_color: Option<&str>,
+        avatar_emoji: Option<&str>,
+    ) -> Result<BrowserProfile, String> {
+        let clean_id = sanitize_profile_id(id);
+        let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        let updated = {
+            let Some(existing) = guard.profiles.iter_mut().find(|p| p.id == clean_id) else {
+                return Err(format!("Profile not found: {clean_id}"));
+            };
+            if let Some(n) = name {
+                let t = n.trim();
+                if t.is_empty() {
+                    return Err("Profile name cannot be empty".to_string());
+                }
+                existing.name = t.chars().take(64).collect();
+            }
+            if let Some(c) = avatar_color {
+                let t = c.trim();
+                if !t.is_empty() {
+                    existing.avatar_color = t.chars().take(32).collect();
+                }
+            }
+            if let Some(em) = avatar_emoji {
+                let t = em.trim();
+                if !t.is_empty() {
+                    existing.avatar_emoji = t.chars().take(8).collect();
+                }
+            }
+            existing.clone()
+        };
+        save_profiles_manifest(&self.base_data_dir, &guard)
+            .map_err(|e| format!("Failed to save profiles manifest: {e}"))?;
+        Ok(updated)
+    }
+
+    #[allow(dead_code)]
+    pub fn delete_profile(&self, id: &str) -> Result<ProfilesManifest, String> {
+        let clean_id = sanitize_profile_id(id);
+        if clean_id == "default" {
+            return Err("Cannot delete the default profile".to_string());
+        }
+        let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.remove_profile(&clean_id) {
+            return Err(format!("Cannot remove profile: {clean_id}"));
+        }
+        save_profiles_manifest(&self.base_data_dir, &guard)
+            .map_err(|e| format!("Failed to save profiles manifest: {e}"))?;
+        Ok(guard.clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn set_active_profile(&self, id: &str) -> Result<ProfilesManifest, String> {
+        let clean_id = sanitize_profile_id(id);
+        let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.set_active_profile(&clean_id) {
+            return Err(format!("Profile not found: {clean_id}"));
+        }
+        let now = now_millis();
+        if let Some(p) = guard.profiles.iter_mut().find(|p| p.id == clean_id) {
+            p.last_used_at = now;
+        }
+        save_profiles_manifest(&self.base_data_dir, &guard)
+            .map_err(|e| format!("Failed to save profiles manifest: {e}"))?;
+        Ok(guard.clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn launch_profile_window(&self, profile_id: &str) -> Result<u32, String> {
+        let clean_id = sanitize_profile_id(profile_id);
+        {
+            let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+            if clean_id != "default" && !guard.profiles.iter().any(|p| p.id == clean_id) {
+                return Err(format!("Profile not found: {clean_id}"));
+            }
+            if let Some(p) = guard.profiles.iter_mut().find(|p| p.id == clean_id) {
+                p.last_used_at = now_millis();
+            }
+            let _ = save_profiles_manifest(&self.base_data_dir, &guard);
+        }
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+        let args = build_launch_profile_args(
+            &self.base_data_dir,
+            &StorageManager::default_data_dir(),
+            &clean_id,
+        );
+        let child = std::process::Command::new(exe)
+            .args(&args)
+            .spawn()
+            .map_err(|e| format!("Failed to launch profile '{clean_id}': {e}"))?;
+        Ok(child.id())
+    }
+
+    // --- Extensions Management (`extensions.json` in profile `data_dir`) ---
+
+    #[allow(dead_code)]
+    pub fn get_extensions(&self) -> ExtensionsManifest {
+        self.extensions
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| load_extensions_manifest(&self.data_dir))
+    }
+
+    #[allow(dead_code)]
+    pub fn set_extensions(&self, manifest: ExtensionsManifest) -> Result<(), String> {
+        save_extensions_manifest(&self.data_dir, &manifest)
+            .map_err(|e| format!("Failed to save extensions manifest: {e}"))?;
+        if let Ok(mut guard) = self.extensions.lock() {
+            *guard = manifest.clone();
+        }
+        if let Ok(mut st) = self.storage.lock() {
+            let _ = st.save_extensions(manifest);
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn upsert_extension(&self, ext: InstalledExtension) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        next.upsert(ext);
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_extension_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        if !next.set_enabled(id, enabled) {
+            return Err(format!("Extension not found: {id}"));
+        }
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_extension(&self, id: &str) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        if !next.remove(id) {
+            return Err(format!("Extension not found: {id}"));
+        }
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    #[allow(dead_code)]
+    pub fn reload_extensions_manifest(&self) -> ExtensionsManifest {
+        let loaded = load_extensions_manifest(&self.data_dir);
+        if let Ok(mut guard) = self.extensions.lock() {
+            *guard = loaded.clone();
+        }
+        loaded
+    }
+
+    // --- Shared WebView2 Tab Environment Manager ---
+
+    #[allow(dead_code)]
+    pub fn tab_env_config_snapshot(&self) -> TabEnvConfig {
+        self.tab_env_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn update_tab_env_config(&self, config: TabEnvConfig) {
+        if let Ok(mut cfg) = self.tab_env_config.lock() {
+            *cfg = config.clone();
+        }
+        if let Ok(guard) = self.tab_env_manager.lock() {
+            if let Some(ref mgr) = *guard {
+                if let Ok(mut m) = mgr.lock() {
+                    m.update_config(config);
+                }
+            }
+        }
+    }
+
+    /// Lazily initializes and returns the single process-wide `SharedTabEnvManager` on the UI thread.
+    #[allow(dead_code, clippy::arc_with_non_send_sync)]
+    pub fn get_or_init_tab_env_manager(
+        &self,
+        _hwnd_owner: isize,
+        data_dir: Option<&Path>,
+    ) -> Arc<Mutex<SharedTabEnvManager>> {
+        let mut guard = self
+            .tab_env_manager
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref existing) = *guard {
+            return Arc::clone(existing);
+        }
+        let mut cfg = self.tab_env_config_snapshot();
+        if let Some(dir) = data_dir {
+            cfg.data_root = dir.to_path_buf();
+        }
+        let mgr = Arc::new(Mutex::new(SharedTabEnvManager::new(cfg)));
+        *guard = Some(Arc::clone(&mgr));
+        mgr
+    }
+
+    #[allow(dead_code)]
+    pub fn has_tab_env_manager(&self) -> bool {
+        self.tab_env_manager
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+}
+
+/// Sanitizes a CLI or persisted profile identifier to `[a-zA-Z0-9_-]`, falling back to `"default"`.
+pub fn sanitize_profile_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_matches(['-', '_']);
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        "default".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_profile_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches(['-', '_']);
+    if trimmed.is_empty() {
+        "profile".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(crate) fn build_launch_profile_args(
+    base_data_dir: &Path,
+    default_data_dir: &Path,
+    profile_id: &str,
+) -> Vec<String> {
+    let clean_id = sanitize_profile_id(profile_id);
+    let mut args = vec![format!("--profile={clean_id}")];
+    if base_data_dir != default_data_dir {
+        args.push(format!("--user-data-dir={}", base_data_dir.display()));
+    }
+    args
 }
 
 pub(crate) fn notify_ticker_pair(wake: &(Mutex<bool>, Condvar)) {
@@ -887,5 +1306,108 @@ mod tests {
 
         unmount_partition_in(&mut map, "persist:work");
         assert!(!map.contains_key("persist:work"));
+    }
+
+    fn make_test_event_loop() -> tao::event_loop::EventLoop<UserEvent> {
+        let mut builder = tao::event_loop::EventLoopBuilder::<UserEvent>::with_user_event();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        builder.build()
+    }
+
+    #[test]
+    fn lazy_off_tunnel_uses_zero_threads_and_enables_quic() {
+        let dir = std::env::temp_dir().join(format!("aether-rt-lazy-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let event_loop = make_test_event_loop();
+        let proxy = event_loop.create_proxy();
+
+        let runtime = AppRuntime::initialize(dir.clone(), proxy, false);
+        assert!(runtime.profile_locked);
+        assert_eq!(runtime.profile_id, "default");
+        assert_eq!(runtime.effective_proxy_port.load(Ordering::Acquire), 0);
+        assert!(
+            !runtime.tab_args.contains("--proxy-server"),
+            "lazy Off mode must not inject --proxy-server"
+        );
+        assert!(
+            !runtime.tab_args.contains("--disable-quic"),
+            "lazy Off mode must not disable HTTP/3 QUIC"
+        );
+        let tunnel = runtime.tunnel.as_ref().expect("tunnel manager created");
+        assert!(
+            !tunnel.is_runtime_active(),
+            "lazy Off mode must spawn 0 Tokio/Tor/proxy threads until activated"
+        );
+        assert_eq!(tunnel.proxy_port(), 0);
+        assert_eq!(tunnel.status().mode, TunnelMode::Off);
+
+        // SharedTabEnvManager initializes lazily on demand
+        assert!(!runtime.has_tab_env_manager());
+        let env_mgr = runtime.get_or_init_tab_env_manager(0, None);
+        assert!(runtime.has_tab_env_manager());
+        let env_mgr2 = runtime.get_or_init_tab_env_manager(0, None);
+        assert!(Arc::ptr_eq(&env_mgr, &env_mgr2));
+
+        tunnel.shutdown();
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profiles_and_extensions_crud_and_launch_args_work() {
+        let dir = std::env::temp_dir().join(format!("aether-rt-prof-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let event_loop = make_test_event_loop();
+        let proxy = event_loop.create_proxy();
+
+        let runtime = AppRuntime::initialize(dir.clone(), proxy, false);
+        let initial = runtime.get_profiles();
+        assert_eq!(initial.active_profile_id, "default");
+        assert_eq!(initial.profiles.len(), 1);
+
+        let work = runtime
+            .create_profile("Work Profile", Some("#10b981"), Some("💼"))
+            .unwrap();
+        assert_eq!(work.id, "work-profile");
+        let updated = runtime
+            .update_profile(&work.id, Some("Work 2"), None, Some("🚀"))
+            .unwrap();
+        assert_eq!(updated.name, "Work 2");
+        assert_eq!(updated.avatar_emoji, "🚀");
+
+        assert!(runtime.delete_profile("default").is_err());
+        let after_del = runtime.delete_profile(&work.id).unwrap();
+        assert_eq!(after_del.profiles.len(), 1);
+
+        // Extensions CRUD
+        let ext = InstalledExtension {
+            id: "ext-1".into(),
+            name: "Sample Ext".into(),
+            version: "1.0.0".into(),
+            ..Default::default()
+        };
+        let m1 = runtime.upsert_extension(ext).unwrap();
+        assert_eq!(m1.extensions.len(), 1);
+        let m2 = runtime.set_extension_enabled("ext-1", false).unwrap();
+        assert!(!m2.get("ext-1").unwrap().enabled);
+        let m3 = runtime.remove_extension("ext-1").unwrap();
+        assert!(m3.extensions.is_empty());
+
+        // Sanitization & launch args
+        assert_eq!(sanitize_profile_id("../bad!id "), "badid");
+        assert_eq!(sanitize_profile_id("!!!"), "default");
+        let args = build_launch_profile_args(&dir, Path::new("C:\\Other"), "work-1");
+        assert_eq!(args[0], "--profile=work-1");
+        assert!(args[1].starts_with("--user-data-dir="));
+
+        if let Some(ref t) = runtime.tunnel {
+            t.shutdown();
+        }
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

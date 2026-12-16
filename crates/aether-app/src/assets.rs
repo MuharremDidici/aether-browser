@@ -12,6 +12,8 @@ pub struct RendererAssets;
 const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';";
 const MAX_FAVICON_CACHE_ENTRIES: usize = 256;
 const MAX_FAVICON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 24;
+const MAX_THUMBNAIL_CACHE_BYTES: usize = 6 * 1024 * 1024;
 
 #[derive(Clone)]
 struct CachedFavicon {
@@ -68,6 +70,141 @@ static FAVICON_CACHE: OnceLock<Mutex<FaviconLruCache>> = OnceLock::new();
 
 fn favicon_cache() -> &'static Mutex<FaviconLruCache> {
     FAVICON_CACHE.get_or_init(|| Mutex::new(FaviconLruCache::new(MAX_FAVICON_CACHE_ENTRIES)))
+}
+
+struct ThumbnailLruCache {
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+    entries: HashMap<String, Vec<u8>>,
+    order: VecDeque<String>,
+}
+
+impl ThumbnailLruCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1),
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_string());
+    }
+
+    fn insert(&mut self, key: String, bytes: Vec<u8>) -> bool {
+        if bytes.is_empty() || bytes.len() > self.max_bytes {
+            return false;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+            self.order.retain(|existing| existing != &key);
+        }
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes.saturating_add(bytes.len()) > self.max_bytes
+        {
+            if let Some(oldest) = self.order.pop_front() {
+                if let Some(evicted) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+                }
+            } else {
+                break;
+            }
+        }
+        self.total_bytes += bytes.len();
+        self.order.push_back(key.clone());
+        self.entries.insert(key, bytes);
+        true
+    }
+
+    fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+        let found = self.entries.get(key).cloned()?;
+        self.touch(key);
+        Some(found)
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        self.order.retain(|existing| existing != key);
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+static THUMBNAIL_CACHE: OnceLock<Mutex<ThumbnailLruCache>> = OnceLock::new();
+
+fn thumbnail_cache() -> &'static Mutex<ThumbnailLruCache> {
+    THUMBNAIL_CACHE.get_or_init(|| {
+        Mutex::new(ThumbnailLruCache::new(
+            MAX_THUMBNAIL_CACHE_ENTRIES,
+            MAX_THUMBNAIL_CACHE_BYTES,
+        ))
+    })
+}
+
+/// Validates that `tab_id` contains only safe thumbnail path characters (`[a-zA-Z0-9_-]`).
+pub fn is_valid_thumbnail_tab_id(tab_id: &str) -> bool {
+    !tab_id.is_empty()
+        && tab_id.len() <= 128
+        && tab_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Registers a captured tab PNG thumbnail in the bounded LRU cache (max 24 entries / ~6 MB)
+/// and returns `"aether-chrome://localhost/thumb/<tab_id>"`.
+#[allow(dead_code)]
+pub fn register_tab_thumbnail_png(tab_id: &str, png_bytes: Vec<u8>) -> Option<String> {
+    if !is_valid_thumbnail_tab_id(tab_id)
+        || png_bytes.is_empty()
+        || png_bytes.len() > MAX_THUMBNAIL_CACHE_BYTES
+    {
+        return None;
+    }
+    let inserted = thumbnail_cache()
+        .lock()
+        .map(|mut cache| cache.insert(tab_id.to_string(), png_bytes))
+        .unwrap_or(false);
+    inserted.then(|| format!("aether-chrome://localhost/thumb/{tab_id}"))
+}
+
+/// Removes a tab thumbnail entry from the bounded LRU cache when the tab closes.
+#[allow(dead_code)]
+pub fn remove_tab_thumbnail(tab_id: &str) {
+    if !is_valid_thumbnail_tab_id(tab_id) {
+        return;
+    }
+    if let Ok(mut cache) = thumbnail_cache().lock() {
+        cache.remove(tab_id);
+    }
+}
+
+/// Clears all cached tab thumbnails (e.g. on Panic Burn or profile reset).
+#[allow(dead_code)]
+pub fn clear_tab_thumbnails() {
+    if let Ok(mut cache) = thumbnail_cache().lock() {
+        cache.clear();
+    }
+}
+
+fn get_cached_tab_thumbnail(tab_id: &str) -> Option<Vec<u8>> {
+    thumbnail_cache()
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(tab_id))
 }
 
 fn is_valid_image_mime(mime: &str) -> bool {
@@ -264,6 +401,29 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header("X-Content-Type-Options", "nosniff")
             .header("Content-Security-Policy", CHROME_CSP)
             .body(std::borrow::Cow::Borrowed(b"Favicon not found" as &[u8]))
+            .unwrap_or_else(|_| internal_error_response());
+    }
+
+    if let Some(tab_id) = lookup.strip_prefix("thumb/") {
+        if is_valid_thumbnail_tab_id(tab_id) {
+            if let Some(bytes) = get_cached_tab_thumbnail(tab_id) {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", CHROME_CSP)
+                    .body(std::borrow::Cow::Owned(bytes))
+                    .unwrap_or_else(|_| internal_error_response());
+            }
+        }
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", CHROME_CSP)
+            .body(std::borrow::Cow::Borrowed(b"Thumbnail not found" as &[u8]))
             .unwrap_or_else(|_| internal_error_response());
     }
 
@@ -571,5 +731,80 @@ mod tests {
             cache.get("k3").map(|v| (v.mime, v.bytes)),
             Some(("image/webp".into(), vec![3]))
         );
+    }
+
+    #[test]
+    fn thumbnail_cache_registers_serves_ignores_query_and_clears() {
+        super::clear_tab_thumbnails();
+        let png = b"\x89PNG\r\n\x1a\nthumb-data".to_vec();
+        let url = super::register_tab_thumbnail_png("tab_abc-123", png.clone())
+            .expect("valid thumbnail registers");
+        assert_eq!(url, "aether-chrome://localhost/thumb/tab_abc-123");
+
+        let resp = handle_aether_protocol(&format!("{url}?v=42"));
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(resp.body().as_ref(), png.as_slice());
+
+        // Wry-rewritten origin also works
+        let rewritten =
+            handle_aether_protocol("https://aether-chrome.localhost/thumb/tab_abc-123?v=99");
+        assert_eq!(rewritten.status(), StatusCode::OK);
+
+        super::remove_tab_thumbnail("tab_abc-123");
+        assert_eq!(handle_aether_protocol(&url).status(), StatusCode::NOT_FOUND);
+
+        assert!(super::register_tab_thumbnail_png("../escape", png.clone()).is_none());
+        assert!(super::register_tab_thumbnail_png("bad/id", png.clone()).is_none());
+        assert!(super::register_tab_thumbnail_png("", png).is_none());
+        assert!(super::register_tab_thumbnail_png("tab-empty", Vec::new()).is_none());
+    }
+
+    #[test]
+    fn thumbnail_lru_cache_enforces_entry_and_byte_caps() {
+        let mut cache = super::ThumbnailLruCache::new(3, 10);
+        assert!(cache.insert("t1".into(), vec![1, 2, 3, 4]));
+        assert!(cache.insert("t2".into(), vec![5, 6, 7, 8]));
+        // Touch t1 so t2 is LRU
+        assert!(cache.get("t1").is_some());
+        // Adding 4 bytes exceeds 10-byte cap -> evicts t2 (LRU)
+        assert!(cache.insert("t3".into(), vec![9, 10, 11, 12]));
+        assert!(cache.get("t1").is_some());
+        assert!(cache.get("t2").is_none());
+        assert!(cache.get("t3").is_some());
+        assert!(cache.total_bytes <= 10);
+
+        // Entry cap test (24 entries max via constants)
+        let mut cap_cache = super::ThumbnailLruCache::new(
+            super::MAX_THUMBNAIL_CACHE_ENTRIES,
+            super::MAX_THUMBNAIL_CACHE_BYTES,
+        );
+        for i in 0..30 {
+            assert!(cap_cache.insert(format!("tab-{i}"), vec![i as u8; 16]));
+        }
+        assert_eq!(cap_cache.entries.len(), super::MAX_THUMBNAIL_CACHE_ENTRIES);
+        assert!(cap_cache.get("tab-0").is_none());
+        assert!(cap_cache.get("tab-29").is_some());
+
+        // Oversized single payload is rejected
+        assert!(!cap_cache.insert(
+            "too-big".into(),
+            vec![0u8; super::MAX_THUMBNAIL_CACHE_BYTES + 1]
+        ));
+
+        cap_cache.clear();
+        assert_eq!(cap_cache.entries.len(), 0);
+        assert_eq!(cap_cache.total_bytes, 0);
     }
 }
