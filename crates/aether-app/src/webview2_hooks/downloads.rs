@@ -47,6 +47,31 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
     ".sh",
 ];
 
+/// Validates that a download URL uses a safe web-origin or in-memory scheme
+/// (`https://`, `http://`, `blob:`, `data:`), rejecting local/OS protocol handlers
+/// (`file://`, `javascript:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `smb:`, etc.).
+pub fn is_allowed_download_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" | "http" => parsed.has_host(),
+        "blob" => {
+            let inner = parsed.path().trim().to_ascii_lowercase();
+            !inner.is_empty()
+                && (inner.starts_with("https://")
+                    || inner.starts_with("http://")
+                    || inner.starts_with("null/"))
+        }
+        "data" => !parsed.path().trim().is_empty(),
+        _ => false,
+    }
+}
+
 pub fn inspect_download_safety(filename: &str) -> (bool, Option<String>) {
     let lower = filename.trim().to_ascii_lowercase();
     for ext in DANGEROUS_EXTENSIONS {
@@ -377,6 +402,10 @@ mod imp {
                     } else {
                         String::new()
                     };
+                    if !is_allowed_download_url(&dl_url) {
+                        let _ = args.SetCancel(true);
+                        return Ok(());
+                    }
                     let mut mime_raw = PWSTR::null();
                     let mime_type = if op.MimeType(&mut mime_raw).is_ok() {
                         take_pwstr(mime_raw)
@@ -738,8 +767,9 @@ pub use imp::{
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_file_sha256, inspect_download_safety, resolve_unique_download_path,
-        should_emit_download_progress, DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS,
+        compute_file_sha256, inspect_download_safety, is_allowed_download_url,
+        resolve_unique_download_path, should_emit_download_progress,
+        DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS,
     };
 
     #[test]
@@ -843,5 +873,47 @@ mod tests {
             .and_then(|s| s.to_str())
             .is_some_and(|name| name.starts_with("dup-") && name.ends_with(".txt")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_allowed_download_url_permits_web_schemes_and_blocks_dangerous_handlers() {
+        for allowed in [
+            "https://example.com/archive.zip",
+            "http://downloads.example.org/file.tar.gz",
+            "  https://cdn.example.com/app.pdf  ",
+            "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+            "blob:http://localhost:3000/1234",
+            "blob:null/1234",
+            "data:text/plain;base64,SGVsbG8=",
+        ] {
+            assert!(
+                is_allowed_download_url(allowed),
+                "expected {allowed} to be allowed"
+            );
+        }
+
+        for blocked in [
+            "",
+            "   ",
+            "file:///C:/Windows/System32/cmd.exe",
+            r"\\10.0.0.1\share\payload.exe",
+            "javascript:alert(1)",
+            "vbscript:msgbox(1)",
+            "ms-msdt:/id PCWDiagnostic /skip force",
+            "search-ms:query=passwords",
+            "smb://192.168.1.10/share/file.exe",
+            "ftp://example.com/file.bin",
+            "about:blank",
+            "blob:file:///C:/secret.txt",
+            "blob:javascript:alert(1)",
+            "data:",
+            "https://",
+            "https://example.com/a\nb",
+        ] {
+            assert!(
+                !is_allowed_download_url(blocked),
+                "expected {blocked} to be rejected"
+            );
+        }
     }
 }

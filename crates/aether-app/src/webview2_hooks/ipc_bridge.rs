@@ -216,24 +216,27 @@ mod imp {
     }
 
     pub fn show_selection_translation(webview: &WebView, translated: &str) {
-        let txt_json = serde_json::to_string(translated).unwrap_or_else(|_| "\"\"".into());
-        let js = format!(
-            "window.__aetherShowSelectionTranslation && window.__aetherShowSelectionTranslation({txt_json});"
-        );
-        let _ = webview.evaluate_script(&js);
+        let payload = serde_json::json!({
+            "__aetherBridge": "selection-translation",
+            "text": translated,
+        })
+        .to_string();
+        let _ = post_chrome_json(webview, &payload);
     }
 
     #[allow(dead_code)]
     pub fn update_selection_toolbar_locale(webview: &WebView, locale: &LocaleStrings) {
-        let labels_json = serde_json::json!({
-            "copy": locale.mini_copy,
-            "search": locale.mini_search,
-            "open": locale.mini_open,
-            "translate": locale.mini_translate,
+        let payload = serde_json::json!({
+            "__aetherBridge": "selection-labels",
+            "labels": {
+                "copy": locale.mini_copy,
+                "search": locale.mini_search,
+                "open": locale.mini_open,
+                "translate": locale.mini_translate,
+            },
         })
         .to_string();
-        let js = format!("window.__aetherSelectionLabels = {labels_json};");
-        let _ = webview.evaluate_script(&js);
+        let _ = post_chrome_json(webview, &payload);
     }
 
     /// Injects saved credentials into the active page's visible login form (top frame only),
@@ -378,8 +381,9 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  if (window.__aetherPasswordMgrInit) return;
-  Object.defineProperty(window, '__aetherPasswordMgrInit', {{ value: true, enumerable: false }});
+  let passwordMgrInit = false;
+  if (passwordMgrInit) return;
+  passwordMgrInit = true;
   const TOKEN_JSON = {token_literal};
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
@@ -708,12 +712,14 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  if (window.__aetherSelectionInit) return;
-  Object.defineProperty(window, '__aetherSelectionInit', {{ value: true, enumerable: false }});
-  window.__aetherSelectionLabels = {labels_json};
+  let selectionInit = false;
+  if (selectionInit) return;
+  selectionInit = true;
+  let selectionLabels = {labels_json};
   const TOKEN_JSON = {token_literal};
-  const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
-    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+  const wvBridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+  const postMsg = wvBridge && wvBridge.postMessage
+    ? wvBridge.postMessage.bind(wvBridge)
     : null;
   const jsonStringify = JSON.stringify;
   const strFn = String;
@@ -734,7 +740,7 @@ mod imp {
     host = null; shadow = null; transBox = null;
   }};
 
-  window.__aetherShowSelectionTranslation = (translated) => {{
+  const showSelectionTranslation = (translated) => {{
     if (!transBox) {{
       showPill();
     }}
@@ -753,6 +759,24 @@ mod imp {
     shadow.appendChild(wrap);
     document.documentElement.appendChild(host);
   }};
+
+  if (wvBridge && wvBridge.addEventListener) {{
+    wvBridge.addEventListener('message', (ev) => {{
+      if (!ev || ev.isTrusted === false) return;
+      const d = ev.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.__aetherBridge === 'selection-translation') {{
+        showSelectionTranslation(typeof d.text === 'string' ? d.text : '');
+      }} else if (d.__aetherBridge === 'selection-labels' && d.labels && typeof d.labels === 'object') {{
+        selectionLabels = {{
+          copy: typeof d.labels.copy === 'string' ? d.labels.copy : selectionLabels.copy,
+          search: typeof d.labels.search === 'string' ? d.labels.search : selectionLabels.search,
+          open: typeof d.labels.open === 'string' ? d.labels.open : selectionLabels.open,
+          translate: typeof d.labels.translate === 'string' ? d.labels.translate : selectionLabels.translate,
+        }};
+      }}
+    }});
+  }}
 
   const looksLikeUrl = (s) => /^(https?:\/\/\S+|[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?)$/i.test(s.trim());
   const deepActiveElement = () => {{
@@ -814,7 +838,7 @@ mod imp {
       return b;
     }};
 
-    const L = window.__aetherSelectionLabels || {{ copy: 'Copy', search: 'Search', open: 'Open', translate: 'Translate' }};
+    const L = selectionLabels || {{ copy: 'Copy', search: 'Search', open: 'Open', translate: 'Translate' }};
     row.appendChild(mkBtn(L.copy || 'Copy', (b) => {{
       try {{ navigator.clipboard.writeText(lastText); }} catch (_) {{}}
       sendAuthenticated('copy', lastText);
@@ -884,8 +908,9 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  if (window.__aetherMediaScrollInit) return;
-  Object.defineProperty(window, '__aetherMediaScrollInit', {{ value: true, enumerable: false }});
+  let mediaScrollInit = false;
+  if (mediaScrollInit) return;
+  mediaScrollInit = true;
   const TOKEN_JSON = {token_literal};
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
@@ -1184,11 +1209,29 @@ mod tests {
     fn combined_page_bridge_js_isolates_all_three_guards_in_single_script() {
         let js =
             build_combined_page_bridge_js("tok-combined-999", &LocaleStrings::for_language("en"));
-        assert!(js.contains("window.__aetherSelectionInit"));
-        assert!(js.contains("window.__aetherPasswordMgrInit"));
-        assert!(js.contains("window.__aetherMediaScrollInit"));
+        assert!(js.contains("let selectionInit = false;"));
+        assert!(js.contains("let passwordMgrInit = false;"));
+        assert!(js.contains("let mediaScrollInit = false;"));
+        assert!(js.contains("showSelectionTranslation"));
+        assert!(js.contains("selectionLabels"));
         assert!(js.contains("tok-combined-999"));
         assert_eq!(js.matches("  try { (() => {").count(), 3);
         assert_eq!(js.matches("})(); } catch (_) {}").count(), 3);
+
+        // Zero page-visible window.__aether* globals may leak onto window
+        for forbidden in [
+            "window.__aether",
+            "__aetherPasswordMgrInit",
+            "__aetherSelectionInit",
+            "__aetherSelectionLabels",
+            "__aetherShowSelectionTranslation",
+            "__aetherMediaScrollInit",
+            "Object.defineProperty(window, '__aether",
+        ] {
+            assert!(
+                !js.contains(forbidden),
+                "unexpected global leak marker {forbidden} in page bridge JS"
+            );
+        }
     }
 }

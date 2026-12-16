@@ -1,5 +1,5 @@
-//! Windows Hello / OS user-consent verification and DPAPI vault-identity key wrapping
-//! (`vault.hello.json`) for Password Vault Pro.
+//! Windows Hello / OS user-consent verification and TPM-CNG / DPAPI vault-identity
+//! key wrapping (`vault.hello.json`) for Password Vault Pro.
 
 use crate::locale_strings::current_global_locale;
 use aether_core::models::{now_millis, VaultHelloStatus, VaultStatus};
@@ -14,10 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 pub const VAULT_HELLO_FILE: &str = "vault.hello.json";
+pub const HELLO_PROTECTION_TPM_CNG: &str = "tpm-cng";
+pub const HELLO_PROTECTION_DPAPI_FALLBACK: &str = "dpapi-fallback";
 const HELLO_DPAPI_CONTEXT_PREFIX: &[u8] = b"aether-vault:hello-dpapi-v1:";
+const HELLO_TPM_KEY_CONTEXT_PREFIX: &[u8] = b"aether-vault:tpm-cng-key-v2:";
+const HELLO_TPM_ENVELOPE_PREFIX: &str = "tpm-cng:v2:";
 const HELLO_PAYLOAD_MAGIC: &[u8; 15] = b"AETHER-HELLO-V1";
 const HELLO_PAYLOAD_LEN: usize = 15 + 32 + 32;
-const HELLO_RECORD_VERSION: u32 = 1;
+const HELLO_TPM_PAYLOAD_MAGIC: &[u8; 15] = b"AETHER-HELLO-V2";
+const HELLO_TPM_PAYLOAD_LEN: usize = 15 + 32 + 32 + 32;
+const HELLO_RECORD_VERSION_V1: u32 = 1;
+const HELLO_RECORD_VERSION: u32 = 2;
 
 static CACHED_OS_AVAILABILITY: AtomicU8 = AtomicU8::new(0);
 const AVAIL_UNAVAILABLE: u8 = 1;
@@ -39,7 +46,7 @@ pub struct HelloAvailability {
     pub unavailable_reason: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultHelloRecord {
     pub version: u32,
@@ -48,6 +55,8 @@ pub struct VaultHelloRecord {
     pub created_at: u64,
     #[serde(default)]
     pub clear_on_lock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<String>,
 }
 
 /// 32-byte key wrapper that zeroizes its contents immediately on `Drop`.
@@ -119,6 +128,19 @@ pub(crate) fn map_credui_status_and_logon(
     HelloVerificationOutcome::Verified
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn sid_bytes_equal(a: &[u8], b: &[u8]) -> bool {
+    !a.is_empty() && constant_time_eq(a, b)
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn verify_sid_pair_matches(a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
+    match (a, b) {
+        (Some(sa), Some(sb)) => sid_bytes_equal(sa, sb),
+        _ => false,
+    }
+}
+
 pub fn hello_file_path(profile_dir: &Path) -> PathBuf {
     profile_dir.join(VAULT_HELLO_FILE)
 }
@@ -162,13 +184,50 @@ pub fn compute_dpapi_entropy(vault_salt: &[u8], profile_dir: &Path) -> [u8; 32] 
     hasher.finalize().into()
 }
 
-pub fn read_hello_record(profile_dir: &Path) -> Option<VaultHelloRecord> {
-    let raw = fs::read_to_string(hello_file_path(profile_dir)).ok()?;
-    let record = serde_json::from_str::<VaultHelloRecord>(&raw).ok()?;
-    if record.version != HELLO_RECORD_VERSION || record.sealed_key.is_empty() {
+/// Derives a deterministic CNG TPM KSP persisted key container name bound to both the
+/// canonicalized profile directory and the vault salt SHA-256 hex digest.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn compute_tpm_key_name(profile_dir: &Path, salt_hash_hex: &str) -> String {
+    let canonical = profile_dir
+        .canonicalize()
+        .unwrap_or_else(|_| profile_dir.to_path_buf());
+    let canonical_utf8 = canonical.to_string_lossy();
+    let mut hasher = Sha256::new();
+    hasher.update(HELLO_TPM_KEY_CONTEXT_PREFIX);
+    hasher.update(salt_hash_hex.as_bytes());
+    hasher.update(canonical_utf8.as_bytes());
+    let digest: [u8; 32] = hasher.finalize().into();
+    format!("AetherVaultHello_{}", &hex_encode(&digest)[..24])
+}
+
+/// Parses and validates a `vault.hello.json` v1 or v2 record string.
+pub fn parse_hello_record(raw: &str) -> Option<VaultHelloRecord> {
+    let record = serde_json::from_str::<VaultHelloRecord>(raw).ok()?;
+    if record.sealed_key.is_empty() || record.vault_salt_sha256.is_empty() {
         return None;
     }
-    Some(record)
+    match record.version {
+        HELLO_RECORD_VERSION_V1 => Some(record),
+        HELLO_RECORD_VERSION => match record.protection.as_deref() {
+            Some(HELLO_PROTECTION_TPM_CNG | HELLO_PROTECTION_DPAPI_FALLBACK) => Some(record),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn read_hello_record(profile_dir: &Path) -> Option<VaultHelloRecord> {
+    let raw = fs::read_to_string(hello_file_path(profile_dir)).ok()?;
+    parse_hello_record(&raw)
+}
+
+/// Returns `true` when the active `vault.hello.json` enrollment uses v2 TPM-CNG hardware wrapping.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn is_hello_hardware_backed(profile_dir: &Path) -> bool {
+    read_hello_record(profile_dir).is_some_and(|r| {
+        r.version == HELLO_RECORD_VERSION
+            && r.protection.as_deref() == Some(HELLO_PROTECTION_TPM_CNG)
+    })
 }
 
 pub fn is_hello_enrolled(profile_dir: &Path, vault_salt: Option<&[u8]>) -> bool {
@@ -186,6 +245,49 @@ pub fn should_clear_on_lock(profile_dir: &Path) -> bool {
     read_hello_record(profile_dir).is_some_and(|r| r.clear_on_lock)
 }
 
+fn seal_hello_dpapi(
+    profile_dir: &Path,
+    vault_salt: &[u8],
+    salt_hash: &[u8; 32],
+    derived_key: &[u8; 32],
+) -> Result<String, String> {
+    let mut payload = [0u8; HELLO_PAYLOAD_LEN];
+    payload[..15].copy_from_slice(HELLO_PAYLOAD_MAGIC);
+    payload[15..47].copy_from_slice(salt_hash);
+    payload[47..79].copy_from_slice(derived_key);
+
+    let mut entropy = compute_dpapi_entropy(vault_salt, profile_dir);
+    let sealed_res = encrypt_secret_bytes_with_entropy(&payload, &entropy);
+    zeroize_bytes(&mut payload);
+    zeroize_bytes(&mut entropy);
+    sealed_res
+}
+
+fn unseal_hello_dpapi(
+    profile_dir: &Path,
+    vault_salt: &[u8],
+    expected_salt_sha256: &[u8; 32],
+    sealed_key: &str,
+) -> Result<ZeroizedKey, String> {
+    let mut entropy = compute_dpapi_entropy(vault_salt, profile_dir);
+    let decrypt_res = decrypt_secret_bytes_with_entropy(sealed_key, &entropy);
+    zeroize_bytes(&mut entropy);
+    let mut plain = decrypt_res?;
+
+    if plain.len() != HELLO_PAYLOAD_LEN
+        || !constant_time_eq(&plain[..15], HELLO_PAYLOAD_MAGIC)
+        || !constant_time_eq(&plain[15..47], expected_salt_sha256)
+    {
+        zeroize_bytes(&mut plain);
+        return Err("Unsealed Windows Hello payload failed identity verification".to_string());
+    }
+
+    let mut out = ZeroizedKey([0u8; 32]);
+    out.0.copy_from_slice(&plain[47..79]);
+    zeroize_bytes(&mut plain);
+    Ok(out)
+}
+
 pub fn seal_hello_key(
     profile_dir: &Path,
     vault_salt: &[u8],
@@ -196,23 +298,35 @@ pub fn seal_hello_key(
         return Err("Vault salt is too short for Windows Hello binding".to_string());
     }
     let salt_hash = sha256_bytes(vault_salt);
-    let mut payload = [0u8; HELLO_PAYLOAD_LEN];
-    payload[..15].copy_from_slice(HELLO_PAYLOAD_MAGIC);
-    payload[15..47].copy_from_slice(&salt_hash);
-    payload[47..79].copy_from_slice(derived_key);
+    let salt_hash_hex = hex_encode(&salt_hash);
 
-    let mut entropy = compute_dpapi_entropy(vault_salt, profile_dir);
-    let sealed_res = encrypt_secret_bytes_with_entropy(&payload, &entropy);
-    zeroize_bytes(&mut payload);
-    zeroize_bytes(&mut entropy);
-    let sealed_key = sealed_res?;
+    let mut context_hash = compute_dpapi_entropy(vault_salt, profile_dir);
+    let mut tpm_payload = [0u8; HELLO_TPM_PAYLOAD_LEN];
+    tpm_payload[..15].copy_from_slice(HELLO_TPM_PAYLOAD_MAGIC);
+    tpm_payload[15..47].copy_from_slice(&salt_hash);
+    tpm_payload[47..79].copy_from_slice(&context_hash);
+    tpm_payload[79..111].copy_from_slice(derived_key);
+
+    let key_name = compute_tpm_key_name(profile_dir, &salt_hash_hex);
+    let tpm_sealed = platform::try_seal_tpm_cng(&key_name, &tpm_payload);
+    zeroize_bytes(&mut tpm_payload);
+    zeroize_bytes(&mut context_hash);
+
+    let (sealed_key, protection) = match tpm_sealed {
+        Ok(sealed) => (sealed, HELLO_PROTECTION_TPM_CNG.to_string()),
+        Err(_) => (
+            seal_hello_dpapi(profile_dir, vault_salt, &salt_hash, derived_key)?,
+            HELLO_PROTECTION_DPAPI_FALLBACK.to_string(),
+        ),
+    };
 
     let record = VaultHelloRecord {
         version: HELLO_RECORD_VERSION,
-        vault_salt_sha256: hex_encode(&salt_hash),
+        vault_salt_sha256: salt_hash_hex,
         sealed_key,
         created_at: now_millis(),
         clear_on_lock,
+        protection: Some(protection),
     };
     let json_bytes = serde_json::to_vec_pretty(&record)
         .map_err(|e| format!("Failed to serialize vault.hello.json: {e}"))?;
@@ -232,27 +346,55 @@ pub fn unseal_hello_key(profile_dir: &Path, vault_salt: &[u8]) -> Result<Zeroize
         return Err("Windows Hello enrollment does not match active vault identity".to_string());
     }
 
-    let mut entropy = compute_dpapi_entropy(vault_salt, profile_dir);
-    let decrypt_res = decrypt_secret_bytes_with_entropy(&record.sealed_key, &entropy);
-    zeroize_bytes(&mut entropy);
-    let mut plain = decrypt_res?;
-
-    if plain.len() != HELLO_PAYLOAD_LEN
-        || !constant_time_eq(&plain[..15], HELLO_PAYLOAD_MAGIC)
-        || !constant_time_eq(&plain[15..47], &expected_salt_sha256)
-    {
-        zeroize_bytes(&mut plain);
-        return Err("Unsealed Windows Hello payload failed identity verification".to_string());
+    match (record.version, record.protection.as_deref()) {
+        (HELLO_RECORD_VERSION_V1, _) => unseal_hello_dpapi(
+            profile_dir,
+            vault_salt,
+            &expected_salt_sha256,
+            &record.sealed_key,
+        ),
+        (HELLO_RECORD_VERSION, Some(HELLO_PROTECTION_DPAPI_FALLBACK)) => unseal_hello_dpapi(
+            profile_dir,
+            vault_salt,
+            &expected_salt_sha256,
+            &record.sealed_key,
+        ),
+        (HELLO_RECORD_VERSION, Some(HELLO_PROTECTION_TPM_CNG)) => {
+            let key_name = compute_tpm_key_name(profile_dir, &expected_salt_hex);
+            let mut plain = platform::try_unseal_tpm_cng(&key_name, &record.sealed_key)?;
+            let mut expected_context = compute_dpapi_entropy(vault_salt, profile_dir);
+            let valid = plain.len() == HELLO_TPM_PAYLOAD_LEN
+                && constant_time_eq(&plain[..15], HELLO_TPM_PAYLOAD_MAGIC)
+                && constant_time_eq(&plain[15..47], &expected_salt_sha256)
+                && constant_time_eq(&plain[47..79], &expected_context);
+            zeroize_bytes(&mut expected_context);
+            if !valid {
+                zeroize_bytes(&mut plain);
+                return Err(
+                    "Unsealed TPM-CNG Windows Hello payload failed identity verification"
+                        .to_string(),
+                );
+            }
+            let mut out = ZeroizedKey([0u8; 32]);
+            out.0.copy_from_slice(&plain[79..111]);
+            zeroize_bytes(&mut plain);
+            Ok(out)
+        }
+        _ => Err("Unsupported Windows Hello enrollment format".to_string()),
     }
-
-    let mut out = ZeroizedKey([0u8; 32]);
-    out.0.copy_from_slice(&plain[47..79]);
-    zeroize_bytes(&mut plain);
-    Ok(out)
 }
 
-/// Overwrites `vault.hello.json` with zeros if present and removes it from disk.
+/// Overwrites `vault.hello.json` with zeros if present, deletes any associated TPM-CNG key,
+/// and removes `vault.hello.json` from disk.
 pub fn wipe_vault_hello_state(profile_dir: &Path) {
+    if let Some(record) = read_hello_record(profile_dir) {
+        if record.version == HELLO_RECORD_VERSION
+            && record.protection.as_deref() == Some(HELLO_PROTECTION_TPM_CNG)
+        {
+            let key_name = compute_tpm_key_name(profile_dir, &record.vault_salt_sha256);
+            platform::delete_tpm_cng_key(&key_name);
+        }
+    }
     let path = hello_file_path(profile_dir);
     if let Ok(meta) = fs::metadata(&path) {
         let len = usize::try_from(meta.len()).unwrap_or(4096).min(64 * 1024);
@@ -399,8 +541,10 @@ pub fn enrich_vault_status(
 mod platform {
     use super::{
         map_credui_status_and_logon, should_fallback_to_interactive_logon, utf16_cstr_is_empty,
-        zeroize_bytes, HelloAvailability, HelloVerificationOutcome, ZeroizedUtf16Buf,
+        verify_sid_pair_matches, zeroize_bytes, HelloAvailability, HelloVerificationOutcome,
+        ZeroizedUtf16Buf, HELLO_TPM_ENVELOPE_PREFIX,
     };
+    use base64::Engine as _;
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
@@ -417,15 +561,321 @@ mod platform {
         CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUI_INFOW, CRED_PACK_FLAGS,
         CRED_PACK_PROTECTED_CREDENTIALS,
     };
+    use windows::Win32::Security::Cryptography::{
+        NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptEncrypt, NCryptFinalizeKey,
+        NCryptFreeObject, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
+        AT_KEYEXCHANGE, BCRYPT_OAEP_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_SHA256_ALGORITHM,
+        MS_PLATFORM_CRYPTO_PROVIDER, NCRYPT_HANDLE, NCRYPT_KEY_HANDLE, NCRYPT_LENGTH_PROPERTY,
+        NCRYPT_OVERWRITE_KEY_FLAG, NCRYPT_PAD_OAEP_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_SILENT_FLAG,
+    };
     use windows::Win32::Security::{
-        LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_LOGON_UNLOCK, LOGON32_PROVIDER_DEFAULT,
+        EqualSid, GetLengthSid, GetTokenInformation, LogonUserW, TokenUser,
+        LOGON32_LOGON_INTERACTIVE, LOGON32_LOGON_UNLOCK, LOGON32_PROVIDER_DEFAULT, TOKEN_QUERY,
+        TOKEN_USER,
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && !self.0 .0.is_null() {
+                // SAFETY: Closes a Win32 handle owned by this guard.
+                let _ = unsafe { CloseHandle(self.0) };
+                self.0 = HANDLE::default();
+            }
+        }
+    }
+
+    struct NCryptProvGuard(NCRYPT_PROV_HANDLE);
+
+    impl Drop for NCryptProvGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: Frees CNG storage provider handle acquired via `NCryptOpenStorageProvider`.
+                let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0 .0)) };
+                self.0 = NCRYPT_PROV_HANDLE::default();
+            }
+        }
+    }
+
+    struct NCryptKeyGuard(NCRYPT_KEY_HANDLE);
+
+    impl NCryptKeyGuard {
+        fn disarm(mut self) -> NCRYPT_KEY_HANDLE {
+            let h = self.0;
+            self.0 = NCRYPT_KEY_HANDLE::default();
+            h
+        }
+    }
+
+    impl Drop for NCryptKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: Frees CNG key handle acquired via `NCryptCreatePersistedKey` / `NCryptOpenKey`.
+                let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0 .0)) };
+                self.0 = NCRYPT_KEY_HANDLE::default();
+            }
+        }
+    }
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub(super) fn try_seal_tpm_cng(key_name: &str, payload: &[u8]) -> Result<String, String> {
+        let mut prov = NCRYPT_PROV_HANDLE::default();
+        // SAFETY: Opens the Windows Platform Crypto Provider (TPM KSP) without UI.
+        unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }
+            .map_err(|e| format!("TPM KSP unavailable: {e}"))?;
+        let prov_guard = NCryptProvGuard(prov);
+
+        let key_name_w = to_wide_z(key_name);
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        // SAFETY: Creates a persisted non-exportable RSA key in the user's TPM KSP.
+        unsafe {
+            NCryptCreatePersistedKey(
+                prov_guard.0,
+                &mut key,
+                BCRYPT_RSA_ALGORITHM,
+                PCWSTR(key_name_w.as_ptr()),
+                AT_KEYEXCHANGE,
+                NCRYPT_OVERWRITE_KEY_FLAG,
+            )
+        }
+        .map_err(|e| format!("Failed creating TPM-CNG key: {e}"))?;
+        let key_guard = NCryptKeyGuard(key);
+
+        let key_bits: [u8; 4] = 2048u32.to_ne_bytes();
+        // SAFETY: Sets RSA-2048 bit length property on the pending CNG key handle.
+        unsafe {
+            NCryptSetProperty(
+                NCRYPT_HANDLE(key_guard.0 .0),
+                NCRYPT_LENGTH_PROPERTY,
+                &key_bits,
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|e| format!("Failed setting TPM-CNG RSA-2048 length: {e}"))?;
+
+        // SAFETY: Finalizes the hardware-backed RSA key inside the TPM silently.
+        unsafe { NCryptFinalizeKey(key_guard.0, NCRYPT_SILENT_FLAG) }
+            .map_err(|e| format!("Failed finalizing TPM-CNG key: {e}"))?;
+
+        let padding = BCRYPT_OAEP_PADDING_INFO {
+            pszAlgId: BCRYPT_SHA256_ALGORITHM,
+            pbLabel: ptr::null_mut(),
+            cbLabel: 0,
+        };
+        let pad_ptr = (&padding as *const BCRYPT_OAEP_PADDING_INFO).cast::<c_void>();
+        let mut out_len: u32 = 0;
+
+        // SAFETY: Sizing query for RSA-OAEP SHA-256 encryption using `NCRYPT_SILENT_FLAG`.
+        unsafe {
+            NCryptEncrypt(
+                key_guard.0,
+                Some(payload),
+                Some(pad_ptr),
+                None,
+                &mut out_len,
+                NCRYPT_PAD_OAEP_FLAG | NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|e| format!("TPM-CNG OAEP sizing failed: {e}"))?;
+
+        let mut cipher = vec![0u8; out_len as usize];
+        // SAFETY: `cipher` is sized to `out_len` bytes as returned by `NCryptEncrypt`.
+        unsafe {
+            NCryptEncrypt(
+                key_guard.0,
+                Some(payload),
+                Some(pad_ptr),
+                Some(&mut cipher),
+                &mut out_len,
+                NCRYPT_PAD_OAEP_FLAG | NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|e| format!("TPM-CNG OAEP encryption failed: {e}"))?;
+        cipher.truncate(out_len as usize);
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&cipher);
+        Ok(format!("{HELLO_TPM_ENVELOPE_PREFIX}{encoded}"))
+    }
+
+    pub(super) fn try_unseal_tpm_cng(key_name: &str, sealed: &str) -> Result<Vec<u8>, String> {
+        let b64 = sealed
+            .strip_prefix(HELLO_TPM_ENVELOPE_PREFIX)
+            .ok_or_else(|| "Unrecognized TPM-CNG sealed envelope prefix".to_string())?;
+        let cipher = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Invalid base64 in TPM-CNG sealed key: {e}"))?;
+
+        let mut prov = NCRYPT_PROV_HANDLE::default();
+        // SAFETY: Opens the Windows Platform Crypto Provider (TPM KSP).
+        unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }
+            .map_err(|e| format!("TPM KSP unavailable for unseal: {e}"))?;
+        let prov_guard = NCryptProvGuard(prov);
+
+        let key_name_w = to_wide_z(key_name);
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        // SAFETY: Opens the persisted TPM key silently without prompting UI.
+        unsafe {
+            NCryptOpenKey(
+                prov_guard.0,
+                &mut key,
+                PCWSTR(key_name_w.as_ptr()),
+                AT_KEYEXCHANGE,
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|e| format!("Failed opening TPM-CNG key: {e}"))?;
+        let key_guard = NCryptKeyGuard(key);
+
+        let padding = BCRYPT_OAEP_PADDING_INFO {
+            pszAlgId: BCRYPT_SHA256_ALGORITHM,
+            pbLabel: ptr::null_mut(),
+            cbLabel: 0,
+        };
+        let pad_ptr = (&padding as *const BCRYPT_OAEP_PADDING_INFO).cast::<c_void>();
+        let mut out_len: u32 = 0;
+
+        // SAFETY: Sizing query for RSA-OAEP SHA-256 decryption.
+        unsafe {
+            NCryptDecrypt(
+                key_guard.0,
+                Some(&cipher),
+                Some(pad_ptr),
+                None,
+                &mut out_len,
+                NCRYPT_PAD_OAEP_FLAG | NCRYPT_SILENT_FLAG,
+            )
+        }
+        .map_err(|e| format!("TPM-CNG OAEP decrypt sizing failed: {e}"))?;
+
+        let mut plain = vec![0u8; out_len as usize];
+        // SAFETY: `plain` is sized to `out_len` bytes as returned by `NCryptDecrypt`.
+        if let Err(e) = unsafe {
+            NCryptDecrypt(
+                key_guard.0,
+                Some(&cipher),
+                Some(pad_ptr),
+                Some(&mut plain),
+                &mut out_len,
+                NCRYPT_PAD_OAEP_FLAG | NCRYPT_SILENT_FLAG,
+            )
+        } {
+            zeroize_bytes(&mut plain);
+            return Err(format!("TPM-CNG OAEP decryption failed: {e}"));
+        }
+        plain.truncate(out_len as usize);
+        Ok(plain)
+    }
+
+    pub(super) fn delete_tpm_cng_key(key_name: &str) {
+        let mut prov = NCRYPT_PROV_HANDLE::default();
+        if unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }.is_err()
+        {
+            return;
+        }
+        let prov_guard = NCryptProvGuard(prov);
+        let key_name_w = to_wide_z(key_name);
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        if unsafe {
+            NCryptOpenKey(
+                prov_guard.0,
+                &mut key,
+                PCWSTR(key_name_w.as_ptr()),
+                AT_KEYEXCHANGE,
+                NCRYPT_SILENT_FLAG,
+            )
+        }
+        .is_ok()
+        {
+            let guard = NCryptKeyGuard(key);
+            // SAFETY: On success `NCryptDeleteKey` frees the handle; disarm guard so we don't double-free.
+            if unsafe { NCryptDeleteKey(guard.0, NCRYPT_SILENT_FLAG.0) }.is_ok() {
+                let _ = guard.disarm();
+            }
+        }
+    }
+
+    pub(super) fn read_token_user_sid_bytes(token: HANDLE) -> Option<Vec<u8>> {
+        let mut needed_len: u32 = 0;
+        // SAFETY: Queries required buffer size for `TOKEN_USER`.
+        let size_res = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed_len) };
+        if let Err(err) = size_res {
+            if err.code() != ERROR_INSUFFICIENT_BUFFER.into() {
+                return None;
+            }
+        }
+        if needed_len < size_of::<TOKEN_USER>() as u32 || needed_len > 16 * 1024 {
+            return None;
+        }
+
+        let word_len = (needed_len as usize).div_ceil(size_of::<usize>());
+        let mut aligned_buf = vec![0usize; word_len];
+        let mut returned_len: u32 = 0;
+        // SAFETY: `aligned_buf` is pointer-aligned and holds at least `needed_len` bytes.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(aligned_buf.as_mut_ptr().cast::<c_void>()),
+                needed_len,
+                &mut returned_len,
+            )
+        }
+        .ok()?;
+
+        if (returned_len as usize) < size_of::<TOKEN_USER>() {
+            return None;
+        }
+        // SAFETY: `GetTokenInformation(TokenUser)` populated a valid `TOKEN_USER` in `aligned_buf`.
+        let token_user = unsafe { &*(aligned_buf.as_ptr().cast::<TOKEN_USER>()) };
+        let psid = token_user.User.Sid;
+        if psid.is_invalid() || psid.0.is_null() {
+            return None;
+        }
+        // SAFETY: `psid` points inside `aligned_buf` populated by `GetTokenInformation`.
+        let sid_len = unsafe { GetLengthSid(psid) } as usize;
+        if sid_len == 0 || sid_len > returned_len as usize {
+            return None;
+        }
+        // SAFETY: `psid.0` is valid for `sid_len` bytes inside `aligned_buf`.
+        let sid_slice = unsafe { std::slice::from_raw_parts(psid.0.cast::<u8>(), sid_len) };
+        Some(sid_slice.to_vec())
+    }
+
+    pub(super) fn verify_logon_token_matches_current_user(logon_token: HANDLE) -> bool {
+        let mut current_token = HANDLE::default();
+        // SAFETY: Opens a query-only handle to the current process's access token.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut current_token) }
+            .is_err()
+        {
+            return false;
+        }
+        let _cur_guard = HandleGuard(current_token);
+
+        let logon_sid = read_token_user_sid_bytes(logon_token);
+        let current_sid = read_token_user_sid_bytes(current_token);
+        if !verify_sid_pair_matches(logon_sid.as_deref(), current_sid.as_deref()) {
+            return false;
+        }
+
+        let (Some(mut s1), Some(mut s2)) = (logon_sid, current_sid) else {
+            return false;
+        };
+        let psid1 = windows::Win32::Security::PSID(s1.as_mut_ptr().cast::<c_void>());
+        let psid2 = windows::Win32::Security::PSID(s2.as_mut_ptr().cast::<c_void>());
+        // SAFETY: Both SID buffers are valid `TOKEN_USER` SIDs extracted via `GetTokenInformation`.
+        unsafe { EqualSid(psid1, psid2) }.is_ok()
+    }
 
     struct AuthBufferGuard {
         ptr: *mut c_void,
@@ -640,11 +1090,11 @@ mod platform {
                 };
             }
         }
-        if !token.is_invalid() && !token.0.is_null() {
-            // SAFETY: Immediately close the verified logon token; we never retain it.
-            let _ = unsafe { CloseHandle(token) };
+        let _token_guard = HandleGuard(token);
+        if res.is_err() || token.is_invalid() || token.0.is_null() {
+            return false;
         }
-        res.is_ok()
+        verify_logon_token_matches_current_user(token)
     }
 
     fn prompt_credui(message: &str) -> HelloVerificationOutcome {
@@ -751,6 +1201,16 @@ mod platform {
 #[cfg(not(target_os = "windows"))]
 mod platform {
     use super::{HelloAvailability, HelloVerificationOutcome};
+
+    pub(super) fn try_seal_tpm_cng(_key_name: &str, _payload: &[u8]) -> Result<String, String> {
+        Err("TPM-CNG is only supported on Windows".to_string())
+    }
+
+    pub(super) fn try_unseal_tpm_cng(_key_name: &str, _sealed: &str) -> Result<Vec<u8>, String> {
+        Err("TPM-CNG is only supported on Windows".to_string())
+    }
+
+    pub(super) fn delete_tpm_cng_key(_key_name: &str) {}
 
     pub(super) fn check_os_availability() -> HelloAvailability {
         HelloAvailability {
@@ -877,6 +1337,113 @@ mod tests {
         assert!(st_ready.enabled);
         assert!(st_ready.unavailable_reason.is_none());
         assert_eq!(st_ready.clear_on_lock, Some(false));
+
+        wipe_vault_hello_state(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hello_record_v1_v2_parsing_hardware_backed_check_and_sid_helpers() {
+        let dir = temp_dir("v1-v2-records");
+        let salt = [0x77u8; 32];
+        let key = [0x88u8; 32];
+        let salt_hash = sha256_bytes(&salt);
+        let salt_hex = hex_encode(&salt_hash);
+
+        // 1. Legacy v1 record (no `protection` field) parses, is NOT hardware-backed, and unseals cleanly
+        let v1_sealed = seal_hello_dpapi(&dir, &salt, &salt_hash, &key).unwrap();
+        let v1_json = serde_json::json!({
+            "version": 1,
+            "vaultSaltSha256": salt_hex,
+            "sealedKey": v1_sealed,
+            "createdAt": 123456u64,
+            "clearOnLock": true
+        })
+        .to_string();
+        let parsed_v1 = parse_hello_record(&v1_json).expect("v1 record should parse");
+        assert_eq!(parsed_v1.version, 1);
+        assert_eq!(parsed_v1.protection, None);
+        fs::write(hello_file_path(&dir), v1_json.as_bytes()).unwrap();
+        assert!(!is_hello_hardware_backed(&dir));
+        assert!(is_hello_enrolled(&dir, Some(&salt)));
+        assert_eq!(unseal_hello_key(&dir, &salt).unwrap().0, key);
+
+        // 2. v2 dpapi-fallback record parses and is NOT hardware-backed
+        let v2_dpapi_json = serde_json::json!({
+            "version": 2,
+            "vaultSaltSha256": salt_hex,
+            "sealedKey": v1_sealed,
+            "createdAt": 123457u64,
+            "clearOnLock": false,
+            "protection": "dpapi-fallback"
+        })
+        .to_string();
+        let parsed_v2_dpapi =
+            parse_hello_record(&v2_dpapi_json).expect("v2 dpapi-fallback record should parse");
+        assert_eq!(parsed_v2_dpapi.version, 2);
+        assert_eq!(
+            parsed_v2_dpapi.protection.as_deref(),
+            Some(HELLO_PROTECTION_DPAPI_FALLBACK)
+        );
+        fs::write(hello_file_path(&dir), v2_dpapi_json.as_bytes()).unwrap();
+        assert!(!is_hello_hardware_backed(&dir));
+        assert_eq!(unseal_hello_key(&dir, &salt).unwrap().0, key);
+
+        // 3. v2 tpm-cng record parses and IS hardware-backed (pure record check; does NOT touch TPM UI)
+        let v2_tpm_json = serde_json::json!({
+            "version": 2,
+            "vaultSaltSha256": salt_hex,
+            "sealedKey": "tpm-cng:v2:AAAA",
+            "createdAt": 123458u64,
+            "clearOnLock": false,
+            "protection": "tpm-cng"
+        })
+        .to_string();
+        let parsed_v2_tpm =
+            parse_hello_record(&v2_tpm_json).expect("v2 tpm-cng record should parse");
+        assert_eq!(
+            parsed_v2_tpm.protection.as_deref(),
+            Some(HELLO_PROTECTION_TPM_CNG)
+        );
+        fs::write(hello_file_path(&dir), v2_tpm_json.as_bytes()).unwrap();
+        assert!(is_hello_hardware_backed(&dir));
+        // Corrupted tpm-cng ciphertext MUST fail closed without falling back to DPAPI
+        assert!(unseal_hello_key(&dir, &salt).is_err());
+
+        // 4. Invalid versions / missing or unknown protection values fail parsing
+        assert!(parse_hello_record(
+            r#"{"version":0,"vaultSaltSha256":"aa","sealedKey":"x","createdAt":1}"#
+        )
+        .is_none());
+        assert!(parse_hello_record(r#"{"version":3,"vaultSaltSha256":"aa","sealedKey":"x","createdAt":1,"protection":"tpm-cng"}"#).is_none());
+        assert!(parse_hello_record(
+            r#"{"version":2,"vaultSaltSha256":"aa","sealedKey":"x","createdAt":1}"#
+        )
+        .is_none());
+        assert!(parse_hello_record(r#"{"version":2,"vaultSaltSha256":"aa","sealedKey":"x","createdAt":1,"protection":"unknown"}"#).is_none());
+
+        // 5. SID comparison helpers reject empty, missing, or mismatched SIDs
+        let sid_a = [1u8, 2, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 2, 3, 4];
+        let sid_b = [1u8, 2, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 9, 9, 9, 9];
+        assert!(sid_bytes_equal(&sid_a, &sid_a));
+        assert!(!sid_bytes_equal(&sid_a, &sid_b));
+        assert!(!sid_bytes_equal(&[], &[]));
+        assert!(verify_sid_pair_matches(Some(&sid_a), Some(&sid_a)));
+        assert!(!verify_sid_pair_matches(Some(&sid_a), Some(&sid_b)));
+        assert!(!verify_sid_pair_matches(Some(&sid_a), None));
+        assert!(!verify_sid_pair_matches(None, Some(&sid_a)));
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::Security::TOKEN_QUERY;
+            use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+            let mut cur_tok = HANDLE::default();
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut cur_tok) }.unwrap();
+            let _guard = platform::read_token_user_sid_bytes(cur_tok).expect("current user SID");
+            assert!(platform::verify_logon_token_matches_current_user(cur_tok));
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(cur_tok) };
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

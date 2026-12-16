@@ -106,6 +106,7 @@ dependencies = [
  "aether-vault",
  "base64 0.22.1",
  "dirs 6.0.0",
+ "ed25519-dalek",
  "mime_guess",
  "rust-embed",
  "serde",

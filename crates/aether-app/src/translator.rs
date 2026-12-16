@@ -608,6 +608,13 @@ fn validate_loopback_url_resolution(parsed: &url::Url) -> Result<(), String> {
 }
 
 fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
+    validate_public_http_url_with_proxy(raw_url, active_proxy_url().is_some())
+}
+
+fn validate_public_http_url_with_proxy(
+    raw_url: &str,
+    proxy_configured: bool,
+) -> Result<url::Url, String> {
     let parsed = url::Url::parse(raw_url).map_err(|_| "Invalid URL".to_string())?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
@@ -653,9 +660,9 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
         _ => {}
     }
 
-    // Avoid clearnet OS DNS resolution ONLY when Tor is active; non-Tor local proxies
-    // (FastDPI / custom upstream proxy) still require local public-IP SSRF verification.
-    if active_proxy_url().is_some() && active_proxy_is_tor() {
+    // Whenever ANY proxy is configured, skip local OS DNS resolution (literal IP checks above
+    // still run) and rely on `X-Aether-No-Lan: 1` for tunnel-side SSRF enforcement without OS DNS leaks.
+    if proxy_configured {
         return Ok(parsed);
     }
 
@@ -2636,5 +2643,51 @@ mod tests {
             resolver.resolve("192.168.1.50:11434").unwrap_err().kind(),
             std::io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn non_tor_proxy_skips_os_dns_while_preserving_literal_ssrf_and_no_lan_header() {
+        // With any proxy configured, hostname validation skips local OS DNS resolution
+        // (an unresolvable `.invalid` host returns Ok instead of calling GetAddrInfoW/ToSocketAddrs).
+        assert!(validate_public_http_url_with_proxy(
+            "https://nonexistent-dns-leak-check.invalid/translate",
+            true
+        )
+        .is_ok());
+
+        // Literal private/loopback/metadata targets remain blocked even with a proxy configured.
+        assert!(validate_public_http_url_with_proxy("http://127.0.0.1:8080/x", true).is_err());
+        assert!(validate_public_http_url_with_proxy("http://192.168.1.1/x", true).is_err());
+        assert!(validate_public_http_url_with_proxy("http://169.254.169.254/x", true).is_err());
+        assert!(validate_public_http_url_with_proxy("http://[::1]/x", true).is_err());
+        assert!(validate_public_http_url_with_proxy("http://localhost/x", true).is_err());
+        assert!(validate_public_http_url_with_proxy(
+            "http://metadata.google.internal/computeMetadata/v1/",
+            true
+        )
+        .is_err());
+
+        // End-to-end check with non-Tor active_proxy_url() set (restored on Drop)
+        struct ProxyResetGuard;
+        impl Drop for ProxyResetGuard {
+            fn drop(&mut self) {
+                set_active_proxy_mode(None, false);
+            }
+        }
+        let _guard = ProxyResetGuard;
+        set_active_proxy_url(Some("http://127.0.0.1:19999".to_string()));
+        assert!(!active_proxy_is_tor());
+        assert!(active_proxy_url().is_some());
+        assert!(
+            validate_public_http_url("https://nonexistent-dns-leak-check.invalid/image.png")
+                .is_ok()
+        );
+
+        // Remote requests carry `X-Aether-No-Lan: 1`, while loopback requests omit it
+        let agent = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 5, 0);
+        let remote_req = apply_no_lan_header(agent.get("https://example.com"), false);
+        assert_eq!(remote_req.header("X-Aether-No-Lan"), Some("1"));
+        let local_req = apply_no_lan_header(agent.get("http://127.0.0.1:11434"), true);
+        assert_eq!(local_req.header("X-Aether-No-Lan"), None);
     }
 }

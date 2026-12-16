@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+require-release-signing = []
+
 [[bin]]
 name = "aether-browser"
 path = "src/main.rs"
@@ -26,6 +30,7 @@ tao.workspace = true
 wry.workspace = true
 sha2 = { workspace = true }
 base64 = { workspace = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 ureq = { workspace = true, features = ["tls", "json"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -37,7 +42,9 @@ windows = { version = "0.60", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Security_Credentials",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_IO",
