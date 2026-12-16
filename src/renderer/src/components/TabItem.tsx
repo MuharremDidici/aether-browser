@@ -247,6 +247,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           <img
             src={tab.favicon}
             alt=""
+            draggable={false}
             className={`w-3.5 h-3.5 rounded-sm object-contain ${tab.isSuspended ? 'opacity-65' : ''}`}
             loading="lazy"
             onError={() => setFaviconFailed(true)}
@@ -395,7 +396,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             onClick={() => {
               if (!isActive) onActivate(tab.id);
             }}
-            className={`flex items-center gap-1.5 min-w-0 h-full text-left cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            className={`flex items-center gap-1.5 min-w-0 h-full text-left cursor-pointer select-none rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
               tab.isPinned ? 'w-full justify-center' : 'flex-1'
             }`}
           >
@@ -534,7 +535,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             onClick={() => {
               if (!isActive) onActivate(tab.id);
             }}
-            className="w-full h-full flex items-center justify-center rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            className="w-full h-full flex items-center justify-center rounded-xl cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
             {renderStatusIconSlot('w-5 h-5')}
           </button>
@@ -620,7 +621,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           onClick={() => {
             if (!isActive) onActivate(tab.id);
           }}
-          className={`flex items-center gap-2.5 min-w-0 h-full text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+          className={`flex items-center gap-2.5 min-w-0 h-full text-left cursor-pointer select-none rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
             collapsed ? 'w-full justify-center' : 'flex-1'
           }`}
         >

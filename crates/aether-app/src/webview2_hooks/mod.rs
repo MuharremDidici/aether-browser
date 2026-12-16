@@ -387,7 +387,11 @@ mod tests {
         );
         assert_eq!(
             map_web_error_status_code(17),
-            Some(("blocked", "ERR_AUTH_REQUIRED"))
+            Some(("generic", "ERR_AUTH_REQUIRED"))
+        );
+        assert_eq!(
+            map_web_error_status_code(18),
+            Some(("generic", "ERR_PROXY_AUTH_REQUIRED"))
         );
 
         let err_url = build_aether_error_url(

@@ -277,8 +277,8 @@ pub(crate) fn map_web_error_status_code(status_raw: i32) -> Option<(&'static str
         13 => Some(("dns", "ERR_NAME_NOT_RESOLVED")),
         15 => Some(("generic", "ERR_TOO_MANY_REDIRECTS")),
         16 => Some(("generic", "ERR_UNEXPECTED")),
-        17 => Some(("blocked", "ERR_AUTH_REQUIRED")),
-        18 => Some(("blocked", "ERR_PROXY_AUTH_REQUIRED")),
+        17 => Some(("generic", "ERR_AUTH_REQUIRED")),
+        18 => Some(("generic", "ERR_PROXY_AUTH_REQUIRED")),
         _ => Some(("generic", "ERR_FAILED")),
     }
 }

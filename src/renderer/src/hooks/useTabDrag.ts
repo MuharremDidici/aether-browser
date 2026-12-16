@@ -313,7 +313,7 @@ export function useTabDrag({
     (e: React.PointerEvent<HTMLElement>, tab: Tab) => {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('button, .tab-action-btn')) return;
+      if (target?.closest('.tab-action-btn, button:not([role="tab"])')) return;
 
       cleanupRef.current?.();
 

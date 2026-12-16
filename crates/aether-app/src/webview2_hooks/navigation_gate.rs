@@ -225,6 +225,17 @@ pub fn build_aether_error_url(failed_url: &str, kind: &str, code: &str) -> Strin
     format!("{INTERNAL_ERROR_URL}?url={enc_url}&kind={enc_kind}&code={enc_code}")
 }
 
+/// Returns `true` when a failed `NavigationCompleted` event belongs to an older `nav_id`
+/// that has already been superseded by a newer `NavigationStarting` (such as WebView2's
+/// automatic authenticated retry after `407 Proxy Authentication Required`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_ignore_superseded_nav_failure(
+    completed_nav_id: u64,
+    latest_nav_id: u64,
+) -> bool {
+    completed_nav_id != 0 && latest_nav_id != 0 && latest_nav_id != completed_nav_id
+}
+
 pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
     uri.split(':')
         .next()
@@ -593,29 +604,43 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let (Some(sender), Some(args)) = (sender, args) else {
                     return Ok(());
                 };
+                let mut completed_nav_id = 0u64;
+                let _ = args.NavigationId(&mut completed_nav_id);
+                let (is_superseded, pending_url) = pending_nav_done
+                    .lock()
+                    .ok()
+                    .map(|mut g| {
+                        let superseded =
+                            should_ignore_superseded_nav_failure(completed_nav_id, g.0);
+                        let url = if !superseded && g.0 == completed_nav_id && !g.1.is_empty() {
+                            std::mem::take(&mut g.1)
+                        } else {
+                            String::new()
+                        };
+                        (superseded, url)
+                    })
+                    .unwrap_or((false, String::new()));
+                let mut is_success = windows::core::BOOL(0);
+                let _ = args.IsSuccess(&mut is_success);
+                if is_superseded && !is_success.as_bool() {
+                    // A newer navigation (such as WebView2's automatic 407 proxy-auth retry or a
+                    // redirect) has already started; do not abort the active load or wipe pending state.
+                    return Ok(());
+                }
                 if let Ok(mut pending_main) = pending_main_done.lock() {
                     pending_main.clear();
                 }
-                let mut completed_nav_id = 0u64;
-                let _ = args.NavigationId(&mut completed_nav_id);
-                let pending_url = pending_nav_done.lock().ok().and_then(|mut g| {
-                    if g.0 == completed_nav_id && !g.1.is_empty() {
-                        Some(std::mem::take(&mut g.1))
-                    } else {
-                        None
-                    }
-                });
-                let mut is_success = windows::core::BOOL(0);
-                let _ = args.IsSuccess(&mut is_success);
                 if is_success.as_bool() {
-                    let completed_url = pending_url.clone().unwrap_or_else(|| {
+                    let completed_url = if !pending_url.is_empty() {
+                        pending_url
+                    } else {
                         let mut src_raw = PWSTR::null();
                         if sender.Source(&mut src_raw).is_ok() {
                             take_pwstr(src_raw)
                         } else {
                             String::new()
                         }
-                    });
+                    };
                     if !completed_url.is_empty()
                         && !completed_url.eq_ignore_ascii_case("about:blank")
                     {
@@ -646,8 +671,8 @@ pub(super) unsafe fn attach_navigation_handlers(
                 } else {
                     String::new()
                 };
-                let failed_url = if let Some(p_url) = pending_url {
-                    p_url
+                let failed_url = if !pending_url.is_empty() {
+                    pending_url
                 } else if !src_url.is_empty()
                     && !src_url.eq_ignore_ascii_case("about:blank")
                     && !src_url.starts_with("data:")
@@ -1059,5 +1084,16 @@ mod tests {
 
         super::clear_allowed_local_file_for_tab(&tab_id);
         assert!(shared_slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn superseded_nav_failure_guard_ignores_stale_pre_retry_navigations() {
+        // Stale nav_id=3 superseded by nav_id=4 retry must NOT emit TabNavigationError
+        assert!(super::should_ignore_superseded_nav_failure(3, 4));
+        // Current active navigation failing emits TabNavigationError normally
+        assert!(!super::should_ignore_superseded_nav_failure(4, 4));
+        // Zero/untracked navigation IDs never suppress real error pages
+        assert!(!super::should_ignore_superseded_nav_failure(0, 4));
+        assert!(!super::should_ignore_superseded_nav_failure(3, 0));
     }
 }
