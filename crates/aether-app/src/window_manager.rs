@@ -950,6 +950,7 @@ mod tests {
                 island_id: None,
                 media_paused: false,
                 is_pip: false,
+                thumbnail_url: None,
             },
             webview: None,
             certificate: None,

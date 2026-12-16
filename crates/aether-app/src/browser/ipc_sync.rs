@@ -451,6 +451,7 @@ pub(crate) fn merge_synced_open_tabs_into_tabs(
             parent_tab_id: None,
             blocked_count: None,
             island_id: st.island_id.clone(),
+            thumbnail_url: None,
         });
         added += 1;
     }
@@ -1664,6 +1665,7 @@ mod tests {
             blocked_count: None,
             parent_tab_id: None,
             scroll_y: None,
+            thumbnail_url: None,
         }];
         let synced = vec![
             SavedTab {

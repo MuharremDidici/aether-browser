@@ -2864,6 +2864,107 @@ pub(crate) mod tests {
         );
         assert!(after_missing_pepper.status().locked_until.is_some());
 
+        let _ = fs::remove_dir_all(dir.join("vault.lockout.key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cards_and_addresses_roundtrip_tamper_rotation_and_rollback() {
+        let dir = temp_dir("cards-addr-unit");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("CardUnitMaster#2026").unwrap();
+
+        let card_in = VaultCard {
+            id: String::new(),
+            label: "Amex Platinum".into(),
+            cardholder_name: "Grace Hopper".into(),
+            brand: String::new(),
+            last4: String::new(),
+            card_number: "3782 822463 10005".into(),
+            exp_month: 8,
+            exp_year: 2030,
+            cvc: "1234".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let summary = vault.save_card(card_in).unwrap();
+        assert_eq!(summary.brand, "Amex");
+        assert_eq!(summary.last4, "0005");
+        assert_eq!(vault.card_count(), 1);
+
+        let addr_in = VaultAddress {
+            id: String::new(),
+            label: "HQ".into(),
+            full_name: "Grace Hopper".into(),
+            email: "grace@navy.example".into(),
+            phone: "+1-202-555-0199".into(),
+            line1: "1 Pentagon Way".into(),
+            line2: String::new(),
+            city: "Arlington".into(),
+            state: "VA".into(),
+            postal_code: "22202".into(),
+            country: "US".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let saved_addr = vault.save_address(addr_in).unwrap();
+        assert_eq!(vault.address_count(), 1);
+
+        // Master password rotation re-encrypts cards & addresses
+        vault
+            .change_master_password("CardUnitMaster#2026", "NewCardMaster#2027")
+            .unwrap();
+        vault.lock();
+
+        // Tampering: deleting sole card breaks MAC
+        let raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        let mut tampered_del: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        let card_blob = tampered_del.cards.pop().unwrap();
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&tampered_del).unwrap(),
+        )
+        .unwrap();
+        let mut v_del = PasswordVault::new(dir.clone());
+        assert!(!v_del.unlock("NewCardMaster#2027").unwrap());
+
+        // Tampering: moving card blob into entries breaks MAC + domain-separated AAD
+        let mut tampered_swap: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        tampered_swap.cards.clear();
+        tampered_swap.entries.push(card_blob);
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&tampered_swap).unwrap(),
+        )
+        .unwrap();
+        let mut v_swap = PasswordVault::new(dir.clone());
+        assert!(!v_swap.unlock("NewCardMaster#2027").unwrap());
+
+        // Restore valid file and verify unlock + rollback on persist failure
+        fs::write(vault.vault_file_path(), &raw).unwrap();
+        let mut restored = PasswordVault::new(dir.clone());
+        assert!(restored.unlock("NewCardMaster#2027").unwrap());
+        assert_eq!(restored.get_card(&summary.id).unwrap().cvc, "1234");
+        assert_eq!(
+            restored.get_address(&saved_addr.id).unwrap().postal_code,
+            "22202"
+        );
+
+        let orig_path = restored.vault_file_path.clone();
+        let blocking_dir = dir.join("blocking_dir");
+        fs::create_dir_all(&blocking_dir).unwrap();
+        restored.vault_file_path = blocking_dir;
+        assert!(restored.delete_card(&summary.id).is_err());
+        assert!(restored.delete_address(&saved_addr.id).is_err());
+        assert_eq!(restored.card_count(), 1);
+        assert_eq!(restored.address_count(), 1);
+
+        restored.vault_file_path = orig_path;
+        assert!(restored.delete_card(&summary.id).unwrap());
+        assert!(restored.delete_address(&saved_addr.id).unwrap());
+        assert_eq!(restored.card_count(), 0);
+        assert_eq!(restored.address_count(), 0);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

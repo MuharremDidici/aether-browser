@@ -137,6 +137,7 @@ impl BrowserEngine {
             parent_tab_id: opener_tab_id.clone(),
             blocked_count: None,
             island_id,
+            thumbnail_url: None,
         };
 
         let insert_idx =
@@ -264,6 +265,7 @@ impl BrowserEngine {
             parent_tab_id: Some(source_tab_id.to_string()),
             blocked_count: None,
             island_id,
+            thumbnail_url: None,
         };
         let insert_idx = compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id));
         if self.html_fullscreen {

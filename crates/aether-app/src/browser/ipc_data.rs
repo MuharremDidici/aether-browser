@@ -2050,6 +2050,7 @@ impl BrowserEngine {
                             is_suspended: false,
                             media_paused: false,
                             is_pip: false,
+                            thumbnail_url: None,
                         });
                     }
                     if let Some(first_id) = first_new_id {
@@ -2140,6 +2141,7 @@ impl BrowserEngine {
                         is_suspended: false,
                         media_paused: false,
                         is_pip: false,
+                        thumbnail_url: None,
                     });
                     restored += 1;
                 }
@@ -2374,6 +2376,7 @@ pub(super) fn build_session_data_from_parts(input: SessionBuildInput<'_>) -> Ses
             is_suspended: false,
             media_paused: false,
             is_pip: false,
+            thumbnail_url: None,
         })
         .collect();
 

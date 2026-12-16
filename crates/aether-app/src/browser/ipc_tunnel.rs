@@ -42,6 +42,7 @@ pub(crate) fn to_runtime_config(cfg: &TunnelConfig) -> TunnelRuntimeConfig {
         dpi_chunk_size: clean.dpi_chunk_size,
         block_lan_in_tor: clean.block_lan_in_tor,
         tor_exit_country: clean.tor_exit_country,
+        tor_bridges: clean.tor_bridges,
         custom_proxy_url: clean.custom_proxy_url,
     }
 }
@@ -303,6 +304,8 @@ mod tests {
             dpi_chunk_size: 999,
             block_lan_in_tor: false,
             tor_exit_country: "fi".into(),
+            tor_bridges: Vec::new(),
+            tor_ephemeral_private: false,
             custom_proxy_url: "socks5://127.0.0.1:1080".into(),
         };
         let rt = to_runtime_config(&cfg);

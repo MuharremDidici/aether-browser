@@ -101,6 +101,7 @@ fn dummy_tab(id: &str, ws: &str, is_pinned: bool, last_active_at: u64) -> Tab {
         is_suspended: false,
         media_paused: false,
         is_pip: false,
+        thumbnail_url: None,
     }
 }
 

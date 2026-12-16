@@ -192,6 +192,7 @@ impl AppRuntime {
             dpi_chunk_size: clean_tunnel_cfg.dpi_chunk_size,
             block_lan_in_tor: clean_tunnel_cfg.block_lan_in_tor,
             tor_exit_country: clean_tunnel_cfg.tor_exit_country.clone(),
+            tor_bridges: clean_tunnel_cfg.tor_bridges.clone(),
             custom_proxy_url: clean_tunnel_cfg.custom_proxy_url.clone(),
         };
         let tunnel_proxy = proxy.clone();

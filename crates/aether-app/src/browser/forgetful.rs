@@ -978,6 +978,7 @@ mod tests {
             is_suspended: false,
             media_paused: false,
             is_pip: false,
+            thumbnail_url: None,
         }
     }
 

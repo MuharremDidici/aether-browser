@@ -696,6 +696,7 @@ mod tests {
                 blocked_count: None,
                 parent_tab_id: None,
                 scroll_y: None,
+                thumbnail_url: None,
             }
         }
 

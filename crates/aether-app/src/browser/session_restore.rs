@@ -134,6 +134,7 @@ impl BrowserEngine {
                             parent_tab_id: None,
                             blocked_count: None,
                             island_id: st.island_id,
+                            thumbnail_url: None,
                         });
                     }
 
