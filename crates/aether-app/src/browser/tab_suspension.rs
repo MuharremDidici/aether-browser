@@ -71,7 +71,7 @@ fn schedule_background_trim(pids: Vec<u32>) {
     }
     LAST_BG_TRIM_MS.store(now, Ordering::Release);
     std::thread::spawn(move || {
-        let _ = limiter::trim_process_memory(&pids);
+        let _ = limiter::trim_process_memory_filtered(&pids, &[]);
         BG_TRIM_IN_FLIGHT.store(false, Ordering::Release);
     });
 }
@@ -154,6 +154,11 @@ impl BrowserEngine {
         if was_suspended {
             if let Some(wv) = self.tab_webviews.get(tab_id) {
                 webview2_hooks::resume_webview(wv);
+            }
+        }
+        for p in &self.latest_metrics.processes {
+            if p.proc_type == "Renderer" && p.tab_id.as_deref() == Some(tab_id) {
+                let _ = limiter::set_process_eco_qos(p.pid, false);
             }
         }
         if !url.starts_with(INTERNAL_PROTOCOL) {
@@ -255,6 +260,7 @@ impl BrowserEngine {
         self.runtime
             .shared_has_background_tabs
             .store(has_bg, Ordering::Release);
+        self.runtime.notify_ticker();
     }
 
     pub(super) fn apply_eco_throttle_for_tab(&self, tab_id: &str) {
@@ -369,6 +375,13 @@ impl BrowserEngine {
             .unwrap_or(false);
 
         if succeeded && was_pending && !is_visible && !is_pip_state && can_stay_suspended {
+            for pid in select_trim_target_pids(
+                &self.latest_metrics.processes,
+                &self.visible_tab_ids(),
+                Some(&tab_id),
+            ) {
+                let _ = limiter::set_process_eco_qos(pid, true);
+            }
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_suspended = true;
                 self.emit_tabs_now();

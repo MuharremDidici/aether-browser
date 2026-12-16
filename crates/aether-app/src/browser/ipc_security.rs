@@ -13,9 +13,67 @@ use aether_core::storage::StorageManager;
 use aether_shield::FilterUpdateResult;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tao::window::Window;
+
+static AUTHENTICODE_SIGNED_CACHE: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn build_security_audit_payload_with(
+    cfg: &ShieldConfig,
+    vault_status: aether_core::models::VaultStatus,
+    data_dir: &std::path::Path,
+    ed25519_key_configured: bool,
+    authenticode_signed: bool,
+) -> Value {
+    let mut val = json!(SecurityAuditSummary {
+        csp_enforced: true,
+        sandbox_enabled: true,
+        context_isolation: true,
+        node_integration_disabled: true,
+        https_only: cfg.https_only,
+        anti_fingerprint: cfg.anti_fingerprint,
+        shield_enabled: cfg.enabled,
+        vault_status,
+    });
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("smartscreenEnabled".into(), json!(cfg.smartscreen_enabled));
+        obj.insert(
+            "strictTrackingPrevention".into(),
+            json!(cfg.strict_tracking_prevention),
+        );
+        obj.insert(
+            "strictOriginIsolation".into(),
+            json!(cfg.strict_origin_isolation),
+        );
+        obj.insert("ed25519KeyConfigured".into(), json!(ed25519_key_configured));
+        obj.insert("authenticodeSigned".into(), json!(authenticode_signed));
+        obj.insert(
+            "helloHardwareBacked".into(),
+            json!(crate::vault_hello::is_hello_hardware_backed(data_dir)),
+        );
+    }
+    val
+}
+
+pub(crate) fn build_security_audit_payload(
+    cfg: &ShieldConfig,
+    vault_status: aether_core::models::VaultStatus,
+    data_dir: &std::path::Path,
+) -> Value {
+    let ed25519_key_configured = crate::updater::has_configured_release_signing_key(
+        &crate::updater::active_release_signing_public_key(),
+    );
+    let authenticode_signed =
+        *AUTHENTICODE_SIGNED_CACHE.get_or_init(crate::updater::is_current_exe_authenticode_signed);
+    build_security_audit_payload_with(
+        cfg,
+        vault_status,
+        data_dir,
+        ed25519_key_configured,
+        authenticode_signed,
+    )
+}
 
 /// Extracts the IPC request `id` if `raw` invokes `"security:panic-burn"`, so `WindowManagerState`
 /// can coordinate panic burn across ALL open windows before wiping partition directories.
@@ -44,8 +102,50 @@ pub fn spawn_unmounted_partition_wipes(data_dir: &std::path::Path, partitions: &
     });
 }
 
+/// Rebuilds `ShieldEngine` from cached filter lists + `target_cfg` off-lock, persists the
+/// binary snapshot, and acquires `.write()` only for the fast engine swap.
+fn rebuild_shield_off_thread_and_swap(
+    shield: &Arc<crate::app_runtime::SharedShield>,
+    filters_dir: &std::path::Path,
+    target_cfg: ShieldConfig,
+) -> (
+    usize,
+    Vec<aether_shield::FilterListStatus>,
+    String,
+    aether_core::models::ShieldStats,
+    ShieldConfig,
+) {
+    let mut compiled = aether_shield::ShieldEngine::new_empty(target_cfg.clone());
+    let _ = compiled.load_cached_lists(filters_dir);
+    let snapshot_bytes = compiled.serialize_engine_snapshot();
+    BrowserEngine::write_shield_snapshot_bytes_sync(filters_dir, &snapshot_bytes);
+
+    if let Ok(mut guard) = shield.write() {
+        let cur = guard.config();
+        if cur.custom_blocklist == target_cfg.custom_blocklist
+            && cur.disabled_filter_lists == target_cfg.disabled_filter_lists
+            && cur != &target_cfg
+        {
+            compiled.update_config(cur.clone());
+        }
+        *guard = compiled;
+        let (total, lists) = guard.filter_lists_status();
+        let js = guard.cosmetic_script("*");
+        let stats = guard.stats();
+        let applied = guard.config().clone();
+        (total, lists, js, stats, applied)
+    } else {
+        let (total, lists) = compiled.filter_lists_status();
+        let js = compiled.cosmetic_script("*");
+        let stats = compiled.stats();
+        let applied = compiled.config().clone();
+        (total, lists, js, stats, applied)
+    }
+}
+
 /// Compiles newly downloaded filter lists on a worker thread, persists the binary snapshot,
-/// and notifies UI windows via `UserEvent::FilterListsUpdated` without blocking the UI thread.
+/// and notifies UI windows via `UserEvent::FilterListsUpdated` without blocking the UI thread
+/// or holding `shield.write()` during rule compilation.
 pub fn apply_downloaded_filters_and_notify(
     shield: &Arc<crate::app_runtime::SharedShield>,
     filters_dir: &std::path::Path,
@@ -54,26 +154,41 @@ pub fn apply_downloaded_filters_and_notify(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
 ) {
     let any_changed = res.any_changed;
-    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
-        if let Ok(mut guard) = shield.lock() {
-            if any_changed {
-                guard.apply_downloaded_rules(res.extra_rules, res.statuses);
+    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) = if any_changed {
+        let cfg = shield
+            .read()
+            .map(|s| s.config().clone())
+            .unwrap_or_default();
+        let mut compiled = aether_shield::ShieldEngine::new_empty(cfg.clone());
+        if res.extra_rules.is_empty() {
+            let _ = compiled.load_cached_lists(filters_dir);
+        }
+        compiled.apply_downloaded_rules(res.extra_rules, res.statuses);
+        let bytes = compiled.serialize_engine_snapshot();
+
+        if let Ok(mut guard) = shield.write() {
+            let cur = guard.config();
+            if cur.custom_blocklist == cfg.custom_blocklist
+                && cur.disabled_filter_lists == cfg.disabled_filter_lists
+                && cur != &cfg
+            {
+                compiled.update_config(cur.clone());
             }
+            *guard = compiled;
             let (total, l) = guard.filter_lists_status();
-            let js = if any_changed {
-                Some(guard.cosmetic_script("*"))
-            } else {
-                None
-            };
-            let bytes = if any_changed {
-                Some(guard.serialize_engine_snapshot())
-            } else {
-                None
-            };
-            (total, l, js, guard.stats(), bytes)
+            let js = guard.cosmetic_script("*");
+            (total, l, Some(js), guard.stats(), Some(bytes))
         } else {
-            (0, Vec::new(), None, Default::default(), None)
-        };
+            let (total, l) = compiled.filter_lists_status();
+            let js = compiled.cosmetic_script("*");
+            (total, l, Some(js), compiled.stats(), Some(bytes))
+        }
+    } else if let Ok(guard) = shield.read() {
+        let (total, l) = guard.filter_lists_status();
+        (total, l, None, guard.stats(), None)
+    } else {
+        (0, Vec::new(), None, Default::default(), None)
+    };
     if let Some(bytes) = snapshot_bytes {
         BrowserEngine::write_shield_snapshot_bytes_sync(filters_dir, &bytes);
     }
@@ -253,7 +368,7 @@ pub(crate) fn toggle_forgetful_domain_and_persist(
     let (domain, enabled) =
         toggle_forgetful_domain_in_list(&mut settings.shield.forgetful_domains, raw_domain);
     if !domain.is_empty() {
-        if let Ok(mut sh) = shield.lock() {
+        if let Ok(mut sh) = shield.write() {
             let mut cfg = sh.config().clone();
             cfg.forgetful_domains = settings.shield.forgetful_domains.clone();
             sh.update_config(cfg);
@@ -307,7 +422,7 @@ impl BrowserEngine {
     pub fn emit_shield_stats_now(&mut self) {
         self.shield_stats_dirty = false;
         self.last_shield_emit = Instant::now();
-        if let Ok(guard) = self.shield.lock() {
+        if let Ok(guard) = self.shield.read() {
             let stats = guard.stats();
             self.emit("event:shield-stats-updated", json!(stats));
         }
@@ -365,6 +480,119 @@ impl BrowserEngine {
 
     pub(super) fn handle_ipc_security_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
         match msg.channel.as_str() {
+            "security:update-shield-config" => {
+                let current_cfg = match self.shield.read() {
+                    Ok(s) => s.config().clone(),
+                    Err(_) => {
+                        return Some(IpcReply::Immediate(
+                            msg.id.clone(),
+                            false,
+                            json!("Shield lock poisoned"),
+                        ));
+                    }
+                };
+                let next = match parse_shield_config_update(&current_cfg, msg.args.first()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some(IpcReply::Immediate(msg.id.clone(), false, json!(e)));
+                    }
+                };
+                let doh_changed = next.doh_provider != current_cfg.doh_provider
+                    || next.doh_custom_url != current_cfg.doh_custom_url
+                    || next.doh_enabled != current_cfg.doh_enabled;
+                if doh_changed {
+                    if let Some(ref tunnel) = self.tunnel {
+                        let is_empty_custom =
+                            next.doh_provider.trim().eq_ignore_ascii_case("custom")
+                                && next.doh_custom_url.trim().is_empty();
+                        if !is_empty_custom {
+                            if let Err(err) = tunnel
+                                .update_doh(next.doh_provider.clone(), next.doh_custom_url.clone())
+                            {
+                                return Some(IpcReply::Immediate(
+                                    msg.id.clone(),
+                                    false,
+                                    json!(err),
+                                ));
+                            }
+                        }
+                        tunnel.set_doh_enabled(next.doh_enabled);
+                    }
+                }
+
+                let tracking_changed = next.enabled != current_cfg.enabled
+                    || next.block_third_party_cookies != current_cfg.block_third_party_cookies
+                    || next.strict_tracking_prevention != current_cfg.strict_tracking_prevention;
+                let blocklist_changed = current_cfg.custom_blocklist != next.custom_blocklist
+                    || current_cfg.disabled_filter_lists != next.disabled_filter_lists;
+
+                if !blocklist_changed {
+                    let applied = self
+                        .shield
+                        .write()
+                        .map(|mut s| s.update_config(next.clone()))
+                        .unwrap_or(next);
+                    webview2_hooks::resource_filter::set_shield_enabled_hint(applied.enabled);
+                    if tracking_changed {
+                        let block_3p = applied.enabled && applied.block_third_party_cookies;
+                        let strict_tp = applied.enabled && applied.strict_tracking_prevention;
+                        for wv in self.tab_webviews.values() {
+                            webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
+                                wv, block_3p, strict_tp,
+                            );
+                        }
+                    }
+                    self.refresh_all_tab_shields();
+                    let mut settings = self.storage_lock().settings();
+                    settings.shield = applied.clone();
+                    self.save_and_emit_settings(settings);
+                    return Some(IpcReply::Immediate(msg.id.clone(), true, json!(applied)));
+                }
+
+                webview2_hooks::resource_filter::set_shield_enabled_hint(next.enabled);
+                if tracking_changed {
+                    let block_3p = next.enabled && next.block_third_party_cookies;
+                    let strict_tp = next.enabled && next.strict_tracking_prevention;
+                    for wv in self.tab_webviews.values() {
+                        webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
+                            wv, block_3p, strict_tp,
+                        );
+                    }
+                }
+                let filters_dir = self.storage_lock().data_dir().join("filters");
+                let mut settings = self.storage_lock().settings();
+                settings.shield = next.clone();
+                self.save_and_emit_settings(settings);
+
+                let shield = Arc::clone(&self.shield);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                let disabled_changed =
+                    current_cfg.disabled_filter_lists != next.disabled_filter_lists;
+                std::thread::spawn(move || {
+                    if disabled_changed {
+                        let _ = aether_shield::updater::sync_disabled_filter_lists(
+                            &filters_dir,
+                            &next.disabled_filter_lists,
+                        );
+                    }
+                    let (total_rules, lists, cosmetic_js, stats, applied_cfg) =
+                        rebuild_shield_off_thread_and_swap(&shield, &filters_dir, next);
+                    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
+                        cosmetic_js: Some(cosmetic_js),
+                        total_rules,
+                        lists,
+                        stats,
+                        ipc_id: None,
+                    });
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(applied_cfg),
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
             "shield:update-filter-lists" => {
                 let filters_dir = self.storage_lock().data_dir().join("filters");
                 let proxy_url = self.runtime.active_http_proxy_url();
@@ -416,9 +644,7 @@ impl BrowserEngine {
                 } else if !settings.shield.disabled_filter_lists.contains(&id) {
                     settings.shield.disabled_filter_lists.push(id.clone());
                 }
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
+                let target_cfg = settings.shield.clone();
                 self.save_and_emit_settings(settings);
 
                 let shield = Arc::clone(&self.shield);
@@ -426,25 +652,10 @@ impl BrowserEngine {
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
                     let _ = aether_shield::set_filter_list_enabled(&filters_dir, &id, enabled);
-                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
-                        if let Ok(mut sh) = shield.lock() {
-                            sh.load_cached_lists(&filters_dir);
-                            let (total, l) = sh.filter_lists_status();
-                            (
-                                total,
-                                l,
-                                Some(sh.cosmetic_script("*")),
-                                sh.stats(),
-                                Some(sh.serialize_engine_snapshot()),
-                            )
-                        } else {
-                            (0, Vec::new(), None, Default::default(), None)
-                        };
-                    if let Some(bytes) = snapshot_bytes {
-                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
-                    }
+                    let (total_rules, lists, cosmetic_js, stats, _) =
+                        rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
                     let _ = proxy.send_event(UserEvent::FilterListsUpdated {
-                        cosmetic_js,
+                        cosmetic_js: Some(cosmetic_js),
                         total_rules,
                         lists,
                         stats,
@@ -473,9 +684,7 @@ impl BrowserEngine {
                 if !settings.shield.custom_filter_urls.contains(&entry.url) {
                     settings.shield.custom_filter_urls.push(entry.url.clone());
                 }
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
+                let target_cfg = settings.shield.clone();
                 self.save_and_emit_settings(settings);
 
                 let proxy_url = self.runtime.active_http_proxy_url();
@@ -484,23 +693,8 @@ impl BrowserEngine {
                 let ipc_id = msg.id.clone();
                 let entry_id = entry.id;
                 std::thread::spawn(move || {
-                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
-                        if let Ok(mut sh) = shield.lock() {
-                            sh.load_cached_lists(&filters_dir);
-                            let (total, l) = sh.filter_lists_status();
-                            (
-                                total,
-                                l,
-                                Some(sh.cosmetic_script("*")),
-                                sh.stats(),
-                                Some(sh.serialize_engine_snapshot()),
-                            )
-                        } else {
-                            (0, Vec::new(), None, Default::default(), None)
-                        };
-                    if let Some(bytes) = snapshot_bytes {
-                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
-                    }
+                    let (total_rules, lists, cosmetic_js, stats, _) =
+                        rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -512,7 +706,7 @@ impl BrowserEngine {
                         }),
                     });
                     let _ = proxy.send_event(UserEvent::FilterListsUpdated {
-                        cosmetic_js,
+                        cosmetic_js: Some(cosmetic_js),
                         total_rules,
                         lists,
                         stats,
@@ -543,34 +737,17 @@ impl BrowserEngine {
                     .shield
                     .disabled_filter_lists
                     .retain(|id| id != &id_to_remove);
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
+                let target_cfg = settings.shield.clone();
                 self.save_and_emit_settings(settings);
 
                 let shield = Arc::clone(&self.shield);
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
-                        if let Ok(mut sh) = shield.lock() {
-                            sh.load_cached_lists(&filters_dir);
-                            let (total, l) = sh.filter_lists_status();
-                            (
-                                total,
-                                l,
-                                Some(sh.cosmetic_script("*")),
-                                sh.stats(),
-                                Some(sh.serialize_engine_snapshot()),
-                            )
-                        } else {
-                            (0, Vec::new(), None, Default::default(), None)
-                        };
-                    if let Some(bytes) = snapshot_bytes {
-                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
-                    }
+                    let (total_rules, lists, cosmetic_js, stats, _) =
+                        rebuild_shield_off_thread_and_swap(&shield, &filters_dir, target_cfg);
                     let _ = proxy.send_event(UserEvent::FilterListsUpdated {
-                        cosmetic_js,
+                        cosmetic_js: Some(cosmetic_js),
                         total_rules,
                         lists,
                         stats,
@@ -810,58 +987,17 @@ impl BrowserEngine {
             "security:get-shield-config" => {
                 let cfg = self
                     .shield
-                    .lock()
+                    .read()
                     .map(|s| s.config().clone())
                     .unwrap_or_default();
                 Ok(json!(cfg))
-            }
-            "security:update-shield-config" => {
-                let current_cfg = match self.shield.lock() {
-                    Ok(s) => s.config().clone(),
-                    Err(_) => return Some(Err("Shield lock poisoned".to_string())),
-                };
-                match parse_shield_config_update(&current_cfg, args.first()) {
-                    Ok(next) => {
-                        let doh_changed = next.doh_provider != current_cfg.doh_provider
-                            || next.doh_custom_url != current_cfg.doh_custom_url
-                            || next.doh_enabled != current_cfg.doh_enabled;
-                        if doh_changed {
-                            if let Some(ref tunnel) = self.tunnel {
-                                let is_empty_custom =
-                                    next.doh_provider.trim().eq_ignore_ascii_case("custom")
-                                        && next.doh_custom_url.trim().is_empty();
-                                if !is_empty_custom {
-                                    if let Err(err) = tunnel.update_doh(
-                                        next.doh_provider.clone(),
-                                        next.doh_custom_url.clone(),
-                                    ) {
-                                        return Some(Err(err));
-                                    }
-                                }
-                                tunnel.set_doh_enabled(next.doh_enabled);
-                            }
-                        }
-                        let applied = self
-                            .shield
-                            .lock()
-                            .map(|mut s| s.update_config(next.clone()))
-                            .unwrap_or(next);
-                        webview2_hooks::resource_filter::set_shield_enabled_hint(applied.enabled);
-                        self.refresh_all_tab_shields();
-                        let mut settings = self.storage_lock().settings();
-                        settings.shield = applied.clone();
-                        self.save_and_emit_settings(settings);
-                        Ok(json!(applied))
-                    }
-                    Err(e) => Err(e),
-                }
             }
             "security:set-site-override" => {
                 let raw_host = arg_str(args, 0);
                 let norm_host = normalize_domain_host(&raw_host);
                 let existing = self
                     .shield
-                    .lock()
+                    .read()
                     .ok()
                     .and_then(|sh| sh.config().site_overrides.get(&norm_host).cloned());
                 let (host, parsed_override) =
@@ -869,7 +1005,7 @@ impl BrowserEngine {
                         Ok(v) => v,
                         Err(e) => return Some(Err(e)),
                     };
-                let applied_cfg = if let Ok(mut sh) = self.shield.lock() {
+                let applied_cfg = if let Ok(mut sh) = self.shield.write() {
                     match parsed_override {
                         None => {
                             sh.remove_site_override(&host);
@@ -890,7 +1026,7 @@ impl BrowserEngine {
             }
             "security:toggle-whitelist" => {
                 let origin = arg_str(args, 0);
-                let (added, cfg) = if let Ok(mut sh) = self.shield.lock() {
+                let (added, cfg) = if let Ok(mut sh) = self.shield.write() {
                     let added = sh.toggle_whitelist(&origin);
                     (added, sh.config().clone())
                 } else {
@@ -940,19 +1076,19 @@ impl BrowserEngine {
                 }))
             }
             "security:get-shield-stats" => {
-                let stats = self.shield.lock().map(|s| s.stats()).unwrap_or_default();
+                let stats = self.shield.read().map(|s| s.stats()).unwrap_or_default();
                 Ok(json!(stats))
             }
             "shield:get-filter-lists" => {
                 let (total_rules, lists) = self
                     .shield
-                    .lock()
+                    .read()
                     .map(|s| s.filter_lists_status())
                     .unwrap_or_else(|_| (0, Vec::new()));
                 Ok(json!({ "totalRules": total_rules, "lists": lists }))
             }
             "security:reset-shield-stats" => {
-                if let Ok(mut sh) = self.shield.lock() {
+                if let Ok(mut sh) = self.shield.write() {
                     sh.reset_stats();
                 }
                 self.emit_shield_stats_now();
@@ -1129,21 +1265,16 @@ impl BrowserEngine {
             "security:get-audit" => {
                 let cfg = self
                     .shield
-                    .lock()
+                    .read()
                     .map(|s| s.config().clone())
                     .unwrap_or_default();
                 self.check_vault_auto_lock();
                 let vault_status = self.vault_lock().status();
-                Ok(json!(SecurityAuditSummary {
-                    csp_enforced: true,
-                    sandbox_enabled: true,
-                    context_isolation: true,
-                    node_integration_disabled: true,
-                    https_only: cfg.https_only,
-                    anti_fingerprint: cfg.anti_fingerprint,
-                    shield_enabled: cfg.enabled,
+                Ok(build_security_audit_payload(
+                    &cfg,
                     vault_status,
-                }))
+                    &self.runtime.data_dir,
+                ))
             }
             _ => return None,
         };
@@ -1205,7 +1336,7 @@ impl BrowserEngine {
             .collect();
         for pid in &priv_ids {
             self.remove_tab_webview(pid);
-            if let Ok(mut sh) = self.shield.lock() {
+            if let Ok(mut sh) = self.shield.write() {
                 sh.prune_tab(pid);
             }
         }
@@ -1395,7 +1526,7 @@ impl BrowserEngine {
             .filter(|_| url.starts_with("https://"));
         let mut info = self
             .shield
-            .lock()
+            .read()
             .map(|s| s.site_security_info_with_cert(url, tab_id, cert))
             .unwrap_or_else(|_| aether_core::models::SiteSecurityInfo::from_url(url));
         info.permissions = self
@@ -1416,10 +1547,15 @@ impl BrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_shield_config_update, parse_site_override_payload, try_parse_panic_burn_ipc_id,
+        build_security_audit_payload_with, parse_shield_config_update, parse_site_override_payload,
+        rebuild_shield_off_thread_and_swap, try_parse_panic_burn_ipc_id,
     };
-    use aether_core::models::ShieldConfig;
+    use crate::app_runtime::SharedShield;
+    use aether_core::models::{ShieldConfig, VaultStatus};
+    use aether_shield::ShieldEngine;
     use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
 
     #[test]
     fn try_parse_panic_burn_ipc_id_matches_only_panic_burn_channel() {
@@ -1456,5 +1592,73 @@ mod tests {
         assert_eq!(host, "sub.example.com");
         assert!(!ov.unwrap().block_ads);
         assert!(parse_site_override_payload("   ", None, None).is_err());
+    }
+
+    #[test]
+    fn security_audit_payload_reports_honest_runtime_flags() {
+        let dir = std::env::temp_dir().join(format!("aether-audit-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cfg = ShieldConfig {
+            enabled: true,
+            https_only: false,
+            anti_fingerprint: true,
+            smartscreen_enabled: false,
+            strict_tracking_prevention: true,
+            strict_origin_isolation: true,
+            ..Default::default()
+        };
+        let vault_status = VaultStatus {
+            initialized: true,
+            unlocked: false,
+            entry_count: 3,
+            uses_safe_storage: false,
+            auto_lock_minutes: 15,
+            failed_attempts: 0,
+            locked_until: None,
+            hello_available: Some(true),
+            hello_enabled: Some(false),
+        };
+
+        let payload = build_security_audit_payload_with(&cfg, vault_status, &dir, true, false);
+        assert_eq!(payload["cspEnforced"], json!(true));
+        assert_eq!(payload["sandboxEnabled"], json!(true));
+        assert_eq!(payload["contextIsolation"], json!(true));
+        assert_eq!(payload["nodeIntegrationDisabled"], json!(true));
+        assert_eq!(payload["httpsOnly"], json!(false));
+        assert_eq!(payload["antiFingerprint"], json!(true));
+        assert_eq!(payload["shieldEnabled"], json!(true));
+        assert_eq!(payload["smartscreenEnabled"], json!(false));
+        assert_eq!(payload["strictTrackingPrevention"], json!(true));
+        assert_eq!(payload["strictOriginIsolation"], json!(true));
+        assert_eq!(payload["ed25519KeyConfigured"], json!(true));
+        assert_eq!(payload["authenticodeSigned"], json!(false));
+        assert_eq!(payload["helloHardwareBacked"], json!(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuild_shield_off_thread_and_swap_updates_engine_and_preserves_concurrent_flags() {
+        let dir = std::env::temp_dir().join(format!("aether-shield-swap-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shield = Arc::new(SharedShield::new(ShieldEngine::new_empty(
+            ShieldConfig::default(),
+        )));
+
+        let target = ShieldConfig {
+            custom_blocklist: vec!["||ads.invalid^".to_string()],
+            ..Default::default()
+        };
+        let (total, _lists, _js, _stats, applied) =
+            rebuild_shield_off_thread_and_swap(&shield, &dir, target);
+        assert!(total > 0);
+        assert_eq!(applied.custom_blocklist, vec!["||ads.invalid^".to_string()]);
+        assert_eq!(
+            shield.read().unwrap().config().custom_blocklist,
+            vec!["||ads.invalid^".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

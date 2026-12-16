@@ -483,7 +483,9 @@ mod imp {
                                             );
                                             let _ = prx.send_event(UserEvent::TabFaviconChanged {
                                                 tab_id: tid.clone(),
-                                                favicon: data_url,
+                                                favicon: crate::assets::register_favicon_data_uri(
+                                                    &data_url,
+                                                ),
                                             });
                                             return Ok(());
                                         }

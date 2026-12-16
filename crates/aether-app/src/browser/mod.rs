@@ -609,12 +609,18 @@ impl BrowserEngine {
             .iter()
             .any(|t| t.is_loading && !t.url.starts_with(INTERNAL_PROTOCOL));
         let active = self.renderer_telemetry_active || has_loading_web;
-        self.telemetry_active_flag.store(active, Ordering::Release);
+        let prev = self.telemetry_active_flag.swap(active, Ordering::AcqRel);
+        if active && !prev {
+            self.runtime.notify_ticker();
+        }
     }
 
     pub(super) fn mark_coalesced_dirty(&mut self) {
         self.local_coalesced_dirty = true;
-        self.coalesced_dirty.store(true, Ordering::Release);
+        let prev = self.coalesced_dirty.swap(true, Ordering::AcqRel);
+        if !prev {
+            self.runtime.notify_ticker();
+        }
     }
 
     pub fn on_app_update_state_changed(&mut self, state: AppUpdateState) {

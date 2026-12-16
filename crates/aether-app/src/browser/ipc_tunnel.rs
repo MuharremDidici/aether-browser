@@ -73,9 +73,24 @@ pub(crate) fn parse_tunnel_config_update(
     Ok((parsed.sanitized(), mode_in_patch))
 }
 
+pub(crate) fn enrich_tunnel_status_json(status: &TunnelStatus) -> Value {
+    let mut val = json!(status);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "onionSupported".to_string(),
+            json!(aether_tunnel::is_onion_supported()),
+        );
+        obj.insert("firstPartyIsolation".to_string(), json!(true));
+    }
+    val
+}
+
 impl BrowserEngine {
     pub fn on_tunnel_status_changed(&mut self, status: TunnelStatus) {
-        self.emit("event:tunnel-status-changed", json!(status));
+        self.emit(
+            "event:tunnel-status-changed",
+            enrich_tunnel_status_json(&status),
+        );
     }
 
     pub(super) fn handle_ipc_tunnel_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
@@ -121,10 +136,10 @@ impl BrowserEngine {
         let res = match channel {
             "tunnel:get-status" => {
                 if let Some(ref tunnel) = self.tunnel {
-                    Ok(json!(tunnel.status()))
+                    Ok(enrich_tunnel_status_json(&tunnel.status()))
                 } else {
                     let shield = self.storage_lock().settings_ref().shield.clone();
-                    Ok(json!(TunnelStatus {
+                    Ok(enrich_tunnel_status_json(&TunnelStatus {
                         mode: TunnelMode::Off,
                         state: TunnelConnectionState::Off,
                         proxy_port: 0,
@@ -158,7 +173,7 @@ impl BrowserEngine {
                             let mut settings = self.storage_lock().settings();
                             settings.tunnel.mode = mode.as_str().to_string();
                             self.save_and_emit_settings(settings);
-                            Ok(json!(status))
+                            Ok(enrich_tunnel_status_json(&status))
                         }
                         Err(err) => Err(err),
                     }
@@ -188,7 +203,7 @@ impl BrowserEngine {
                         };
                         settings.tunnel = next_cfg;
                         self.save_and_emit_settings(settings);
-                        Ok(json!(status))
+                        Ok(enrich_tunnel_status_json(&status))
                     }
                     Err(err) => Err(err),
                 }
@@ -298,5 +313,39 @@ mod tests {
         assert!(!rt.block_lan_in_tor);
         assert_eq!(rt.tor_exit_country, "FI");
         assert_eq!(rt.custom_proxy_url, "socks5://127.0.0.1:1080");
+    }
+
+    #[test]
+    fn tunnel_status_json_includes_honest_onion_and_fpi_capabilities() {
+        let status = TunnelStatus {
+            mode: TunnelMode::Off,
+            state: TunnelConnectionState::Off,
+            proxy_port: 0,
+            tor_bootstrap_percent: 0,
+            tor_status_text: "Off".into(),
+            active_connections: 0,
+            bytes_proxied: 0,
+            doh_provider: "cloudflare".into(),
+            last_error: None,
+            doh_enabled: true,
+            doh_custom_url: String::new(),
+            doh_queries_total: 0,
+            doh_cache_hits: 0,
+            doh_last_latency_ms: None,
+            blocked_leaks: 0,
+            tor_circuit_generation: 0,
+            tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
+            dpi_active: false,
+            tor_exit_country: String::new(),
+            custom_proxy_display: String::new(),
+        };
+        let val = enrich_tunnel_status_json(&status);
+        assert_eq!(
+            val["onionSupported"],
+            json!(aether_tunnel::is_onion_supported())
+        );
+        assert_eq!(val["firstPartyIsolation"], json!(true));
+        assert_eq!(val["mode"], json!("off"));
+        assert_eq!(val["dohProvider"], json!("cloudflare"));
     }
 }

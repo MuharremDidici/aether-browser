@@ -9,18 +9,103 @@ use crate::webview2_hooks;
 use aether_core::importer::{self, ImportedBrowserData};
 use aether_core::models::{
     now_millis, BrowserSettings, ClosedTabEntry, DownloadItem, EcoMode, EcoPolicy, HistoryEntry,
-    ImportOptions, ImportResult, ResourceLimiterConfig, SavedTab, SessionData, SiteBoostConfig,
-    SplitViewState, Tab, TabGroup, VaultEntry, Workspace, APP_VERSION, INTERNAL_PROTOCOL,
+    ImportOptions, ImportResult, ProcessMetric, ResourceLimiterConfig, SavedTab, SessionData,
+    SiteBoostConfig, SplitViewState, Tab, TabGroup, VaultEntry, Workspace, APP_VERSION,
+    INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::{build_omnibox_suggestions_with_workspace, OmniboxWorkspaceContext};
+use aether_core::telemetry::ProcessRole;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tao::window::Window;
 use uuid::Uuid;
+
+/// Triggers CDP `HeapProfiler.collectGarbage` on a live WebView2 tab (best-effort).
+#[cfg(target_os = "windows")]
+fn collect_garbage_cdp(webview: &wry::WebView) {
+    use windows::core::w;
+    use wry::WebViewExtWindows;
+
+    unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            let _ =
+                core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), None);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn collect_garbage_cdp(_webview: &wry::WebView) {}
+
+/// Selects ONLY background/suspended tab renderer PIDs for safe memory trimming,
+/// strictly excluding the host process (`host_pid`), Chrome UI processes, GPU/Browser/
+/// Utility/Plugin processes, and any renderer serving an active or visible split-view tab.
+pub(crate) fn select_safe_trim_pids(
+    roles: &HashMap<u32, ProcessRole>,
+    tab_map: &HashMap<u32, (String, String)>,
+    metrics_processes: &[ProcessMetric],
+    visible_tab_ids: &[String],
+    active_tab_id: Option<&str>,
+    chrome_process_pids: &[(u32, String)],
+    host_pid: u32,
+) -> Vec<u32> {
+    let is_visible_tab = |tid: &str| -> bool {
+        active_tab_id == Some(tid) || visible_tab_ids.iter().any(|v| v == tid)
+    };
+
+    let mut excluded: HashSet<u32> = HashSet::new();
+    excluded.insert(0);
+    excluded.insert(host_pid);
+    for &(pid, _) in chrome_process_pids {
+        if pid > 0 {
+            excluded.insert(pid);
+        }
+    }
+    for (&pid, &role) in roles {
+        if role != ProcessRole::Renderer {
+            excluded.insert(pid);
+        }
+    }
+    for (&pid, (tid, _)) in tab_map {
+        if is_visible_tab(tid) {
+            excluded.insert(pid);
+        }
+    }
+    for proc_m in metrics_processes {
+        if proc_m.proc_type != "Renderer" {
+            excluded.insert(proc_m.pid);
+        }
+        if proc_m.tab_id.as_deref().is_some_and(is_visible_tab) {
+            excluded.insert(proc_m.pid);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (&pid, (tid, _)) in tab_map {
+        if !tid.is_empty()
+            && roles.get(&pid) == Some(&ProcessRole::Renderer)
+            && !excluded.contains(&pid)
+            && seen.insert(pid)
+        {
+            out.push(pid);
+        }
+    }
+    for proc_m in metrics_processes {
+        if proc_m.proc_type == "Renderer"
+            && proc_m.tab_id.as_deref().is_some_and(|tid| !tid.is_empty())
+            && !excluded.contains(&proc_m.pid)
+            && seen.insert(proc_m.pid)
+        {
+            out.push(proc_m.pid);
+        }
+    }
+    out
+}
 
 thread_local! {
     static DELETED_DOWNLOAD_IDS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -956,12 +1041,9 @@ impl BrowserEngine {
             "perf:trim-memory" => {
                 let visible = self.visible_tab_ids();
                 for (tid, wv) in &self.tab_webviews {
-                    let is_protected = self
-                        .tabs
-                        .iter()
-                        .find(|t| &t.id == tid)
-                        .map(|t| t.is_audible || t.is_pip)
-                        .unwrap_or(false)
+                    let tab_meta = self.tabs.iter().find(|t| &t.id == tid);
+                    let is_suspended = tab_meta.map(|t| t.is_suspended).unwrap_or(false);
+                    let is_protected = tab_meta.map(|t| t.is_audible || t.is_pip).unwrap_or(false)
                         || self
                             .tab_media_states
                             .get(tid)
@@ -976,14 +1058,30 @@ impl BrowserEngine {
                             },
                         );
                         entry.low_memory = true;
+                        if !is_suspended {
+                            collect_garbage_cdp(wv);
+                        }
                     }
                 }
                 self.request_background_metrics(window);
-                let pids = self.tracked_pids.clone();
+                let (roles, tab_map) = self.collect_webview_roles();
+                let pids = select_safe_trim_pids(
+                    &roles,
+                    &tab_map,
+                    &self.latest_metrics.processes,
+                    &visible,
+                    self.active_tab_id.as_deref(),
+                    &self.chrome_process_pids,
+                    std::process::id(),
+                );
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let (trimmed_count, freed_kb) = limiter::trim_process_memory_with_delta(&pids);
+                    let (trimmed_count, freed_kb) = if pids.is_empty() {
+                        (0, 0)
+                    } else {
+                        limiter::trim_process_memory_with_delta(&pids)
+                    };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -2105,7 +2203,7 @@ impl BrowserEngine {
             self.apply_eco_throttle_all();
         }
         if prev.shield != next.shield {
-            if let Ok(mut sh) = self.shield.lock() {
+            if let Ok(mut sh) = self.shield.write() {
                 sh.update_config(next.shield.clone());
             }
             webview2_hooks::resource_filter::set_shield_enabled_hint(next.shield.enabled);
@@ -2451,5 +2549,67 @@ mod tests {
         let out_q = super::sanitize_boost_css(quoted);
         assert!(out_q.contains(r#"content: "<tag> \2022 @import url(https://ok)";"#));
         assert!(!out_q.to_ascii_lowercase().contains("</style>"));
+    }
+
+    #[test]
+    fn select_safe_trim_pids_excludes_host_chrome_gpu_and_active_tabs() {
+        use super::select_safe_trim_pids;
+        use aether_core::models::ProcessMetric;
+        use aether_core::telemetry::ProcessRole;
+        use std::collections::HashMap;
+
+        let host_pid = 1000;
+        let mut roles = HashMap::new();
+        roles.insert(host_pid, ProcessRole::Browser);
+        roles.insert(1001, ProcessRole::Browser); // Chrome UI browser
+        roles.insert(1002, ProcessRole::Renderer); // Chrome UI renderer
+        roles.insert(1003, ProcessRole::Gpu); // GPU
+        roles.insert(1004, ProcessRole::Utility); // Network utility
+        roles.insert(2001, ProcessRole::Renderer); // Active tab renderer
+        roles.insert(2002, ProcessRole::Renderer); // Split-visible tab renderer
+        roles.insert(2003, ProcessRole::Renderer); // Background tab renderer
+        roles.insert(2004, ProcessRole::Renderer); // Suspended background tab renderer
+
+        let mut tab_map = HashMap::new();
+        tab_map.insert(2001, ("tab-active".into(), "Active".into()));
+        tab_map.insert(2002, ("tab-split".into(), "Split".into()));
+        tab_map.insert(2003, ("tab-bg".into(), "Background".into()));
+        tab_map.insert(2004, ("tab-susp".into(), "Suspended".into()));
+
+        let metrics_processes = vec![
+            ProcessMetric {
+                pid: 2005,
+                name: "msedgewebview2.exe".into(),
+                proc_type: "Renderer".into(),
+                memory_kb: 50_000,
+                cpu_percent: 0.1,
+                tab_id: Some("tab-bg-2".into()),
+                tab_title: Some("BG 2".into()),
+            },
+            ProcessMetric {
+                pid: 1003,
+                name: "msedgewebview2.exe".into(),
+                proc_type: "GPU".into(),
+                memory_kb: 80_000,
+                cpu_percent: 1.0,
+                tab_id: None,
+                tab_title: None,
+            },
+        ];
+
+        let chrome_pids = vec![(1001, "browser".into()), (1002, "renderer".into())];
+        let visible = vec!["tab-active".to_string(), "tab-split".to_string()];
+
+        let mut pids = select_safe_trim_pids(
+            &roles,
+            &tab_map,
+            &metrics_processes,
+            &visible,
+            Some("tab-active"),
+            &chrome_pids,
+            host_pid,
+        );
+        pids.sort_unstable();
+        assert_eq!(pids, vec![2003, 2004, 2005]);
     }
 }

@@ -590,6 +590,7 @@ mod win {
 
     /// Trims unused working-set RAM pages for the given PIDs immediately (always excluding
     /// host `std::process::id()`).
+    #[allow(dead_code)]
     pub fn trim_process_memory(pids: &[u32]) -> usize {
         trim_process_memory_filtered_with_delta(pids, &[]).0
     }
@@ -712,13 +713,11 @@ mod win {
     }
 }
 
-pub use win::{
-    open_file_safely, reveal_in_explorer, trim_process_memory, trim_process_memory_with_delta,
-    CpuLimiter,
-};
+pub use win::{open_file_safely, reveal_in_explorer, trim_process_memory_with_delta, CpuLimiter};
 #[allow(unused_imports)]
 pub use win::{
-    set_process_eco_qos, trim_process_memory_filtered, trim_process_memory_filtered_with_delta,
+    set_process_eco_qos, trim_process_memory, trim_process_memory_filtered,
+    trim_process_memory_filtered_with_delta,
 };
 
 #[cfg(test)]

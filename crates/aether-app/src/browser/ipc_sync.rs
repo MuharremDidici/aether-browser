@@ -2,28 +2,31 @@
 
 use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use crate::events::UserEvent;
-use aether_core::models::Workspace;
+use aether_core::models::{now_millis, SavedTab, Tab, Workspace};
+use aether_core::storage::{harden_sensitive_file, StorageManager};
 use aether_core::sync::{
-    count_active_records, derive_sync_root_key, derive_sync_subkeys,
-    filter_snapshot_by_collections, generate_recovery_secret, load_sync_state, merge_snapshots,
-    normalize_sync_secret, open_envelope_with_passphrase, open_envelope_with_root_key,
-    parse_and_normalize_recovery_secret, prune_expired_tombstones, random_sync_salt,
-    read_sync_bundle_file, reconcile_local_storage, save_sync_state, seal_bearer_token_dpapi,
-    seal_root_key_dpapi, seal_snapshot_with_passphrase, seal_snapshot_with_root_key,
-    sync_now_millis, sync_with_byos, unseal_bearer_token_dpapi, unseal_root_key_dpapi,
-    validate_sync_endpoint_syntax, wipe_sync_state_file, write_sync_bundle_atomic,
-    zeroize_sync_string, SyncCollectionsConfig, SyncCounts, SyncKdfMeta, SyncLocalState,
-    SyncStatus,
+    count_active_records, derive_deterministic_sync_salt, derive_sync_root_key,
+    derive_sync_subkeys, filter_snapshot_by_collections, generate_recovery_secret,
+    is_safe_synced_url, load_sync_state, merge_snapshots, normalize_sync_secret,
+    open_envelope_with_passphrase, open_envelope_with_root_key,
+    parse_and_normalize_recovery_secret, prune_expired_tombstones, read_sync_bundle_file,
+    reconcile_local_storage, save_sync_state, seal_bearer_token_dpapi, seal_root_key_dpapi,
+    seal_snapshot_with_passphrase, seal_snapshot_with_root_key, sync_now_millis, sync_with_byos,
+    unseal_bearer_token_dpapi, unseal_root_key_dpapi, validate_sync_endpoint_syntax,
+    wipe_sync_state_file, write_sync_bundle_atomic, zeroize_sync_string, SyncCollectionsConfig,
+    SyncCounts, SyncKdfMeta, SyncLocalState, SyncStatus,
 };
+use aether_vault::PasswordVault;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tao::window::WindowId;
+use uuid::Uuid;
 
 pub(crate) const AUTO_SYNC_STARTUP_DELAY: Duration = Duration::from_secs(15);
 pub(crate) const AUTO_SYNC_PERIODIC_INTERVAL: Duration = Duration::from_secs(600);
@@ -37,8 +40,15 @@ static SYNC_STATE_IO_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(())
 static SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static SYNC_ENGINE_DIRTY: AtomicBool = AtomicBool::new(false);
 static AUTO_SYNC_CONFIGURED_CACHE: AtomicU8 = AtomicU8::new(AUTO_SYNC_CACHE_UNKNOWN);
+static AUTO_SYNC_OPTIONAL_MASK: AtomicU8 = AtomicU8::new(0);
+static SYNCED_OPEN_TABS_PENDING: LazyLock<Mutex<Option<Vec<SavedTab>>>> =
+    LazyLock::new(|| Mutex::new(None));
 static AUTO_SYNC_SCHEDULER: LazyLock<Mutex<AutoSyncScheduler>> =
     LazyLock::new(|| Mutex::new(AutoSyncScheduler::new(Instant::now())));
+
+const OPT_MASK_HISTORY: u8 = 1 << 0;
+const OPT_MASK_OPEN_TABS: u8 = 1 << 1;
+const OPT_MASK_VAULT: u8 = 1 << 2;
 
 struct SyncInFlightGuard;
 
@@ -157,6 +167,17 @@ fn set_auto_sync_configured_cache(ready: bool) {
 
 fn update_auto_sync_cache_from_state(state: &SyncLocalState) {
     set_auto_sync_configured_cache(state.is_auto_sync_ready());
+    let mut mask = 0u8;
+    if state.collections.history {
+        mask |= OPT_MASK_HISTORY;
+    }
+    if state.collections.open_tabs {
+        mask |= OPT_MASK_OPEN_TABS;
+    }
+    if state.collections.vault {
+        mask |= OPT_MASK_VAULT;
+    }
+    AUTO_SYNC_OPTIONAL_MASK.store(mask, Ordering::Release);
 }
 
 fn is_auto_sync_configured_cached(data_dir: &Path) -> bool {
@@ -187,7 +208,7 @@ pub(crate) fn mark_sync_dirty() {
     }
 }
 
-fn compute_sync_storage_fingerprint(storage: &aether_core::storage::StorageManager) -> u64 {
+fn compute_sync_storage_fingerprint(storage: &StorageManager) -> u64 {
     let mut hasher = DefaultHasher::new();
 
     let bookmarks = storage.bookmarks_ref();
@@ -231,6 +252,39 @@ fn compute_sync_storage_fingerprint(storage: &aether_core::storage::StorageManag
         settings_bytes.hash(&mut hasher);
     }
 
+    let opt_mask = AUTO_SYNC_OPTIONAL_MASK.load(Ordering::Acquire);
+    if (opt_mask & OPT_MASK_HISTORY) != 0 {
+        let hist = storage.all_history();
+        hist.len().hash(&mut hasher);
+        for h in hist.iter().take(8) {
+            h.id.hash(&mut hasher);
+            h.visit_count.hash(&mut hasher);
+            h.last_visited_at.hash(&mut hasher);
+        }
+    }
+    if (opt_mask & OPT_MASK_OPEN_TABS) != 0 {
+        if let Some(sess) = storage.session() {
+            sess.tabs.len().hash(&mut hasher);
+            for t in &sess.tabs {
+                if !t.workspace_id.trim().starts_with("private:") {
+                    t.id.hash(&mut hasher);
+                    t.url.hash(&mut hasher);
+                    t.workspace_id.hash(&mut hasher);
+                }
+            }
+        }
+    }
+    if (opt_mask & OPT_MASK_VAULT) != 0 {
+        if let Ok(meta) = std::fs::metadata(storage.data_dir().join("vault.enc.json")) {
+            meta.len().hash(&mut hasher);
+            if let Ok(mtime) = meta.modified() {
+                if let Ok(dur) = mtime.duration_since(UNIX_EPOCH) {
+                    dur.as_nanos().hash(&mut hasher);
+                }
+            }
+        }
+    }
+
     hasher.finish()
 }
 
@@ -250,6 +304,9 @@ struct SyncCollectionsPatch {
     settings: Option<bool>,
     workspaces: Option<bool>,
     reading_list: Option<bool>,
+    history: Option<bool>,
+    open_tabs: Option<bool>,
+    vault: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,10 +340,141 @@ pub(super) fn wipe_sync_state(data_dir: &Path) {
     let _guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     wipe_sync_state_file(data_dir);
     SYNC_ENGINE_DIRTY.store(false, Ordering::Release);
+    AUTO_SYNC_OPTIONAL_MASK.store(0, Ordering::Release);
+    if let Ok(mut pending) = SYNCED_OPEN_TABS_PENDING.lock() {
+        *pending = None;
+    }
     set_auto_sync_configured_cache(false);
     if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
         sched.reset_runtime_state(Instant::now());
     }
+}
+
+/// Derives deterministic multi-device pairing material `(kdf, root_key, namespace_id)` from
+/// an already-normalized passphrase or recovery secret.
+pub(crate) fn derive_deterministic_pairing_material(
+    normalized_secret: &str,
+) -> Result<
+    (
+        SyncKdfMeta,
+        impl std::ops::Deref<Target = [u8; aether_core::sync::SYNC_KEY_LEN]>,
+        String,
+    ),
+    String,
+> {
+    let salt = derive_deterministic_sync_salt(normalized_secret);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(normalized_secret, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    Ok((kdf, root_key, subkeys.namespace_id))
+}
+
+fn queue_synced_open_tabs(tabs: Vec<SavedTab>) {
+    if tabs.is_empty() {
+        return;
+    }
+    if let Ok(mut pending) = SYNCED_OPEN_TABS_PENDING.lock() {
+        match pending.as_mut() {
+            Some(existing) => {
+                for tab in tabs {
+                    if !existing.iter().any(|t| t.id == tab.id) {
+                        existing.push(tab);
+                    }
+                }
+            }
+            None => *pending = Some(tabs),
+        }
+    }
+}
+
+/// Merges synced `SavedTab`s into `tabs` as hibernated tabs, skipping private, unsafe,
+/// forgetful, and duplicate tabs. Returns the number of newly added tabs.
+pub(crate) fn merge_synced_open_tabs_into_tabs(
+    tabs: &mut Vec<Tab>,
+    synced_tabs: &[SavedTab],
+    workspaces: &[Workspace],
+    default_workspace_id: &str,
+    forgetful_domains: &[String],
+) -> usize {
+    let now = now_millis();
+    let mut added = 0usize;
+    for st in synced_tabs {
+        if st.id.trim().is_empty()
+            || st.workspace_id.trim().starts_with("private:")
+            || !is_safe_synced_url(&st.url, true)
+            || super::forgetful::is_url_forgetful(&st.url, forgetful_domains)
+        {
+            continue;
+        }
+        let target_ws = workspaces
+            .iter()
+            .find(|w| !w.is_private && w.id == st.workspace_id)
+            .map(|w| w.id.clone())
+            .unwrap_or_else(|| default_workspace_id.to_string());
+        let dup = tabs.iter().any(|t| {
+            t.id == st.id || (!t.is_private && t.workspace_id == target_ws && t.url == st.url)
+        });
+        if dup {
+            continue;
+        }
+        tabs.push(Tab {
+            id: if st.id.trim().is_empty() {
+                Uuid::new_v4().to_string()
+            } else {
+                st.id.clone()
+            },
+            title: if st.title.trim().is_empty() {
+                st.url.clone()
+            } else {
+                st.title.clone()
+            },
+            url: st.url.clone(),
+            favicon: st.favicon.clone(),
+            workspace_id: target_ws,
+            group_id: st.group_id.clone(),
+            is_pinned: st.is_pinned,
+            is_hibernated: true,
+            is_suspended: false,
+            is_audible: false,
+            is_muted: st.is_muted,
+            is_loading: false,
+            is_private: false,
+            is_pip: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: st.zoom_factor.clamp(0.25, 3.0),
+            scroll_y: st.scroll_y,
+            last_active_at: now,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            media_paused: false,
+            parent_tab_id: None,
+            blocked_count: None,
+            island_id: st.island_id.clone(),
+        });
+        added += 1;
+    }
+    added
+}
+
+/// Hardens the newly written `vault.enc.json` ACLs, zeroizes and reloads the in-memory
+/// `PasswordVault`, and returns the enriched `VaultStatus`.
+pub(crate) fn reload_vault_after_sync(
+    data_dir: &Path,
+    vault_arc: &Arc<Mutex<PasswordVault>>,
+    vault_write_gen: &Arc<AtomicU64>,
+) -> aether_core::models::VaultStatus {
+    let vault_disk_path = data_dir.join("vault.enc.json");
+    let _ = harden_sensitive_file(&vault_disk_path);
+    vault_write_gen.fetch_add(1, Ordering::AcqRel);
+    let mut guard = vault_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let vault_path = guard.vault_file_path().to_path_buf();
+    let auto_lock_min = guard.auto_lock_minutes();
+    guard.lock();
+    let mut reloaded = PasswordVault::new(vault_path);
+    reloaded.set_auto_lock_minutes(auto_lock_min);
+    *guard = reloaded;
+    crate::vault_hello::enrich_vault_status(data_dir, guard.kdf_salt().as_deref(), guard.status())
 }
 
 fn emit_sync_status_event(
@@ -495,7 +683,9 @@ fn canceled_operation_result(status: SyncStatus) -> SyncOperationResult {
 
 struct ByosSyncJob {
     data_dir: PathBuf,
-    storage_arc: Arc<Mutex<aether_core::storage::StorageManager>>,
+    storage_arc: Arc<Mutex<StorageManager>>,
+    vault_arc: Arc<Mutex<PasswordVault>>,
+    vault_write_gen: Arc<AtomicU64>,
     active_ws_id: String,
     proxy_url: Option<String>,
     proxy_is_tor: bool,
@@ -579,6 +769,18 @@ fn spawn_byos_sync_task(job: ByosSyncJob) {
                 );
                 (counts, fp)
             };
+            if collections.open_tabs {
+                if let Some(ref synced_tabs) = state.records.open_tabs {
+                    queue_synced_open_tabs(synced_tabs.clone());
+                }
+            }
+            if collections.vault && counts.vault > 0 {
+                let vault_status =
+                    reload_vault_after_sync(&job.data_dir, &job.vault_arc, &job.vault_write_gen);
+                let _ = job
+                    .proxy
+                    .send_event(UserEvent::VaultStatusUpdated(vault_status));
+            }
             if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
                 sched.last_storage_fingerprint = Some(post_fp);
             }
@@ -670,6 +872,8 @@ impl BrowserEngine {
         spawn_byos_sync_task(ByosSyncJob {
             data_dir: self.runtime.data_dir.clone(),
             storage_arc: self.runtime.storage.clone(),
+            vault_arc: self.runtime.vault.clone(),
+            vault_write_gen: self.runtime.vault_write_gen.clone(),
             active_ws_id: self.active_workspace_id.clone(),
             proxy_url: self.runtime.active_http_proxy_url(),
             proxy_is_tor: crate::translator::active_proxy_is_tor(),
@@ -680,8 +884,8 @@ impl BrowserEngine {
         });
     }
 
-    /// Refreshes in-memory `workspaces`, `shield`, and `hibernation` policy after a background
-    /// sync thread applies merged collections to `StorageManager`.
+    /// Refreshes in-memory `workspaces`, `shield`, `hibernation`, and synced `open_tabs` after a
+    /// background sync thread applies merged collections to `StorageManager`.
     pub(crate) fn refresh_from_sync_if_dirty(&mut self) {
         if !SYNC_ENGINE_DIRTY.swap(false, Ordering::AcqRel) {
             self.detect_sync_storage_mutations();
@@ -713,12 +917,38 @@ impl BrowserEngine {
                 self.active_workspace_id = self.workspaces[0].id.clone();
             }
         }
-        if let Ok(mut sh) = self.shield.lock() {
+        if let Ok(mut sh) = self.shield.write() {
             sh.update_config(settings.shield.clone());
         }
         self.hibernation_lock().update_policy(settings.eco.clone());
         self.block_heavy_media
             .store(settings.eco.block_heavy_media, Ordering::Relaxed);
+
+        let pending_tabs = SYNCED_OPEN_TABS_PENDING
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(synced_tabs) = pending_tabs {
+            if !self.is_private_window_context() {
+                let default_ws = self
+                    .workspaces
+                    .iter()
+                    .find(|w| !w.is_private)
+                    .map(|w| w.id.clone())
+                    .unwrap_or_else(|| self.active_workspace_id.clone());
+                let added = merge_synced_open_tabs_into_tabs(
+                    &mut self.tabs,
+                    &synced_tabs,
+                    &self.workspaces,
+                    &default_ws,
+                    &settings.shield.forgetful_domains,
+                );
+                if added > 0 {
+                    self.emit_tabs_now();
+                    self.persist_session();
+                }
+            }
+        }
     }
 
     pub(super) fn handle_ipc_sync_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
@@ -750,23 +980,14 @@ impl BrowserEngine {
                             (norm, None)
                         };
 
-                        let salt = random_sync_salt();
-                        let kdf = SyncKdfMeta::new_scrypt(&salt);
-                        let root_key = derive_sync_root_key(
-                            &normalized_secret,
-                            &salt,
-                            kdf.log_n,
-                            kdf.r,
-                            kdf.p,
-                        )
-                        .map_err(|e| sync_err(state.to_status(false), e))?;
-                        let subkeys = derive_sync_subkeys(&root_key, &salt)
-                            .map_err(|e| sync_err(state.to_status(false), e))?;
+                        let (kdf, root_key, namespace_id) =
+                            derive_deterministic_pairing_material(&normalized_secret)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
                         let sealed_root = seal_root_key_dpapi(&root_key)
                             .map_err(|e| sync_err(state.to_status(false), e))?;
 
                         state.kdf = Some(kdf);
-                        state.namespace_id = Some(subkeys.namespace_id);
+                        state.namespace_id = Some(namespace_id);
                         state.encrypted_root_key = Some(sealed_root);
                         state.remote_etag = None;
                         state.last_remote_revision = 0;
@@ -806,6 +1027,9 @@ impl BrowserEngine {
                 Some(IpcReply::Deferred)
             }
             "sync:export-bundle" => {
+                if !self.is_private_window_context() {
+                    self.persist_session_now();
+                }
                 let (raw_path, mut passphrase) = parse_bundle_args(&msg.args);
                 let data_dir = self.runtime.data_dir.clone();
                 let storage_arc = self.runtime.storage.clone();
@@ -927,6 +1151,8 @@ impl BrowserEngine {
                 let (raw_path, mut passphrase) = parse_bundle_args(&msg.args);
                 let data_dir = self.runtime.data_dir.clone();
                 let storage_arc = self.runtime.storage.clone();
+                let vault_arc = self.runtime.vault.clone();
+                let vault_write_gen = self.runtime.vault_write_gen.clone();
                 let active_ws_id = self.active_workspace_id.clone();
                 let proxy = self.proxy.clone();
                 let window_id = self.window_id;
@@ -977,8 +1203,12 @@ impl BrowserEngine {
                             }
                             let root_key = unseal_root_key_dpapi(enc_root)
                                 .map_err(|e| sync_err(state.to_status(false), e))?;
-                            open_envelope_with_root_key(&env, &root_key)
-                                .map_err(|e| sync_err(state.to_status(false), e))?
+                            let opened = open_envelope_with_root_key(&env, &root_key)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
+                            if state.kdf.as_ref() != Some(&env.kdf) {
+                                state.kdf = Some(env.kdf.clone());
+                            }
+                            opened
                         } else {
                             return Err(sync_err(
                                 state.to_status(false),
@@ -1005,6 +1235,16 @@ impl BrowserEngine {
                             );
                             counts
                         };
+                        if collections.open_tabs {
+                            if let Some(ref synced_tabs) = state.records.open_tabs {
+                                queue_synced_open_tabs(synced_tabs.clone());
+                            }
+                        }
+                        if collections.vault && counts.vault > 0 {
+                            let vault_status =
+                                reload_vault_after_sync(&data_dir, &vault_arc, &vault_write_gen);
+                            let _ = proxy.send_event(UserEvent::VaultStatusUpdated(vault_status));
+                        }
 
                         state.revision = state.revision.max(env.revision) + 1;
                         state.last_sync_at = Some(now_ms);
@@ -1044,6 +1284,9 @@ impl BrowserEngine {
                 Some(IpcReply::Deferred)
             }
             "sync:run-now" => {
+                if !self.is_private_window_context() {
+                    self.persist_session_now();
+                }
                 if SYNC_IN_FLIGHT
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
@@ -1069,6 +1312,8 @@ impl BrowserEngine {
                 spawn_byos_sync_task(ByosSyncJob {
                     data_dir: self.runtime.data_dir.clone(),
                     storage_arc: self.runtime.storage.clone(),
+                    vault_arc: self.runtime.vault.clone(),
+                    vault_write_gen: self.runtime.vault_write_gen.clone(),
                     active_ws_id: self.active_workspace_id.clone(),
                     proxy_url: self.runtime.active_http_proxy_url(),
                     proxy_is_tor: crate::translator::active_proxy_is_tor(),
@@ -1118,6 +1363,15 @@ impl BrowserEngine {
                     }
                     if let Some(r) = cols.reading_list {
                         state.collections.reading_list = r;
+                    }
+                    if let Some(h) = cols.history {
+                        state.collections.history = h;
+                    }
+                    if let Some(t) = cols.open_tabs {
+                        state.collections.open_tabs = t;
+                    }
+                    if let Some(v) = cols.vault {
+                        state.collections.vault = v;
                     }
                 }
 
@@ -1341,5 +1595,200 @@ mod tests {
             sched.try_acquire_sync(t0 + Duration::from_secs(60), true, false, &in_flight),
             None
         );
+    }
+
+    #[test]
+    fn deterministic_pairing_material_matches_across_devices_for_passphrase_and_recovery() {
+        let pass = "multi-device-passphrase-2026";
+        let (kdf1, rk1, ns1) = derive_deterministic_pairing_material(pass).unwrap();
+        let (kdf2, rk2, ns2) = derive_deterministic_pairing_material(pass).unwrap();
+        assert_eq!(kdf1, kdf2);
+        assert_eq!(ns1, ns2);
+        assert_eq!(*rk1, *rk2);
+
+        let rec = generate_recovery_secret();
+        let norm1 = normalize_sync_secret(&rec, true).unwrap();
+        let rec_lower = rec.replace('-', "").to_ascii_lowercase();
+        let norm2 = normalize_sync_secret(&rec_lower, true).unwrap();
+        let (rkdf1, rkey1, rns1) = derive_deterministic_pairing_material(&norm1).unwrap();
+        let (rkdf2, rkey2, rns2) = derive_deterministic_pairing_material(&norm2).unwrap();
+        assert_eq!(rkdf1, rkdf2);
+        assert_eq!(rns1, rns2);
+        assert_eq!(*rkey1, *rkey2);
+    }
+
+    #[test]
+    fn sync_collections_patch_supports_optional_history_open_tabs_and_vault() {
+        let patch: SyncConfigPatch = serde_json::from_value(json!({
+            "collections": {
+                "bookmarks": true,
+                "history": true,
+                "openTabs": true,
+                "vault": true
+            }
+        }))
+        .unwrap();
+        let cols = patch.collections.unwrap();
+        assert_eq!(cols.bookmarks, Some(true));
+        assert_eq!(cols.history, Some(true));
+        assert_eq!(cols.open_tabs, Some(true));
+        assert_eq!(cols.vault, Some(true));
+    }
+
+    #[test]
+    fn merge_synced_open_tabs_adds_hibernated_safe_tabs_only() {
+        let workspaces = aether_core::models::default_workspaces();
+        let mut tabs = vec![Tab {
+            id: "existing-1".into(),
+            url: "https://already.example/".into(),
+            title: "Existing".into(),
+            favicon: String::new(),
+            workspace_id: "ws-default".into(),
+            group_id: None,
+            island_id: None,
+            is_pinned: false,
+            is_private: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            is_pip: false,
+            is_hibernated: false,
+            is_suspended: false,
+            media_paused: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: 1.0,
+            last_active_at: 0,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            blocked_count: None,
+            parent_tab_id: None,
+            scroll_y: None,
+        }];
+        let synced = vec![
+            SavedTab {
+                id: "dup-url".into(),
+                url: "https://already.example/".into(),
+                title: "Dup".into(),
+                favicon: String::new(),
+                is_pinned: false,
+                is_muted: false,
+                group_id: None,
+                workspace_id: "ws-default".into(),
+                zoom_factor: 1.0,
+                scroll_y: None,
+                island_id: None,
+            },
+            SavedTab {
+                id: "priv-1".into(),
+                url: "https://secret.example/".into(),
+                title: "Priv".into(),
+                favicon: String::new(),
+                is_pinned: false,
+                is_muted: false,
+                group_id: None,
+                workspace_id: "private:ephemeral".into(),
+                zoom_factor: 1.0,
+                scroll_y: None,
+                island_id: None,
+            },
+            SavedTab {
+                id: "xss-1".into(),
+                url: "javascript:alert(1)".into(),
+                title: "Bad".into(),
+                favicon: String::new(),
+                is_pinned: false,
+                is_muted: false,
+                group_id: None,
+                workspace_id: "ws-default".into(),
+                zoom_factor: 1.0,
+                scroll_y: None,
+                island_id: None,
+            },
+            SavedTab {
+                id: "remote-1".into(),
+                url: "https://docs.rs/".into(),
+                title: "Docs".into(),
+                favicon: String::new(),
+                is_pinned: true,
+                is_muted: true,
+                group_id: None,
+                workspace_id: "ws-default".into(),
+                zoom_factor: 1.25,
+                scroll_y: Some(120),
+                island_id: None,
+            },
+        ];
+        let added = merge_synced_open_tabs_into_tabs(
+            &mut tabs,
+            &synced,
+            &workspaces,
+            "ws-default",
+            &["bank.example".to_string()],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs[1].is_hibernated);
+        assert_eq!(tabs[1].url, "https://docs.rs/");
+        assert!(tabs[1].is_pinned);
+        assert!(tabs[1].is_muted);
+    }
+
+    #[test]
+    fn reload_vault_after_sync_locks_and_reloads_encrypted_vault_envelope() {
+        let dir = std::env::temp_dir().join(format!("aether-sync-vault-reload-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let remote_dir =
+            std::env::temp_dir().join(format!("aether-sync-vault-remote-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&remote_dir).unwrap();
+
+        let mut remote_vault = PasswordVault::new(remote_dir.clone());
+        assert!(remote_vault.setup("remote-master-pw-123").unwrap());
+        remote_vault
+            .save(aether_core::models::VaultEntry {
+                id: "e1".into(),
+                title: "Synced Login".into(),
+                origin: "https://synced.example".into(),
+                username: "alice".into(),
+                password: "synced-secret-password".into(),
+                notes: None,
+                created_at: 100,
+                updated_at: 200,
+                last_used_at: None,
+                totp_secret: None,
+                password_updated_at: 200,
+            })
+            .unwrap();
+        let raw_envelope = std::fs::read_to_string(remote_dir.join("vault.enc.json")).unwrap();
+        assert!(!raw_envelope.contains("synced-secret-password"));
+
+        let mut local_storage = StorageManager::new(dir.clone());
+        let local_vault = Arc::new(Mutex::new(PasswordVault::new(dir.clone())));
+        let write_gen = Arc::new(AtomicU64::new(0));
+
+        let snap = aether_core::sync::SyncSnapshot {
+            vault_envelope_json: Some(raw_envelope),
+            ..Default::default()
+        };
+        let cols = SyncCollectionsConfig {
+            vault: true,
+            ..Default::default()
+        };
+        let counts = local_storage.apply_synced_snapshot(&snap, &cols);
+        assert_eq!(counts.vault, 1);
+
+        let status = reload_vault_after_sync(&dir, &local_vault, &write_gen);
+        assert!(status.initialized);
+        assert!(!status.unlocked);
+        assert_eq!(status.entry_count, 1);
+        assert_eq!(write_gen.load(Ordering::Acquire), 1);
+        assert!(local_vault
+            .lock()
+            .unwrap()
+            .unlock("remote-master-pw-123")
+            .unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&remote_dir);
     }
 }

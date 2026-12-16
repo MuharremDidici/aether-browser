@@ -772,7 +772,7 @@ impl BrowserEngine {
         }
         self.tabs = surviving;
 
-        if let Ok(mut guard) = self.shield.lock() {
+        if let Ok(mut guard) = self.shield.write() {
             for tab in &removed {
                 guard.prune_tab(&tab.id);
             }
@@ -1780,7 +1780,8 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "tab:toggle-devtools" => {
-                if let Some(wv) = self.tab_webviews.get(&arg_str(args, 0)) {
+                let id = parse_toggle_devtools_tab_id(args, self.active_tab_id.as_deref());
+                if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::open_devtools(wv);
                 }
                 Ok(Value::Null)
@@ -1971,6 +1972,25 @@ fn parse_zoom_get_args(args: &[Value]) -> String {
             .to_string();
     }
     arg_str(args, 0)
+}
+
+pub(crate) fn parse_toggle_devtools_tab_id(args: &[Value], active_tab_id: Option<&str>) -> String {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        if let Some(id) = obj
+            .get("tabId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return id.to_string();
+        }
+    }
+    let positional = arg_str(args, 0);
+    let trimmed = positional.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    active_tab_id.unwrap_or_default().to_string()
 }
 
 pub(crate) fn select_next_active_tab_after_batch_close(
@@ -2170,5 +2190,25 @@ mod tests {
         super::PENDING_HISTORY_TABS.with(|cell| {
             assert!(!cell.borrow().contains_key("tab-leak-test"));
         });
+    }
+
+    #[test]
+    fn toggle_devtools_tab_id_supports_string_object_and_active_fallback() {
+        assert_eq!(
+            parse_toggle_devtools_tab_id(&[json!("t-1")], Some("t-active")),
+            "t-1"
+        );
+        assert_eq!(
+            parse_toggle_devtools_tab_id(&[json!({ "tabId": "t-2" })], Some("t-active")),
+            "t-2"
+        );
+        assert_eq!(
+            parse_toggle_devtools_tab_id(&[], Some("t-active")),
+            "t-active"
+        );
+        assert_eq!(
+            parse_toggle_devtools_tab_id(&[json!({ "tabId": "  " })], Some("t-active")),
+            "t-active"
+        );
     }
 }

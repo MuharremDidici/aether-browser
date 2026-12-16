@@ -35,6 +35,20 @@ fn enriched_vault_status(
     crate::vault_hello::enrich_vault_status(profile_dir, salt.as_deref(), vault.status())
 }
 
+pub(crate) fn enrich_hello_status_json(
+    hello_status: &aether_core::models::VaultHelloStatus,
+    profile_dir: &Path,
+) -> Value {
+    let mut val = json!(hello_status);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "hardwareBacked".to_string(),
+            json!(crate::vault_hello::is_hello_hardware_backed(profile_dir)),
+        );
+    }
+    val
+}
+
 /// Ensures an already-unlocked in-memory vault is never clobbered by a wrong password or I/O error
 /// on `vault:unlock`, while still propagating updated lockout counters when locked.
 pub(crate) fn should_apply_staged_unlock(
@@ -818,7 +832,7 @@ impl BrowserEngine {
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
-                        payload: json!(hello_status),
+                        payload: enrich_hello_status_json(&hello_status, &profile_dir),
                     });
                 });
                 Some(IpcReply::Deferred)
@@ -1008,7 +1022,7 @@ impl BrowserEngine {
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
                                 ok: true,
-                                payload: json!(hello_status),
+                                payload: enrich_hello_status_json(&hello_status, &profile_dir),
                             });
                         }
                         crate::vault_hello::HelloVerificationOutcome::Canceled => {
@@ -1028,7 +1042,7 @@ impl BrowserEngine {
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
                                 ok: true,
-                                payload: json!(hello_status),
+                                payload: enrich_hello_status_json(&hello_status, &profile_dir),
                             });
                         }
                         crate::vault_hello::HelloVerificationOutcome::AuthError
@@ -1043,7 +1057,7 @@ impl BrowserEngine {
                 });
                 Some(IpcReply::Deferred)
             }
-            "vault:unlock-hello" => {
+            "vault:unlock-hello" | "vault:unlock-with-hello" => {
                 let vault = self.runtime.vault.clone();
                 let kdf_lock = self.runtime.vault_kdf_lock.clone();
                 let write_gen = self.runtime.vault_write_gen.clone();
@@ -1269,7 +1283,7 @@ impl BrowserEngine {
                     (st, hs)
                 };
                 self.emit("event:vault-status", json!(status));
-                Ok(json!(hello_status))
+                Ok(enrich_hello_status_json(&hello_status, &profile_dir))
             }
             "vault:lock" => {
                 self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
@@ -1779,5 +1793,33 @@ mod tests {
             true
         ));
         assert!(!should_apply_staged_unlock(false, &Ok(false), false));
+    }
+
+    #[test]
+    fn hello_status_json_includes_hardware_backed_metadata() {
+        let dir = std::env::temp_dir().join(format!("aether-hello-meta-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = aether_core::models::VaultHelloStatus {
+            available: true,
+            enabled: false,
+            biometric_type: Some("windows-hello".into()),
+            unavailable_reason: None,
+            clear_on_lock: Some(false),
+        };
+
+        let absent_json = super::enrich_hello_status_json(&status, &dir);
+        assert_eq!(absent_json["hardwareBacked"], json!(false));
+        assert_eq!(absent_json["available"], json!(true));
+        assert_eq!(absent_json["enabled"], json!(false));
+
+        std::fs::write(
+            dir.join(crate::vault_hello::VAULT_HELLO_FILE),
+            r#"{"version":2,"vaultSaltSha256":"abc","sealedKey":"tpm-cng:v2:xyz","createdAt":100,"clearOnLock":false,"protection":"tpm-cng"}"#,
+        )
+        .unwrap();
+        let tpm_json = super::enrich_hello_status_json(&status, &dir);
+        assert_eq!(tpm_json["hardwareBacked"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
