@@ -342,6 +342,7 @@ export function useTabDrag({
       let lastClientY = startY;
       let pendingEv: PointerEvent | null = null;
       let lastHoverSent = false;
+      let lastHoverSentAt = 0;
       let lastDetaching = false;
       let baselineCandidates: TabCandidateRect[] | null = null;
       let baselineScrollOffset = initialScrollOffset;
@@ -595,6 +596,7 @@ export function useTabDrag({
         active = false;
         latestState = null;
         lastDetaching = false;
+        lastHoverSentAt = 0;
         baselineCandidates = null;
         if (rafId) {
           window.cancelAnimationFrame(rafId);
@@ -663,6 +665,11 @@ export function useTabDrag({
         const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
         if (!active) {
           if (dist < DRAG_ACTIVATION_PX) return;
+          if (totalCountRef.current <= 1) {
+            cleanup();
+            onStartWindowDragRef.current(tab.id);
+            return;
+          }
           active = true;
           baselineScrollOffset = stripRef.current
             ? orientation === 'horizontal'
@@ -700,13 +707,16 @@ export function useTabDrag({
           return;
         }
 
+        const now = Date.now();
         if (isDetaching) {
-          if (!lastHoverSent) {
+          if (!lastHoverSent || now - lastHoverSentAt >= 40) {
             lastHoverSent = true;
+            lastHoverSentAt = now;
             onDragHoverChangeRef.current?.(true);
           }
         } else if (lastHoverSent) {
           lastHoverSent = false;
+          lastHoverSentAt = 0;
           onDragHoverChangeRef.current?.(false);
         }
 

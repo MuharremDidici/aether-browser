@@ -38,20 +38,30 @@ function makeTab(id: string, title: string, overrides: Partial<Tab> = {}): Tab {
 
 const TabDragHarness: React.FC<{
   orientation: 'horizontal' | 'vertical';
+  tabCount?: number;
   onDetachToWindow: (tabId: string, pos: { screenX: number; screenY: number }) => void;
-  onStartWindowDrag?: () => void;
-}> = ({ orientation, onDetachToWindow, onStartWindowDrag = vi.fn() }) => {
+  onStartWindowDrag?: (tabId?: string) => void;
+  onDragHoverChange?: (active: boolean) => void;
+}> = ({
+  orientation,
+  tabCount = 2,
+  onDetachToWindow,
+  onStartWindowDrag = vi.fn(),
+  onDragHoverChange,
+}) => {
   const stripRef = useRef<HTMLDivElement>(null);
   const tab1 = makeTab('t1', 'Alpha Tab');
   const tab2 = makeTab('t2', 'Beta Tab');
+  const tabs = tabCount === 1 ? [tab1] : [tab1, tab2];
 
   const { dragState, handleTabPointerDown } = useTabDrag({
     orientation,
     stripRef,
-    totalWindowTabCount: 2,
+    totalWindowTabCount: tabs.length,
     onReorder: vi.fn(),
     onDetachToWindow,
     onStartWindowDrag,
+    onDragHoverChange,
   });
 
   const fallbackApi = createPreviewFallbackAPI();
@@ -65,7 +75,7 @@ const TabDragHarness: React.FC<{
           data-testid="tab-strip"
           style={{ width: orientation === 'vertical' ? 240 : 800, height: 48 }}
         >
-          {[tab1, tab2].map((tab, idx) => (
+          {tabs.map((tab, idx) => (
             <TabItem
               key={tab.id}
               tab={tab}
@@ -235,5 +245,123 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
 
     expect(onDetach).toHaveBeenCalledTimes(1);
     expect(onDetach).toHaveBeenCalledWith('t2', { screenX: 240, screenY: 150 });
+  });
+
+  it('starts native window drag immediately after 6px activation in a single-tab window (vertical & horizontal)', () => {
+    for (const orientation of ['vertical', 'horizontal'] as const) {
+      cleanup();
+      const onDetach = vi.fn();
+      const onStartWindowDrag = vi.fn();
+      render(
+        <TabDragHarness
+          orientation={orientation}
+          tabCount={1}
+          onDetachToWindow={onDetach}
+          onStartWindowDrag={onStartWindowDrag}
+        />
+      );
+
+      const titleEl = screen.getByText('Alpha Tab');
+      act(() => {
+        fireEvent.pointerDown(titleEl, {
+          button: 0,
+          buttons: 1,
+          pointerId: 10,
+          clientX: 100,
+          clientY: 40,
+        });
+        fireEvent.pointerMove(window, {
+          button: 0,
+          buttons: 1,
+          pointerId: 10,
+          clientX: 112,
+          clientY: 40,
+        });
+      });
+
+      expect(onStartWindowDrag).toHaveBeenCalledTimes(1);
+      expect(onStartWindowDrag).toHaveBeenCalledWith('t1');
+      expect(onDetach).not.toHaveBeenCalled();
+    }
+  });
+
+  it('emits throttled onDragHoverChange(true) while detached and onDragHoverChange(false) on cleanup', () => {
+    let nowMs = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(nowMs);
+      return 1;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const onDetach = vi.fn();
+    const onHoverChange = vi.fn();
+    render(
+      <TabDragHarness
+        orientation="horizontal"
+        tabCount={2}
+        onDetachToWindow={onDetach}
+        onDragHoverChange={onHoverChange}
+      />
+    );
+
+    const strip = screen.getByTestId('tab-strip');
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 40,
+      width: 800,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const titleEl = screen.getByText('Alpha Tab');
+    act(() => {
+      fireEvent.pointerDown(titleEl, {
+        button: 0,
+        buttons: 1,
+        pointerId: 11,
+        clientX: 120,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 11,
+        clientX: 140,
+        clientY: 160,
+      });
+      nowMs = 1_020;
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 11,
+        clientX: 150,
+        clientY: 170,
+      });
+      nowMs = 1_065;
+      fireEvent.pointerMove(window, {
+        button: 0,
+        buttons: 1,
+        pointerId: 11,
+        clientX: 160,
+        clientY: 180,
+      });
+      fireEvent.pointerUp(window, {
+        button: 0,
+        buttons: 0,
+        pointerId: 11,
+        clientX: 160,
+        clientY: 180,
+        screenX: 160,
+        screenY: 180,
+      });
+    });
+
+    expect(onHoverChange.mock.calls).toEqual([[true], [true], [false]]);
+    expect(onDetach).toHaveBeenCalledTimes(1);
   });
 });

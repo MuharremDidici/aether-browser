@@ -31,6 +31,7 @@ pub struct SingleTabDragState {
     pub window_id: WindowId,
     pub tab_id: String,
     pub started_at: Instant,
+    pub entered_sizemove: bool,
 }
 
 pub struct WindowManagerState {
@@ -360,13 +361,46 @@ impl WindowManagerState {
         }
     }
 
+    pub fn clear_single_tab_drag_for_window(&mut self, window_id: WindowId) {
+        if self
+            .active_single_tab_drag
+            .as_ref()
+            .is_some_and(|d| d.window_id == window_id)
+        {
+            self.clear_single_tab_drag();
+        }
+    }
+
+    pub fn mark_single_tab_drag_entered_sizemove(&mut self, window_id: WindowId) {
+        if let Some(drag) = self.active_single_tab_drag.as_mut() {
+            if drag.window_id == window_id {
+                drag.entered_sizemove = true;
+            }
+        }
+    }
+
     pub fn take_valid_single_tab_drag(&mut self, max_age: Duration) -> Option<SingleTabDragState> {
         let drag = self.active_single_tab_drag.take()?;
-        if drag.started_at.elapsed() > max_age {
+        if !drag.entered_sizemove && drag.started_at.elapsed() > max_age {
             self.update_drop_preview(None);
             return None;
         }
         Some(drag)
+    }
+
+    pub fn take_single_tab_drag_for_window(
+        &mut self,
+        window_id: WindowId,
+        max_age: Duration,
+    ) -> Option<SingleTabDragState> {
+        if !self
+            .active_single_tab_drag
+            .as_ref()
+            .is_some_and(|d| d.window_id == window_id)
+        {
+            return None;
+        }
+        self.take_valid_single_tab_drag(max_age)
     }
 
     pub fn rebuild_chrome_webview_on_crash(&mut self, window_id: WindowId) {

@@ -168,11 +168,9 @@ fn main() {
                         );
                     }
                     QueuedMainEvent::Window { window_id, event } => {
-                        if window_subclass::consume_pending_single_tab_drag_clear()
-                            || matches!(event, WindowEvent::Focused(false))
-                        {
-                            state.clear_single_tab_drag();
-                        }
+                        let lost_focus_wid =
+                            matches!(event, WindowEvent::Focused(false)).then_some(window_id);
+                        clear_single_tab_drag_if_needed(&mut state, lost_focus_wid);
                         event_dispatch::handle_window_event(
                             window_id,
                             event,
@@ -324,22 +322,52 @@ fn is_queueable_reentrant_event<T>(event: &Event<'_, T>) -> bool {
     }
 }
 
+fn clear_single_tab_drag_if_needed(
+    state: &mut window_manager::WindowManagerState,
+    lost_focus_window_id: Option<tao::window::WindowId>,
+) {
+    if let Some(pending_hwnd) = window_subclass::consume_pending_single_tab_drag_clear_hwnd() {
+        let target_wid = state
+            .windows
+            .iter()
+            .find(|(_, bw)| window_subclass::is_window_hwnd(&bw.window, pending_hwnd))
+            .map(|(&wid, _)| wid);
+        if let Some(wid) = target_wid {
+            if state
+                .windows
+                .get(&wid)
+                .is_some_and(|bw| !window_subclass::is_window_in_native_drag(&bw.window))
+            {
+                state.clear_single_tab_drag_for_window(wid);
+            }
+        }
+    }
+    if let Some(wid) = lost_focus_window_id {
+        if state
+            .windows
+            .get(&wid)
+            .is_some_and(|bw| !window_subclass::is_window_in_native_drag(&bw.window))
+        {
+            state.clear_single_tab_drag_for_window(wid);
+        }
+    }
+}
+
 fn dispatch_event_with_guards(
     event: Event<'_, UserEvent>,
     target: &EventLoopWindowTarget<UserEvent>,
     control_flow: &mut ControlFlow,
     state: &mut window_manager::WindowManagerState,
 ) {
-    let lost_focus = matches!(
-        event,
+    let lost_focus_wid = match event {
         Event::WindowEvent {
+            window_id,
             event: WindowEvent::Focused(false),
             ..
-        }
-    );
-    if window_subclass::consume_pending_single_tab_drag_clear() || lost_focus {
-        state.clear_single_tab_drag();
-    }
+        } => Some(window_id),
+        _ => None,
+    };
+    clear_single_tab_drag_if_needed(state, lost_focus_wid);
     event_dispatch::handle_event(event, target, control_flow, state);
 }
 

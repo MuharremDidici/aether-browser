@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 #[cfg(target_os = "windows")]
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use tao::window::Window;
 use wry::WebView;
@@ -155,14 +155,49 @@ struct FullscreenWindowRecord {
     saved_style: Option<i32>,
 }
 
-static PENDING_CLEAR_SINGLE_TAB_DRAG: AtomicBool = AtomicBool::new(false);
+static PENDING_CLEAR_SINGLE_TAB_DRAG_HWND: AtomicIsize = AtomicIsize::new(0);
 
-pub fn consume_pending_single_tab_drag_clear() -> bool {
-    PENDING_CLEAR_SINGLE_TAB_DRAG.swap(false, Ordering::AcqRel)
+pub fn consume_pending_single_tab_drag_clear_hwnd() -> Option<isize> {
+    let raw = PENDING_CLEAR_SINGLE_TAB_DRAG_HWND.swap(0, Ordering::AcqRel);
+    (raw != 0).then_some(raw)
 }
 
 pub fn reset_pending_single_tab_drag_clear() {
-    PENDING_CLEAR_SINGLE_TAB_DRAG.store(false, Ordering::Release);
+    PENDING_CLEAR_SINGLE_TAB_DRAG_HWND.store(0, Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn should_abort_drag_on_killfocus(
+    is_drag_window: bool,
+    in_sizemove: bool,
+    pending_start: bool,
+    focus_moved_to_descendant: bool,
+) -> bool {
+    is_drag_window && !in_sizemove && !pending_start && !focus_moved_to_descendant
+}
+
+#[inline]
+pub(crate) fn should_abort_drag_on_capture_changed(
+    is_drag_window: bool,
+    starting_native_drag: bool,
+    in_sizemove: bool,
+    pending_start: bool,
+    lost_to_unrelated_window: bool,
+) -> bool {
+    is_drag_window
+        && !starting_native_drag
+        && !in_sizemove
+        && !pending_start
+        && lost_to_unrelated_window
+}
+
+#[inline]
+pub(crate) fn should_expire_single_tab_drag(
+    entered_sizemove: bool,
+    elapsed: Duration,
+    pre_sizemove_timeout: Duration,
+) -> bool {
+    !entered_sizemove && elapsed > pre_sizemove_timeout
 }
 
 thread_local! {
@@ -174,9 +209,13 @@ thread_local! {
     #[cfg(target_os = "windows")]
     static IN_SIZEMOVE_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
     #[cfg(target_os = "windows")]
+    static CANCELLED_SIZEMOVE_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    #[cfg(target_os = "windows")]
     static WINDOW_BG_BRUSHES: RefCell<HashMap<isize, (u32, isize)>> = RefCell::new(HashMap::new());
     #[cfg(target_os = "windows")]
     static STARTING_NATIVE_DRAG: Cell<bool> = const { Cell::new(false) };
+    #[cfg(target_os = "windows")]
+    static PENDING_DRAG_START_HWND: Cell<isize> = const { Cell::new(0) };
 }
 
 /// Returns `true` when `WM_NCCALCSIZE` (`wparam != 0`) should return `0` directly for a
@@ -206,18 +245,20 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, VK_ESCAPE,
+    };
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList2, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsWindowVisible, IsZoomed,
-        PostMessageW, SetWindowLongW, SetWindowPos, GWL_STYLE, GW_CHILD, HTCAPTION, HTTRANSPARENT,
-        HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
-        WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETFOCUS, WM_WINDOWPOSCHANGING,
-        WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
+        GetAncestor, GetClientRect, GetWindow, GetWindowLongW, IsChild, IsWindow, IsWindowVisible,
+        IsZoomed, PostMessageW, SetWindowLongW, SetWindowPos, GA_ROOT, GWL_STYLE, GW_CHILD,
+        HTCAPTION, HTTRANSPARENT, HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CANCELMODE,
+        WM_CAPTURECHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+        WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        WM_SETFOCUS, WM_WINDOWPOSCHANGING, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
     };
 
     const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
@@ -678,8 +719,31 @@ mod imp {
                 }
             }
             WM_ENTERSIZEMOVE => {
+                let raw_hwnd = hwnd.0 as isize;
                 IN_SIZEMOVE_HWNDS.with(|set| {
-                    set.borrow_mut().insert(hwnd.0 as isize);
+                    set.borrow_mut().insert(raw_hwnd);
+                });
+                CANCELLED_SIZEMOVE_HWNDS.with(|set| {
+                    set.borrow_mut().remove(&raw_hwnd);
+                });
+                PENDING_DRAG_START_HWND.with(|slot| {
+                    if slot.get() == raw_hwnd {
+                        slot.set(0);
+                    }
+                });
+                reset_pending_single_tab_drag_clear();
+                ACTIVE_WIN_MGR.with(|slot| {
+                    if let Some(ref arc) = *slot.borrow() {
+                        if let Ok(mut mgr) = arc.try_borrow_mut() {
+                            if let Some((&wid, _)) = mgr
+                                .windows
+                                .iter()
+                                .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                            {
+                                mgr.mark_single_tab_drag_entered_sizemove(wid);
+                            }
+                        }
+                    }
                 });
             }
             WM_SETFOCUS => {
@@ -702,60 +766,127 @@ mod imp {
                     });
                 }
             }
+            WM_CANCELMODE => {
+                let raw_hwnd = hwnd.0 as isize;
+                let in_sizemove = IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
+                if in_sizemove {
+                    CANCELLED_SIZEMOVE_HWNDS.with(|set| {
+                        set.borrow_mut().insert(raw_hwnd);
+                    });
+                }
+                PENDING_DRAG_START_HWND.with(|slot| {
+                    if slot.get() == raw_hwnd {
+                        slot.set(0);
+                    }
+                });
+                clear_single_tab_drag_for_hwnd(raw_hwnd);
+            }
             WM_KILLFOCUS => {
-                clear_single_tab_drag_from_subclass();
+                let raw_hwnd = hwnd.0 as isize;
+                let new_focus = HWND(wparam.0 as *mut _);
+                let in_sizemove = IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
+                let pending_start = PENDING_DRAG_START_HWND.with(|slot| slot.get() == raw_hwnd);
+                let focus_to_descendant = is_same_or_descendant_hwnd(hwnd, new_focus);
+                let is_drag_win = is_hwnd_active_drag_window(raw_hwnd);
+                if should_abort_drag_on_killfocus(
+                    is_drag_win,
+                    in_sizemove,
+                    pending_start,
+                    focus_to_descendant,
+                ) {
+                    clear_single_tab_drag_for_hwnd(raw_hwnd);
+                }
             }
             WM_CAPTURECHANGED => {
+                let raw_hwnd = hwnd.0 as isize;
                 let starting = STARTING_NATIVE_DRAG.with(|flag| flag.get());
-                if !starting {
-                    let in_sizemove =
-                        IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&(hwnd.0 as isize)));
-                    let lost_to_other = lparam.0 != 0 && lparam.0 != hwnd.0 as isize;
-                    if !in_sizemove || lost_to_other {
-                        clear_single_tab_drag_from_subclass();
-                    }
+                let in_sizemove = IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
+                let pending_start = PENDING_DRAG_START_HWND.with(|slot| slot.get() == raw_hwnd);
+                let new_cap = HWND(lparam.0 as *mut _);
+                let lost_to_unrelated =
+                    !new_cap.is_invalid() && !is_same_or_descendant_hwnd(hwnd, new_cap);
+                let is_drag_win = is_hwnd_active_drag_window(raw_hwnd);
+                if should_abort_drag_on_capture_changed(
+                    is_drag_win,
+                    starting,
+                    in_sizemove,
+                    pending_start,
+                    lost_to_unrelated,
+                ) {
+                    clear_single_tab_drag_for_hwnd(raw_hwnd);
                 }
             }
             WM_MOVING => {
                 let raw_hwnd = hwnd.0 as isize;
-                let stale_abort = consume_pending_single_tab_drag_clear();
+                let cancelled =
+                    CANCELLED_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd));
                 ACTIVE_WIN_MGR.with(|slot| {
                     if let Some(ref arc) = *slot.borrow() {
                         if let Ok(mut mgr) = arc.try_borrow_mut() {
-                            if stale_abort {
-                                mgr.clear_single_tab_drag();
-                            } else if let Some(drag) = mgr.active_single_tab_drag.clone() {
-                                if drag.started_at.elapsed() > Duration::from_secs(10) {
-                                    mgr.clear_single_tab_drag();
-                                } else if let Some((cx, cy)) = browser::get_cursor_screen_pos() {
-                                    let target =
-                                        mgr.find_redock_target_window(drag.window_id, cx, cy);
-                                    mgr.update_drop_preview(target);
+                            let wid_opt = mgr
+                                .windows
+                                .iter()
+                                .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                                .map(|(&wid, _)| wid);
+                            if let Some(wid) = wid_opt {
+                                if mgr
+                                    .active_single_tab_drag
+                                    .as_ref()
+                                    .is_some_and(|d| d.window_id == wid)
+                                {
+                                    mgr.mark_single_tab_drag_entered_sizemove(wid);
+                                    let expired =
+                                        mgr.active_single_tab_drag.as_ref().is_some_and(|d| {
+                                            should_expire_single_tab_drag(
+                                                d.entered_sizemove,
+                                                d.started_at.elapsed(),
+                                                Duration::from_secs(10),
+                                            )
+                                        });
+                                    if cancelled || expired {
+                                        mgr.clear_single_tab_drag();
+                                    } else if let Some((cx, cy)) = browser::get_cursor_screen_pos()
+                                    {
+                                        let target = mgr.find_redock_target_window(wid, cx, cy);
+                                        mgr.update_drop_preview(target);
+                                    }
                                 }
-                            }
-                            if let Some(bw) =
-                                mgr.windows.values().find(|bw| bw.window.hwnd() == raw_hwnd)
-                            {
-                                bw.engine.notify_visible_webviews_moved();
+                                if let Some(bw) = mgr.windows.get_mut(&wid) {
+                                    bw.engine.notify_visible_webviews_moved();
+                                }
                             }
                         }
                     }
                 });
             }
             WM_EXITSIZEMOVE => {
+                let raw_hwnd = hwnd.0 as isize;
                 IN_SIZEMOVE_HWNDS.with(|set| {
-                    set.borrow_mut().remove(&(hwnd.0 as isize));
+                    set.borrow_mut().remove(&raw_hwnd);
                 });
-                let aborted = consume_pending_single_tab_drag_clear();
+                PENDING_DRAG_START_HWND.with(|slot| {
+                    if slot.get() == raw_hwnd {
+                        slot.set(0);
+                    }
+                });
+                let cancelled_flag =
+                    CANCELLED_SIZEMOVE_HWNDS.with(|set| set.borrow_mut().remove(&raw_hwnd));
+                let escape_down = (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0;
                 ACTIVE_WIN_MGR.with(|slot| {
                     if let Some(ref arc) = *slot.borrow() {
                         if let Ok(mut mgr) = arc.try_borrow_mut() {
-                            if aborted {
-                                mgr.clear_single_tab_drag();
-                            } else if let Some(drag) =
-                                mgr.take_valid_single_tab_drag(Duration::from_secs(10))
+                            if let Some((&wid, _)) = mgr
+                                .windows
+                                .iter()
+                                .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
                             {
-                                mgr.complete_single_tab_drop(drag.window_id, &drag.tab_id);
+                                if cancelled_flag || escape_down {
+                                    mgr.clear_single_tab_drag_for_window(wid);
+                                } else if let Some(drag) = mgr
+                                    .take_single_tab_drag_for_window(wid, Duration::from_secs(10))
+                                {
+                                    mgr.complete_single_tab_drop(drag.window_id, &drag.tab_id);
+                                }
                             }
                         }
                     }
@@ -772,6 +903,14 @@ mod imp {
                 IN_SIZEMOVE_HWNDS.with(|set| {
                     set.borrow_mut().remove(&raw);
                 });
+                CANCELLED_SIZEMOVE_HWNDS.with(|set| {
+                    set.borrow_mut().remove(&raw);
+                });
+                PENDING_DRAG_START_HWND.with(|slot| {
+                    if slot.get() == raw {
+                        slot.set(0);
+                    }
+                });
                 clear_cached_bg_brush(raw);
                 compositor::clear_window_bg_colorref(raw);
                 let _ = RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
@@ -781,20 +920,72 @@ mod imp {
         DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 
-    fn clear_single_tab_drag_from_subclass() {
+    pub fn is_window_in_native_drag(window: &Window) -> bool {
+        let raw = window.hwnd();
+        IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw))
+            || PENDING_DRAG_START_HWND.with(|slot| slot.get() == raw)
+    }
+
+    pub fn is_window_hwnd(window: &Window, raw_hwnd: isize) -> bool {
+        window.hwnd() == raw_hwnd
+    }
+
+    fn is_same_or_descendant_hwnd(parent: HWND, candidate: HWND) -> bool {
+        if candidate.is_invalid() {
+            return false;
+        }
+        unsafe {
+            candidate == parent
+                || IsChild(parent, candidate).as_bool()
+                || GetAncestor(candidate, GA_ROOT) == parent
+        }
+    }
+
+    fn is_hwnd_active_drag_window(raw_hwnd: isize) -> bool {
+        ACTIVE_WIN_MGR.with(|slot| {
+            let slot_ref = slot.borrow();
+            let Some(ref arc) = *slot_ref else {
+                return false;
+            };
+            let result = if let Ok(mgr) = arc.try_borrow() {
+                mgr.active_single_tab_drag.as_ref().is_some_and(|drag| {
+                    mgr.windows
+                        .get(&drag.window_id)
+                        .is_some_and(|bw| bw.window.hwnd() == raw_hwnd)
+                })
+            } else {
+                PENDING_DRAG_START_HWND.with(|s| s.get() == raw_hwnd)
+                    || IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&raw_hwnd))
+            };
+            result
+        })
+    }
+
+    fn clear_single_tab_drag_for_hwnd(raw_hwnd: isize) {
         let mut cleared = false;
         ACTIVE_WIN_MGR.with(|slot| {
             if let Some(ref arc) = *slot.borrow() {
                 if let Ok(mut mgr) = arc.try_borrow_mut() {
-                    mgr.clear_single_tab_drag();
+                    if let Some((&wid, _)) = mgr
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                    {
+                        mgr.clear_single_tab_drag_for_window(wid);
+                    }
                     cleared = true;
                 }
             }
         });
         if cleared {
-            reset_pending_single_tab_drag_clear();
+            let _ = PENDING_CLEAR_SINGLE_TAB_DRAG_HWND.compare_exchange(
+                raw_hwnd,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
         } else {
-            PENDING_CLEAR_SINGLE_TAB_DRAG.store(true, Ordering::Release);
+            PENDING_CLEAR_SINGLE_TAB_DRAG_HWND.store(raw_hwnd, Ordering::Release);
         }
     }
 
@@ -876,6 +1067,9 @@ mod imp {
     /// Initiates a native frameless titlebar drag using `ReleaseCapture` + async `PostMessageW(WM_NCLBUTTONDOWN)`
     /// so `mgr_rc` borrow drops before Windows enters its modal move loop (keeping `WM_MOVING`/`WM_EXITSIZEMOVE` live).
     pub fn start_native_window_drag(window: &Window) {
+        let raw_hwnd = window.hwnd();
+        PENDING_DRAG_START_HWND.with(|slot| slot.set(raw_hwnd));
+        reset_pending_single_tab_drag_clear();
         let (cx, cy) = browser::get_cursor_screen_pos().unwrap_or((0, 0));
         if window.is_maximized() {
             let ratio = match (window.outer_position(), Ok::<_, ()>(window.outer_size())) {
@@ -895,10 +1089,11 @@ mod imp {
             window.set_outer_position(PhysicalPosition::new(new_x, new_y));
         }
         unsafe {
-            let hwnd = HWND(window.hwnd() as *mut _);
+            let hwnd = HWND(raw_hwnd as *mut _);
             STARTING_NATIVE_DRAG.with(|flag| flag.set(true));
             let _ = ReleaseCapture();
             STARTING_NATIVE_DRAG.with(|flag| flag.set(false));
+            reset_pending_single_tab_drag_clear();
             let packed = ((cx as i16 as u16 as u32) | ((cy as i16 as u16 as u32) << 16)) as isize;
             let _ = PostMessageW(
                 Some(hwnd),
@@ -915,6 +1110,12 @@ mod imp {
     use super::*;
     pub fn install_frameless_subclasses(_window: &Window) {}
     pub fn subclass_tab_webview_child(_webview: &WebView, _parent_window: &Window) {}
+    pub fn is_window_in_native_drag(_window: &Window) -> bool {
+        false
+    }
+    pub fn is_window_hwnd(_window: &Window, _raw_hwnd: isize) -> bool {
+        false
+    }
     pub fn prepare_borderless_fullscreen(_window: &Window) {}
     pub fn is_window_fullscreen(_window: &Window) -> bool {
         false
@@ -934,9 +1135,10 @@ mod imp {
 
 pub use imp::{
     clear_window_subclass_state, exit_borderless_fullscreen_win32, get_fullscreen_monitor_size,
-    install_frameless_subclasses, is_window_fullscreen, prepare_borderless_fullscreen,
-    refresh_fullscreen_bounds_if_monitor_changed, set_window_max_button_rect,
-    start_native_window_drag, subclass_tab_webview_child, sync_borderless_fullscreen_bounds,
+    install_frameless_subclasses, is_window_fullscreen, is_window_hwnd, is_window_in_native_drag,
+    prepare_borderless_fullscreen, refresh_fullscreen_bounds_if_monitor_changed,
+    set_window_max_button_rect, start_native_window_drag, subclass_tab_webview_child,
+    sync_borderless_fullscreen_bounds,
 };
 
 #[cfg(test)]
@@ -1175,5 +1377,58 @@ mod tests {
             assert_eq!(HT_BOTTOMLEFT, HTBOTTOMLEFT as isize);
             assert_eq!(HT_BOTTOMRIGHT, HTBOTTOMRIGHT as isize);
         }
+    }
+
+    #[test]
+    fn single_tab_drag_guards_ignore_sibling_focus_descendants_and_active_sizemove() {
+        use super::{
+            should_abort_drag_on_capture_changed, should_abort_drag_on_killfocus,
+            should_expire_single_tab_drag,
+        };
+        use std::time::Duration;
+
+        // WM_KILLFOCUS: never abort sibling windows, descendant child WebViews, pending drag start, or live move loop
+        assert!(!should_abort_drag_on_killfocus(false, false, false, false));
+        assert!(!should_abort_drag_on_killfocus(true, false, false, true));
+        assert!(!should_abort_drag_on_killfocus(true, false, true, false));
+        assert!(!should_abort_drag_on_killfocus(true, true, false, false));
+        assert!(should_abort_drag_on_killfocus(true, false, false, false));
+
+        // WM_CAPTURECHANGED: never abort during ReleaseCapture, pending drag start, live sizemove, or capture=NULL
+        assert!(!should_abort_drag_on_capture_changed(
+            false, false, false, false, true
+        ));
+        assert!(!should_abort_drag_on_capture_changed(
+            true, true, false, false, true
+        ));
+        assert!(!should_abort_drag_on_capture_changed(
+            true, false, false, true, true
+        ));
+        assert!(!should_abort_drag_on_capture_changed(
+            true, false, true, false, true
+        ));
+        assert!(!should_abort_drag_on_capture_changed(
+            true, false, false, false, false
+        ));
+        assert!(should_abort_drag_on_capture_changed(
+            true, false, false, false, true
+        ));
+
+        // Timeout applies only before entering Win32 modal move loop; once entered_sizemove=true, long drags stay valid
+        assert!(!should_expire_single_tab_drag(
+            false,
+            Duration::from_secs(5),
+            Duration::from_secs(10)
+        ));
+        assert!(should_expire_single_tab_drag(
+            false,
+            Duration::from_secs(11),
+            Duration::from_secs(10)
+        ));
+        assert!(!should_expire_single_tab_drag(
+            true,
+            Duration::from_secs(30),
+            Duration::from_secs(10)
+        ));
     }
 }

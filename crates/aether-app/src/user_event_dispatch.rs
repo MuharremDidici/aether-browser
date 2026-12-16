@@ -227,16 +227,21 @@ pub(crate) fn handle_user_event(
                 return;
             }
             if let Some(tid) = tab_id {
+                crate::window_subclass::reset_pending_single_tab_drag_clear();
                 state.active_single_tab_drag = Some(SingleTabDragState {
                     window_id,
                     tab_id: tid,
                     started_at: Instant::now(),
+                    entered_sizemove: false,
                 });
             } else {
                 state.clear_single_tab_drag();
             }
             if let Some(bw) = state.windows.get(&window_id) {
                 start_native_window_drag(&bw.window);
+                if state.active_single_tab_drag.is_some() {
+                    crate::window_subclass::reset_pending_single_tab_drag_clear();
+                }
             }
         }
         UserEvent::TabWebViewFocused(tab_id) => {
