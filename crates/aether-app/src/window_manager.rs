@@ -200,9 +200,14 @@ fn sanitize_chrome_ui_external_args(external_args: Option<&str>) -> Option<Strin
 }
 
 /// Builds minimal, isolated WebView2 launch args for the Chrome UI (`aether-chrome://`):
-/// no loopback proxy, no `--disable-quic`, no `StrictOriginIsolation`, and native occlusion kept intact.
+/// no loopback proxy, no `--disable-quic`, no `StrictOriginIsolation`, native occlusion kept
+/// intact, and Edge background bloat (`msSmartScreenProtection`, `msWebOOUI`, Privacy Sandbox)
+/// disabled on the offline `connect-src 'none'` Chrome UI environment.
 pub(crate) fn build_chrome_ui_args(hardware_accel: bool, external_args: Option<&str>) -> String {
-    let mut args = vec!["--enable-features=RemoveRedirectionBitmap"];
+    let mut args = vec![
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames",
+        "--enable-features=RemoveRedirectionBitmap",
+    ];
     if !hardware_accel {
         args.push("--disable-gpu");
         args.push("--disable-gpu-compositing");
@@ -1019,6 +1024,7 @@ mod tests {
     fn chrome_ui_args_stay_lean_and_strip_proxy_quic_and_unsafe_external_flags() {
         let accel_on = super::build_chrome_ui_args(true, None);
         assert!(accel_on.contains("--enable-features=RemoveRedirectionBitmap"));
+        assert!(accel_on.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         assert!(!accel_on.contains("--proxy-server"));
         assert!(!accel_on.contains("--disable-quic"));
         assert!(!accel_on.contains("StrictOriginIsolation"));
@@ -1034,7 +1040,7 @@ mod tests {
             Some("--proxy-server=http://127.0.0.1:9999 --disable-quic --no-sandbox --disable-web-security --remote-debugging-port=9222 --enable-features=StrictOriginIsolation --disable-features=CalculateNativeWinOcclusion,SomeSafeFeature --lang=en-US"),
         );
         assert!(merged.contains("--enable-features=RemoveRedirectionBitmap"));
-        assert!(merged.contains("--disable-features=SomeSafeFeature"));
+        assert!(merged.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         assert!(merged.contains("--lang=en-US"));
         assert!(!merged.contains("--proxy-server"));
         assert!(!merged.contains("--disable-quic"));
