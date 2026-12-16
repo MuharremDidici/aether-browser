@@ -1073,24 +1073,13 @@ function aetherJsonPrune(rawPrunePaths, rawNeedlePaths) {
       }
     };
 
-    var rules = window.__aetherJsonPruneRules || (window.__aetherJsonPruneRules = []);
-    rules.push({ prune: prunePaths, needles: needlePaths });
-
-    if (window.__aetherJsonPruneInstalled) return;
-    window.__aetherJsonPruneInstalled = true;
-
-    var applyAll = function(obj) {
+    var applyRule = function(obj) {
       if (!obj || typeof obj !== 'object') return obj;
-      for (var r = 0; r < rules.length; r++) {
-        var rule = rules[r];
-        var ok = true;
-        for (var n = 0; n < rule.needles.length; n++) {
-          if (!hasPath(obj, rule.needles[n])) { ok = false; break; }
-        }
-        if (!ok) continue;
-        for (var p = 0; p < rule.prune.length; p++) {
-          deletePath(obj, rule.prune[p].split('.'), 0);
-        }
+      for (var n = 0; n < needlePaths.length; n++) {
+        if (!hasPath(obj, needlePaths[n])) return obj;
+      }
+      for (var p = 0; p < prunePaths.length; p++) {
+        deletePath(obj, prunePaths[p].split('.'), 0);
       }
       return obj;
     };
@@ -1098,14 +1087,14 @@ function aetherJsonPrune(rawPrunePaths, rawNeedlePaths) {
     var origParse = JSON.parse;
     JSON.parse = function() {
       var res = origParse.apply(this, arguments);
-      try { return applyAll(res); } catch (_) { return res; }
+      try { return applyRule(res); } catch (_) { return res; }
     };
 
     if (typeof Response !== 'undefined' && Response.prototype && Response.prototype.json) {
       var origJson = Response.prototype.json;
       Response.prototype.json = function() {
         return origJson.apply(this, arguments).then(function(res) {
-          try { return applyAll(res); } catch (_) { return res; }
+          try { return applyRule(res); } catch (_) { return res; }
         });
       };
     }

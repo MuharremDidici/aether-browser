@@ -45,7 +45,7 @@ Four concentric trust boundaries protect the user:
 | **Edge Native Autofill & Password Autosave** | Disabled | **Disabled (`SetIsGeneralAutofillEnabled(false)`, `SetIsPasswordAutosaveEnabled(false)`)** |
 | **WebView2 Tracking Prevention** | N/A | **Real `STRICT` / `BALANCED` / `NONE` profile (`strictTrackingPrevention` & `blockThirdPartyCookies`)** |
 | **Microsoft Defender SmartScreen** | Stripped on offline Chrome UI (`persist:chrome`) | **Default-On (Opt-Out)** via `shield.smartscreenEnabled` (`true` by default) |
-| **`AdditionalBrowserArguments` Hardening** | Minimal isolated args (Edge WebOOUI/Privacy Sandbox/SmartScreen stripped) | **DoH flags (or `--proxy-server` + `--disable-quic` when Tunnel active), `--webrtc-ip-handling-policy=disable_non_proxied_udp`, Privacy Sandbox disabled, `PartitionedCookies`, `EncryptedClientHello`, native `CalculateNativeWinOcclusion`, opt-in `StrictOriginIsolation` (`false` default)** |
+| **`AdditionalBrowserArguments` Hardening** | Minimal isolated args (Edge WebOOUI/Privacy Sandbox/SmartScreen stripped) | **Local switchboard `--proxy-server` + `--disable-quic`, `--webrtc-ip-handling-policy=disable_non_proxied_udp`, Privacy Sandbox disabled, `PartitionedCookies`, `EncryptedClientHello`, native `CalculateNativeWinOcclusion`, opt-in `StrictOriginIsolation` (`false` default)** |
 | **`add_WebResourceRequested` Shield Hook** | N/A | **Yes (`COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL`, 4-engine + surrogates + `Sec-GPC: 1`)** |
 | **`NavigationStarting` & `NewWindowRequested` Gates** | N/A | **Protocol allowlist + Safe Browsing/IDN + param strip + HTTPS-Only + popup block** |
 | **`PermissionRequested` Handler** | N/A | **Persistent per-origin allow/deny/ask (`permissions.json`)** |

@@ -14,7 +14,7 @@
 | **Frontend Bundler** | `electron-vite` + `electron` (~300 MB dev bloat) | **Pure Vite 6** (`vite.config.ts` → `out/renderer/`: **66 files, 1.75 MB**, zero Electron deps) |
 | **Release Binary Size** | ~180–220 MB | **19.71 MB** (`target/release/aether-browser.exe`, LTO fat + `opt-level = "z"` / hot-crate `3` + symbol strip) |
 | **Boot Latency (`aether://newtab`)** | Multi-second Electron/Chromium startup | **~1.0–1.16 s** cold visible HWND boot (**137.9 ms** warm OS cache) |
-| **Idle Memory (`aether://newtab`, 6 s settle)** | ~180–300 MB host + private Chromium | **7 processes** (`1` host + `6` `msedgewebview2.exe`), **54.89 MB Host WS** / **433.74 MB Total WS** (two WebView2 environments: `persist:chrome` + `persist:personal`) |
+| **Idle Memory (`aether://newtab`, 6 s settle)** | ~180–300 MB host + private Chromium | **7 processes** (`1` host + `6` `msedgewebview2.exe`), **54.89 MB Host WS** / **433.74 MB Total WS** (`475.74 MB` Private Bytes; two WebView2 environments: `persist:chrome` + `persist:personal`) |
 | **Background Tab Governance** | JS/Chromium throttling only | **Event-driven `Condvar` ticker** + **`TrySuspend()`** (`Balanced: 30 s`, `Eco: 10 s`, `Ultra-Eco: 5 s`) + **Windows EcoQoS** + **CDP `HeapProfiler.collectGarbage`** + **Tier 2 Hibernation (0 MB renderer RAM)** |
 | **Ad & Tracker Blocking** | JS domain matcher | **4-Engine `adblock-rust`** + `$redirect` surrogates + built-in-only `TRUSTED_SCRIPTLET_PERMISSION` scriptlets + fast warm binary snapshot cache |
 | **Password Vault & Sync** | Node `crypto` | **Pure-Rust Vault v2 (`scrypt log_n=17`, AES-256-GCM + AAD, whole-vault HMAC-SHA256, `zeroize`) + Windows Hello v2 TPM-CNG / DPAPI + BYOS E2EE Sync** |

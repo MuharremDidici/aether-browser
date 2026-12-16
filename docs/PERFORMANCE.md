@@ -22,7 +22,7 @@ Measured on `aether://newtab` with a clean isolated temporary profile (6 s settl
 | **Warm OS Cache Boot** | **137.9 ms** | Subsequent launch with warm WebView2/OS cache |
 | **Idle Process Count (`aether://newtab`)** | **7 processes** | `1` Rust host + `6` `msedgewebview2.exe` subprocesses |
 | **Idle Host Working Set** | **54.89 MB** | Down from 64.32 MB in earlier v2 builds |
-| **Idle Total Working Set** | **433.74 MB** | Down from 438.10 MB in earlier v2 builds |
+| **Idle Total Working Set** | **433.74 MB** (`475.74 MB` Private Bytes) | Down from 438.10 MB Total WS in earlier v2 builds |
 
 ### 1.2 Why Idle Total WS Is ~430–440 MB Today (and the Path to v3.0)
 Today, idle Total Working Set on `aether://newtab` measures **433.74 MB** because Aether maintains **two separate WebView2 environments**:
