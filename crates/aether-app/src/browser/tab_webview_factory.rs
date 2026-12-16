@@ -309,6 +309,16 @@ impl BrowserEngine {
                 let cert_scope =
                     webview2_hooks::security_cert::cert_scope_for_tab(is_private, &partition);
                 webview2_hooks::security_cert::set_tab_cert_scope(tab_id, &cert_scope);
+                let proxy_port = {
+                    let p = runtime
+                        .effective_proxy_port
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if p > 0 {
+                        p
+                    } else {
+                        self.effective_proxy_port
+                    }
+                };
                 webview2_hooks::attach_tab_hooks(
                     &wv,
                     tab_id.to_string(),
@@ -324,6 +334,7 @@ impl BrowserEngine {
                     runtime.shortcut_map.clone(),
                     runtime.locale_strings.clone(),
                     runtime.proxy_auth_credentials(),
+                    proxy_port,
                     self.proxy.clone(),
                 );
                 webview2_hooks::attach_permission_handler(
@@ -338,13 +349,21 @@ impl BrowserEngine {
                 if is_muted {
                     webview2_hooks::set_webview_muted(&wv, true);
                 }
-                let block_3p = {
+                let (block_3p, strict_tp) = {
                     let guard = runtime.shield.read().ok();
                     guard
-                        .map(|g| g.config().enabled && g.config().block_third_party_cookies)
-                        .unwrap_or(true)
+                        .map(|g| {
+                            let c = g.config();
+                            (
+                                c.enabled && c.block_third_party_cookies,
+                                c.enabled && c.strict_tracking_prevention,
+                            )
+                        })
+                        .unwrap_or((true, false))
                 };
-                webview2_hooks::update_tracking_prevention(&wv, block_3p);
+                webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
+                    &wv, block_3p, strict_tp,
+                );
                 if settings.user_agent_preset != "default" {
                     webview2_hooks::apply_user_agent_preset(&wv, &settings.user_agent_preset);
                 }

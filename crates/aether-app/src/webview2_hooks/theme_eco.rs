@@ -66,16 +66,47 @@ fn split_browser_args(raw: &str) -> Vec<String> {
     tokens
 }
 
+const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
+    "no-sandbox",
+    "disable-web-security",
+    "remote-debugging-port",
+    "remote-debugging-pipe",
+    "user-data-dir",
+    "proxy-server",
+    "proxy-pac-url",
+    "disable-site-isolation-trials",
+    "allow-running-insecure-content",
+    "ignore-certificate-errors",
+    "load-extension",
+    "disable-extensions-except",
+    "disable-gpu-sandbox",
+];
+
+fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
+    matches!(
+        bare_flag,
+        "remote-debugging-port"
+            | "user-data-dir"
+            | "proxy-server"
+            | "proxy-pac-url"
+            | "load-extension"
+            | "disable-extensions-except"
+    )
+}
+
 fn browser_arg_key(arg: &str) -> String {
-    arg.split_once('=')
+    let trimmed = arg.trim_matches('"');
+    trimmed
+        .split_once('=')
         .map(|(k, _)| k)
-        .unwrap_or(arg)
+        .unwrap_or(trimmed)
         .to_ascii_lowercase()
 }
 
 /// Merges Aether's mandatory WebView2 security flags with optional external
-/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, preserving Aether's security flags
-/// without duplicating existing flags.
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, stripping dangerous sandbox/security-bypass
+/// flags from `external_args` and preserving Aether's security flags without duplicating
+/// existing flags.
 pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&str>) -> String {
     let mut merged = Vec::new();
     let mut seen_keys = HashSet::new();
@@ -88,8 +119,23 @@ pub fn merge_mandatory_webview2_args(aether_args: &str, external_args: Option<&s
     }
 
     if let Some(ext) = external_args {
+        let mut skip_next_value = false;
         for token in split_browser_args(ext) {
+            let unquoted = token.trim_matches('"');
+            if skip_next_value {
+                skip_next_value = false;
+                if !unquoted.starts_with('-') {
+                    continue;
+                }
+            }
             let key = browser_arg_key(&token);
+            let bare = key.trim_start_matches('-');
+            if BLOCKED_EXTERNAL_WEBVIEW2_FLAGS.contains(&bare) {
+                if !unquoted.contains('=') && is_value_taking_blocked_flag(bare) {
+                    skip_next_value = true;
+                }
+                continue;
+            }
             if seen_keys.insert(key) {
                 merged.push(token);
             }
@@ -120,10 +166,32 @@ pub fn build_chromium_hardening_args(
     hardware_accel: bool,
     proxy_port: u16,
 ) -> String {
+    let mut disable_features = vec!["msWebOOUI", "msPdfOOUI"];
+    if !shield_config.smartscreen_enabled {
+        disable_features.push("msSmartScreenProtection");
+    }
+    disable_features.extend_from_slice(&[
+        "InterestFeedContentSuggestions",
+        "Topics",
+        "Fledge",
+        "PrivacySandboxAdsAPIsOverride",
+        "AttributionReporting",
+        "BrowsingTopics",
+        "InterestGroupStorage",
+        "AdInterestGroupAPI",
+        "FencedFrames",
+    ]);
+
+    let mut enable_features = vec!["PartitionedCookies"];
+    if shield_config.strict_origin_isolation {
+        enable_features.push("StrictOriginIsolation");
+    }
+    enable_features.extend_from_slice(&["EncryptedClientHello", "RemoveRedirectionBitmap"]);
+
     let mut args: Vec<String> = vec![
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames,CalculateNativeWinOcclusion".to_string(),
-        "--enable-features=PartitionedCookies,StrictOriginIsolation,EncryptedClientHello,RemoveRedirectionBitmap".to_string(),
+        format!("--disable-features={}", disable_features.join(",")),
+        format!("--enable-features={}", enable_features.join(",")),
     ];
 
     if proxy_port > 0 {
@@ -203,7 +271,19 @@ pub fn build_background_eco_throttle_script(
     const isBg = {is_background};
     const suspendMedia = {suspend_audioless_media};
     const minInterval = {min_interval_ms};
-    if (!window.__aetherEcoState) {{
+    const findController = () => {{
+      if (typeof Object.getOwnPropertySymbols !== 'function') return null;
+      const syms = Object.getOwnPropertySymbols(window);
+      for (let i = 0; i < syms.length; i++) {{
+        const v = window[syms[i]];
+        if (v && typeof v === 'object' && typeof v.setEcoThrottleState === 'function') {{
+          return v;
+        }}
+      }}
+      return null;
+    }};
+    let ctrl = findController();
+    if (!ctrl) {{
       const origRaf = window.requestAnimationFrame.bind(window);
       const origCaf = window.cancelAnimationFrame.bind(window);
       const pending = new Map();
@@ -214,35 +294,32 @@ pub fn build_background_eco_throttle_script(
         minInterval: 0,
         lastRun: 0,
         pausedSet: new WeakSet(),
-        origRaf,
-        origCaf,
-        suspendCheck: (m) => {{
-          try {{
-            if (!state.bg || !state.suspendMedia || !m || m.paused) return;
-            const isMutedOrSilent = Boolean(m.muted || m.volume === 0);
-            const isAudiolessVideo = m.tagName === 'VIDEO'
-              && m.readyState >= 2
-              && m.currentTime > 0.25
-              && typeof m.webkitAudioDecodedByteCount === 'number'
-              && m.webkitAudioDecodedByteCount === 0;
-            if (isMutedOrSilent || isAudiolessVideo) {{
-              state.pausedSet.add(m);
-              m.pause();
-            }}
-          }} catch (_) {{}}
-        }},
       }};
-      window.__aetherEcoState = state;
+      const suspendCheck = (m) => {{
+        try {{
+          if (!state.bg || !state.suspendMedia || !m || m.paused) return;
+          const isMutedOrSilent = Boolean(m.muted || m.volume === 0);
+          const isAudiolessVideo = m.tagName === 'VIDEO'
+            && m.readyState >= 2
+            && m.currentTime > 0.25
+            && typeof m.webkitAudioDecodedByteCount === 'number'
+            && m.webkitAudioDecodedByteCount === 0;
+          if (isMutedOrSilent || isAudiolessVideo) {{
+            state.pausedSet.add(m);
+            m.pause();
+          }}
+        }} catch (_) {{}}
+      }};
       if (typeof document !== 'undefined' && document.addEventListener) {{
         document.addEventListener('DOMContentLoaded', () => {{
           if (!state.bg || !state.suspendMedia) return;
-          document.querySelectorAll('video, audio').forEach(state.suspendCheck);
+          document.querySelectorAll('video, audio').forEach(suspendCheck);
         }});
         document.addEventListener('play', (e) => {{
           if (!state.bg || !state.suspendMedia) return;
           const target = e && e.target;
           if (target && (target.tagName === 'VIDEO' || target.tagName === 'AUDIO')) {{
-            state.suspendCheck(target);
+            suspendCheck(target);
           }}
         }}, true);
       }}
@@ -277,27 +354,41 @@ pub fn build_background_eco_throttle_script(
         }}
         return origCaf(handle);
       }};
-    }}
-    const st = window.__aetherEcoState;
-    st.bg = isBg;
-    st.suspendMedia = suspendMedia;
-    st.minInterval = isBg ? minInterval : 0;
-    const mediaEls = document.querySelectorAll('video, audio');
-    if (isBg && suspendMedia) {{
-      mediaEls.forEach(st.suspendCheck);
-    }} else if (!isBg) {{
-      mediaEls.forEach((m) => {{
-        try {{
-          if (st.pausedSet.has(m)) {{
-            st.pausedSet.delete(m);
-            if (m.paused && m.isConnected) {{
-              const p = m.play();
-              if (p && typeof p.catch === 'function') p.catch(() => {{}});
-            }}
+      ctrl = {{
+        setEcoThrottleState(nextBg, nextSuspend, nextMinInterval) {{
+          state.bg = nextBg;
+          state.suspendMedia = nextSuspend;
+          state.minInterval = nextBg ? nextMinInterval : 0;
+          const mediaEls = document.querySelectorAll('video, audio');
+          if (nextBg && nextSuspend) {{
+            mediaEls.forEach(suspendCheck);
+          }} else if (!nextBg) {{
+            mediaEls.forEach((m) => {{
+              try {{
+                if (state.pausedSet.has(m)) {{
+                  state.pausedSet.delete(m);
+                  if (m.paused && m.isConnected) {{
+                    const p = m.play();
+                    if (p && typeof p.catch === 'function') p.catch(() => {{}});
+                  }}
+                }}
+              }} catch (_) {{}}
+            }});
           }}
+        }},
+      }};
+      const sym = typeof Symbol === 'function' ? Symbol() : null;
+      if (sym) {{
+        try {{
+          Object.defineProperty(window, sym, {{
+            value: ctrl,
+            enumerable: false,
+            configurable: false,
+          }});
         }} catch (_) {{}}
-      }});
+      }}
     }}
+    ctrl.setEcoThrottleState(isBg, suspendMedia, minInterval);
   }} catch (_) {{}}
 }})()"#
     )
@@ -380,7 +471,7 @@ mod imp {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
         COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
     };
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -695,19 +786,25 @@ mod imp {
         }
     }
 
-    /// Updates WebView2 Tracking Prevention level on a live WebView2 profile.
-    /// Uses `BALANCED` instead of `STRICT` when enabled so cross-domain OAuth/SSO & anti-bot
-    /// flows (e.g. X/Twitter, Arkose, Google Sign-In) are not broken while Shield enforces tracker rules.
-    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
+    /// Updates WebView2 Tracking Prevention level on a live WebView2 profile:
+    /// `STRICT` when `strict` is true, `BALANCED` when `block_third_party_cookies` is true,
+    /// else `NONE`.
+    pub fn update_tracking_prevention_with_strict(
+        webview: &WebView,
+        block_third_party_cookies: bool,
+        strict: bool,
+    ) {
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
-                            let level = if !block_third_party_cookies {
-                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
-                            } else {
+                            let level = if strict {
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+                            } else if block_third_party_cookies {
                                 COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                            } else {
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
                             };
                             let _ = profile3.SetPreferredTrackingPreventionLevel(level);
                         }
@@ -715,6 +812,14 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Updates WebView2 Tracking Prevention level on a live WebView2 profile.
+    /// Uses `BALANCED` instead of `STRICT` when enabled so cross-domain OAuth/SSO & anti-bot
+    /// flows (e.g. X/Twitter, Arkose, Google Sign-In) are not broken while Shield enforces tracker rules.
+    #[allow(dead_code)]
+    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
+        update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
     }
 
     pub fn set_webview_muted(webview: &WebView, muted: bool) {
@@ -890,7 +995,16 @@ mod imp {
         apply_background_eco_throttle(webview, is_background, suspend_audioless_media, max_fps);
     }
     pub fn set_preferred_color_scheme(_webview: &WebView, _theme: &str) {}
-    pub fn update_tracking_prevention(_webview: &WebView, _block_third_party_cookies: bool) {}
+    pub fn update_tracking_prevention_with_strict(
+        _webview: &WebView,
+        _block_third_party_cookies: bool,
+        _strict: bool,
+    ) {
+    }
+    #[allow(dead_code)]
+    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
+        update_tracking_prevention_with_strict(webview, block_third_party_cookies, false);
+    }
     pub fn suspend_webview(_webview: &WebView, tab_id: String, proxy: EventLoopProxy<UserEvent>) {
         let _ = proxy.send_event(UserEvent::TabSuspendCompleted {
             tab_id,
@@ -947,7 +1061,7 @@ pub use imp::{
     clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
     clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
     set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
-    suspend_webview, update_tracking_prevention,
+    suspend_webview, update_tracking_prevention, update_tracking_prevention_with_strict,
 };
 
 #[cfg(test)]
@@ -965,11 +1079,15 @@ mod tests {
         assert!(bg_script.contains("const isBg = true;"));
         assert!(bg_script.contains("const suspendMedia = true;"));
         assert!(bg_script.contains("const minInterval = 200;"));
+        assert!(!bg_script.contains("__aether"));
+        assert!(!bg_script.contains("Symbol.for"));
+        assert!(bg_script.contains("Symbol()"));
 
         let active_script = build_background_eco_throttle_script(false, false, 60);
         assert!(active_script.contains("const isBg = false;"));
         assert!(active_script.contains("const suspendMedia = false;"));
         assert!(active_script.contains("const minInterval = 0;"));
+        assert!(!active_script.contains("__aether"));
     }
 
     #[test]
@@ -998,7 +1116,9 @@ mod tests {
         assert!(with_proxy.contains("RemoveRedirectionBitmap"));
         assert!(with_proxy.contains("msWebOOUI"));
         assert!(with_proxy.contains("msPdfOOUI"));
-        assert!(with_proxy.contains("msSmartScreenProtection"));
+        assert!(!with_proxy.contains("msSmartScreenProtection"));
+        assert!(!with_proxy.contains("StrictOriginIsolation"));
+        assert!(!with_proxy.contains("CalculateNativeWinOcclusion"));
         assert!(!with_proxy.contains("--disable-gpu"));
 
         let without_proxy = build_chromium_hardening_args(&cfg, false, 0);
@@ -1007,23 +1127,28 @@ mod tests {
         assert!(!without_proxy.contains("--disable-quic"));
         assert!(without_proxy.contains("EncryptedClientHello"));
         assert!(without_proxy.contains("RemoveRedirectionBitmap"));
-        assert!(without_proxy.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(without_proxy.contains("--disable-features=msWebOOUI,msPdfOOUI,"));
+        assert!(!without_proxy.contains("msSmartScreenProtection"));
         assert!(without_proxy.contains("--disable-gpu"));
 
         let google_cfg = ShieldConfig {
             doh_provider: "google".into(),
+            smartscreen_enabled: false,
+            strict_origin_isolation: true,
             ..ShieldConfig::default()
         };
         let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
         assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
         assert!(google_args.contains("--dns-over-https-mode=secure"));
+        assert!(google_args.contains("msSmartScreenProtection"));
+        assert!(google_args.contains("StrictOriginIsolation"));
     }
 
     #[test]
-    fn chromium_hardening_args_disable_native_win_occlusion() {
+    fn chromium_hardening_args_restore_native_win_occlusion() {
         let cfg = ShieldConfig::default();
         let args = build_chromium_hardening_args(&cfg, true, 0);
-        assert!(args.contains("CalculateNativeWinOcclusion"));
+        assert!(!args.contains("CalculateNativeWinOcclusion"));
         assert!(args.contains("RemoveRedirectionBitmap"));
     }
 
@@ -1082,5 +1207,34 @@ mod tests {
         assert!(merged.contains("--enable-logging"));
         assert!(merged.contains("--v=1"));
         assert_eq!(merge_mandatory_webview2_args(aether, None), aether);
+    }
+
+    #[test]
+    fn merge_mandatory_webview2_args_strips_all_dangerous_external_flags() {
+        let aether = "--webrtc-ip-handling-policy=disable_non_proxied_udp";
+        let dangerous = concat!(
+            "--no-sandbox ",
+            "-disable-web-security ",
+            "--remote-debugging-port=9222 ",
+            "--remote-debugging-port 9223 ",
+            "--remote-debugging-pipe ",
+            "--user-data-dir=C:\\evil\\profile ",
+            "--user-data-dir C:\\evil\\profile2 ",
+            "--proxy-server=http://evil:9000 ",
+            "--proxy-server http://evil:9001 ",
+            "--proxy-pac-url=http://evil/proxy.pac ",
+            "--disable-site-isolation-trials ",
+            "--allow-running-insecure-content ",
+            "--ignore-certificate-errors ",
+            "--load-extension=C:\\evil\\ext ",
+            "--disable-extensions-except=C:\\evil\\ext ",
+            "--disable-gpu-sandbox ",
+            "--enable-logging"
+        );
+        let merged = merge_mandatory_webview2_args(aether, Some(dangerous));
+        assert_eq!(
+            merged,
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp --enable-logging"
+        );
     }
 }

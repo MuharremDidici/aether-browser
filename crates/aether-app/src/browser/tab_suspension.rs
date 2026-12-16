@@ -4,7 +4,9 @@ use super::{BrowserEngine, WebViewVisualState};
 use crate::limiter;
 use crate::webview2_hooks;
 use aether_core::hibernation::select_tabs_for_ram_limit;
-use aether_core::models::{now_millis, ProcessMetric, ResourceLimiterConfig, INTERNAL_PROTOCOL};
+use aether_core::models::{
+    now_millis, EcoMode, EcoPolicy, ProcessMetric, ResourceLimiterConfig, Tab, INTERNAL_PROTOCOL,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -93,9 +95,13 @@ impl BrowserEngine {
         self.tabs[idx].is_pip = false;
         self.tabs[idx].memory_kb = 0;
         self.tabs[idx].cpu_percent = 0.0;
-        let visible = self.visible_tab_ids();
-        let target_pids =
-            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id));
+        let trim_enabled = self.hibernation_lock().policy().memory_trim_enabled;
+        let target_pids = if trim_enabled {
+            let visible = self.visible_tab_ids();
+            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id))
+        } else {
+            Vec::new()
+        };
         self.remove_tab_webview(tab_id);
         schedule_background_trim(target_pids);
         self.layout_webviews(window);
@@ -121,9 +127,13 @@ impl BrowserEngine {
         self.tabs[idx].is_pip = false;
         self.tabs[idx].memory_kb = 0;
         self.tabs[idx].cpu_percent = 0.0;
-        let visible = self.visible_tab_ids();
-        let target_pids =
-            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id));
+        let trim_enabled = self.hibernation_lock().policy().memory_trim_enabled;
+        let target_pids = if trim_enabled {
+            let visible = self.visible_tab_ids();
+            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id))
+        } else {
+            Vec::new()
+        };
         self.remove_tab_webview(tab_id);
         schedule_background_trim(target_pids);
         self.layout_webviews(window);
@@ -157,9 +167,13 @@ impl BrowserEngine {
 
     pub(super) fn refresh_all_tab_shields(&self) {
         if let Ok(guard) = self.runtime.shield.read() {
-            let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
+            let cfg = guard.config();
+            let block_3p = cfg.enabled && cfg.block_third_party_cookies;
+            let strict_tp = cfg.enabled && cfg.strict_tracking_prevention;
             for (tid, wv) in &self.tab_webviews {
-                webview2_hooks::update_tracking_prevention(wv, block_3p);
+                webview2_hooks::theme_eco::update_tracking_prevention_with_strict(
+                    wv, block_3p, strict_tp,
+                );
                 let tab_url = self
                     .tabs
                     .iter()
@@ -295,8 +309,11 @@ impl BrowserEngine {
         window: &Window,
     ) {
         let visible = self.visible_tab_ids();
-        let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
-        schedule_background_trim(bg_pids);
+        let policy = self.hibernation_lock().policy();
+        if should_trim_memory(&policy) {
+            let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
+            schedule_background_trim(bg_pids);
+        }
         let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
         let victims = select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
         for id in victims {
@@ -370,49 +387,51 @@ impl BrowserEngine {
 
     pub fn sweep_delayed_suspends(&mut self) {
         let policy = self.hibernation_lock().policy();
-        let visible = self.visible_tab_ids();
-        let now = now_millis();
         self.pending_suspend_tabs
             .retain(|_, ts| now_instant_age_ok(*ts));
+        if !should_sweep_delayed_suspend(&policy) {
+            return;
+        }
+        let visible = self.visible_tab_ids();
+        let now = now_millis();
         let candidates: Vec<String> = self
             .tabs
             .iter()
             .filter(|t| {
-                !t.is_hibernated
-                    && !t.is_suspended
-                    && !t.is_pinned
-                    && !t.is_audible
-                    && !t.is_pip
-                    && !self
-                        .tab_media_states
-                        .get(&t.id)
-                        .map(|m| m.is_pip)
-                        .unwrap_or(false)
-                    && !visible.iter().any(|v| v == &t.id)
-                    && !t.url.starts_with(INTERNAL_PROTOCOL)
-                    && !self.pending_suspend_tabs.contains_key(&t.id)
-                    && now.saturating_sub(t.last_active_at)
-                        >= compute_low_memory_suspend_delay_ms(policy.try_suspend_delay_secs)
+                let is_pip_state = self
+                    .tab_media_states
+                    .get(&t.id)
+                    .map(|m| m.is_pip)
+                    .unwrap_or(false);
+                let is_pending = self.pending_suspend_tabs.contains_key(&t.id);
+                is_tab_eligible_for_delayed_suspend(
+                    t,
+                    &visible,
+                    is_pip_state,
+                    is_pending,
+                    now,
+                    &policy,
+                )
             })
             .map(|t| t.id.clone())
             .collect();
 
-        if policy.memory_usage_target_low {
-            for id in candidates {
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    if webview2_hooks::set_memory_usage_target_low(wv, true) {
-                        let entry =
-                            self.tab_visual_state
-                                .entry(id.clone())
-                                .or_insert(WebViewVisualState {
-                                    visible: false,
-                                    low_memory: true,
-                                });
-                        entry.low_memory = true;
-                    }
-                    self.pending_suspend_tabs.insert(id.clone(), Instant::now());
-                    webview2_hooks::suspend_webview(wv, id, self.proxy.clone());
+        for id in candidates {
+            if let Some(wv) = self.tab_webviews.get(&id) {
+                if policy.memory_usage_target_low
+                    && webview2_hooks::set_memory_usage_target_low(wv, true)
+                {
+                    let entry =
+                        self.tab_visual_state
+                            .entry(id.clone())
+                            .or_insert(WebViewVisualState {
+                                visible: false,
+                                low_memory: true,
+                            });
+                    entry.low_memory = true;
                 }
+                self.pending_suspend_tabs.insert(id.clone(), Instant::now());
+                webview2_hooks::suspend_webview(wv, id, self.proxy.clone());
             }
         }
     }
@@ -439,30 +458,81 @@ impl BrowserEngine {
             self.hibernate_tab(&id, window);
         }
         let visible = self.visible_tab_ids();
-        let has_background_tabs = self
+        let bg_gc_targets: Vec<String> = self
             .tabs
             .iter()
-            .any(|t| !t.is_hibernated && !visible.iter().any(|v| v == &t.id));
+            .filter(|t| {
+                !t.is_hibernated
+                    && !visible.iter().any(|v| v == &t.id)
+                    && !is_non_suspendable_url(&t.url)
+            })
+            .map(|t| t.id.clone())
+            .collect();
         if should_run_aggressive_gc(
             &policy,
             self.last_aggressive_gc_ms,
             now,
-            has_background_tabs,
+            !bg_gc_targets.is_empty(),
         ) {
-            let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
-            schedule_background_trim(bg_pids);
+            for tid in bg_gc_targets {
+                if let Some(wv) = self.tab_webviews.get(&tid) {
+                    let _ = webview2_hooks::cdp::collect_garbage_cdp(wv);
+                }
+            }
             self.last_aggressive_gc_ms = now;
         }
         let _ = self.runtime.block_heavy_media.load(Ordering::Relaxed);
     }
 }
 
-pub(super) fn should_apply_low_memory_target(policy: &aether_core::models::EcoPolicy) -> bool {
+fn is_non_suspendable_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("about:blank")
+        || trimmed
+            .get(..INTERNAL_PROTOCOL.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(INTERNAL_PROTOCOL))
+}
+
+pub(super) fn should_sweep_delayed_suspend(policy: &EcoPolicy) -> bool {
+    policy.try_suspend_delay_secs > 0 || matches!(policy.mode, EcoMode::UltraEco)
+}
+
+pub(super) fn is_tab_eligible_for_delayed_suspend(
+    tab: &Tab,
+    visible_tab_ids: &[String],
+    is_pip_state: bool,
+    is_pending: bool,
+    now_ms: u64,
+    policy: &EcoPolicy,
+) -> bool {
+    if !should_sweep_delayed_suspend(policy) {
+        return false;
+    }
+    !tab.is_hibernated
+        && !tab.is_suspended
+        && !tab.is_loading
+        && !tab.is_pinned
+        && !tab.is_audible
+        && !tab.is_pip
+        && !is_pip_state
+        && !visible_tab_ids.iter().any(|v| v == &tab.id)
+        && !is_non_suspendable_url(&tab.url)
+        && !is_pending
+        && now_ms.saturating_sub(tab.last_active_at)
+            >= compute_low_memory_suspend_delay_ms(policy.try_suspend_delay_secs)
+}
+
+pub(super) fn should_trim_memory(policy: &EcoPolicy) -> bool {
+    policy.memory_trim_enabled
+}
+
+pub(super) fn should_apply_low_memory_target(policy: &EcoPolicy) -> bool {
     policy.memory_usage_target_low || policy.aggressive_gc
 }
 
 pub(super) fn should_run_aggressive_gc(
-    policy: &aether_core::models::EcoPolicy,
+    policy: &EcoPolicy,
     last_gc_ms: u64,
     now_ms: u64,
     has_background_tabs: bool,
@@ -471,11 +541,7 @@ pub(super) fn should_run_aggressive_gc(
 }
 
 pub(crate) fn compute_low_memory_suspend_delay_ms(try_suspend_delay_secs: u64) -> u64 {
-    if try_suspend_delay_secs == 0 {
-        0
-    } else {
-        (try_suspend_delay_secs / 2).max(15) * 1000
-    }
+    try_suspend_delay_secs.saturating_mul(1000)
 }
 
 fn now_instant_age_ok(ts: Instant) -> bool {
@@ -488,7 +554,7 @@ mod tests {
         select_trim_target_pids, should_apply_low_memory_target, should_run_aggressive_gc,
         should_schedule_bg_trim, BG_TRIM_COOLDOWN_MS,
     };
-    use aether_core::models::{EcoPolicy, ProcessMetric};
+    use aether_core::models::{EcoMode, EcoPolicy, ProcessMetric};
 
     fn proc_m(pid: u32, proc_type: &str, tab_id: Option<&str>) -> ProcessMetric {
         ProcessMetric {
@@ -555,10 +621,125 @@ mod tests {
     }
 
     #[test]
-    fn compute_low_memory_suspend_delay_honors_zero_and_clamps_positive() {
+    fn compute_low_memory_suspend_delay_honors_configured_eco_policy_delays() {
         use super::compute_low_memory_suspend_delay_ms;
-        assert_eq!(compute_low_memory_suspend_delay_ms(0), 0);
-        assert_eq!(compute_low_memory_suspend_delay_ms(10), 15_000);
-        assert_eq!(compute_low_memory_suspend_delay_ms(60), 30_000);
+        assert_eq!(
+            compute_low_memory_suspend_delay_ms(
+                EcoPolicy::for_mode(EcoMode::Performance).try_suspend_delay_secs
+            ),
+            0
+        );
+        assert_eq!(
+            compute_low_memory_suspend_delay_ms(
+                EcoPolicy::for_mode(EcoMode::UltraEco).try_suspend_delay_secs
+            ),
+            5_000
+        );
+        assert_eq!(
+            compute_low_memory_suspend_delay_ms(
+                EcoPolicy::for_mode(EcoMode::Eco).try_suspend_delay_secs
+            ),
+            10_000
+        );
+        assert_eq!(
+            compute_low_memory_suspend_delay_ms(
+                EcoPolicy::for_mode(EcoMode::Balanced).try_suspend_delay_secs
+            ),
+            30_000
+        );
+    }
+
+    #[test]
+    fn balanced_mode_suspends_idle_background_tabs_and_respects_guards() {
+        use super::{
+            is_tab_eligible_for_delayed_suspend, should_sweep_delayed_suspend, should_trim_memory,
+        };
+        use aether_core::models::Tab;
+
+        fn mk_tab(id: &str, url: &str, last_active_at: u64) -> Tab {
+            Tab {
+                id: id.into(),
+                url: url.into(),
+                title: id.into(),
+                favicon: String::new(),
+                workspace_id: "ws-default".into(),
+                group_id: None,
+                island_id: None,
+                is_pinned: false,
+                is_private: false,
+                is_loading: false,
+                is_audible: false,
+                is_muted: false,
+                is_pip: false,
+                is_hibernated: false,
+                is_suspended: false,
+                media_paused: false,
+                can_go_back: false,
+                can_go_forward: false,
+                zoom_factor: 1.0,
+                last_active_at,
+                memory_kb: 0,
+                cpu_percent: 0.0,
+                blocked_count: None,
+                parent_tab_id: None,
+                scroll_y: None,
+            }
+        }
+
+        let balanced = EcoPolicy::for_mode(EcoMode::Balanced);
+        assert!(!balanced.memory_usage_target_low);
+        assert!(should_sweep_delayed_suspend(&balanced));
+        assert!(should_trim_memory(&balanced));
+
+        let perf = EcoPolicy::for_mode(EcoMode::Performance);
+        assert!(!should_sweep_delayed_suspend(&perf));
+        assert!(!should_trim_memory(&perf));
+
+        let now = 100_000;
+        let visible = vec!["active".to_string()];
+
+        // Eligible after 30s in Balanced mode even though memory_usage_target_low is false
+        let bg_ready = mk_tab("bg", "https://example.com", now - 30_000);
+        assert!(is_tab_eligible_for_delayed_suspend(
+            &bg_ready, &visible, false, false, now, &balanced
+        ));
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &bg_ready, &visible, false, false, now, &perf
+        ));
+
+        // Not yet past 30s delay
+        let bg_fresh = mk_tab("bg-fresh", "https://example.com", now - 29_999);
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &bg_fresh, &visible, false, false, now, &balanced
+        ));
+
+        // Loading tabs and about:blank / internal tabs must not be suspended
+        let mut loading = mk_tab("loading", "https://example.com", now - 60_000);
+        loading.is_loading = true;
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &loading, &visible, false, false, now, &balanced
+        ));
+
+        let blank = mk_tab("blank", "about:blank", now - 60_000);
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &blank, &visible, false, false, now, &balanced
+        ));
+
+        let internal = mk_tab("internal", "aether://settings", now - 60_000);
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &internal, &visible, false, false, now, &balanced
+        ));
+
+        // Active/visible, pinned, audible, PiP, and pending tabs are excluded
+        let active = mk_tab("active", "https://example.com", now - 60_000);
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &active, &visible, false, false, now, &balanced
+        ));
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &bg_ready, &visible, true, false, now, &balanced
+        ));
+        assert!(!is_tab_eligible_for_delayed_suspend(
+            &bg_ready, &visible, false, true, now, &balanced
+        ));
     }
 }

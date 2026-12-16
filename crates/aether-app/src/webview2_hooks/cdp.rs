@@ -65,6 +65,197 @@ pub fn build_clear_origin_storage_cdp_params(origin: &str) -> Option<String> {
     )
 }
 
+pub(crate) fn build_find_in_page_script(
+    query: &str,
+    forward: bool,
+    match_case: bool,
+    find_next: bool,
+) -> String {
+    let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+    // Non-destructive CSS Custom Highlight API + Unicode-safe UTF-16 offset mapping
+    // (avoids mutating React/Vue DOM with <mark> elements, handles Turkish İ -> i\u0307 expansion,
+    // and traverses open shadowRoot + accessible same-origin iframe.contentDocument trees up to 5,000 matches).
+    format!(
+        r#"(() => {{
+  const query = {q_json};
+  const forward = {forward};
+  const matchCase = {match_case};
+  const findNext = {find_next};
+  const MAX_MATCHES = 5000;
+  const clearHighlights = (prevState) => {{
+    try {{
+      const wins = new Set([window]);
+      if (prevState && Array.isArray(prevState.wins)) {{
+        for (const w of prevState.wins) {{ if (w) wins.add(w); }}
+      }}
+      for (const w of wins) {{
+        try {{
+          if (w.CSS && w.CSS.highlights) {{
+            w.CSS.highlights.delete('aether-find');
+            w.CSS.highlights.delete('aether-find-active');
+          }}
+          w.getSelection?.()?.removeAllRanges();
+        }} catch (_) {{}}
+      }}
+    }} catch (_) {{}}
+  }};
+  const ensureHighlightStyle = (styleParent) => {{
+    try {{
+      if (!styleParent) return;
+      const existing = styleParent.getElementById
+        ? styleParent.getElementById('aether-find-style')
+        : styleParent.querySelector('#aether-find-style');
+      if (existing) return;
+      const style = (styleParent.ownerDocument || styleParent).createElement('style');
+      style.id = 'aether-find-style';
+      style.textContent = '::highlight(aether-find){{background:#f59e0b;color:#000;}}::highlight(aether-find-active){{background:#6366f1;color:#fff;}}';
+      const target = styleParent.nodeType === 9 ? (styleParent.head || styleParent.documentElement) : styleParent;
+      if (target) target.appendChild(style);
+    }} catch (_) {{}}
+  }};
+  const foldedWithMap = (str) => {{
+    if (matchCase) return {{ folded: str, map: null }};
+    let folded = '';
+    const map = [];
+    for (let i = 0; i < str.length; ) {{
+      const cp = str.codePointAt(i);
+      const ch = String.fromCodePoint(cp);
+      const unitLen = cp > 0xFFFF ? 2 : 1;
+      const low = ch.toLocaleLowerCase();
+      for (let j = 0; j < low.length; j++) map.push([i, i + unitLen]);
+      folded += low;
+      i += unitLen;
+    }}
+    map.push([str.length, str.length]);
+    return {{ folded, map }};
+  }};
+  const prev = window.__aetherFind;
+  if (!query) {{ clearHighlights(prev); window.__aetherFind = null; return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
+  if (!findNext || !prev || prev.query !== query || prev.matchCase !== matchCase) {{
+    clearHighlights(prev);
+    const needle = matchCase ? query : query.toLocaleLowerCase();
+    const ranges = [];
+    const matchedWins = new Set([window]);
+    const matchedStyleRoots = new Set();
+    if (needle.length > 0) {{
+      const visitedDocs = new WeakSet();
+      const collectFromRoot = (root, ownerDoc, styleRoot) => {{
+        if (!root || ranges.length >= MAX_MATCHES) return;
+        const doc = ownerDoc || (root.nodeType === 9 ? root : root.ownerDocument) || document;
+        let walkRoot = root;
+        if (root.nodeType === 9) {{
+          if (visitedDocs.has(root)) return;
+          visitedDocs.add(root);
+          walkRoot = root.body || root.documentElement;
+          if (!walkRoot) return;
+        }}
+        const walker = doc.createTreeWalker(
+          walkRoot,
+          NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+          (node) => {{
+            if (node.nodeType === 1 && /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/i.test(node.tagName)) {{
+              return NodeFilter.FILTER_REJECT;
+            }}
+            return NodeFilter.FILTER_ACCEPT;
+          }}
+        );
+        let n;
+        while ((n = walker.nextNode()) && ranges.length < MAX_MATCHES) {{
+          if (n.nodeType === 1) {{
+            if (n.shadowRoot) {{
+              collectFromRoot(n.shadowRoot, doc, n.shadowRoot);
+            }}
+            if (n.tagName === 'IFRAME' || n.tagName === 'FRAME') {{
+              try {{
+                const childDoc = n.contentDocument;
+                if (childDoc && (childDoc.body || childDoc.documentElement)) {{
+                  collectFromRoot(childDoc, childDoc, childDoc);
+                }}
+              }} catch (_) {{}}
+            }}
+            continue;
+          }}
+          if (n.nodeType !== 3) continue;
+          const parentEl = n.parentElement;
+          if (parentEl && /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/i.test(parentEl.tagName)) continue;
+          if (!parentEl && !(n.parentNode && n.parentNode.nodeType === 11)) continue;
+          const text = n.nodeValue || '';
+          if (!text) continue;
+          const {{ folded, map }} = foldedWithMap(text);
+          let idx = 0, pos;
+          while ((pos = folded.indexOf(needle, idx)) !== -1 && ranges.length < MAX_MATCHES) {{
+            const startOrig = map ? map[pos][0] : pos;
+            const endFold = pos + needle.length - 1;
+            const endOrig = map ? map[Math.min(endFold, map.length - 2)][1] : (pos + needle.length);
+            const range = doc.createRange();
+            range.setStart(n, startOrig);
+            range.setEnd(n, endOrig);
+            ranges.push(range);
+            if (doc.defaultView) matchedWins.add(doc.defaultView);
+            matchedStyleRoots.add(styleRoot || doc);
+            idx = pos + needle.length;
+          }}
+        }}
+      }};
+      collectFromRoot(document, document, document);
+    }}
+    window.__aetherFind = {{
+      query,
+      matchCase,
+      ranges,
+      index: ranges.length > 0 ? 0 : -1,
+      wins: Array.from(matchedWins),
+      styleRoots: Array.from(matchedStyleRoots),
+    }};
+  }} else if (prev.ranges.length > 0) {{
+    prev.index = forward
+      ? (prev.index + 1) % prev.ranges.length
+      : (prev.index - 1 + prev.ranges.length) % prev.ranges.length;
+  }}
+  const st = window.__aetherFind;
+  if (st && st.ranges.length > 0 && st.index >= 0) {{
+    const activeRange = st.ranges[st.index];
+    const activeDoc = activeRange.startContainer?.ownerDocument || document;
+    const activeWin = activeDoc.defaultView || window;
+    try {{
+      if (window.CSS && CSS.highlights && typeof Highlight !== 'undefined') {{
+        for (const sr of (st.styleRoots || [document])) ensureHighlightStyle(sr);
+        const byWin = new Map();
+        for (const w of (st.wins || [window])) byWin.set(w, []);
+        for (let i = 0; i < st.ranges.length; i++) {{
+          if (i === st.index) continue;
+          const r = st.ranges[i];
+          const w = r.startContainer?.ownerDocument?.defaultView || window;
+          if (!byWin.has(w)) byWin.set(w, []);
+          byWin.get(w).push(r);
+        }}
+        for (const [w, inactiveList] of byWin.entries()) {{
+          try {{
+            if (!w.CSS || !w.CSS.highlights || typeof w.Highlight === 'undefined') continue;
+            if (inactiveList.length > 0) w.CSS.highlights.set('aether-find', new w.Highlight(...inactiveList));
+            else w.CSS.highlights.delete('aether-find');
+            if (w !== activeWin) w.CSS.highlights.delete('aether-find-active');
+          }} catch (_) {{}}
+        }}
+        if (activeWin.CSS && activeWin.CSS.highlights && typeof activeWin.Highlight !== 'undefined') {{
+          activeWin.CSS.highlights.set('aether-find-active', new activeWin.Highlight(activeRange));
+        }}
+      }} else {{
+        const sel = activeWin.getSelection();
+        if (sel) {{ sel.removeAllRanges(); sel.addRange(activeRange); }}
+      }}
+    }} catch (_) {{}}
+    const scrollTarget = activeRange.startContainer?.parentElement || activeRange.startContainer?.parentNode?.host;
+    if (scrollTarget && scrollTarget.scrollIntoView) {{
+      scrollTarget.scrollIntoView({{ behavior: 'smooth', block: 'center', inline: 'nearest' }});
+    }}
+    return {{ activeMatchOrdinal: st.index + 1, matches: st.ranges.length }};
+  }}
+  return {{ activeMatchOrdinal: 0, matches: 0 }};
+}})()"#
+    )
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -111,6 +302,17 @@ mod imp {
                 }
             }
             bytes
+        }
+    }
+
+    /// Triggers V8/Blink garbage collection on a WebView2 instance via CDP `HeapProfiler.collectGarbage`.
+    pub fn collect_garbage_cdp(webview: &WebView) -> bool {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return false;
+            };
+            core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), None)
+                .is_ok()
         }
     }
 
@@ -598,105 +800,7 @@ mod imp {
         find_next: bool,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
-        // Non-destructive CSS Custom Highlight API + Unicode-safe UTF-16 offset mapping
-        // (avoids mutating React/Vue DOM with <mark> elements and handles Turkish İ -> i\u0307 expansion).
-        let script = format!(
-            r#"(() => {{
-  const query = {q_json};
-  const forward = {forward};
-  const matchCase = {match_case};
-  const findNext = {find_next};
-  const clearHighlights = () => {{
-    try {{
-      if (window.CSS && CSS.highlights) {{
-        CSS.highlights.delete('aether-find');
-        CSS.highlights.delete('aether-find-active');
-      }}
-      window.getSelection()?.removeAllRanges();
-    }} catch (_) {{}}
-  }};
-  const ensureHighlightStyle = () => {{
-    if (document.getElementById('aether-find-style')) return;
-    const style = document.createElement('style');
-    style.id = 'aether-find-style';
-    style.textContent = '::highlight(aether-find){{background:#f59e0b;color:#000;}}::highlight(aether-find-active){{background:#6366f1;color:#fff;}}';
-    (document.head || document.documentElement).appendChild(style);
-  }};
-  const foldedWithMap = (str) => {{
-    if (matchCase) return {{ folded: str, map: null }};
-    let folded = '';
-    const map = [];
-    for (let i = 0; i < str.length; ) {{
-      const cp = str.codePointAt(i);
-      const ch = String.fromCodePoint(cp);
-      const unitLen = cp > 0xFFFF ? 2 : 1;
-      const low = ch.toLocaleLowerCase();
-      for (let j = 0; j < low.length; j++) map.push([i, i + unitLen]);
-      folded += low;
-      i += unitLen;
-    }}
-    map.push([str.length, str.length]);
-    return {{ folded, map }};
-  }};
-  if (!query) {{ clearHighlights(); window.__aetherFind = null; return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
-  const state = window.__aetherFind;
-  if (!findNext || !state || state.query !== query || state.matchCase !== matchCase) {{
-    clearHighlights();
-    const needle = matchCase ? query : query.toLocaleLowerCase();
-    const ranges = [];
-    if (needle.length > 0) {{
-      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-      let n;
-      while ((n = walker.nextNode()) && ranges.length < 500) {{
-        const tag = n.parentElement?.tagName;
-        if (!tag || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/i.test(tag)) continue;
-        const text = n.nodeValue || '';
-        if (!text) continue;
-        const {{ folded, map }} = foldedWithMap(text);
-        let idx = 0, pos;
-        while ((pos = folded.indexOf(needle, idx)) !== -1 && ranges.length < 500) {{
-          const startOrig = map ? map[pos][0] : pos;
-          const endFold = pos + needle.length - 1;
-          const endOrig = map ? map[Math.min(endFold, map.length - 2)][1] : (pos + needle.length);
-          const range = document.createRange();
-          range.setStart(n, startOrig);
-          range.setEnd(n, endOrig);
-          ranges.push(range);
-          idx = pos + needle.length;
-        }}
-      }}
-    }}
-    window.__aetherFind = {{ query, matchCase, ranges, index: ranges.length > 0 ? 0 : -1 }};
-  }} else if (state.ranges.length > 0) {{
-    state.index = forward
-      ? (state.index + 1) % state.ranges.length
-      : (state.index - 1 + state.ranges.length) % state.ranges.length;
-  }}
-  const st = window.__aetherFind;
-  if (st && st.ranges.length > 0 && st.index >= 0) {{
-    const activeRange = st.ranges[st.index];
-    try {{
-      if (window.CSS && CSS.highlights && typeof Highlight !== 'undefined') {{
-        ensureHighlightStyle();
-        const inactive = st.ranges.filter((_, i) => i !== st.index);
-        if (inactive.length > 0) CSS.highlights.set('aether-find', new Highlight(...inactive));
-        else CSS.highlights.delete('aether-find');
-        CSS.highlights.set('aether-find-active', new Highlight(activeRange));
-      }} else {{
-        const sel = window.getSelection();
-        if (sel) {{ sel.removeAllRanges(); sel.addRange(activeRange); }}
-      }}
-    }} catch (_) {{}}
-    const scrollTarget = activeRange.startContainer?.parentElement;
-    if (scrollTarget && scrollTarget.scrollIntoView) {{
-      scrollTarget.scrollIntoView({{ behavior: 'smooth', block: 'center', inline: 'nearest' }});
-    }}
-    return {{ activeMatchOrdinal: st.index + 1, matches: st.ranges.length }};
-  }}
-  return {{ activeMatchOrdinal: 0, matches: 0 }};
-}})()"#
-        );
+        let script = build_find_in_page_script(query, forward, match_case, find_next);
 
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
@@ -724,13 +828,20 @@ mod imp {
     pub fn stop_find(webview: &WebView) {
         let _ = webview.evaluate_script(
             r#"(() => {
-              try {
-                if (window.CSS && CSS.highlights) {
-                  CSS.highlights.delete('aether-find');
-                  CSS.highlights.delete('aether-find-active');
-                }
-                window.getSelection()?.removeAllRanges();
-              } catch (_) {}
+              const clearWin = (w) => {
+                try {
+                  if (w.CSS && w.CSS.highlights) {
+                    w.CSS.highlights.delete('aether-find');
+                    w.CSS.highlights.delete('aether-find-active');
+                  }
+                  w.getSelection()?.removeAllRanges();
+                } catch (_) {}
+              };
+              const st = window.__aetherFind;
+              clearWin(window);
+              if (st && Array.isArray(st.wins)) {
+                for (const w of st.wins) { if (w) clearWin(w); }
+              }
               window.__aetherFind = null;
             })();"#,
         );
@@ -1047,6 +1158,9 @@ mod imp {
     ) -> bool {
         false
     }
+    pub fn collect_garbage_cdp(_webview: &WebView) -> bool {
+        false
+    }
     #[allow(dead_code)]
     pub fn clear_origin_storage_cdp(_webview: &WebView, _origin: &str) -> bool {
         false
@@ -1169,7 +1283,7 @@ pub use imp::{
     apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
     capture_region_screenshot_cdp, capture_screenshot_async, capture_screenshot_async_opt,
     capture_screenshot_with_done, capture_screenshot_with_done_opt, clear_origin_storage_cdp,
-    clear_origin_storage_cdp_with_done, extract_reader_content_async,
+    clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_reader_content_async,
     extract_translatable_nodes_async, find_in_page, print_to_pdf_async, print_to_pdf_with_done,
     restore_translated_nodes, stop_find,
 };
@@ -1178,7 +1292,7 @@ pub use imp::{
 mod tests {
     use super::{
         build_cdp_capture_screenshot_params, build_clear_origin_storage_cdp_params,
-        parse_png_dimensions,
+        build_find_in_page_script, parse_png_dimensions,
     };
     use aether_core::models::ScreenshotClip;
     use serde_json::Value;
@@ -1225,5 +1339,16 @@ mod tests {
         assert_eq!(params["clip"]["width"], 320);
         assert_eq!(params["clip"]["height"], 180);
         assert_eq!(params["clip"]["scale"], 1);
+    }
+
+    #[test]
+    fn find_in_page_script_supports_5000_matches_shadow_dom_and_same_origin_iframes() {
+        let script = build_find_in_page_script("aether", true, false, false);
+        assert!(script.contains("const MAX_MATCHES = 5000;"));
+        assert!(!script.contains("ranges.length < 500)"));
+        assert!(script.contains("n.shadowRoot"));
+        assert!(script.contains("n.contentDocument"));
+        assert!(script.contains("CSS.highlights"));
+        assert!(script.contains("window.__aetherFind"));
     }
 }

@@ -35,6 +35,38 @@ pub(crate) fn challenge_matches_proxy_realm(challenge: &str, realm: &str) -> boo
     scheme.eq_ignore_ascii_case("basic") && rest.trim() == format!("realm=\"{realm}\"")
 }
 
+/// Validates that a WebView2 `BasicAuthenticationRequested` URI targets strictly the local
+/// Aether HTTP proxy (`http://127.0.0.1:<proxy_port>` or authority-only `127.0.0.1:<proxy_port>`),
+/// rejecting `proxy_port == 0`, userinfo `@`, `localhost`, non-HTTP schemes, and IP spoofs.
+pub fn uri_matches_local_proxy(uri: &str, proxy_port: u16) -> bool {
+    if proxy_port == 0 {
+        return false;
+    }
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let without_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else if trimmed.contains("://") {
+        return false;
+    } else {
+        trimmed
+    };
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || authority != format!("127.0.0.1:{proxy_port}") {
+        return false;
+    }
+    let canonical = format!("http://{without_scheme}");
+    url::Url::parse(&canonical).is_ok_and(|parsed| {
+        parsed.scheme() == "http"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.host_str() == Some("127.0.0.1")
+            && parsed.port() == Some(proxy_port)
+    })
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -138,6 +170,8 @@ mod imp {
                 if let Ok(settings) = core.Settings() {
                     let _ = settings.SetAreDefaultContextMenusEnabled(false);
                     let _ = settings.SetIsZoomControlEnabled(false);
+                    #[cfg(not(debug_assertions))]
+                    let _ = settings.SetAreDevToolsEnabled(false);
                     if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
                         let _ = s5.SetIsPinchZoomEnabled(false);
                     }
@@ -201,6 +235,7 @@ mod imp {
         shortcut_map: Arc<Mutex<ShortcutMap>>,
         locale_strings: Arc<Mutex<LocaleStrings>>,
         proxy_auth: Option<(String, String)>,
+        proxy_port: u16,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         accelerators::attach_accelerator_keys(
@@ -271,11 +306,12 @@ mod imp {
             let init_shield = shield.read().ok().map(|guard| {
                 let cfg = guard.config();
                 let block_3p = cfg.enabled && cfg.block_third_party_cookies;
+                let strict_tp = cfg.enabled && cfg.strict_tracking_prevention;
                 let cosmetic_js = guard.cosmetic_script("*");
-                (block_3p, cosmetic_js)
+                (block_3p, strict_tp, cosmetic_js)
             });
-            if let Some((block_3p, cosmetic_js)) = init_shield {
-                theme_eco::update_tracking_prevention(webview, block_3p);
+            if let Some((block_3p, strict_tp, cosmetic_js)) = init_shield {
+                theme_eco::update_tracking_prevention_with_strict(webview, block_3p, strict_tp);
                 resource_filter::refresh_tab_shield_script_with_js(webview, &tab_id, &cosmetic_js);
             }
 
@@ -504,6 +540,14 @@ mod imp {
                             let Some(args) = args else {
                                 return Ok(());
                             };
+                            let mut uri_raw = PWSTR::null();
+                            if args.Uri(&mut uri_raw).is_err() {
+                                return Ok(());
+                            }
+                            let uri = take_pwstr(uri_raw);
+                            if !uri_matches_local_proxy(&uri, proxy_port) {
+                                return Ok(());
+                            }
                             let mut challenge_raw = PWSTR::null();
                             if args.Challenge(&mut challenge_raw).is_err() {
                                 return Ok(());
@@ -568,6 +612,7 @@ mod imp {
         _shortcut_map: Arc<Mutex<ShortcutMap>>,
         _locale_strings: Arc<Mutex<LocaleStrings>>,
         _proxy_auth: Option<(String, String)>,
+        _proxy_port: u16,
         _proxy: EventLoopProxy<UserEvent>,
     ) {
     }
@@ -577,7 +622,9 @@ pub use imp::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
 
 #[cfg(test)]
 mod tests {
-    use super::{challenge_matches_proxy_realm, map_process_failed_kind_raw};
+    use super::{
+        challenge_matches_proxy_realm, map_process_failed_kind_raw, uri_matches_local_proxy,
+    };
 
     #[test]
     fn map_process_failed_kind_raw_handles_fatal_and_recoverable_codes() {
@@ -616,5 +663,41 @@ mod tests {
             realm
         ));
         assert!(!challenge_matches_proxy_realm("Basic realm=\"\"", ""));
+    }
+
+    #[test]
+    fn uri_matches_local_proxy_enforces_strict_loopback_ip_and_port() {
+        assert!(uri_matches_local_proxy("http://127.0.0.1:49152", 49152));
+        assert!(uri_matches_local_proxy("http://127.0.0.1:49152/", 49152));
+        assert!(uri_matches_local_proxy(
+            "HTTP://127.0.0.1:49152/path",
+            49152
+        ));
+        assert!(uri_matches_local_proxy("127.0.0.1:49152", 49152));
+
+        // Reject disabled proxy port, wrong port, missing port, and non-HTTP schemes
+        assert!(!uri_matches_local_proxy("http://127.0.0.1:49152", 0));
+        assert!(!uri_matches_local_proxy("127.0.0.1:49152", 0));
+        assert!(!uri_matches_local_proxy("http://127.0.0.1:8080", 49152));
+        assert!(!uri_matches_local_proxy("http://127.0.0.1", 49152));
+        assert!(!uri_matches_local_proxy("https://127.0.0.1:49152", 49152));
+        assert!(!uri_matches_local_proxy("socks5://127.0.0.1:49152", 49152));
+
+        // Reject userinfo, localhost, IPv6, integer/octal IP spoofs, and external domains
+        assert!(!uri_matches_local_proxy(
+            "http://user@127.0.0.1:49152",
+            49152
+        ));
+        assert!(!uri_matches_local_proxy(
+            "http://127.0.0.1:49152@evil.com",
+            49152
+        ));
+        assert!(!uri_matches_local_proxy("http://localhost:49152", 49152));
+        assert!(!uri_matches_local_proxy("http://[::1]:49152", 49152));
+        assert!(!uri_matches_local_proxy("http://0177.0.0.1:49152", 49152));
+        assert!(!uri_matches_local_proxy("http://0x7f.0.0.1:49152", 49152));
+        assert!(!uri_matches_local_proxy("http://127.0.0.2:49152", 49152));
+        assert!(!uri_matches_local_proxy("https://evil.example/401", 49152));
+        assert!(!uri_matches_local_proxy("", 49152));
     }
 }

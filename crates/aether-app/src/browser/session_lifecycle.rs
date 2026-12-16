@@ -160,7 +160,7 @@ impl BrowserEngine {
     }
 
     pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
-        let shield_stats = self.shield.lock().map(|s| s.stats()).unwrap_or_default();
+        let shield_stats = self.shield.read().map(|s| s.stats()).unwrap_or_default();
         let active_site_security = self
             .active_tab_id
             .as_deref()
