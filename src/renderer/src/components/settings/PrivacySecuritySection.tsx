@@ -21,7 +21,22 @@ import {
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
-import type { ShieldConfig, TunnelMode } from '@shared/security-types';
+import type { SecurityAuditSummary, ShieldConfig, TunnelMode } from '@shared/security-types';
+
+type ExtendedShieldConfig = ShieldConfig & {
+  smartscreenEnabled?: boolean;
+  strictOriginIsolation?: boolean;
+  strictTrackingPrevention?: boolean;
+};
+
+type ExtendedSecurityAudit = SecurityAuditSummary & {
+  smartscreenEnabled?: boolean;
+  strictTrackingPrevention?: boolean;
+  strictOriginIsolation?: boolean;
+  ed25519KeyConfigured?: boolean;
+  authenticodeSigned?: boolean;
+  helloHardwareBacked?: boolean;
+};
 import {
   useApi,
   useOverlayCore,
@@ -98,6 +113,7 @@ export const PrivacySecuritySection: React.FC<{
   const disabledFilterLists: string[] = settings.shield.disabledFilterLists ?? [];
   const customFilterUrls: string[] = settings.shield.customFilterUrls ?? [];
   const shieldMasterEnabled = Boolean(settings.shield.enabled);
+  const extShield = settings.shield as ExtendedShieldConfig;
 
   const [customRule, setCustomRule] = useState('');
   const [forgetfulInput, setForgetfulInput] = useState('');
@@ -119,6 +135,7 @@ export const PrivacySecuritySection: React.FC<{
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
   const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
+  const [securityAudit, setSecurityAudit] = useState<ExtendedSecurityAudit | null>(null);
   const chunkTimerRef = useRef<number | null>(null);
   const pendingChunkSizeRef = useRef<number | null>(null);
   const updateTunnelConfigRef = useRef(updateTunnelConfig);
@@ -173,6 +190,14 @@ export const PrivacySecuritySection: React.FC<{
           showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
         }
       });
+    if (typeof api.security.getAudit === 'function') {
+      api.security
+        .getAudit()
+        .then((audit) => {
+          if (active) setSecurityAudit(audit as ExtendedSecurityAudit);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
       window.removeEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
@@ -194,9 +219,9 @@ export const PrivacySecuritySection: React.FC<{
     };
   }, []);
 
-  const updateShieldSafe = async (patch: Partial<ShieldConfig>) => {
+  const updateShieldSafe = async (patch: Partial<ExtendedShieldConfig>) => {
     try {
-      await api.security.updateShieldConfig(patch);
+      await api.security.updateShieldConfig(patch as Partial<ShieldConfig>);
       onSettingSaved?.();
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
@@ -629,8 +654,8 @@ export const PrivacySecuritySection: React.FC<{
                   className="h-1.5 rounded-full bg-chrome-surface overflow-hidden"
                 >
                   <div
-                    className="h-full bg-accent transition-[width] duration-300"
-                    style={{ width: `${torPercent}%` }}
+                    className="h-full w-full bg-accent origin-left transition-transform duration-300"
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
@@ -1072,7 +1097,93 @@ export const PrivacySecuritySection: React.FC<{
                 onChange={(v) => void updateShieldSafe({ stripTrackingParams: v })}
               />
             </SettingRow>
+            <SettingRow
+              label={t('settings.smartscreenLabel')}
+              description={t('settings.smartscreenDesc')}
+            >
+              <ToggleSwitch
+                ariaLabel={t('settings.smartscreenLabel')}
+                disabled={!shieldMasterEnabled}
+                checked={extShield.smartscreenEnabled ?? true}
+                onChange={(v) => void updateShieldSafe({ smartscreenEnabled: v })}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t('settings.strictTrackingLabel')}
+              description={t('settings.strictTrackingDesc')}
+            >
+              <ToggleSwitch
+                ariaLabel={t('settings.strictTrackingLabel')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(extShield.strictTrackingPrevention)}
+                onChange={(v) => void updateShieldSafe({ strictTrackingPrevention: v })}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t('settings.strictOriginIsolationLabel')}
+              description={t('settings.strictOriginIsolationDesc')}
+            >
+              <ToggleSwitch
+                ariaLabel={t('settings.strictOriginIsolationLabel')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(extShield.strictOriginIsolation)}
+                onChange={(v) => void updateShieldSafe({ strictOriginIsolation: v })}
+              />
+            </SettingRow>
           </div>
+        </div>
+      </SettingCard>
+
+      {/* Honest Security & Binary Verification Audit */}
+      <SettingCard title={t('error.securitySettings')}>
+        <div className="space-y-1">
+          {(
+            [
+              {
+                label: t('settings.auditEd25519'),
+                ok: Boolean(securityAudit?.ed25519KeyConfigured),
+                okLabel: t('settings.auditConfigured'),
+                noLabel: t('settings.auditUnconfigured'),
+              },
+              {
+                label: t('settings.auditAuthenticode'),
+                ok: Boolean(securityAudit?.authenticodeSigned),
+                okLabel: t('settings.auditConfigured'),
+                noLabel: t('settings.auditUnsigned'),
+              },
+              {
+                label: t('settings.auditHelloHardware'),
+                ok: Boolean(securityAudit?.helloHardwareBacked),
+                okLabel: t('settings.auditConfigured'),
+                noLabel: t('settings.auditUnconfigured'),
+              },
+            ] as const
+          ).map((item) => (
+            <SettingRow key={item.label} label={item.label}>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+                  securityAudit === null
+                    ? 'bg-chrome-bg border-chrome text-chrome-muted'
+                    : item.ok
+                      ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+                      : 'bg-chrome-bg border-chrome text-chrome-muted'
+                }`}
+              >
+                {securityAudit === null ? (
+                  '—'
+                ) : (
+                  <>
+                    {item.ok ? (
+                      <ShieldCheck className="w-3 h-3 shrink-0" />
+                    ) : (
+                      <ShieldAlert className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>{item.ok ? item.okLabel : item.noLabel}</span>
+                  </>
+                )}
+              </span>
+            </SettingRow>
+          ))}
         </div>
       </SettingCard>
 

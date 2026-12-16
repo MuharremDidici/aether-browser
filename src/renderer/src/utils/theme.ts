@@ -1,4 +1,4 @@
-import type { BrowserSettings, TabGroupColor, ThemeMode } from '@shared/types';
+import type { BrowserSettings, EcoMode, TabGroupColor, ThemeMode } from '@shared/types';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 
 export const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
@@ -399,6 +399,38 @@ export function getEffectiveSurfaceHex(theme: ThemeMode, highContrast = false): 
   return EFFECTIVE_SURFACE_HEX[effective] ?? (darkPolarity ? '#0f1118' : '#ffffff');
 }
 
+export function shouldReduceMotionForEco(
+  ecoMode?: EcoMode | string | null,
+  prefersReducedMotion?: boolean
+): boolean {
+  const systemReduced =
+    prefersReducedMotion !== undefined
+      ? prefersReducedMotion
+      : typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+  return ecoMode === 'ultra-eco' || systemReduced;
+}
+
+/**
+ * Apply motion-killing classes (`eco-reduced-motion`, `aether-eco`) ONLY when
+ * `ecoMode === 'ultra-eco'` or OS `prefers-reduced-motion: reduce` is active.
+ * Standard `eco` mode keeps smooth 120Hz micro-transitions, `.animate-spin`,
+ * `.aether-loading-bar`, and `.aether-streaming-cursor` active while retaining
+ * zero-blur GPU hygiene.
+ */
+export function applyEcoVisualPolicy(
+  ecoMode?: EcoMode | string | null,
+  prefersReducedMotion?: boolean
+): boolean {
+  const reduceMotion = shouldReduceMotionForEco(ecoMode, prefersReducedMotion);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.classList.toggle('eco-reduced-motion', reduceMotion);
+    document.documentElement.classList.toggle('aether-eco', reduceMotion);
+  }
+  return reduceMotion;
+}
+
 export function applyThemeToDocument(
   theme: ThemeMode,
   accentId: string,
@@ -482,9 +514,6 @@ export function applyThemeToDocument(
     `rgba(${tintRgb.r}, ${tintRgb.g}, ${tintRgb.b}, ${tintAlpha})`
   );
 
-  if (ecoReducedMotion) {
-    root.classList.add('eco-reduced-motion');
-  } else {
-    root.classList.remove('eco-reduced-motion');
-  }
+  root.classList.toggle('eco-reduced-motion', ecoReducedMotion);
+  root.classList.toggle('aether-eco', ecoReducedMotion);
 }

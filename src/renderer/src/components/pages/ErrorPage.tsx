@@ -339,8 +339,8 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                   className="h-1.5 rounded-full bg-chrome-surface overflow-hidden"
                 >
                   <div
-                    className="h-full bg-accent transition-[width] duration-300"
-                    style={{ width: `${torPercent}%` }}
+                    className="h-full w-full bg-accent origin-left transition-transform duration-300"
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">

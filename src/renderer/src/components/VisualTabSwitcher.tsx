@@ -6,6 +6,7 @@ import {
   Layers,
   Moon,
   Search,
+  Shield,
   Sparkles,
   Volume2,
   VolumeX,
@@ -415,6 +416,14 @@ export const VisualTabSwitcher: React.FC = () => {
                           {host || tab.url}
                         </div>
                       </div>
+                      {tab.isPrivate && (
+                        <span
+                          title={t('tabs.privateBadge')}
+                          className="inline-flex items-center px-1 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
+                        >
+                          <Shield className="w-3 h-3" />
+                        </span>
+                      )}
                       {tab.isAudible && !tab.isMuted && (
                         <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
                       )}
@@ -430,9 +439,9 @@ export const VisualTabSwitcher: React.FC = () => {
                     <div className="mt-3 space-y-1.5">
                       <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
                         <div
-                          className="h-full rounded-full"
+                          className="h-full w-full rounded-full origin-left transition-transform duration-150"
                           style={{
-                            width: `${tab.isHibernated ? 4 : memPct}%`,
+                            transform: `scaleX(${(tab.isHibernated ? 4 : memPct) / 100})`,
                             backgroundColor: wsColor,
                             opacity: tab.isHibernated ? 0.35 : 0.85,
                           }}

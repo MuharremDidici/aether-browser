@@ -69,7 +69,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const { tunnelStatus } = useTunnel();
   const { t } = useI18n();
 
-  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const isEcoSurface = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
@@ -125,7 +125,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     <header
       onMouseDown={handleBarMouseDown}
       className={`aether-island-bar relative app-drag flex items-center min-w-0 pl-2 pr-0 select-none shrink-0 gap-1.5 overflow-hidden ${
-        ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'
+        isEcoSurface ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'
       } ${settings.compactMode ? 'h-[44px]' : 'h-[50px]'}`}
     >
       <NavigationCluster />
@@ -179,14 +179,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
       {/* Morphing Smart Address Capsule */}
-      <div className="flex-1 min-w-[180px] sm:min-w-[210px] max-w-[340px] lg:max-w-[440px]">
+      <div className="flex-1 min-w-[180px] sm:min-w-[200px] max-w-[320px] xl:max-w-[360px] 2xl:max-w-[440px]">
         <Omnibox compactIsland />
       </div>
 
       {/* Floating Capsule Tab Strip */}
       <HorizontalTabStrip capsule />
 
-      {/* Decluttered Right Utility Cluster */}
+      {/* Decluttered Right Utility Cluster (<= 4 primary buttons below 2xl) */}
       <div className="relative z-10 flex items-center gap-1 shrink-0">
         <FocusTimerPill />
         <button
@@ -198,7 +198,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           onClick={() =>
             setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
           }
-          className={`hidden min-[1080px]:inline-flex btn-ghost w-8 h-8 shrink-0 ${
+          className={`hidden 2xl:inline-flex btn-ghost w-8 h-8 shrink-0 ${
             activePopover === 'tab-search'
               ? 'bg-accent-soft text-accent'
               : 'text-chrome-secondary hover:text-chrome'
@@ -207,7 +207,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           <Search className="w-4 h-4" />
         </button>
         {mediaTabCount > 0 && (
-          <span className="hidden min-[1080px]:inline-flex items-center">
+          <span className="hidden 2xl:inline-flex items-center">
             <button
               type="button"
               aria-label={t('media.title')}
@@ -229,15 +229,15 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             </button>
           </span>
         )}
-        <span className="hidden min-[1080px]:inline-flex items-center">
+        <span className="hidden 2xl:inline-flex items-center">
           <TunnelStatusButton compactLabelBreakpoint="2xl" />
         </span>
-        <span className="hidden min-[1080px]:inline-flex items-center">
+        <span className="hidden 2xl:inline-flex items-center">
           <EcoStatusButton />
         </span>
         <DownloadsBadgeButton className="hidden min-[1080px]:inline-flex" />
 
-        <span className="hidden min-[1080px]:inline-flex items-center gap-0.5">
+        <span className="hidden 2xl:inline-flex items-center">
           <NavButton
             label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
             active={splitView.enabled}
@@ -249,15 +249,17 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           >
             <Columns2 className="w-4 h-4" />
           </NavButton>
-          <NavButton
-            label={t('toolbar.sidebar')}
-            active={sidebarPanel !== 'none'}
-            ariaExpanded={sidebarPanel !== 'none'}
-            onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
-          >
-            <Sparkles className="w-4 h-4" />
-          </NavButton>
         </span>
+
+        <NavButton
+          label={t('toolbar.sidebar')}
+          active={sidebarPanel !== 'none'}
+          ariaExpanded={sidebarPanel !== 'none'}
+          className="hidden min-[1080px]:inline-flex"
+          onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
+        >
+          <Sparkles className="w-4 h-4" />
+        </NavButton>
 
         <span className="inline-flex min-[1080px]:hidden items-center">
           <button
@@ -304,7 +306,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.switchToVertical')}
-          className="hidden min-[1080px]:inline-flex"
+          className="hidden 2xl:inline-flex"
           onClick={() =>
             void api.settings.update({
               tabLayout: 'vertical',
@@ -317,7 +319,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.toggleTheme')}
-          className="hidden min-[1080px]:inline-flex"
+          className="hidden 2xl:inline-flex"
           onClick={() =>
             void api.settings.update({
               theme: isDarkTheme ? 'light' : 'dark',

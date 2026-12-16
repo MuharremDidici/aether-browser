@@ -134,7 +134,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
           <div className="flex-1 min-w-[200px] max-w-md space-y-1.5">
             <div className="h-2.5 rounded-full bg-chrome-bg overflow-hidden border border-chrome">
               <div
-                className={`h-full transition-[width] duration-150 ${
+                className={`h-full w-full origin-left transition-transform duration-150 ${
                   entries.length === 0
                     ? 'bg-chrome-elevated'
                     : (health?.score ?? 100) >= 85
@@ -143,7 +143,9 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
                         ? 'bg-amber-400'
                         : 'bg-rose-500'
                 }`}
-                style={{ width: `${entries.length === 0 ? 0 : health?.score ?? 0}%` }}
+                style={{
+                  transform: `scaleX(${entries.length === 0 ? 0 : Math.max(0, Math.min(1, (health?.score ?? 0) / 100))})`,
+                }}
               />
             </div>
             <div className="text-[11px] text-chrome-muted">

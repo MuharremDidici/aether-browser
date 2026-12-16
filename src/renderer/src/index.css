@@ -1255,7 +1255,7 @@ html.aether-private-mode .aether-stage-frame {
   animation: aether-cursor-blink 900ms steps(2, end) infinite;
 }
 
-/* Eco mode disables animations/transitions to keep GPU near 0% */
+/* Ultra-Eco & reduced-motion mode disables animations/transitions to keep GPU near 0% (Eco keeps 120Hz micro-transitions active) */
 .eco-reduced-motion *,
 .eco-reduced-motion *::before,
 .eco-reduced-motion *::after,

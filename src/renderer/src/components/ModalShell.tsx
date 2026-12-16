@@ -26,6 +26,7 @@ export interface ModalShellProps {
   closeDisabled?: boolean;
   maxWidthClassName?: string;
   className?: string;
+  overlayClassName?: string;
   scrim?: boolean;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   autoFocus?: boolean;
@@ -45,6 +46,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   closeDisabled = false,
   maxWidthClassName = 'max-w-md',
   className = '',
+  overlayClassName = 'inset-0',
   scrim = false,
   initialFocusRef,
   autoFocus = true,
@@ -75,7 +77,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   const modalNode = (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
+      className={`fixed ${overlayClassName} z-50 flex items-center justify-center p-4 ${
         scrim ? 'bg-black/50' : ''
       }`}
       onMouseDown={(e) => {

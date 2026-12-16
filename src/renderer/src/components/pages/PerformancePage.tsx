@@ -20,7 +20,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
-import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
+import type { EcoMode, ResourceLimiterConfig, SystemMetrics } from '@shared/types';
+
+type ExtendedSystemMetrics = SystemMetrics & {
+  gpuProcessCpuPercent?: number;
+  estimatedRamSavedMb?: number;
+  ramSavedMb?: number;
+};
 import {
   useApi,
   useMetrics,
@@ -97,6 +103,14 @@ const LiveMetricsSummary: React.FC<{
     [samples, maxRamSample]
   );
 
+  const extMetrics = metrics as ExtendedSystemMetrics | null;
+  const gpuProcessCpu = extMetrics
+    ? (extMetrics.gpuProcessCpuPercent ?? extMetrics.gpuCpuPercent)
+    : null;
+  const estimatedRamSaved = extMetrics
+    ? (extMetrics.estimatedRamSavedMb ?? extMetrics.ramSavedMb ?? extMetrics.estimatedMemorySavedMB)
+    : 0;
+
   return (
     <>
       {/* Metric Cards */}
@@ -108,8 +122,8 @@ const LiveMetricsSummary: React.FC<{
           sub={
             limiter.cpuLimitEnabled
               ? t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })
-              : metrics
-                ? `GPU: ${metrics.gpuCpuPercent.toFixed(1)}%`
+              : gpuProcessCpu !== null
+                ? `${t('perf.gpuProcessCpu')}: ${gpuProcessCpu.toFixed(1)}%`
                 : '—'
           }
           badge={limiter.cpuLimitEnabled ? t('limiter.activeBadge') : undefined}
@@ -129,8 +143,8 @@ const LiveMetricsSummary: React.FC<{
         />
         <MetricCard
           icon={<Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
-          label={t('perf.ramSaved')}
-          value={metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
+          label={t('perf.estRamSaved')}
+          value={formatMB(estimatedRamSaved)}
           sub={`${metrics?.hibernatedTabCount ?? 0} ${t('eco.sleeping')}`}
         />
         <MetricCard

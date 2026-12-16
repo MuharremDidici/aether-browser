@@ -18,6 +18,12 @@ import {
   Upload,
 } from 'lucide-react';
 import type { SyncCollectionsConfig, SyncStatus } from '@shared/security-types';
+
+type ExtendedSyncCollectionsConfig = SyncCollectionsConfig & {
+  history?: boolean;
+  openTabs?: boolean;
+  vault?: boolean;
+};
 import { useApi, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -203,9 +209,14 @@ export const SyncSection: React.FC<{
     }
   };
 
-  const handleToggleCollection = async (key: keyof SyncCollectionsConfig, enabled: boolean) => {
+  const handleToggleCollection = async (
+    key: keyof ExtendedSyncCollectionsConfig,
+    enabled: boolean
+  ) => {
     try {
-      const next = await api.sync.configure({ collections: { [key]: enabled } });
+      const next = await api.sync.configure({
+        collections: { [key]: enabled } as Partial<SyncCollectionsConfig>,
+      });
       setStatus(next);
       onSettingSaved?.();
     } catch {
@@ -714,6 +725,27 @@ export const SyncSection: React.FC<{
                     checked={status.collections.readingList}
                     onChange={(val) => handleToggleCollection('readingList', val)}
                     ariaLabel={t('sync.colReadingList')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.scopeHistory')}>
+                  <ToggleSwitch
+                    checked={Boolean((status.collections as ExtendedSyncCollectionsConfig).history)}
+                    onChange={(val) => handleToggleCollection('history', val)}
+                    ariaLabel={t('sync.scopeHistory')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.scopeOpenTabs')}>
+                  <ToggleSwitch
+                    checked={Boolean((status.collections as ExtendedSyncCollectionsConfig).openTabs)}
+                    onChange={(val) => handleToggleCollection('openTabs', val)}
+                    ariaLabel={t('sync.scopeOpenTabs')}
+                  />
+                </SettingRow>
+                <SettingRow label={t('sync.scopeVault')}>
+                  <ToggleSwitch
+                    checked={Boolean((status.collections as ExtendedSyncCollectionsConfig).vault)}
+                    onChange={(val) => handleToggleCollection('vault', val)}
+                    ariaLabel={t('sync.scopeVault')}
                   />
                 </SettingRow>
               </div>

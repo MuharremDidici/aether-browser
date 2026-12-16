@@ -17,7 +17,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
-import type { TunnelMode } from '@shared/security-types';
+import type { TunnelMode, TunnelStatus } from '@shared/security-types';
+
+type ExtendedTunnelStatus = TunnelStatus & {
+  onionSupported?: boolean;
+  firstPartyIsolation?: boolean;
+};
 import {
   useApi,
   useOverlayCore,
@@ -123,6 +128,7 @@ export const TunnelPopover: React.FC = () => {
 
   if (!isOpen) return null;
 
+  const extTunnelStatus = tunnelStatus as ExtendedTunnelStatus;
   const isEnabled = tunnelStatus.mode !== 'off';
   const isError = tunnelStatus.state === 'error';
   const isConnecting = tunnelStatus.state === 'connecting';
@@ -535,8 +541,8 @@ export const TunnelPopover: React.FC = () => {
               className="w-full h-1.5 rounded-full bg-chrome-elevated overflow-hidden"
             >
               <div
-                className="h-full rounded-full bg-accent transition-[width] duration-300"
-                style={{ width: `${torPercent}%` }}
+                className="h-full w-full rounded-full bg-accent origin-left transition-transform duration-300"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
               />
             </div>
 
@@ -610,6 +616,17 @@ export const TunnelPopover: React.FC = () => {
                 {t('tunnel.torCloudflareHint')}
               </p>
             </div>
+
+            <div className="rounded-lg bg-[var(--aether-info-bg)] border border-[var(--aether-accent-soft-30)] px-2.5 py-1.5 text-[10.5px] text-[var(--aether-info-fg)] leading-snug">
+              {t('tunnel.torNotice')}
+            </div>
+
+            {!extTunnelStatus.onionSupported && (
+              <div className="flex items-start gap-1.5 rounded-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] px-2.5 py-1.5 text-[10.5px] text-[var(--aether-warning-fg)] leading-snug">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{t('tunnel.torOnionUnsupported')}</span>
+              </div>
+            )}
           </div>
         )}
 

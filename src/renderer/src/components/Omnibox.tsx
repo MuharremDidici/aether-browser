@@ -911,11 +911,13 @@ export const Omnibox: React.FC<{
       ref={omniboxContainerRef}
       className={
         captionInline
-          ? `relative flex-1 min-w-0 transition-[max-width] duration-150 ${
-              isCaptionActive ? 'max-w-[520px]' : 'max-w-[320px]'
+          ? `relative flex-1 min-w-0 origin-left transition-[transform,opacity] duration-150 ${
+              isCaptionActive
+                ? 'max-w-[520px] scale-x-100 opacity-100'
+                : 'max-w-[320px] scale-x-100 opacity-95'
             }`
           : compactIsland
-            ? 'relative w-full min-w-0 transition-[width] duration-150'
+            ? 'relative w-full min-w-0 origin-left transition-transform duration-150'
             : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >

@@ -39,7 +39,8 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
     : '#6366f1';
   const isControlOpen = activePopover === 'control-center';
   const isWorkspaceOpen = activePopover === 'workspace';
-  const ecoReducedMotion =
+  const ecoReducedMotion = settings.eco?.mode === 'ultra-eco';
+  const isEcoSurface =
     settings.eco?.mode === 'eco' || settings.eco?.mode === 'ultra-eco';
   const controlDotClass =
     tunnelStatus.state === 'error'
@@ -109,7 +110,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           className={`h-6 px-2 md:px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 leading-none transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
             isControlOpen
               ? 'bg-accent-soft border-accent/50 text-accent'
-              : `${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong`
+              : `${isEcoSurface ? 'bg-chrome-surface' : 'aether-glass'} border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong`
           }`}
         >
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`} />

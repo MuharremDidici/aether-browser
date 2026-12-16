@@ -54,7 +54,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
   const isVerticalLayout = settings.tabLayout === 'vertical';
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const isEcoSurface = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
 
   const mediaTabCount = useMemo(
     () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
@@ -90,8 +90,8 @@ export const Toolbar: React.FC = React.memo(() => {
       onMouseDown={handleUnifiedBarMouseDown}
       className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-hidden ${
         isVerticalLayout
-          ? `app-drag h-[42px] ${ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'} pl-2.5 pr-0`
-          : `h-[44px] ${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass border-b border-chrome'} px-2 sm:px-3`
+          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'} pl-2.5 pr-0`
+          : `h-[44px] ${isEcoSurface ? 'bg-chrome-surface' : 'aether-glass border-b border-chrome'} px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}

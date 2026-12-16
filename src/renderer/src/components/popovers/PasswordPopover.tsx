@@ -7,7 +7,9 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
+  Loader2,
   Lock,
   Plus,
   RefreshCw,
@@ -16,6 +18,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import type { VaultHelloStatus } from '@shared/security-types';
 import {
   useApi,
   useAutofillOverlay,
@@ -37,6 +40,10 @@ import {
 } from '../vault/vaultUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
+type ExtendedVaultHelloStatus = VaultHelloStatus & {
+  hardwareBacked?: boolean;
+};
+
 export const PasswordPopover: React.FC = () => {
   const api = useApi();
   const { activeTabId, openInternalPage } = useTabsCore();
@@ -55,6 +62,8 @@ export const PasswordPopover: React.FC = () => {
   const [generatedPreview, setGeneratedPreview] = useState('');
   const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [helloStatus, setHelloStatus] = useState<ExtendedVaultHelloStatus | null>(null);
+  const [helloBusy, setHelloBusy] = useState(false);
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const [showNeverSaveList, setShowNeverSaveList] = useState(false);
   const masterInputRef = useRef<HTMLInputElement>(null);
@@ -133,6 +142,38 @@ export const PasswordPopover: React.FC = () => {
       cancelled = true;
     };
   }, [isOpen, api, passwordPrompt, setPasswordPrompt]);
+
+  const isPromptLocked = Boolean(
+    passwordPrompt && passwordPrompt.vaultInitialized && !passwordPrompt.vaultUnlocked
+  );
+  const isAutofillLocked = Boolean(
+    !passwordPrompt && autofillState?.initialized && autofillState?.locked
+  );
+  const needsHelloQuery = isOpen && (isPromptLocked || isAutofillLocked);
+
+  useEffect(() => {
+    if (!needsHelloQuery) {
+      if (!isOpen) {
+        setHelloStatus(null);
+        setHelloBusy(false);
+      }
+      return;
+    }
+    let cancelled = false;
+    if (typeof api.vault.helloStatus === 'function') {
+      api.vault
+        .helloStatus()
+        .then((hs) => {
+          if (!cancelled) setHelloStatus(hs as ExtendedVaultHelloStatus);
+        })
+        .catch(() => {
+          if (!cancelled) setHelloStatus(null);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [needsHelloQuery, isOpen, api]);
 
   if (!isOpen) return null;
 
@@ -215,6 +256,51 @@ export const PasswordPopover: React.FC = () => {
       setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleUnlockWithHello = async () => {
+    if (helloBusy || busy || typeof api.vault.unlockHello !== 'function') return;
+    setErrorMsg('');
+    setHelloBusy(true);
+    try {
+      const ok = await api.vault.unlockHello();
+      if (!ok) {
+        setErrorMsg(t('vault.helloFailedFallback'));
+        masterInputRef.current?.focus();
+        return;
+      }
+      setMasterPass('');
+      setConfirmPass('');
+      if (passwordPrompt) {
+        setPasswordPrompt({
+          ...passwordPrompt,
+          vaultUnlocked: true,
+          vaultInitialized: true,
+        });
+        return;
+      }
+      const st = await api.vault.getAutofillState(activeTabId ?? undefined);
+      setAutofillState(st);
+      const firstEntry = st.entries[0];
+      if (st.entries.length === 1 && firstEntry && activeTabId) {
+        const res = await api.vault.fillTab(activeTabId, firstEntry.id);
+        if (res.ok) {
+          showToast(t('vault.autofilledToast'), 'shield');
+          setActivePopover('none');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      } else if (st.entries.length === 0) {
+        showToast(t('vault.noSiteLogins'), 'info');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message ? err.message : t('vault.helloFailedFallback')
+      );
+      masterInputRef.current?.focus();
+    } finally {
+      setHelloBusy(false);
     }
   };
 
@@ -333,6 +419,43 @@ export const PasswordPopover: React.FC = () => {
     (passwordPrompt && !passwordPrompt.vaultUnlocked) ||
     (!passwordPrompt && Boolean(autofillState?.locked));
 
+  const canUseHello = Boolean(helloStatus?.available && helloStatus?.enabled);
+  const helloBadgeText =
+    typeof helloStatus?.hardwareBacked === 'boolean'
+      ? helloStatus.hardwareBacked
+        ? t('vault.helloHardwareBadge')
+        : t('vault.helloDpapiBadge')
+      : null;
+
+  const renderHelloUnlock = () => {
+    if (!canUseHello) return null;
+    return (
+      <div className="space-y-1.5">
+        <button
+          type="button"
+          disabled={busy || helloBusy}
+          onClick={() => void handleUnlockWithHello()}
+          className="aether-btn-primary w-full py-2 text-[12px] shadow-sm"
+        >
+          {helloBusy ? (
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          ) : (
+            <Fingerprint className="w-4 h-4 shrink-0" />
+          )}
+          <span>{helloBusy ? t('vault.helloUnlocking') : t('vault.helloUnlockBtn')}</span>
+        </button>
+        {helloBadgeText && (
+          <div className="flex justify-center">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] font-medium text-chrome-muted">
+              <ShieldCheck className="w-3 h-3 text-accent shrink-0" />
+              <span>{helloBadgeText}</span>
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const titleText = passwordPrompt
     ? passwordPrompt.mode === 'update'
       ? t('vault.updatePromptTitle')
@@ -411,6 +534,7 @@ export const PasswordPopover: React.FC = () => {
                         : t('vault.setupToSave')}
                     </span>
                   </div>
+                  {passwordPrompt.vaultInitialized && renderHelloUnlock()}
                   <div className="relative flex items-center">
                     <input
                       ref={masterInputRef}
@@ -462,7 +586,7 @@ export const PasswordPopover: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || helloBusy}
                   className="aether-btn-primary flex-1 py-1.5 text-[12px]"
                 >
                   <Check className="w-3.5 h-3.5" />
@@ -493,6 +617,7 @@ export const PasswordPopover: React.FC = () => {
                 <p className="text-[11.5px] text-chrome-secondary leading-snug">
                   {t('vault.lockedSiteHint')}
                 </p>
+                {autofillState.initialized && renderHelloUnlock()}
                 <div className="relative flex items-center">
                   <input
                     ref={masterInputRef}
@@ -537,7 +662,7 @@ export const PasswordPopover: React.FC = () => {
                 )}
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || helloBusy}
                   className="aether-btn-primary w-full py-1.5 text-[12px]"
                 >
                   <Lock className="w-3.5 h-3.5" />

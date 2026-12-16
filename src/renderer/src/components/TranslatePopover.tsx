@@ -276,6 +276,11 @@ export const TranslatePopover: React.FC = () => {
             </div>
           )}
         </form>
+
+        <div className="flex items-start gap-2 px-2.5 py-2 rounded-xl bg-chrome-bg border border-chrome text-[10.5px] text-chrome-muted leading-snug">
+          <Info className="w-3.5 h-3.5 text-chrome-muted shrink-0 mt-0.5" />
+          <span>{t('translate.externalDisclosure')}</span>
+        </div>
       </div>
     </AnchoredPopover>
   );

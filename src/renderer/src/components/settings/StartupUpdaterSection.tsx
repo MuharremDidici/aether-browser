@@ -707,8 +707,8 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               className="w-full h-2 rounded-full bg-chrome-bg border border-chrome overflow-hidden"
             >
               <div
-                className="h-full bg-accent transition-[width] duration-200"
-                style={{ width: `${clampedPercent}%` }}
+                className="h-full w-full bg-accent origin-left transition-transform duration-200"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, clampedPercent / 100))})` }}
               />
             </div>
           </div>

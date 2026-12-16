@@ -10,9 +10,9 @@ import {
   Minus,
   Plus,
   QrCode,
+  Settings2,
   Shield,
   ShieldOff,
-  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -328,7 +328,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
           }`}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <Settings2 className="w-3.5 h-3.5" />
         </button>
       )}
 
