@@ -100,8 +100,11 @@ pub struct AppRuntime {
     pub effective_proxy_port: Arc<AtomicU16>,
     pub update_check_in_flight: Arc<AtomicBool>,
     pub update_download_in_flight: Arc<AtomicBool>,
+    /// Retained for WebView2 arg hardening tests; active tabs now configure args via `SharedTabEnvManager`.
+    #[allow(dead_code)]
     pub external_webview2_args: bool,
     pub hardware_acceleration: bool,
+    #[allow(dead_code)]
     pub tab_args: String,
     pub profile_locked: bool,
     pub unclean_shutdown_at_start: bool,
@@ -632,14 +635,18 @@ impl AppRuntime {
             });
     }
 
+    /// Retained for legacy fallback & refcount unit tests (tabs now isolate via `SetIsInPrivateModeEnabled`).
+    #[allow(dead_code)]
     pub fn acquire_private_profile_dir(&self) -> PathBuf {
         acquire_shared_private_profile_in(&self.private_profile)
     }
 
+    #[allow(dead_code)]
     pub fn release_private_profile_dir(&self, dir: &Path) {
         release_shared_private_profile_in(&self.private_profile, dir, false);
     }
 
+    #[allow(dead_code)]
     pub fn release_private_profile_dir_sync(&self, dir: &Path) {
         release_shared_private_profile_in(&self.private_profile, dir, true);
     }
@@ -1040,6 +1047,7 @@ fn unmount_partition_in(map: &mut HashMap<String, usize>, partition: &str) {
     }
 }
 
+#[allow(dead_code)]
 fn acquire_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>) -> PathBuf {
     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut existing) = *guard {

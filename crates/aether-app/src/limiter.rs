@@ -140,6 +140,7 @@ pub const PRIVATE_PROFILE_PREFIX: &str = "AetherBrowserPrivate-";
 
 /// Formats an ephemeral private profile folder name encoding the owning process PID:
 /// `AetherBrowserPrivate-<pid>-<uuid>`.
+#[allow(dead_code)]
 pub fn format_private_profile_dir_name(pid: u32, id: uuid::Uuid) -> String {
     format!("{PRIVATE_PROFILE_PREFIX}{pid}-{id}")
 }
