@@ -821,9 +821,38 @@ pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Resul
 }
 
 /// Optional 32-byte Ed25519 release signing public key for `SHA256SUMS.txt.sig`.
-/// When all zeros, detached signature verification is unconfigured (skipped) while
-/// `SHA256SUMS.txt` checksum verification remains enforced in strict mode.
+/// When all zeros and `AETHER_RELEASE_ED25519_PUBKEY` is unset at compile time,
+/// detached signature verification is unconfigured (skipped) while `SHA256SUMS.txt`
+/// checksum verification remains enforced in strict mode.
 pub const RELEASE_SIGNING_ED25519_PUBLIC_KEY: [u8; 32] = [0u8; 32];
+
+/// Parses a 64-character hex string into a 32-byte Ed25519 public key.
+pub fn parse_ed25519_public_key_hex(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Returns the active Ed25519 release verification key, preferring the compile-time
+/// `AETHER_RELEASE_ED25519_PUBKEY` hex string (set by CI when `AETHER_RELEASE_ED25519_SEED`
+/// is configured) over `RELEASE_SIGNING_ED25519_PUBLIC_KEY`.
+pub fn active_release_signing_public_key() -> [u8; 32] {
+    if let Some(hex_key) = option_env!("AETHER_RELEASE_ED25519_PUBKEY") {
+        if let Some(parsed) = parse_ed25519_public_key_hex(hex_key) {
+            if has_configured_release_signing_key(&parsed) {
+                return parsed;
+            }
+        }
+    }
+    RELEASE_SIGNING_ED25519_PUBLIC_KEY
+}
 
 /// Returns `true` when a non-zero release signing public key is configured.
 pub fn has_configured_release_signing_key(public_key: &[u8; 32]) -> bool {
@@ -1485,10 +1514,11 @@ fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result
                     .read_to_string(&mut body)
                 {
                     Ok(_) => {
+                        let signing_pubkey = active_release_signing_public_key();
                         verify_optional_sha256_sums_signature_with(
                             sha256_url,
                             body.as_bytes(),
-                            &RELEASE_SIGNING_ED25519_PUBLIC_KEY,
+                            &signing_pubkey,
                             &Ed25519ReleaseVerifier,
                             |sig_url| fetch_detached_sha256_sig(sig_url, ua),
                         )?;
@@ -2959,5 +2989,32 @@ mod tests {
             untrusted
         );
         assert_eq!(resolve_apply_update_data_dir(false, None), default_dir);
+    }
+
+    #[test]
+    fn ed25519_pubkey_hex_parser_and_node_base64_sig_compat() {
+        let valid_hex = " d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a \n";
+        let pk = parse_ed25519_public_key_hex(valid_hex).expect("valid 64-hex key");
+        assert_eq!(pk[0], 0xd7);
+        assert_eq!(pk[31], 0x1a);
+        assert!(parse_ed25519_public_key_hex("").is_none());
+        assert!(parse_ed25519_public_key_hex("deadbeef").is_none());
+        assert!(parse_ed25519_public_key_hex(&"zz".repeat(32)).is_none());
+        assert_eq!(
+            active_release_signing_public_key(),
+            RELEASE_SIGNING_ED25519_PUBLIC_KEY
+        );
+
+        // Verify base64-encoded 64-byte signature matching `scripts/sign-release-ed25519.mjs --sign`
+        let sig1_bytes: [u8; 64] = [
+            0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72, 0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e,
+            0x82, 0x8a, 0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74, 0xd8, 0x73, 0xe0, 0x65,
+            0x22, 0x49, 0x01, 0x55, 0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac, 0xc6, 0x1e,
+            0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b, 0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
+            0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
+        ];
+        let mut b64_sig = base64::engine::general_purpose::STANDARD.encode(sig1_bytes);
+        b64_sig.push('\n');
+        verify_sha256_sums_detached_sig(b"", b64_sig.as_bytes(), &pk).unwrap();
     }
 }
