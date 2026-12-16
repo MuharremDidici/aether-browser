@@ -41,3 +41,18 @@ lto = "fat"
 panic = "abort"
 strip = "symbols"
 codegen-units = 1
+
+[profile.release.package.aether-shield]
+opt-level = 3
+
+[profile.release.package.aether-tunnel]
+opt-level = 3
+
+[profile.release.package.aether-core]
+opt-level = 3
+
+[profile.release.package.adblock]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3

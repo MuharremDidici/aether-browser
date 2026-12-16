@@ -96,6 +96,122 @@ pub(crate) fn should_dispatch_chrome_ipc(uri: &str) -> bool {
     crate::assets::is_allowed_chrome_uri(uri)
 }
 
+const UNSAFE_CHROME_UI_EXTERNAL_FLAG_KEYS: &[&str] = &[
+    "--no-sandbox",
+    "--disable-web-security",
+    "--remote-debugging-port",
+    "--remote-debugging-pipe",
+    "--user-data-dir",
+    "--proxy-server",
+    "--proxy-pac-url",
+    "--proxy-bypass-list",
+    "--disable-quic",
+    "--disable-site-isolation-trials",
+    "--allow-running-insecure-content",
+    "--ignore-certificate-errors",
+    "--load-extension",
+    "--disable-extensions-except",
+    "--disable-gpu-sandbox",
+];
+
+fn sanitize_chrome_ui_feature_token(
+    token: &str,
+    flag_name: &str,
+    blocked_feature: &str,
+) -> Option<String> {
+    let prefix = format!("{flag_name}=");
+    let raw_list = token.get(prefix.len()..)?;
+    let filtered: Vec<&str> = raw_list
+        .split(',')
+        .map(str::trim)
+        .filter(|feat| !feat.is_empty() && !feat.eq_ignore_ascii_case(blocked_feature))
+        .collect();
+    if filtered.is_empty() {
+        None
+    } else {
+        Some(format!("{prefix}{}", filtered.join(",")))
+    }
+}
+
+fn sanitize_chrome_ui_external_args(external_args: Option<&str>) -> Option<String> {
+    let raw = external_args?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let push_if_safe = |token: String, out: &mut Vec<String>| {
+        if token.is_empty() {
+            return;
+        }
+        let key = token
+            .split_once('=')
+            .map(|(k, _)| k)
+            .unwrap_or(&token)
+            .to_ascii_lowercase();
+        if UNSAFE_CHROME_UI_EXTERNAL_FLAG_KEYS.contains(&key.as_str()) {
+            return;
+        }
+        if key == "--enable-features" {
+            if let Some(cleaned) = sanitize_chrome_ui_feature_token(
+                &token,
+                "--enable-features",
+                "StrictOriginIsolation",
+            ) {
+                out.push(cleaned);
+            }
+            return;
+        }
+        if key == "--disable-features" {
+            if let Some(cleaned) = sanitize_chrome_ui_feature_token(
+                &token,
+                "--disable-features",
+                "CalculateNativeWinOcclusion",
+            ) {
+                out.push(cleaned);
+            }
+            return;
+        }
+        out.push(token);
+    };
+    for ch in raw.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    push_if_safe(std::mem::take(&mut current), &mut kept);
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        push_if_safe(current, &mut kept);
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(" "))
+    }
+}
+
+/// Builds minimal, isolated WebView2 launch args for the Chrome UI (`aether-chrome://`):
+/// no loopback proxy, no `--disable-quic`, no `StrictOriginIsolation`, and native occlusion kept intact.
+pub(crate) fn build_chrome_ui_args(hardware_accel: bool, external_args: Option<&str>) -> String {
+    let mut args = vec!["--enable-features=RemoveRedirectionBitmap"];
+    if !hardware_accel {
+        args.push("--disable-gpu");
+        args.push("--disable-gpu-compositing");
+    }
+    let base = args.join(" ");
+    let sanitized_ext = sanitize_chrome_ui_external_args(external_args);
+    webview2_hooks::theme_eco::merge_mandatory_webview2_args(&base, sanitized_ext.as_deref())
+}
+
 fn build_chrome_webview_for_window(
     window: &Window,
     window_id: WindowId,
@@ -116,8 +232,10 @@ fn build_chrome_webview_for_window(
             .into(),
         });
 
-    if !runtime.external_webview2_args && !runtime.tab_args.is_empty() {
-        builder = builder.with_additional_browser_args(&runtime.tab_args);
+    let ext_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+    let chrome_args = build_chrome_ui_args(runtime.hardware_acceleration, ext_args.as_deref());
+    if !chrome_args.is_empty() {
+        builder = builder.with_additional_browser_args(&chrome_args);
     }
 
     let chrome_webview = builder
@@ -895,5 +1013,35 @@ mod tests {
         assert!(!super::should_dispatch_chrome_ipc("javascript:alert(1)"));
         assert!(!super::should_dispatch_chrome_ipc("about:blank"));
         assert!(!super::should_dispatch_chrome_ipc(""));
+    }
+
+    #[test]
+    fn chrome_ui_args_stay_lean_and_strip_proxy_quic_and_unsafe_external_flags() {
+        let accel_on = super::build_chrome_ui_args(true, None);
+        assert!(accel_on.contains("--enable-features=RemoveRedirectionBitmap"));
+        assert!(!accel_on.contains("--proxy-server"));
+        assert!(!accel_on.contains("--disable-quic"));
+        assert!(!accel_on.contains("StrictOriginIsolation"));
+        assert!(!accel_on.contains("CalculateNativeWinOcclusion"));
+        assert!(!accel_on.contains("--disable-gpu"));
+
+        let accel_off = super::build_chrome_ui_args(false, None);
+        assert!(accel_off.contains("--disable-gpu"));
+        assert!(accel_off.contains("--disable-gpu-compositing"));
+
+        let merged = super::build_chrome_ui_args(
+            true,
+            Some("--proxy-server=http://127.0.0.1:9999 --disable-quic --no-sandbox --disable-web-security --remote-debugging-port=9222 --enable-features=StrictOriginIsolation --disable-features=CalculateNativeWinOcclusion,SomeSafeFeature --lang=en-US"),
+        );
+        assert!(merged.contains("--enable-features=RemoveRedirectionBitmap"));
+        assert!(merged.contains("--disable-features=SomeSafeFeature"));
+        assert!(merged.contains("--lang=en-US"));
+        assert!(!merged.contains("--proxy-server"));
+        assert!(!merged.contains("--disable-quic"));
+        assert!(!merged.contains("--no-sandbox"));
+        assert!(!merged.contains("--disable-web-security"));
+        assert!(!merged.contains("--remote-debugging-port"));
+        assert!(!merged.contains("StrictOriginIsolation"));
+        assert!(!merged.contains("CalculateNativeWinOcclusion"));
     }
 }

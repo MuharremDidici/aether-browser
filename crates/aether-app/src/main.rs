@@ -111,23 +111,37 @@ fn main() {
         limiter::sweep_orphan_private_profiles();
     });
 
-    // Single background ticker for coalesced UI/session flushes, telemetry, and hibernation sweeps.
+    // Single event-driven background ticker for coalesced UI/session flushes, telemetry, and hibernation sweeps.
     let tick_proxy = proxy.clone();
     let tick_dirty = Arc::clone(&runtime.shared_coalesced_dirty);
     let tick_telem = Arc::clone(&runtime.shared_telemetry_active);
     let tick_bg_tabs = Arc::clone(&runtime.shared_has_background_tabs);
+    let tick_wake = Arc::clone(&runtime.ticker_wake);
     std::thread::spawn(move || {
         let mut last_telemetry = Instant::now();
         let mut last_hibernation = Instant::now();
+        let (lock, cvar) = &*tick_wake;
         loop {
-            let is_dirty = tick_dirty.load(Ordering::Acquire);
-            let is_telem_active = tick_telem.load(Ordering::Acquire);
-            let has_bg_tabs = tick_bg_tabs.load(Ordering::Acquire);
-            std::thread::sleep(adaptive_ticker_sleep_duration(
-                is_dirty,
-                is_telem_active,
-                has_bg_tabs,
-            ));
+            let is_dirty = {
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = false;
+                let dirty = tick_dirty.load(Ordering::Acquire);
+                let is_telem_active = tick_telem.load(Ordering::Acquire);
+                let has_bg_tabs = tick_bg_tabs.load(Ordering::Acquire);
+                let wait_dur = next_ticker_wait_duration(
+                    dirty,
+                    is_telem_active,
+                    has_bg_tabs,
+                    last_telemetry.elapsed(),
+                );
+                if wait_dur > Duration::ZERO {
+                    let (mut g, _) = cvar
+                        .wait_timeout(guard, wait_dur)
+                        .unwrap_or_else(|e| e.into_inner());
+                    *g = false;
+                }
+                dirty
+            };
             if (is_dirty || tick_dirty.load(Ordering::Acquire))
                 && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
             {
@@ -378,10 +392,26 @@ fn adaptive_ticker_sleep_duration(
 ) -> Duration {
     if dirty {
         Duration::from_millis(120)
-    } else if telemetry_active || has_background_tabs {
-        Duration::from_millis(250)
+    } else if telemetry_active {
+        Duration::from_millis(2_000)
+    } else if has_background_tabs {
+        Duration::from_millis(20_000)
     } else {
-        Duration::from_millis(750)
+        Duration::from_millis(60_000)
+    }
+}
+
+fn next_ticker_wait_duration(
+    dirty: bool,
+    telemetry_active: bool,
+    has_background_tabs: bool,
+    telemetry_elapsed: Duration,
+) -> Duration {
+    let base = adaptive_ticker_sleep_duration(dirty, telemetry_active, has_background_tabs);
+    if !dirty && telemetry_active {
+        base.saturating_sub(telemetry_elapsed)
+    } else {
+        base
     }
 }
 
@@ -402,10 +432,11 @@ fn telemetry_tick_interval(active: bool) -> Duration {
 mod tests {
     use super::{
         adaptive_ticker_sleep_duration, is_critical_window_event, is_queueable_reentrant_event,
-        telemetry_tick_interval, ticker_sleep_duration,
+        next_ticker_wait_duration, telemetry_tick_interval, ticker_sleep_duration,
     };
     use crate::events::UserEvent;
-    use std::time::Duration;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
     use tao::dpi::PhysicalSize;
     use tao::event::{DeviceId, Event, WindowEvent};
 
@@ -419,32 +450,82 @@ mod tests {
         );
         assert_eq!(
             ticker_sleep_duration(false, true),
-            Duration::from_millis(250)
+            Duration::from_millis(2_000)
         );
         assert_eq!(
             ticker_sleep_duration(false, false),
-            Duration::from_millis(250)
+            Duration::from_millis(20_000)
         );
     }
 
     #[test]
-    fn adaptive_ticker_sleep_duration_backs_off_to_750ms_in_deep_idle() {
+    fn adaptive_ticker_sleep_duration_eliminates_idle_cpu_wakeups() {
         assert_eq!(
             adaptive_ticker_sleep_duration(true, false, false),
             Duration::from_millis(120)
         );
         assert_eq!(
+            adaptive_ticker_sleep_duration(true, true, true),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
             adaptive_ticker_sleep_duration(false, true, false),
-            Duration::from_millis(250)
+            Duration::from_millis(2_000)
         );
         assert_eq!(
             adaptive_ticker_sleep_duration(false, false, true),
-            Duration::from_millis(250)
+            Duration::from_millis(20_000)
         );
         assert_eq!(
             adaptive_ticker_sleep_duration(false, false, false),
-            Duration::from_millis(750)
+            Duration::from_millis(60_000)
         );
+        assert_eq!(
+            next_ticker_wait_duration(false, true, false, Duration::from_millis(500)),
+            Duration::from_millis(1_500)
+        );
+        assert_eq!(
+            next_ticker_wait_duration(false, true, false, Duration::from_millis(2_500)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn notify_ticker_wakes_sleeping_condvar_immediately() {
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
+        let wake_bg = Arc::clone(&wake);
+        let ready = Arc::new((Mutex::new(false), Condvar::new()));
+        let ready_bg = Arc::clone(&ready);
+
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            let (lock, cvar) = &*wake_bg;
+            let guard = lock.lock().unwrap();
+            {
+                let (rlock, rcvar) = &*ready_bg;
+                let mut r = rlock.lock().unwrap();
+                *r = true;
+                rcvar.notify_one();
+            }
+            let (mut g, timeout_res) = cvar
+                .wait_timeout_while(guard, Duration::from_secs(60), |woken| !*woken)
+                .unwrap();
+            let was_woken = *g;
+            *g = false;
+            (was_woken, timeout_res.timed_out())
+        });
+
+        {
+            let (rlock, rcvar) = &*ready;
+            let guard = rlock.lock().unwrap();
+            drop(rcvar.wait_while(guard, |r| !*r).unwrap());
+        }
+        crate::app_runtime::notify_ticker_pair(&wake);
+
+        let (was_woken, timed_out) = handle.join().unwrap();
+        assert!(was_woken);
+        assert!(!timed_out);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

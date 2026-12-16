@@ -230,6 +230,33 @@ pub(crate) fn to_wide_str(s: &str) -> Vec<u16> {
     to_wide_os(std::ffi::OsStr::new(s))
 }
 
+/// Filters candidate PIDs for safe background working-set trimming or EcoQoS:
+/// explicitly excludes `0`, `host_pid` (`aether-browser.exe`), any PID in `skip_pids`
+/// (e.g., active tab, Chrome UI, GPU process), and duplicates while preserving order.
+pub fn filter_trimmable_pids_excluding_host(
+    pids: &[u32],
+    skip_pids: &[u32],
+    host_pid: u32,
+) -> Vec<u32> {
+    let mut seen = std::collections::HashSet::with_capacity(pids.len());
+    let mut out = Vec::with_capacity(pids.len());
+    for &pid in pids {
+        if pid == 0 || pid == host_pid || skip_pids.contains(&pid) {
+            continue;
+        }
+        if seen.insert(pid) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// Filters candidate PIDs for safe working-set trimming, excluding `0`, `std::process::id()`
+/// (host `aether-browser.exe`), and any PID in `skip_pids`.
+pub fn filter_trimmable_pids(pids: &[u32], skip_pids: &[u32]) -> Vec<u32> {
+    filter_trimmable_pids_excluding_host(pids, skip_pids, std::process::id())
+}
+
 #[cfg(target_os = "windows")]
 mod win {
     use std::collections::HashSet;
@@ -245,8 +272,22 @@ mod win {
 
     const PROCESS_TERMINATE: u32 = 0x0001;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
+    pub(crate) const PROCESS_SET_INFORMATION: u32 = 0x0200;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const SW_SHOWNORMAL: i32 = 1;
+
+    pub(crate) const PROCESS_INFORMATION_CLASS_POWER_THROTTLING: u32 = 4;
+    pub(crate) const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    pub(crate) const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x0000_0001;
+    pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    pub(crate) const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+
+    #[repr(C)]
+    pub(crate) struct ProcessPowerThrottlingState {
+        pub version: u32,
+        pub control_mask: u32,
+        pub state_mask: u32,
+    }
 
     #[repr(C)]
     struct JobObjectCpuRateControlInformation {
@@ -293,6 +334,13 @@ mod win {
             ppsmem_counters: *mut ProcessMemoryCounters,
             cb: u32,
         ) -> i32;
+        fn SetProcessInformation(
+            h_process: Handle,
+            process_information_class: u32,
+            process_information: *const c_void,
+            process_information_size: u32,
+        ) -> i32;
+        fn SetPriorityClass(h_process: Handle, dw_priority_class: u32) -> i32;
     }
 
     #[link(name = "ole32")]
@@ -458,15 +506,54 @@ mod win {
         }
     }
 
-    /// Trims unused working-set RAM pages for the given PIDs immediately and returns
-    /// `(trimmed_process_count, measured_freed_kb)`.
-    pub fn trim_process_memory_with_delta(pids: &[u32]) -> (usize, u64) {
+    /// Enables or disables Windows EcoQoS (`ProcessPowerThrottling` ExecutionSpeed)
+    /// and `BELOW_NORMAL_PRIORITY_CLASS` (vs `NORMAL_PRIORITY_CLASS`) on a process PID.
+    #[allow(dead_code)]
+    pub fn set_process_eco_qos(pid: u32, enable_eco: bool) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let proc_h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if proc_h.is_null() {
+                return false;
+            }
+            let state = ProcessPowerThrottlingState {
+                version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                state_mask: if enable_eco {
+                    PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                } else {
+                    0
+                },
+            };
+            let qos_ok = SetProcessInformation(
+                proc_h,
+                PROCESS_INFORMATION_CLASS_POWER_THROTTLING,
+                (&state as *const ProcessPowerThrottlingState).cast::<c_void>(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            ) != 0;
+            let prio_class = if enable_eco {
+                BELOW_NORMAL_PRIORITY_CLASS
+            } else {
+                NORMAL_PRIORITY_CLASS
+            };
+            let prio_ok = SetPriorityClass(proc_h, prio_class) != 0;
+            let _ = CloseHandle(proc_h);
+            qos_ok && prio_ok
+        }
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs (excluding `std::process::id()`,
+    /// `0`, and `skip_pids`) immediately and returns `(trimmed_process_count, measured_freed_kb)`.
+    pub fn trim_process_memory_filtered_with_delta(
+        pids: &[u32],
+        skip_pids: &[u32],
+    ) -> (usize, u64) {
+        let safe_pids = super::filter_trimmable_pids(pids, skip_pids);
         let mut trimmed = 0usize;
         let mut freed_bytes: u64 = 0;
-        for &pid in pids {
-            if pid == 0 {
-                continue;
-            }
+        for pid in safe_pids {
             unsafe {
                 let proc_h = OpenProcess(
                     PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -488,9 +575,23 @@ mod win {
         (trimmed, freed_bytes / 1024)
     }
 
-    /// Trims unused working-set RAM pages for the given PIDs immediately.
+    /// Trims unused working-set RAM pages for the given PIDs (excluding `std::process::id()`,
+    /// `0`, and `skip_pids`) immediately.
+    #[allow(dead_code)]
+    pub fn trim_process_memory_filtered(pids: &[u32], skip_pids: &[u32]) -> usize {
+        trim_process_memory_filtered_with_delta(pids, skip_pids).0
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs immediately (always excluding
+    /// host `std::process::id()`) and returns `(trimmed_process_count, measured_freed_kb)`.
+    pub fn trim_process_memory_with_delta(pids: &[u32]) -> (usize, u64) {
+        trim_process_memory_filtered_with_delta(pids, &[])
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs immediately (always excluding
+    /// host `std::process::id()`).
     pub fn trim_process_memory(pids: &[u32]) -> usize {
-        trim_process_memory_with_delta(pids).0
+        trim_process_memory_filtered_with_delta(pids, &[]).0
     }
 
     /// Opens a file with its registered Windows handler via native `ShellExecuteW` (never `cmd /C`).
@@ -577,6 +678,23 @@ mod win {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn set_process_eco_qos(_pid: u32, _enable_eco: bool) -> bool {
+        false
+    }
+
+    pub fn trim_process_memory_filtered_with_delta(
+        _pids: &[u32],
+        _skip_pids: &[u32],
+    ) -> (usize, u64) {
+        (0, 0)
+    }
+
+    #[allow(dead_code)]
+    pub fn trim_process_memory_filtered(_pids: &[u32], _skip_pids: &[u32]) -> usize {
+        0
+    }
+
     pub fn trim_process_memory_with_delta(_pids: &[u32]) -> (usize, u64) {
         (0, 0)
     }
@@ -597,6 +715,10 @@ mod win {
 pub use win::{
     open_file_safely, reveal_in_explorer, trim_process_memory, trim_process_memory_with_delta,
     CpuLimiter,
+};
+#[allow(unused_imports)]
+pub use win::{
+    set_process_eco_qos, trim_process_memory_filtered, trim_process_memory_filtered_with_delta,
 };
 
 #[cfg(test)]
@@ -662,5 +784,56 @@ mod tests {
             &live,
             false
         ));
+    }
+
+    #[test]
+    fn filter_trimmable_pids_excludes_host_zero_and_skip_list() {
+        let host = std::process::id();
+        let filtered = filter_trimmable_pids(&[0, host, 101, 202, 101, 303, 404], &[202, 404]);
+        assert_eq!(filtered, vec![101, 303]);
+
+        let synthetic = filter_trimmable_pids_excluding_host(&[0, 500, 501, 502, 501], &[502], 500);
+        assert_eq!(synthetic, vec![501]);
+
+        let (trimmed, freed_kb) = trim_process_memory_filtered_with_delta(&[0, host], &[]);
+        assert_eq!(trimmed, 0);
+        assert_eq!(freed_kb, 0);
+        assert_eq!(trim_process_memory(&[0, host]), 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn eco_qos_rejects_pid_zero_and_matches_win32_struct_layout() {
+        use windows::Win32::System::Threading::{
+            ProcessPowerThrottling, BELOW_NORMAL_PRIORITY_CLASS as WIN_BELOW_NORMAL,
+            NORMAL_PRIORITY_CLASS as WIN_NORMAL,
+            PROCESS_POWER_THROTTLING_CURRENT_VERSION as WIN_VER,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED as WIN_EXEC_SPEED,
+            PROCESS_POWER_THROTTLING_STATE as WIN_STATE, PROCESS_SET_INFORMATION as WIN_SET_INFO,
+        };
+
+        assert!(!set_process_eco_qos(0, true));
+        assert!(!set_process_eco_qos(0, false));
+
+        assert_eq!(
+            std::mem::size_of::<win::ProcessPowerThrottlingState>(),
+            std::mem::size_of::<WIN_STATE>()
+        );
+        assert_eq!(
+            std::mem::align_of::<win::ProcessPowerThrottlingState>(),
+            std::mem::align_of::<WIN_STATE>()
+        );
+        assert_eq!(
+            win::PROCESS_INFORMATION_CLASS_POWER_THROTTLING,
+            ProcessPowerThrottling.0 as u32
+        );
+        assert_eq!(win::PROCESS_POWER_THROTTLING_CURRENT_VERSION, WIN_VER);
+        assert_eq!(
+            win::PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            WIN_EXEC_SPEED
+        );
+        assert_eq!(win::BELOW_NORMAL_PRIORITY_CLASS, WIN_BELOW_NORMAL.0);
+        assert_eq!(win::NORMAL_PRIORITY_CLASS, WIN_NORMAL.0);
+        assert_eq!(win::PROCESS_SET_INFORMATION, WIN_SET_INFO.0);
     }
 }

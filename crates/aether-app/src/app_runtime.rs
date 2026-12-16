@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, LockResult, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use uuid::Uuid;
@@ -81,10 +81,12 @@ pub struct AppRuntime {
     pub shared_coalesced_dirty: Arc<AtomicBool>,
     pub shared_telemetry_active: Arc<AtomicBool>,
     pub shared_has_background_tabs: Arc<AtomicBool>,
+    pub ticker_wake: Arc<(Mutex<bool>, Condvar)>,
     pub effective_proxy_port: Arc<AtomicU16>,
     pub update_check_in_flight: Arc<AtomicBool>,
     pub update_download_in_flight: Arc<AtomicBool>,
     pub external_webview2_args: bool,
+    pub hardware_acceleration: bool,
     pub tab_args: String,
     pub profile_locked: bool,
     pub unclean_shutdown_at_start: bool,
@@ -106,6 +108,7 @@ impl AppRuntime {
         let profile_locked = storage_mgr.is_profile_locked();
         if !profile_locked {
             let settings: BrowserSettings = storage_mgr.settings();
+            let hardware_acceleration = settings.eco.hardware_acceleration;
             let init_locale = LocaleStrings::for_language(&settings.language);
             let telemetry_tx = browser::spawn_telemetry_worker(proxy);
             return Arc::new(Self {
@@ -136,10 +139,12 @@ impl AppRuntime {
                 shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
                 shared_telemetry_active: Arc::new(AtomicBool::new(false)),
                 shared_has_background_tabs: Arc::new(AtomicBool::new(false)),
+                ticker_wake: Arc::new((Mutex::new(false), Condvar::new())),
                 effective_proxy_port: Arc::new(AtomicU16::new(0)),
                 update_check_in_flight: Arc::new(AtomicBool::new(false)),
                 update_download_in_flight: Arc::new(AtomicBool::new(false)),
                 external_webview2_args,
+                hardware_acceleration,
                 tab_args: String::new(),
                 profile_locked: false,
                 unclean_shutdown_at_start: false,
@@ -341,10 +346,12 @@ impl AppRuntime {
             shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
             shared_telemetry_active: Arc::new(AtomicBool::new(false)),
             shared_has_background_tabs: Arc::new(AtomicBool::new(false)),
+            ticker_wake: Arc::new((Mutex::new(false), Condvar::new())),
             effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
             update_check_in_flight: Arc::new(AtomicBool::new(false)),
             update_download_in_flight: Arc::new(AtomicBool::new(false)),
             external_webview2_args: effective_external_webview2_args,
+            hardware_acceleration: settings.eco.hardware_acceleration,
             tab_args,
             profile_locked: true,
             unclean_shutdown_at_start: unclean_shutdown,
@@ -423,6 +430,12 @@ impl AppRuntime {
         }
 
         runtime
+    }
+
+    /// Wakes the background ticker thread immediately when dirty/telemetry/tab flags transition.
+    #[allow(dead_code)]
+    pub fn notify_ticker(&self) {
+        notify_ticker_pair(&self.ticker_wake);
     }
 
     pub fn active_http_proxy_url(&self) -> Option<String> {
@@ -582,6 +595,14 @@ impl AppRuntime {
         if let Ok(mut map) = self.pending_partition_wipes.lock() {
             map.remove(partition);
         }
+    }
+}
+
+pub(crate) fn notify_ticker_pair(wake: &(Mutex<bool>, Condvar)) {
+    let (lock, cvar) = wake;
+    if let Ok(mut woken) = lock.lock() {
+        *woken = true;
+        cvar.notify_one();
     }
 }
 
