@@ -27,10 +27,13 @@ use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::models::{now_millis, Bookmark, BrowserSettings, ReadingListItem, Workspace};
+use crate::models::{
+    now_millis, Bookmark, BrowserSettings, HistoryEntry, ReadingListItem, SavedTab, Workspace,
+};
 use crate::net::is_ssrf_blocked_ip;
 use crate::secrets::{
     decrypt_secret, decrypt_secret_bytes_with_entropy, encrypt_secret,
@@ -139,6 +142,12 @@ impl SyncKdfMeta {
             key_len: SYNC_KEY_LEN,
         }
     }
+
+    /// Builds `SyncKdfMeta` using the deterministic pairing salt derived from `secret`.
+    pub fn new_deterministic_scrypt(secret: &str) -> Self {
+        let salt = derive_deterministic_sync_salt(secret);
+        Self::new_scrypt(&salt)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +184,16 @@ pub struct SyncCollectionsConfig {
     pub settings: bool,
     pub workspaces: bool,
     pub reading_list: bool,
+    #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub open_tabs: bool,
+    #[serde(default)]
+    pub vault: bool,
 }
+
+/// Alias for entity-selection flags controlling which sync collections are included.
+pub type SyncEntitySelection = SyncCollectionsConfig;
 
 impl Default for SyncCollectionsConfig {
     fn default() -> Self {
@@ -184,6 +202,9 @@ impl Default for SyncCollectionsConfig {
             settings: true,
             workspaces: true,
             reading_list: true,
+            history: false,
+            open_tabs: false,
+            vault: false,
         }
     }
 }
@@ -228,13 +249,72 @@ pub struct SyncedReadingListItem {
     pub is_read: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncSnapshot {
     pub bookmarks: BTreeMap<String, SyncRecord<SyncedBookmark>>,
     pub settings: BTreeMap<String, SyncRecord<serde_json::Value>>,
     pub workspaces: BTreeMap<String, SyncRecord<SyncedWorkspace>>,
     pub reading_list: BTreeMap<String, SyncRecord<SyncedReadingListItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<HistoryEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_tabs: Option<Vec<SavedTab>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_envelope_json: Option<String>,
+}
+
+/// Alias for the decrypted sync payload carried inside `SyncEnvelope`.
+pub type SyncPayload = SyncSnapshot;
+
+fn history_entry_eq(a: &HistoryEntry, b: &HistoryEntry) -> bool {
+    a.id == b.id
+        && a.url == b.url
+        && a.title == b.title
+        && a.favicon == b.favicon
+        && a.visit_count == b.visit_count
+        && a.last_visited_at == b.last_visited_at
+        && a.workspace_id == b.workspace_id
+}
+
+fn saved_tab_eq(a: &SavedTab, b: &SavedTab) -> bool {
+    a.id == b.id
+        && a.url == b.url
+        && a.title == b.title
+        && a.favicon == b.favicon
+        && a.is_pinned == b.is_pinned
+        && a.is_muted == b.is_muted
+        && a.group_id == b.group_id
+        && a.workspace_id == b.workspace_id
+        && a.zoom_factor.to_bits() == b.zoom_factor.to_bits()
+        && a.scroll_y == b.scroll_y
+        && a.island_id == b.island_id
+}
+
+impl PartialEq for SyncSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let hist_eq = match (&self.history, &other.history) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| history_entry_eq(x, y))
+            }
+            _ => false,
+        };
+        let tabs_eq = match (&self.open_tabs, &other.open_tabs) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| saved_tab_eq(x, y))
+            }
+            _ => false,
+        };
+        self.bookmarks == other.bookmarks
+            && self.settings == other.settings
+            && self.workspaces == other.workspaces
+            && self.reading_list == other.reading_list
+            && hist_eq
+            && tabs_eq
+            && self.vault_envelope_json == other.vault_envelope_json
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +324,12 @@ pub struct SyncCounts {
     pub settings: usize,
     pub workspaces: usize,
     pub reading_list: usize,
+    #[serde(default)]
+    pub history: usize,
+    #[serde(default)]
+    pub open_tabs: usize,
+    #[serde(default)]
+    pub vault: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,6 +455,33 @@ pub struct ValidatedSyncEndpoint {
     pub pinned_addrs: Vec<SocketAddr>,
 }
 
+/// Derives a deterministic 32-byte pairing salt from `secret` (`SHA-256("aether-sync:v1:deterministic-salt:" || normalized_secret)`)
+/// so independent devices entering the same passphrase or recovery key derive the exact same `namespace_id` and `root_key`.
+pub fn derive_deterministic_sync_salt(secret: &str) -> [u8; SYNC_SALT_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aether-sync:v1:deterministic-salt:");
+    if let Ok(norm) = parse_and_normalize_recovery_secret(secret) {
+        hasher.update(norm.as_bytes());
+    } else {
+        hasher.update(secret.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// Derives deterministic multi-device pairing material `(kdf, root_key, namespace_id)` from a
+/// passphrase or 256-bit recovery secret.
+pub fn derive_sync_pairing_keys(
+    passphrase_or_secret: &str,
+    is_recovery_secret: bool,
+) -> Result<(SyncKdfMeta, Zeroizing<[u8; SYNC_KEY_LEN]>, String), String> {
+    let normalized = normalize_sync_secret(passphrase_or_secret, is_recovery_secret)?;
+    let salt = derive_deterministic_sync_salt(&normalized);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    Ok((kdf, root_key, subkeys.namespace_id))
+}
+
 /// Generates a random 32-byte salt suitable for `scrypt`.
 pub fn random_sync_salt() -> [u8; SYNC_SALT_LEN] {
     let mut salt = [0u8; SYNC_SALT_LEN];
@@ -457,16 +570,12 @@ pub fn normalize_sync_secret(
     }
 }
 
-/// Constant-time equality comparison for fixed/matching-length byte slices.
+/// Constant-time equality comparison backed by `subtle::ConstantTimeEq`.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    bool::from(a.ct_eq(b))
 }
 
 /// Validates `scrypt` parameters against DoS / OOM bounds (`<= 256 MiB`).
@@ -747,7 +856,8 @@ pub fn seal_snapshot_with_root_key(
     Ok(env)
 }
 
-/// Seals a `SyncSnapshot` directly from a passphrase or 256-bit recovery secret.
+/// Seals a `SyncSnapshot` directly from a passphrase or 256-bit recovery secret
+/// using deterministic multi-device salt derivation (fresh random AES-GCM nonce per push).
 pub fn seal_snapshot_with_passphrase(
     snapshot: &SyncSnapshot,
     passphrase_or_secret: &str,
@@ -757,7 +867,7 @@ pub fn seal_snapshot_with_passphrase(
     created_at_ms: u64,
 ) -> Result<SyncEnvelope, String> {
     let normalized = normalize_sync_secret(passphrase_or_secret, is_recovery_secret)?;
-    let salt = random_sync_salt();
+    let salt = derive_deterministic_sync_salt(&normalized);
     let kdf = SyncKdfMeta::new_scrypt(&salt);
     let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
     seal_snapshot_with_root_key(snapshot, &root_key, kdf, device_id, revision, created_at_ms)
@@ -1075,7 +1185,89 @@ fn sanitize_snapshot_inner(snapshot: &SyncSnapshot) -> SyncSnapshot {
         }
     }
 
+    out.history = snapshot.history.as_ref().map(|items| {
+        items
+            .iter()
+            .filter(|h| !h.id.is_empty() && is_safe_synced_url(&h.url, false))
+            .map(|h| {
+                let mut clean = h.clone();
+                clean.favicon = sanitize_synced_favicon(&h.favicon);
+                clean
+            })
+            .take(5000)
+            .collect()
+    });
+
+    out.open_tabs = snapshot.open_tabs.as_ref().map(|tabs| {
+        tabs.iter()
+            .filter(|t| {
+                !t.id.is_empty()
+                    && !t.workspace_id.trim().starts_with("private:")
+                    && is_safe_synced_url(&t.url, true)
+            })
+            .take(500)
+            .cloned()
+            .collect()
+    });
+
+    out.vault_envelope_json = snapshot
+        .vault_envelope_json
+        .as_deref()
+        .filter(|raw| is_valid_encrypted_vault_envelope_json(raw))
+        .map(str::to_string);
+
     out
+}
+
+fn is_valid_encrypted_vault_envelope_json(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return false;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let has_version = obj
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .is_some_and(|v| v >= 1);
+    let has_kdf = obj
+        .get("kdf")
+        .and_then(|v| v.as_object())
+        .is_some_and(|k| k.get("salt").and_then(|s| s.as_str()).is_some());
+    let has_verifier = obj
+        .get("verifier")
+        .and_then(|v| v.as_object())
+        .is_some_and(|ver| {
+            ver.get("iv").and_then(|s| s.as_str()).is_some()
+                && ver.get("ciphertext").and_then(|s| s.as_str()).is_some()
+        });
+    let Some(entries) = obj.get("entries").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let entries_ok = entries.iter().all(|entry| {
+        let Some(eobj) = entry.as_object() else {
+            return false;
+        };
+        if eobj.contains_key("password")
+            || eobj.contains_key("totpSecret")
+            || eobj.contains_key("notes")
+        {
+            return false;
+        }
+        eobj.get("id").and_then(|v| v.as_str()).is_some()
+            && eobj
+                .get("encrypted")
+                .and_then(|v| v.as_object())
+                .is_some_and(|enc| {
+                    enc.get("iv").and_then(|s| s.as_str()).is_some()
+                        && enc.get("ciphertext").and_then(|s| s.as_str()).is_some()
+                })
+    });
+    has_version && has_kdf && has_verifier && entries_ok
 }
 
 fn canonicalize_json_value(val: &serde_json::Value) -> serde_json::Value {
@@ -1168,13 +1360,110 @@ fn merge_record_map<T: Clone + Serialize>(
     merged
 }
 
-/// Deterministically merges two `SyncSnapshot`s across all 4 collections.
+fn merge_history_lists(
+    local: &Option<Vec<HistoryEntry>>,
+    remote: &Option<Vec<HistoryEntry>>,
+) -> Option<Vec<HistoryEntry>> {
+    match (local, remote) {
+        (None, None) => None,
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (Some(l), Some(r)) => {
+            let mut by_key: HashMap<(String, String), HistoryEntry> =
+                HashMap::with_capacity(l.len() + r.len());
+            for item in l.iter().chain(r.iter()) {
+                let ws = item
+                    .workspace_id
+                    .as_deref()
+                    .unwrap_or("ws-default")
+                    .to_string();
+                let key = (ws, item.url.clone());
+                match by_key.get_mut(&key) {
+                    Some(existing) => {
+                        existing.visit_count = existing.visit_count.max(item.visit_count);
+                        if item.last_visited_at > existing.last_visited_at {
+                            existing.last_visited_at = item.last_visited_at;
+                            if !item.title.is_empty() {
+                                existing.title = item.title.clone();
+                            }
+                            if item.favicon.is_some() {
+                                existing.favicon = item.favicon.clone();
+                            }
+                        }
+                    }
+                    None => {
+                        by_key.insert(key, item.clone());
+                    }
+                }
+            }
+            let mut merged: Vec<HistoryEntry> = by_key.into_values().collect();
+            merged.sort_by(|a, b| {
+                b.last_visited_at
+                    .cmp(&a.last_visited_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            merged.truncate(5000);
+            Some(merged)
+        }
+    }
+}
+
+fn merge_open_tabs(
+    local: &Option<Vec<SavedTab>>,
+    remote: &Option<Vec<SavedTab>>,
+) -> Option<Vec<SavedTab>> {
+    match (local, remote) {
+        (None, None) => None,
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (Some(l), Some(r)) => {
+            let mut out = r.clone();
+            for tab in l {
+                if !out.iter().any(|t| t.id == tab.id) {
+                    out.push(tab.clone());
+                }
+            }
+            out.truncate(500);
+            Some(out)
+        }
+    }
+}
+
+fn vault_envelope_updated_at(raw: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("updatedAt").and_then(|u| u.as_u64()))
+        .unwrap_or(0)
+}
+
+fn merge_vault_envelopes(local: &Option<String>, remote: &Option<String>) -> Option<String> {
+    match (local, remote) {
+        (None, None) => None,
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (Some(l), Some(r)) => {
+            if vault_envelope_updated_at(r) >= vault_envelope_updated_at(l) {
+                Some(r.clone())
+            } else {
+                Some(l.clone())
+            }
+        }
+    }
+}
+
+/// Deterministically merges two `SyncSnapshot`s across all collections.
 pub fn merge_snapshots(local: &SyncSnapshot, remote: &SyncSnapshot) -> SyncSnapshot {
     SyncSnapshot {
         bookmarks: merge_record_map(&local.bookmarks, &remote.bookmarks),
         settings: merge_record_map(&local.settings, &remote.settings),
         workspaces: merge_record_map(&local.workspaces, &remote.workspaces),
         reading_list: merge_record_map(&local.reading_list, &remote.reading_list),
+        history: merge_history_lists(&local.history, &remote.history),
+        open_tabs: merge_open_tabs(&local.open_tabs, &remote.open_tabs),
+        vault_envelope_json: merge_vault_envelopes(
+            &local.vault_envelope_json,
+            &remote.vault_envelope_json,
+        ),
     }
 }
 
@@ -1226,6 +1515,21 @@ pub fn filter_snapshot_by_collections(
             snapshot.reading_list.clone()
         } else {
             BTreeMap::new()
+        },
+        history: if collections.history {
+            snapshot.history.clone()
+        } else {
+            None
+        },
+        open_tabs: if collections.open_tabs {
+            snapshot.open_tabs.clone()
+        } else {
+            None
+        },
+        vault_envelope_json: if collections.vault {
+            snapshot.vault_envelope_json.clone()
+        } else {
+            None
         },
     }
 }
@@ -1482,6 +1786,41 @@ pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageMana
             }
         }
     }
+
+    // 5. Optional History, Open Tabs, and Encrypted Vault Envelope
+    if state.collections.history {
+        let safe_hist: Vec<HistoryEntry> = storage
+            .all_history()
+            .iter()
+            .filter(|h| !h.id.is_empty() && is_safe_synced_url(&h.url, false))
+            .take(5000)
+            .cloned()
+            .collect();
+        state.records.history = Some(safe_hist);
+    }
+    if state.collections.open_tabs {
+        if let Some(sess) = storage.session() {
+            let safe_tabs: Vec<SavedTab> = sess
+                .tabs
+                .into_iter()
+                .filter(|t| {
+                    !t.id.is_empty()
+                        && !t.workspace_id.trim().starts_with("private:")
+                        && is_safe_synced_url(&t.url, true)
+                })
+                .take(500)
+                .collect();
+            state.records.open_tabs = Some(safe_tabs);
+        }
+    }
+    if state.collections.vault {
+        let vault_path = storage.data_dir().join("vault.enc.json");
+        if let Ok(raw_vault) = fs::read_to_string(&vault_path) {
+            if is_valid_encrypted_vault_envelope_json(&raw_vault) {
+                state.records.vault_envelope_json = Some(raw_vault);
+            }
+        }
+    }
 }
 
 impl StorageManager {
@@ -1611,6 +1950,45 @@ impl StorageManager {
                 next_settings.resource_limiter = next_settings.resource_limiter.clamped();
                 next_settings.tunnel = next_settings.tunnel.sanitized();
                 self.update_settings(next_settings);
+            }
+        }
+
+        if collections.history {
+            if let Some(ref hist) = snapshot.history {
+                let imported = self.import_history_batch(hist.clone());
+                counts.history = imported.max(hist.len());
+            }
+        }
+
+        if collections.open_tabs {
+            if let Some(ref tabs) = snapshot.open_tabs {
+                counts.open_tabs = tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.workspace_id.trim().starts_with("private:")
+                            && is_safe_synced_url(&t.url, true)
+                    })
+                    .count();
+            }
+        }
+
+        if collections.vault {
+            if let Some(ref vault_json) = snapshot.vault_envelope_json {
+                if is_valid_encrypted_vault_envelope_json(vault_json) {
+                    let vault_path = self.data_dir.join("vault.enc.json");
+                    let should_write = match fs::read_to_string(&vault_path) {
+                        Ok(existing) => {
+                            vault_envelope_updated_at(vault_json)
+                                > vault_envelope_updated_at(&existing)
+                        }
+                        Err(_) => true,
+                    };
+                    if should_write
+                        && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
+                    {
+                        counts.vault = 1;
+                    }
+                }
             }
         }
 
@@ -1754,8 +2132,12 @@ fn byos_get_envelope(
     agent: &ureq::Agent,
     url: &str,
     bearer_token: Option<&str>,
+    no_lan_header: bool,
 ) -> Result<Option<(SyncEnvelope, Option<String>)>, String> {
     let mut req = agent.get(url);
+    if no_lan_header {
+        req = req.set("X-Aether-No-Lan", "1");
+    }
     if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
@@ -1791,10 +2173,14 @@ fn byos_put_envelope(
     env: &SyncEnvelope,
     bearer_token: Option<&str>,
     if_match: Option<&str>,
+    no_lan_header: bool,
 ) -> Result<ByosPutOutcome, String> {
     let payload =
         serde_json::to_vec(env).map_err(|e| format!("Failed to serialize sync envelope: {e}"))?;
     let mut req = agent.put(url).set("Content-Type", "application/json");
+    if no_lan_header {
+        req = req.set("X-Aether-No-Lan", "1");
+    }
     if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
@@ -1864,7 +2250,11 @@ pub fn sync_with_byos(
     let subkeys = derive_sync_subkeys(sync_root_key, &salt)?;
     let namespace_id = subkeys.namespace_id.clone();
 
-    let validated = if proxy_url.is_some() && proxy_is_tor {
+    let active_proxy = proxy_url.map(str::trim).filter(|s| !s.is_empty());
+    let _ = proxy_is_tor;
+    // Skip OS clearnet DNS resolution whenever ANY proxy is active so hostnames resolve
+    // strictly inside the tunnel, while still rejecting literal private/loopback IPs locally.
+    let validated = if active_proxy.is_some() {
         let (_, base_url, port) = validate_sync_endpoint_syntax(raw_endpoint_url)?;
         ValidatedSyncEndpoint {
             base_url,
@@ -1875,20 +2265,22 @@ pub fn sync_with_byos(
     } else {
         validate_sync_endpoint_url(raw_endpoint_url)?
     };
-    let agent = build_byos_ureq_agent(&validated, proxy_url)?;
+    let agent = build_byos_ureq_agent(&validated, active_proxy)?;
     let url = format!("{}/v1/sync/{namespace_id}", validated.base_url);
 
-    sync_with_byos_with_agent(
+    sync_with_byos_with_agent_opts(
         state,
         sync_root_key,
         &kdf,
         &agent,
         &url,
         bearer_token,
+        active_proxy.is_some(),
         now_ms,
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn sync_with_byos_with_agent(
     state: &mut SyncLocalState,
     sync_root_key: &[u8; SYNC_KEY_LEN],
@@ -1898,12 +2290,41 @@ pub(crate) fn sync_with_byos_with_agent(
     bearer_token: Option<&str>,
     now_ms: u64,
 ) -> Result<(), String> {
+    sync_with_byos_with_agent_opts(
+        state,
+        sync_root_key,
+        kdf,
+        agent,
+        url,
+        bearer_token,
+        false,
+        now_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_with_byos_with_agent_opts(
+    state: &mut SyncLocalState,
+    sync_root_key: &[u8; SYNC_KEY_LEN],
+    kdf: &SyncKdfMeta,
+    agent: &ureq::Agent,
+    url: &str,
+    bearer_token: Option<&str>,
+    no_lan_header: bool,
+    now_ms: u64,
+) -> Result<(), String> {
+    let mut effective_kdf = kdf.clone();
     for attempt in 0..BYOS_PUT_MAX_ATTEMPTS {
-        let remote_res = byos_get_envelope(agent, url, bearer_token)?;
+        let remote_res = byos_get_envelope(agent, url, bearer_token, no_lan_header)?;
         let (remote_rev, etag) = match remote_res {
             Some((remote_env, remote_etag)) => {
                 validate_remote_revision(remote_env.revision, state.last_remote_revision)?;
                 let remote_snap = open_envelope_with_root_key(&remote_env, sync_root_key)?;
+                // Adopt remote KDF metadata when pulling a legacy random-salt or re-tuned bundle.
+                if remote_env.kdf != effective_kdf {
+                    effective_kdf = remote_env.kdf.clone();
+                    state.kdf = Some(effective_kdf.clone());
+                }
                 state.last_remote_revision = state.last_remote_revision.max(remote_env.revision);
                 state.records = merge_snapshots(&state.records, &remote_snap);
                 prune_expired_tombstones(&mut state.records, now_ms);
@@ -1918,13 +2339,20 @@ pub(crate) fn sync_with_byos_with_agent(
         let env = seal_snapshot_with_root_key(
             &filtered,
             sync_root_key,
-            kdf.clone(),
+            effective_kdf.clone(),
             &state.device_id,
             next_rev,
             now_ms,
         )?;
 
-        match byos_put_envelope(agent, url, &env, bearer_token, etag.as_deref())? {
+        match byos_put_envelope(
+            agent,
+            url,
+            &env,
+            bearer_token,
+            etag.as_deref(),
+            no_lan_header,
+        )? {
             ByosPutOutcome::Success(new_etag) => {
                 state.revision = next_rev;
                 state.last_remote_revision = state.last_remote_revision.max(next_rev);
@@ -2096,6 +2524,9 @@ pub fn count_active_records(snapshot: &SyncSnapshot) -> SyncCounts {
             .values()
             .filter(|r| !r.deleted)
             .count(),
+        history: snapshot.history.as_ref().map_or(0, Vec::len),
+        open_tabs: snapshot.open_tabs.as_ref().map_or(0, Vec::len),
+        vault: usize::from(snapshot.vault_envelope_json.is_some()),
     }
 }
 
@@ -2879,5 +3310,269 @@ mod tests {
             let a_bc = merge_record(&a, &merge_record(&b, &c));
             prop_assert_eq!(ab_c, a_bc);
         }
+    }
+
+    #[test]
+    fn multi_device_deterministic_pairing_push_pull_and_legacy_random_salt_compat() {
+        let passphrase = "multi-device-sync-passphrase-2026";
+        let (kdf_a, root_a, ns_a) = derive_sync_pairing_keys(passphrase, false).unwrap();
+        let (kdf_b, root_b, ns_b) = derive_sync_pairing_keys(passphrase, false).unwrap();
+
+        assert_eq!(kdf_a.salt, kdf_b.salt);
+        assert_eq!(ns_a, ns_b);
+        assert_eq!(*root_a, *root_b);
+        assert!(constant_time_eq(&*root_a, &*root_b));
+        assert!(!constant_time_eq(&*root_a, &[0u8; SYNC_KEY_LEN]));
+
+        // Recovery secrets also normalize deterministically across devices (with/without dashes or lowercase)
+        let rec = generate_recovery_secret();
+        let rec_no_dashes = rec.replace('-', "").to_ascii_lowercase();
+        let (_, rkey_1, rns_1) = derive_sync_pairing_keys(&rec, true).unwrap();
+        let (_, rkey_2, rns_2) = derive_sync_pairing_keys(&rec_no_dashes, true).unwrap();
+        assert_eq!(rns_1, rns_2);
+        assert_eq!(*rkey_1, *rkey_2);
+
+        // Device A sets up, adds bookmark, and pushes to BYOS server
+        let mut state_a = SyncLocalState {
+            device_id: "device-a".into(),
+            kdf: Some(kdf_a.clone()),
+            namespace_id: Some(ns_a.clone()),
+            ..Default::default()
+        };
+        state_a.records.bookmarks.insert(
+            "bm-shared".into(),
+            SyncRecord {
+                id: "bm-shared".into(),
+                updated_at: 12_000,
+                deleted: false,
+                deleted_at: None,
+                device_id: "device-a".into(),
+                payload: Some(SyncedBookmark {
+                    id: "bm-shared".into(),
+                    title: "Shared Bookmark".into(),
+                    url: "https://shared.example.org".into(),
+                    favicon: None,
+                    folder: "Bar".into(),
+                    created_at: 12_000,
+                }),
+            },
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // 1. Device A GET -> 404
+            let (mut s1, _) = listener.accept().unwrap();
+            let (req1, hdr1, _) = read_http_request(&mut s1);
+            assert!(req1.starts_with("GET "));
+            assert_eq!(hdr1.get("x-aether-no-lan").map(String::as_str), Some("1"));
+            write_http_response(&mut s1, "404 Not Found", None, b"");
+
+            // 2. Device A PUT -> 200 OK and store uploaded bundle
+            let (mut s2, _) = listener.accept().unwrap();
+            let (req2, hdr2, body_a) = read_http_request(&mut s2);
+            assert!(req2.starts_with("PUT "));
+            assert_eq!(hdr2.get("x-aether-no-lan").map(String::as_str), Some("1"));
+            write_http_response(&mut s2, "200 OK", Some("\"etag-a1\""), b"");
+
+            // 3. Device B GET -> returns Device A's encrypted bundle
+            let (mut s3, _) = listener.accept().unwrap();
+            let (req3, _, _) = read_http_request(&mut s3);
+            assert!(req3.starts_with("GET "));
+            write_http_response(&mut s3, "200 OK", Some("\"etag-a1\""), &body_a);
+
+            // 4. Device B PUT -> 200 OK
+            let (mut s4, _) = listener.accept().unwrap();
+            let (req4, _, body_b) = read_http_request(&mut s4);
+            assert!(req4.starts_with("PUT "));
+            write_http_response(&mut s4, "200 OK", Some("\"etag-b2\""), b"");
+            (body_a, body_b)
+        });
+
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(5))
+            .build();
+        let url = format!("http://{addr}/v1/sync/{ns_a}");
+
+        sync_with_byos_with_agent_opts(
+            &mut state_a,
+            &root_a,
+            &kdf_a,
+            &agent,
+            &url,
+            None,
+            true,
+            15_000,
+        )
+        .unwrap();
+
+        // Device B starts completely fresh with only the same passphrase
+        let mut state_b = SyncLocalState {
+            device_id: "device-b".into(),
+            kdf: Some(kdf_b.clone()),
+            namespace_id: Some(ns_b.clone()),
+            ..Default::default()
+        };
+        let url_b = format!("http://{addr}/v1/sync/{ns_b}");
+        sync_with_byos_with_agent_opts(
+            &mut state_b,
+            &root_b,
+            &kdf_b,
+            &agent,
+            &url_b,
+            None,
+            true,
+            16_000,
+        )
+        .unwrap();
+
+        let (body_a, body_b) = server.join().unwrap();
+        assert_eq!(state_b.revision, 2);
+        assert!(state_b.records.bookmarks.contains_key("bm-shared"));
+        // Fresh random AES-GCM nonces per push even with identical passphrase/root_key
+        let env_a: SyncEnvelope = serde_json::from_slice(&body_a).unwrap();
+        let env_b: SyncEnvelope = serde_json::from_slice(&body_b).unwrap();
+        assert_ne!(env_a.nonce, env_b.nonce);
+        assert_eq!(env_a.namespace_id, env_b.namespace_id);
+
+        // Legacy random-salt bundle still decrypts cleanly via open_envelope_with_passphrase
+        let legacy_salt = random_sync_salt();
+        let legacy_kdf = SyncKdfMeta::new_scrypt(&legacy_salt);
+        let legacy_root = derive_sync_root_key(
+            passphrase,
+            &legacy_salt,
+            legacy_kdf.log_n,
+            legacy_kdf.r,
+            legacy_kdf.p,
+        )
+        .unwrap();
+        let legacy_env = seal_snapshot_with_root_key(
+            &state_a.records,
+            &legacy_root,
+            legacy_kdf,
+            "legacy-dev",
+            9,
+            20_000,
+        )
+        .unwrap();
+        let opened_legacy = open_envelope_with_passphrase(&legacy_env, passphrase, false).unwrap();
+        assert!(opened_legacy.bookmarks.contains_key("bm-shared"));
+    }
+
+    #[test]
+    fn sync_with_byos_skips_os_dns_for_any_proxy_and_blocks_literal_lan_ips() {
+        let (mut state, root_key, _) = make_test_sync_state("proxy-no-dns-leak-pass");
+
+        // Even when proxy_is_tor == false, literal private/loopback endpoints are rejected locally
+        let err_local = sync_with_byos(
+            &mut state,
+            &root_key,
+            "https://127.0.0.1/sync",
+            None,
+            Some("http://127.0.0.1:1"),
+            false,
+            1000,
+        )
+        .unwrap_err();
+        assert!(err_local.contains("SSRF"));
+
+        // Non-Tor proxy (proxy_is_tor = false) MUST NOT perform OS ToSocketAddrs on clearnet hostname:
+        // connecting to dead local proxy port fails with transport error, NOT "Failed to resolve sync endpoint DNS"
+        let err_proxy = sync_with_byos(
+            &mut state,
+            &root_key,
+            "https://unresolvable-hostname.invalid/sync",
+            None,
+            Some("http://127.0.0.1:1"),
+            false,
+            1000,
+        )
+        .unwrap_err();
+        assert!(
+            !err_proxy.contains("Failed to resolve sync endpoint DNS"),
+            "unexpected OS DNS leak when proxy active: {err_proxy}"
+        );
+    }
+
+    #[test]
+    fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
+        // Legacy JSON missing history/openTabs/vault deserializes cleanly with defaults
+        let sel: SyncEntitySelection = serde_json::from_str(
+            r#"{"bookmarks":true,"settings":false,"workspaces":true,"readingList":true}"#,
+        )
+        .unwrap();
+        assert!(!sel.history);
+        assert!(!sel.open_tabs);
+        assert!(!sel.vault);
+
+        let mut payload = SyncPayload {
+            history: Some(vec![
+                HistoryEntry {
+                    id: "h1".into(),
+                    url: "https://rust-lang.org".into(),
+                    title: "Rust".into(),
+                    favicon: None,
+                    visit_count: 3,
+                    last_visited_at: 5000,
+                    workspace_id: None,
+                },
+                HistoryEntry {
+                    id: "h-xss".into(),
+                    url: "javascript:alert(1)".into(),
+                    title: "Bad".into(),
+                    favicon: None,
+                    visit_count: 1,
+                    last_visited_at: 5000,
+                    workspace_id: None,
+                },
+            ]),
+            open_tabs: Some(vec![
+                SavedTab {
+                    id: "t1".into(),
+                    url: "https://docs.rs".into(),
+                    title: "Docs".into(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: "ws-default".into(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                },
+                SavedTab {
+                    id: "t-priv".into(),
+                    url: "https://secret.example".into(),
+                    title: "Private".into(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: "private:ephemeral".into(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                },
+            ]),
+            // Plaintext password inside vault_envelope_json must be stripped!
+            vault_envelope_json: Some(
+                r#"{"version":2,"kdf":{"salt":"abc"},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","password":"LEAK"}]}"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let sanitized_bad = sanitize_snapshot_on_import(&payload);
+        assert_eq!(sanitized_bad.history.as_ref().unwrap().len(), 1);
+        assert_eq!(sanitized_bad.open_tabs.as_ref().unwrap().len(), 1);
+        assert!(sanitized_bad.vault_envelope_json.is_none());
+
+        // Valid encrypted vault envelope is preserved
+        payload.vault_envelope_json = Some(
+            r#"{"version":2,"kdf":{"salt":"abc"},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
+                .into(),
+        );
+        let sanitized_ok = sanitize_snapshot_on_import(&payload);
+        assert!(sanitized_ok.vault_envelope_json.is_some());
     }
 }

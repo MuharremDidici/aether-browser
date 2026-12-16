@@ -6,6 +6,7 @@
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 
+use std::path::Path;
 use zeroize::Zeroize;
 
 /// Zeroizes a mutable byte slice so secret material is not left in freed heap memory.
@@ -61,6 +62,18 @@ pub fn decrypt_secret_bytes_with_entropy(stored: &str, entropy: &[u8]) -> Result
         return Err("Encrypted secret payload is empty".to_string());
     }
     platform::decrypt_bytes_with_entropy(stored, entropy)
+}
+
+/// Hardens `path` so only the current OS user (and `LOCAL SYSTEM` on Windows) can access it.
+///
+/// - On Windows: sets a protected NTFS DACL (`DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`)
+///   granting `FILE_ALL_ACCESS` strictly to the current process token `TokenUser` SID and `LOCAL SYSTEM`.
+/// - On Unix: sets `0o700` for directories and `0o600` for files.
+pub fn harden_path_user_only_acl(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    platform::harden_path_user_only_acl(path)
 }
 
 #[cfg(windows)]
@@ -283,6 +296,171 @@ mod platform {
     ) -> Result<Vec<u8>, String> {
         unprotect_bytes(stored, Some(entropy))
     }
+
+    pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::{
+            CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE,
+            HLOCAL,
+        };
+        use windows::Win32::Security::Authorization::{
+            SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE,
+            SET_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+            TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+        };
+        use windows::Win32::Security::{
+            CreateWellKnownSid, GetTokenInformation, TokenUser, WinLocalSystemSid, ACL,
+            DACL_SECURITY_INFORMATION, NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+            SECURITY_MAX_SID_SIZE, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        struct WinHandleGuard(HANDLE);
+        impl Drop for WinHandleGuard {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() {
+                    // SAFETY: valid token handle opened by `OpenProcessToken`.
+                    let _ = unsafe { CloseHandle(self.0) };
+                }
+            }
+        }
+
+        struct AclGuard(*mut ACL);
+        impl Drop for AclGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `ACL` allocated by `SetEntriesInAclW` via `LocalAlloc`.
+                    unsafe {
+                        let _ = LocalFree(Some(HLOCAL(self.0.cast())));
+                    }
+                }
+            }
+        }
+
+        let mut token = HANDLE::default();
+        // SAFETY: `GetCurrentProcess()` returns the pseudo-handle for the current process and
+        // `token` receives the opened query handle freed by `WinHandleGuard`.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+                .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+        }
+        let _token_guard = WinHandleGuard(token);
+
+        let mut needed: u32 = 0;
+        // SAFETY: Query required buffer length for `TokenUser`.
+        let first_ok = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
+        if first_ok.is_ok() || needed == 0 {
+            // SAFETY: Thread-local Win32 error query.
+            let code = unsafe { GetLastError() };
+            if code != ERROR_INSUFFICIENT_BUFFER {
+                return Err(format!(
+                    "GetTokenInformation size query failed with error {}",
+                    code.0
+                ));
+            }
+        }
+
+        let mut token_user_buf = vec![0u8; needed as usize];
+        // SAFETY: `token_user_buf` is sized to `needed` bytes as reported by `GetTokenInformation`.
+        unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(token_user_buf.as_mut_ptr().cast()),
+                needed,
+                &mut needed,
+            )
+            .map_err(|e| format!("GetTokenInformation(TokenUser) failed: {e}"))?;
+        }
+        if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+            return Err("GetTokenInformation returned truncated TOKEN_USER buffer".to_string());
+        }
+        // SAFETY: `token_user_buf` was populated by `GetTokenInformation(TokenUser)`.
+        let user_sid: PSID = unsafe { (*token_user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+
+        let mut system_sid_buf = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut system_sid_len = system_sid_buf.len() as u32;
+        // SAFETY: `system_sid_buf` has `SECURITY_MAX_SID_SIZE` capacity for `WinLocalSystemSid`.
+        unsafe {
+            CreateWellKnownSid(
+                WinLocalSystemSid,
+                None,
+                Some(PSID(system_sid_buf.as_mut_ptr().cast())),
+                &mut system_sid_len,
+            )
+            .map_err(|e| format!("CreateWellKnownSid(WinLocalSystemSid) failed: {e}"))?;
+        }
+        let system_sid = PSID(system_sid_buf.as_mut_ptr().cast());
+
+        let inheritance = if path.is_dir() {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            NO_INHERITANCE
+        };
+
+        let entries = [
+            EXPLICIT_ACCESS_W {
+                grfAccessPermissions: FILE_ALL_ACCESS.0,
+                grfAccessMode: SET_ACCESS,
+                grfInheritance: inheritance,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_USER,
+                    ptstrName: PWSTR(user_sid.0.cast()),
+                },
+            },
+            EXPLICIT_ACCESS_W {
+                grfAccessPermissions: FILE_ALL_ACCESS.0,
+                grfAccessMode: SET_ACCESS,
+                grfInheritance: inheritance,
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                    ptstrName: PWSTR(system_sid.0.cast()),
+                },
+            },
+        ];
+
+        let mut new_dacl: *mut ACL = ptr::null_mut();
+        // SAFETY: `entries` holds valid SIDs alive for the call; `new_dacl` is freed by `AclGuard`.
+        let acl_err = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
+        if acl_err != ERROR_SUCCESS {
+            return Err(format!("SetEntriesInAclW failed with error {}", acl_err.0));
+        }
+        let _acl_guard = AclGuard(new_dacl);
+
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide_path` is NUL-terminated UTF-16 and `new_dacl` is a valid ACL from `SetEntriesInAclW`.
+        let set_err = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR(wide_path.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(new_dacl),
+                None,
+            )
+        };
+        if set_err != ERROR_SUCCESS {
+            return Err(format!(
+                "SetNamedSecurityInfoW failed on '{}' with error {}",
+                path.display(),
+                set_err.0
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -351,6 +529,25 @@ mod platform {
             return Err("DPAPI entropy mismatch".to_string());
         }
         base64_decode(data_b64)
+    }
+
+    pub(super) fn harden_path_user_only_acl(path: &std::path::Path) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if path.is_dir() { 0o700 } else { 0o600 };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| {
+                format!(
+                    "Failed to set {mode:o} permissions on {}: {e}",
+                    path.display()
+                )
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(())
+        }
     }
 }
 
@@ -445,5 +642,32 @@ mod tests {
 
         assert!(decrypt_secret_bytes_with_entropy(&sealed, wrong_entropy).is_err());
         assert!(decrypt_secret_bytes_with_entropy("", entropy).is_err());
+    }
+
+    #[test]
+    fn harden_path_user_only_acl_succeeds_on_temp_dir_and_file() {
+        let dir = std::env::temp_dir().join(format!("aether-acl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("vault.enc.json");
+        std::fs::write(&file, b"{}").unwrap();
+
+        harden_path_user_only_acl(&dir).expect("hardening directory ACL must succeed");
+        harden_path_user_only_acl(&file).expect("hardening file ACL must succeed");
+        assert!(harden_path_user_only_acl(&dir.join("missing.json")).is_err());
+
+        // Directory and file remain readable/writable by the current user
+        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+        std::fs::write(&file, b"{\"ok\":true}").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -141,9 +141,58 @@ fn is_allowed_history_url(url: &str) -> bool {
                 .unwrap_or(false))
 }
 
+fn history_index_key(normalized_ws: &str, url: &str) -> String {
+    let mut key = String::with_capacity(normalized_ws.len() + 1 + url.len());
+    key.push_str(normalized_ws);
+    key.push('\0');
+    key.push_str(url);
+    key
+}
+
 impl StorageManager {
     fn matches_workspace(entry_ws: Option<&str>, target_ws: &str) -> bool {
         entry_ws == Some(target_ws) || (target_ws == "ws-default" && entry_ws.is_none())
+    }
+
+    pub(crate) fn rebuild_history_index(&mut self) {
+        self.history_index.clear();
+        let len = self.history.len();
+        self.history_head_seq = len;
+        if self.history_index.capacity() < len {
+            self.history_index
+                .reserve(len.saturating_sub(self.history_index.capacity()));
+        }
+        for (pos, entry) in self.history.iter().enumerate() {
+            let ws = entry.workspace_id.as_deref().unwrap_or("ws-default");
+            let seq = len - pos;
+            self.history_index
+                .entry(history_index_key(ws, &entry.url))
+                .or_insert(seq);
+        }
+    }
+
+    fn find_history_pos(&self, normalized_ws: &str, url: &str) -> Option<usize> {
+        if let Some(first) = self.history.first() {
+            if first.url == url
+                && Self::matches_workspace(first.workspace_id.as_deref(), normalized_ws)
+            {
+                return Some(0);
+            }
+        }
+        let key = history_index_key(normalized_ws, url);
+        let &seq = self.history_index.get(&key)?;
+        let pos = self.history_head_seq.checked_sub(seq)?;
+        self.history
+            .get(pos)
+            .filter(|h| {
+                h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), normalized_ws)
+            })
+            .map(|_| pos)
+    }
+
+    fn schedule_history_persist(&self) {
+        self.writer
+            .schedule(self.data_dir.join("history.json"), &self.history, false);
     }
 
     pub fn record_history(
@@ -162,14 +211,20 @@ impl StorageManager {
         }
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let now = now_millis();
-        let history = Arc::make_mut(&mut self.history);
-        if let Some(pos) = history.iter().position(|h| {
-            h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
-        }) {
+        if let Some(pos) = self.find_history_pos(&normalized_ws, url) {
             if pos > 0 {
-                history[..=pos].rotate_right(1);
+                self.history[..=pos].rotate_right(1);
+                for idx in 1..=pos {
+                    let moved = &self.history[idx];
+                    let ws = moved.workspace_id.as_deref().unwrap_or("ws-default");
+                    let seq = self.history_head_seq - idx;
+                    self.history_index
+                        .insert(history_index_key(ws, &moved.url), seq);
+                }
+                let head_key = history_index_key(&normalized_ws, url);
+                self.history_index.insert(head_key, self.history_head_seq);
             }
-            let existing = &mut history[0];
+            let existing = &mut self.history[0];
             if !title.is_empty() {
                 existing.title = title.to_string();
             }
@@ -182,10 +237,20 @@ impl StorageManager {
                 existing.workspace_id = Some(normalized_ws);
             }
         } else {
-            while history.len() >= MAX_HISTORY_ENTRIES {
-                history.pop();
+            while self.history.len() >= MAX_HISTORY_ENTRIES {
+                if let Some(removed) = self.history.pop() {
+                    let rem_ws = removed.workspace_id.as_deref().unwrap_or("ws-default");
+                    self.history_index
+                        .remove(&history_index_key(rem_ws, &removed.url));
+                }
             }
-            history.insert(
+            if self.history_head_seq == usize::MAX {
+                self.rebuild_history_index();
+            }
+            self.history_head_seq += 1;
+            let head_key = history_index_key(&normalized_ws, url);
+            self.history_index.insert(head_key, self.history_head_seq);
+            self.history.insert(
                 0,
                 HistoryEntry {
                     id: Uuid::new_v4().to_string(),
@@ -209,11 +274,7 @@ impl StorageManager {
         if interval_elapsed {
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
         } else {
             self.history_dirty.store(true, Ordering::Release);
         }
@@ -232,7 +293,6 @@ impl StorageManager {
             }
         }
 
-        let history = Arc::make_mut(&mut self.history);
         let mut imported = 0usize;
         let mut changed = false;
         for mut item in items {
@@ -244,7 +304,7 @@ impl StorageManager {
             }
             item.url = trimmed_url;
             if let Some(&idx) = by_url.get(&item.url) {
-                let existing = &mut history[idx];
+                let existing = &mut self.history[idx];
                 existing.visit_count = existing.visit_count.saturating_add(item.visit_count.max(1));
                 if item.last_visited_at > existing.last_visited_at {
                     existing.last_visited_at = item.last_visited_at;
@@ -267,24 +327,22 @@ impl StorageManager {
             if item.workspace_id.is_none() {
                 item.workspace_id = Some("ws-default".to_string());
             }
-            by_url.insert(item.url.clone(), history.len());
-            history.push(item);
+            by_url.insert(item.url.clone(), self.history.len());
+            self.history.push(item);
             imported += 1;
             changed = true;
         }
 
         if changed {
-            history.sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
-            if history.len() > MAX_HISTORY_ENTRIES {
-                history.truncate(MAX_HISTORY_ENTRIES);
+            self.history
+                .sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
+            if self.history.len() > MAX_HISTORY_ENTRIES {
+                self.history.truncate(MAX_HISTORY_ENTRIES);
             }
+            self.rebuild_history_index();
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
         }
         imported
     }
@@ -309,24 +367,14 @@ impl StorageManager {
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let norm_favicon = favicon.filter(|s| !s.is_empty());
 
-        let found_state = self
-            .history
-            .iter()
-            .position(|h| {
-                h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
-            })
-            .map(|pos| {
-                let existing = &self.history[pos];
-                let title_changed = !title.is_empty() && existing.title != title;
-                let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
-                (pos, title_changed, favicon_changed)
-            });
-
-        if let Some((pos, title_changed, favicon_changed)) = found_state {
+        if let Some(pos) = self.find_history_pos(&normalized_ws, url) {
+            let existing = &self.history[pos];
+            let title_changed = !title.is_empty() && existing.title != title;
+            let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
             if !title_changed && !favicon_changed {
                 return false;
             }
-            let existing = &mut Arc::make_mut(&mut self.history)[pos];
+            let existing = &mut self.history[pos];
             if title_changed {
                 existing.title = title.to_string();
             }
@@ -335,11 +383,7 @@ impl StorageManager {
             }
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
             return true;
         }
 
@@ -393,17 +437,13 @@ impl StorageManager {
     }
 
     pub fn delete_history(&mut self, id: &str) -> bool {
-        let history = Arc::make_mut(&mut self.history);
-        let before = history.len();
-        history.retain(|h| h.id != id);
-        if history.len() != before {
+        let before = self.history.len();
+        self.history.retain(|h| h.id != id);
+        if self.history.len() != before {
+            self.rebuild_history_index();
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
             true
         } else {
             false
@@ -421,24 +461,20 @@ impl StorageManager {
         if target_host.is_empty() {
             return 0;
         }
-        let history = Arc::make_mut(&mut self.history);
-        let before = history.len();
-        history.retain(|h| {
+        let before = self.history.len();
+        self.history.retain(|h| {
             let in_target_ws = match workspace_id {
                 Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
                 None => true,
             };
             !(in_target_ws && normalize_host(&h.url) == target_host)
         });
-        let removed = before - history.len();
+        let removed = before - self.history.len();
         if removed > 0 {
+            self.rebuild_history_index();
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
         }
         removed
     }
@@ -456,21 +492,17 @@ impl StorageManager {
             return 0;
         }
         let suffix = format!(".{target_host}");
-        let history = Arc::make_mut(&mut self.history);
-        let before = history.len();
-        history.retain(|h| {
+        let before = self.history.len();
+        self.history.retain(|h| {
             let host = normalize_host(&h.url);
             host != target_host && !host.ends_with(&suffix)
         });
-        let removed = before - history.len();
+        let removed = before - self.history.len();
         if removed > 0 {
+            self.rebuild_history_index();
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
         }
         removed
     }
@@ -481,18 +513,14 @@ impl StorageManager {
             return 0;
         }
         let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let history = Arc::make_mut(&mut self.history);
-        let before = history.len();
-        history.retain(|h| !id_set.contains(h.id.as_str()));
-        let removed = before - history.len();
+        let before = self.history.len();
+        self.history.retain(|h| !id_set.contains(h.id.as_str()));
+        let removed = before - self.history.len();
         if removed > 0 {
+            self.rebuild_history_index();
             self.last_history_persist_at = Some(Instant::now());
             self.history_dirty.store(false, Ordering::Release);
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.schedule_history_persist();
         }
         removed
     }
@@ -507,8 +535,7 @@ impl StorageManager {
         workspace_id: Option<&str>,
     ) {
         let cutoff = range_ms.map(|ms| now_millis().saturating_sub(ms));
-        let history = Arc::make_mut(&mut self.history);
-        history.retain(|h| {
+        self.history.retain(|h| {
             let in_target_ws = match workspace_id {
                 Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
                 None => true,
@@ -521,13 +548,10 @@ impl StorageManager {
                 Some(ts) => h.last_visited_at < ts,
             }
         });
+        self.rebuild_history_index();
         self.last_history_persist_at = Some(Instant::now());
         self.history_dirty.store(false, Ordering::Release);
-        self.writer.schedule_arc(
-            self.data_dir.join("history.json"),
-            Arc::clone(&self.history),
-            false,
-        );
+        self.schedule_history_persist();
     }
 
     pub fn clear_history(&mut self, range: &str) {
@@ -1125,6 +1149,50 @@ mod tests {
         let reloaded = StorageManager::new(dir.clone());
         assert_eq!(reloaded.all_history().len(), 2);
         assert_eq!(reloaded.all_history()[0].url, "https://one.example");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_index_map_maintains_order_at_capacity_and_revisits() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-cap-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        // Fill up to MAX_HISTORY_ENTRIES + 5 to exercise eviction + index map consistency
+        for i in 0..(MAX_HISTORY_ENTRIES + 5) {
+            store.record_history(
+                &format!("https://site-{i}.example/"),
+                &format!("Site {i}"),
+                None,
+                None,
+            );
+        }
+        assert_eq!(store.all_history().len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(
+            store.all_history()[0].url,
+            format!("https://site-{}.example/", MAX_HISTORY_ENTRIES + 4)
+        );
+        // Oldest 5 entries (0..5) were evicted
+        assert!(store
+            .find_history_pos("ws-default", "https://site-0.example/")
+            .is_none());
+
+        // Revisit a deep entry near the tail -> moves cleanly to index 0 with visit_count == 2
+        let deep_url = "https://site-100.example/";
+        let prev_pos = store.find_history_pos("ws-default", deep_url).unwrap();
+        assert!(prev_pos > 100);
+        store.record_history(deep_url, "Deep Revisited", None, None);
+        assert_eq!(store.all_history()[0].url, deep_url);
+        assert_eq!(store.all_history()[0].visit_count, 2);
+        assert_eq!(store.all_history()[0].title, "Deep Revisited");
+        assert_eq!(store.find_history_pos("ws-default", deep_url), Some(0));
+
+        // Title update on another deep entry updates in-place without moving
+        let mid_url = "https://site-250.example/";
+        let mid_pos = store.find_history_pos("ws-default", mid_url).unwrap();
+        assert!(store.record_history_title_update(mid_url, "Mid Updated", None, None));
+        assert_eq!(store.find_history_pos("ws-default", mid_url), Some(mid_pos));
+        assert_eq!(store.all_history()[mid_pos].title, "Mid Updated");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

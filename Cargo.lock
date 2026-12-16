@@ -136,10 +136,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "sysinfo",
  "ureq",
  "url",
  "uuid",
+ "windows 0.60.0",
  "zeroize",
 ]
 

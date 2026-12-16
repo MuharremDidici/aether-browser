@@ -10,8 +10,36 @@ fn default_new_tab_page() -> String {
     "aether".into()
 }
 
+/// Maps a Windows Win32 `LANGID` primary language identifier (`lang_id & 0x03FF`)
+/// to a supported Aether Browser UI locale code (`"tr"`, `"de"`, `"fr"`, `"es"`, or `"en"`).
+pub fn map_win32_lang_id_to_locale(lang_id: u16) -> &'static str {
+    match lang_id & 0x03FF {
+        0x1F => "tr",
+        0x07 => "de",
+        0x0C => "fr",
+        0x0A => "es",
+        _ => "en",
+    }
+}
+
+/// Detects the current OS user UI language for initial browser defaults.
+///
+/// On Windows, queries `GetUserDefaultUILanguage`; on non-Windows platforms returns `"en"`.
+pub fn detect_os_language() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetUserDefaultUILanguage` takes no pointers and returns the user UI LANGID.
+        let lang_id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        map_win32_lang_id_to_locale(lang_id).to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "en".to_string()
+    }
+}
+
 fn default_language() -> String {
-    "tr".into()
+    detect_os_language()
 }
 
 fn default_user_agent_preset() -> String {
@@ -301,6 +329,8 @@ pub struct BrowserSettings {
     pub vault_auto_lock_minutes: u32,
     #[serde(default)]
     pub shortcut_overrides: HashMap<String, String>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for BrowserSettings {
@@ -347,6 +377,7 @@ impl Default for BrowserSettings {
             strict_update_signature: true,
             vault_auto_lock_minutes: default_vault_auto_lock_minutes(),
             shortcut_overrides: HashMap::new(),
+            onboarding_completed: false,
         }
     }
 }
@@ -798,5 +829,22 @@ mod tests {
         // Un-decrypted DPAPI blob is never leaked over IPC
         settings.tunnel.custom_proxy_url = "dpapi:v1:opaque".into();
         assert_eq!(settings.redacted_for_ipc().tunnel.custom_proxy_url, "");
+    }
+
+    #[test]
+    fn win32_lang_id_mapping_and_os_locale_detection_work() {
+        assert_eq!(map_win32_lang_id_to_locale(0x041F), "tr");
+        assert_eq!(map_win32_lang_id_to_locale(0x0407), "de");
+        assert_eq!(map_win32_lang_id_to_locale(0x040C), "fr");
+        assert_eq!(map_win32_lang_id_to_locale(0x0C0A), "es");
+        assert_eq!(map_win32_lang_id_to_locale(0x0409), "en");
+        assert_eq!(map_win32_lang_id_to_locale(0x0411), "en");
+
+        let detected = detect_os_language();
+        assert!(matches!(
+            detected.as_str(),
+            "tr" | "de" | "fr" | "es" | "en"
+        ));
+        assert!(!BrowserSettings::default().onboarding_completed);
     }
 }

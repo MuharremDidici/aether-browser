@@ -79,6 +79,8 @@ pub struct EcoPolicy {
     pub memory_trim_enabled: bool,
     #[serde(default)]
     pub memory_usage_target_low: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 
 impl EcoPolicy {
@@ -96,6 +98,7 @@ impl EcoPolicy {
                 try_suspend_delay_secs: 0,
                 memory_trim_enabled: false,
                 memory_usage_target_low: false,
+                reduce_motion: false,
             },
             EcoMode::Balanced => Self {
                 mode,
@@ -109,6 +112,7 @@ impl EcoPolicy {
                 try_suspend_delay_secs: 30,
                 memory_trim_enabled: true,
                 memory_usage_target_low: false,
+                reduce_motion: false,
             },
             EcoMode::Eco => Self {
                 mode,
@@ -122,6 +126,7 @@ impl EcoPolicy {
                 try_suspend_delay_secs: 10,
                 memory_trim_enabled: true,
                 memory_usage_target_low: true,
+                reduce_motion: false,
             },
             EcoMode::UltraEco => Self {
                 mode,
@@ -129,12 +134,13 @@ impl EcoPolicy {
                 throttle_background_tabs: true,
                 background_frame_rate: 1,
                 block_heavy_media: true,
-                hardware_acceleration: false,
+                hardware_acceleration: true,
                 aggressive_gc: true,
                 suspend_audioless_background_media: true,
-                try_suspend_delay_secs: 0,
+                try_suspend_delay_secs: 5,
                 memory_trim_enabled: true,
                 memory_usage_target_low: true,
+                reduce_motion: true,
             },
         }
     }
@@ -162,7 +168,11 @@ pub struct ProcessMetric {
     pub tab_title: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Aggregated process & resource telemetry snapshot.
+///
+/// Note: `gpu_cpu_percent` (`gpuCpuPercent` / `gpuProcessCpuPercent`) reports Chromium's
+/// GPU-process CPU usage percentage rather than DXGI GPU shader occupancy.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMetrics {
     pub timestamp: u64,
@@ -171,14 +181,60 @@ pub struct SystemMetrics {
     pub total_memory_mb: u64,
     #[serde(rename = "gpuMemoryMB", alias = "gpuMemoryMb")]
     pub gpu_memory_mb: u64,
+    /// Chromium GPU-process CPU usage percentage (not DXGI shader occupancy).
+    #[serde(alias = "gpuProcessCpuPercent")]
     pub gpu_cpu_percent: f32,
     pub active_tab_count: usize,
     pub hibernated_tab_count: usize,
-    #[serde(rename = "estimatedMemorySavedMB", alias = "estimatedMemorySavedMb")]
+    #[serde(
+        rename = "estimatedMemorySavedMB",
+        alias = "estimatedMemorySavedMb",
+        alias = "estimatedRamSavedMb",
+        alias = "ramSavedMb"
+    )]
     pub estimated_memory_saved_mb: u64,
     pub estimated_cpu_saved_percent: f32,
     pub eco_mode: EcoMode,
     pub processes: Vec<ProcessMetric>,
+}
+
+impl SystemMetrics {
+    /// Returns Chromium GPU-process CPU usage percentage (not DXGI shader occupancy).
+    pub fn gpu_process_cpu_percent(&self) -> f32 {
+        self.gpu_cpu_percent
+    }
+
+    /// Returns estimated RAM saved in megabytes from hibernated tabs and adblocking.
+    pub fn estimated_ram_saved_mb(&self) -> f64 {
+        self.estimated_memory_saved_mb as f64
+    }
+}
+
+impl Serialize for SystemMetrics {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = serializer.serialize_struct("SystemMetrics", 13)?;
+        st.serialize_field("timestamp", &self.timestamp)?;
+        st.serialize_field("totalCpuPercent", &self.total_cpu_percent)?;
+        st.serialize_field("totalMemoryMB", &self.total_memory_mb)?;
+        st.serialize_field("gpuMemoryMB", &self.gpu_memory_mb)?;
+        st.serialize_field("gpuCpuPercent", &self.gpu_cpu_percent)?;
+        st.serialize_field("gpuProcessCpuPercent", &self.gpu_cpu_percent)?;
+        st.serialize_field("activeTabCount", &self.active_tab_count)?;
+        st.serialize_field("hibernatedTabCount", &self.hibernated_tab_count)?;
+        st.serialize_field("estimatedMemorySavedMB", &self.estimated_memory_saved_mb)?;
+        st.serialize_field(
+            "estimatedRamSavedMb",
+            &(self.estimated_memory_saved_mb as f64),
+        )?;
+        st.serialize_field(
+            "estimatedCpuSavedPercent",
+            &self.estimated_cpu_saved_percent,
+        )?;
+        st.serialize_field("ecoMode", &self.eco_mode)?;
+        st.serialize_field("processes", &self.processes)?;
+        st.end()
+    }
 }
 
 #[cfg(test)]

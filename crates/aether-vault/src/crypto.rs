@@ -424,21 +424,36 @@ pub(crate) fn compute_vault_mac(
 }
 
 pub(crate) fn compute_lockout_mac(
+    pepper: &[u8; 32],
     salt_context: &str,
+    header_tag: &str,
     failed_attempts: u32,
     locked_until_ms: Option<u64>,
     last_attempt_ms: Option<u64>,
 ) -> String {
-    let mut msg = Zeroizing::new(Vec::with_capacity(64 + salt_context.len()));
-    msg.extend_from_slice(b"aether-vault:lockout:v1:");
+    let mut msg = Zeroizing::new(Vec::with_capacity(
+        80 + salt_context.len() + header_tag.len(),
+    ));
+    msg.extend_from_slice(b"aether-vault:lockout:v2:");
     msg.extend_from_slice(salt_context.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(header_tag.as_bytes());
     msg.push(0);
     msg.extend_from_slice(&failed_attempts.to_le_bytes());
     msg.extend_from_slice(&locked_until_ms.unwrap_or(0).to_le_bytes());
     msg.push(u8::from(locked_until_ms.is_some()));
     msg.extend_from_slice(&last_attempt_ms.unwrap_or(0).to_le_bytes());
     msg.push(u8::from(last_attempt_ms.is_some()));
-    let mut mac_key: [u8; 32] = Sha256::digest(salt_context.as_bytes()).into();
+
+    let mut key_hasher = Sha256::new();
+    key_hasher.update(b"aether-vault:lockout-mac-key:v2:");
+    key_hasher.update(pepper);
+    key_hasher.update([0u8]);
+    key_hasher.update(salt_context.as_bytes());
+    key_hasher.update([0u8]);
+    key_hasher.update(header_tag.as_bytes());
+    let mut mac_key: [u8; 32] = key_hasher.finalize().into();
+
     let mut tag = hmac_sha256(&mac_key, &msg);
     mac_key.zeroize();
     let encoded = B64.encode(tag);

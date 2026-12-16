@@ -317,9 +317,26 @@ mod tests {
 
         let mut engine = HibernationEngine::new(EcoPolicy::for_mode(EcoMode::Performance));
         assert_eq!(engine.policy().hibernate_after_minutes, 0);
+        assert!(!engine.policy().reduce_motion);
+        assert!(engine.policy().hardware_acceleration);
+        assert_eq!(engine.policy().try_suspend_delay_secs, 0);
+
+        engine.set_eco_mode(EcoMode::Balanced);
+        assert!(!engine.policy().reduce_motion);
+        assert!(engine.policy().hardware_acceleration);
+        assert_eq!(engine.policy().try_suspend_delay_secs, 30);
+
+        engine.set_eco_mode(EcoMode::Eco);
+        assert!(!engine.policy().reduce_motion);
+        assert!(engine.policy().hardware_acceleration);
+        assert_eq!(engine.policy().try_suspend_delay_secs, 10);
+
         engine.set_eco_mode(EcoMode::UltraEco);
         assert_eq!(engine.policy().hibernate_after_minutes, 2);
         assert_eq!(engine.policy().background_frame_rate, 1);
+        assert!(engine.policy().reduce_motion);
+        assert!(engine.policy().hardware_acceleration);
+        assert_eq!(engine.policy().try_suspend_delay_secs, 5);
     }
 
     #[test]

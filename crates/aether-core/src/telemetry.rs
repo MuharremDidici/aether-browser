@@ -28,8 +28,9 @@ impl ProcessRole {
 /// - Reports Windows `PrivateWorkingSetSize` when available (avoiding shared WebView2 DLL double-counting).
 /// - Normalizes CPU% by logical CPU count (0–100% total system scale).
 /// - Scoped strictly to Aether's own PID tree and explicitly registered WebView2 PIDs
-///   so external apps' `msedgewebview2` processes (Teams, Outlook, Widgets) are NEVER included,
-///   and GPU stats are reported honestly from real GPU processes (never fabricated).
+///   so external apps' `msedgewebview2` processes (Teams, Outlook, Widgets) are NEVER included.
+/// - `gpu_cpu_percent` / `gpuProcessCpuPercent` reports Chromium's GPU-process CPU usage
+///   percentage rather than DXGI shader occupancy (never fabricated).
 pub struct TelemetryCollector {
     sys: System,
     self_pid: Pid,
@@ -373,6 +374,12 @@ impl TelemetryCollector {
         ProcessRole::Utility
     }
 
+    /// Collects real OS-level metrics for tracked PIDs.
+    ///
+    /// Uses targeted `ProcessesToUpdate::Some(&self.tracked_pids)` whenever tracked PIDs are
+    /// present, avoiding expensive periodic `ProcessesToUpdate::All` OS-wide scans unless
+    /// `tracked_pids` is empty or full rediscovery is explicitly requested via
+    /// `collect_with_rediscovery(..., true)`.
     pub fn collect(
         &mut self,
         eco_mode: EcoMode,
@@ -381,17 +388,31 @@ impl TelemetryCollector {
         estimated_memory_saved_mb: u64,
         estimated_cpu_saved_percent: f32,
     ) -> SystemMetrics {
+        self.collect_with_rediscovery(
+            eco_mode,
+            active_tab_count,
+            hibernated_tab_count,
+            estimated_memory_saved_mb,
+            estimated_cpu_saved_percent,
+            false,
+        )
+    }
+
+    /// Collects metrics, optionally forcing an explicit full-OS descendant rediscovery scan.
+    pub fn collect_with_rediscovery(
+        &mut self,
+        eco_mode: EcoMode,
+        active_tab_count: usize,
+        hibernated_tab_count: usize,
+        estimated_memory_saved_mb: u64,
+        estimated_cpu_saved_percent: f32,
+        force_rediscover: bool,
+    ) -> SystemMetrics {
         self.tick_count = self.tick_count.wrapping_add(1);
 
-        // Continuously rediscover transitive child processes (e.g. newly spawned GPU/utility
-        // or sub-frame renderer processes) on first tick and every 10 ticks, while preserving
-        // any explicitly registered WebView2 PIDs/roles.
-        if self.tick_count == 1 || self.tick_count.is_multiple_of(10) {
+        if force_rediscover || self.tracked_pids.is_empty() {
             self.rediscover_descendants();
         } else {
-            if self.tracked_pids.is_empty() {
-                self.tracked_pids.push(self.self_pid);
-            }
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&self.tracked_pids),
                 true,
@@ -508,7 +529,22 @@ mod tests {
         // Without an actual GPU child process, GPU metrics must be honestly 0
         assert_eq!(metrics.gpu_memory_mb, 0);
         assert_eq!(metrics.gpu_cpu_percent, 0.0);
+        assert_eq!(metrics.gpu_process_cpu_percent(), 0.0);
+        assert_eq!(metrics.estimated_ram_saved_mb(), 85.0);
         assert!(metrics.total_cpu_percent <= 100.0);
+    }
+
+    #[test]
+    fn collect_uses_targeted_refresh_when_tracked_pids_exist() {
+        let mut collector = TelemetryCollector::new();
+        // `new()` seeds `tracked_pids` with `self_pid`; collecting multiple ticks (including tick 10)
+        // must NOT populate `sys.processes()` with unrelated OS processes.
+        for _ in 0..12 {
+            let metrics = collector.collect(EcoMode::Eco, 1, 0, 0, 0.0);
+            assert_eq!(metrics.processes.len(), 1);
+            assert_eq!(metrics.processes[0].pid, std::process::id());
+        }
+        assert_eq!(collector.sys.processes().len(), 1);
     }
 
     #[test]

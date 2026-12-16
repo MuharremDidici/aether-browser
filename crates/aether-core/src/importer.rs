@@ -83,7 +83,7 @@ struct ChromiumSpec {
     id: &'static str,
     name: &'static str,
     use_roaming: bool,
-    rel_profile_dir: &'static str,
+    rel_user_data_dir: &'static str,
 }
 
 const CHROMIUM_BROWSERS: &[ChromiumSpec] = &[
@@ -91,33 +91,147 @@ const CHROMIUM_BROWSERS: &[ChromiumSpec] = &[
         id: "chrome",
         name: "Google Chrome",
         use_roaming: false,
-        rel_profile_dir: "Google/Chrome/User Data/Default",
+        rel_user_data_dir: "Google/Chrome/User Data",
     },
     ChromiumSpec {
         id: "edge",
         name: "Microsoft Edge",
         use_roaming: false,
-        rel_profile_dir: "Microsoft/Edge/User Data/Default",
+        rel_user_data_dir: "Microsoft/Edge/User Data",
     },
     ChromiumSpec {
         id: "brave",
         name: "Brave",
         use_roaming: false,
-        rel_profile_dir: "BraveSoftware/Brave-Browser/User Data/Default",
+        rel_user_data_dir: "BraveSoftware/Brave-Browser/User Data",
+    },
+    ChromiumSpec {
+        id: "vivaldi",
+        name: "Vivaldi",
+        use_roaming: false,
+        rel_user_data_dir: "Vivaldi/User Data",
     },
     ChromiumSpec {
         id: "opera",
         name: "Opera",
         use_roaming: true,
-        rel_profile_dir: "Opera Software/Opera Stable",
+        rel_user_data_dir: "Opera Software/Opera Stable",
     },
     ChromiumSpec {
         id: "opera-gx",
         name: "Opera GX",
         use_roaming: true,
-        rel_profile_dir: "Opera Software/Opera GX Stable",
+        rel_user_data_dir: "Opera Software/Opera GX Stable",
     },
 ];
+
+fn is_safe_profile_dir_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains(['/', '\\', '\0'])
+        && !matches!(trimmed, "Guest Profile" | "System Profile")
+}
+
+fn has_chromium_profile_artifacts(dir: &Path) -> bool {
+    dir.join("Bookmarks").is_file()
+        || dir.join("History").is_file()
+        || dir.join("Login Data").is_file()
+}
+
+fn discover_chromium_profiles(user_data_dir: &Path) -> Vec<(String, String, PathBuf)> {
+    if !user_data_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut by_key: std::collections::BTreeMap<String, (String, PathBuf)> =
+        std::collections::BTreeMap::new();
+
+    // 1. Inspect Chromium `Local State` (`profile.info_cache`) for named profiles
+    let local_state_path = user_data_dir.join("Local State");
+    if local_state_path.is_file() {
+        if let Ok(raw) = read_bounded_file_string(&local_state_path, 2 * 1024 * 1024) {
+            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                if let Some(cache) = json
+                    .get("profile")
+                    .and_then(|p| p.get("info_cache"))
+                    .and_then(|c| c.as_object())
+                {
+                    for (key, meta) in cache {
+                        if !is_safe_profile_dir_name(key) {
+                            continue;
+                        }
+                        let candidate = user_data_dir.join(key);
+                        if !candidate.is_dir() {
+                            continue;
+                        }
+                        if key != "Default" && !has_chromium_profile_artifacts(&candidate) {
+                            continue;
+                        }
+                        let label = meta
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(key.as_str())
+                            .to_string();
+                        by_key.insert(key.clone(), (label, candidate));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scan `Default` and `Profile <N>` directories directly on disk
+    let default_dir = user_data_dir.join("Default");
+    if default_dir.is_dir() && !by_key.contains_key("Default") {
+        by_key.insert("Default".to_string(), ("Default".to_string(), default_dir));
+    }
+    if let Ok(entries) = fs::read_dir(user_data_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with("Profile ")
+                && is_safe_profile_dir_name(&name)
+                && has_chromium_profile_artifacts(&path)
+            {
+                by_key.entry(name.clone()).or_insert_with(|| (name, path));
+            }
+        }
+    }
+
+    // 3. Support Opera-style direct user-data layout where files live at `user_data_dir` itself
+    if by_key.is_empty() && has_chromium_profile_artifacts(user_data_dir) {
+        by_key.insert(
+            String::new(),
+            ("Default".to_string(), user_data_dir.to_path_buf()),
+        );
+    }
+
+    let mut out: Vec<(String, String, PathBuf)> = by_key
+        .into_iter()
+        .map(|(k, (label, path))| (k, label, path))
+        .collect();
+    fn profile_sort_rank(k: &str) -> (u8, u32, &str) {
+        if k.is_empty() || k == "Default" {
+            (0, 0, k)
+        } else if let Some(num) = k
+            .strip_prefix("Profile ")
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            (1, num, k)
+        } else {
+            (2, u32::MAX, k)
+        }
+    }
+    out.sort_by(|(ka, _, _), (kb, _, _)| profile_sort_rank(ka).cmp(&profile_sort_rank(kb)));
+    out
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ImportedBrowserData {
@@ -163,58 +277,70 @@ pub fn detect_browsers_in_roots(
         let Some(root) = base else {
             continue;
         };
-        let profile_dir = root.join(spec.rel_profile_dir);
-        if !profile_dir.is_dir() {
-            continue;
+        let user_data_dir = root.join(spec.rel_user_data_dir);
+        let profiles = discover_chromium_profiles(&user_data_dir);
+        let multi = profiles.len() > 1;
+
+        for (profile_key, profile_label, profile_dir) in profiles {
+            let bookmarks_file = profile_dir.join("Bookmarks");
+            let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
+                if bookmarks_file.is_file() {
+                    if meta.len() > MAX_DETECT_EXACT_BYTES {
+                        (meta.len() / 220).clamp(1, 50_000) as usize
+                    } else {
+                        read_bounded_file_string(&bookmarks_file, MAX_DETECT_EXACT_BYTES)
+                            .ok()
+                            .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
+                            .map(|v| v.len())
+                            .unwrap_or(0)
+                    }
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
+            let history_file = profile_dir.join("History");
+            let has_history = history_file.is_file();
+            let history_count_estimate = if let Ok(meta) = fs::metadata(&history_file) {
+                if has_history {
+                    if meta.len() > MAX_DETECT_EXACT_BYTES {
+                        (meta.len() / 250).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
+                    } else {
+                        count_sqlite_table_rows(&history_file, "urls").unwrap_or(0)
+                    }
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
+            let has_passwords = profile_dir.join("Login Data").is_file();
+
+            let browser_id = if profile_key.is_empty() || profile_key == "Default" {
+                spec.id.to_string()
+            } else {
+                format!("{}:{profile_key}", spec.id)
+            };
+            let display_name = if multi {
+                format!("{} ({profile_label})", spec.name)
+            } else {
+                spec.name.to_string()
+            };
+
+            found.push(DetectedBrowser {
+                id: browser_id,
+                name: display_name,
+                profile_path: profile_dir.to_string_lossy().to_string(),
+                has_bookmarks: bookmarks_file.is_file() && bookmark_count > 0,
+                bookmark_count_estimate: bookmark_count,
+                has_history,
+                history_count_estimate,
+                has_passwords,
+            });
         }
-
-        let bookmarks_file = profile_dir.join("Bookmarks");
-        let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
-            if bookmarks_file.is_file() {
-                if meta.len() > MAX_DETECT_EXACT_BYTES {
-                    (meta.len() / 220).clamp(1, 50_000) as usize
-                } else {
-                    read_bounded_file_string(&bookmarks_file, MAX_DETECT_EXACT_BYTES)
-                        .ok()
-                        .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
-                        .map(|v| v.len())
-                        .unwrap_or(0)
-                }
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-
-        let history_file = profile_dir.join("History");
-        let has_history = history_file.is_file();
-        let history_count_estimate = if let Ok(meta) = fs::metadata(&history_file) {
-            if has_history {
-                if meta.len() > MAX_DETECT_EXACT_BYTES {
-                    (meta.len() / 250).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
-                } else {
-                    count_sqlite_table_rows(&history_file, "urls").unwrap_or(0)
-                }
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-
-        let has_passwords = profile_dir.join("Login Data").is_file();
-
-        found.push(DetectedBrowser {
-            id: spec.id.into(),
-            name: spec.name.into(),
-            profile_path: profile_dir.to_string_lossy().to_string(),
-            has_bookmarks: bookmarks_file.is_file() && bookmark_count > 0,
-            bookmark_count_estimate: bookmark_count,
-            has_history,
-            history_count_estimate,
-            has_passwords,
-        });
     }
 
     if let Some(roaming) = roaming_app_data {
@@ -400,9 +526,13 @@ fn resolve_chromium_profile_dir(
     local_app_data: Option<&Path>,
     roaming_app_data: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    let (base_id, profile_opt) = match browser_id.split_once(':') {
+        Some((id, prof)) => (id, Some(prof)),
+        None => (browser_id, None),
+    };
     let spec = CHROMIUM_BROWSERS
         .iter()
-        .find(|s| s.id == browser_id)
+        .find(|s| s.id == base_id)
         .ok_or_else(|| format!("Unsupported browser id: {browser_id}"))?;
 
     let base = if spec.use_roaming {
@@ -412,7 +542,26 @@ fn resolve_chromium_profile_dir(
     }
     .ok_or_else(|| "Application data directory not found".to_string())?;
 
-    Ok(base.join(spec.rel_profile_dir))
+    let user_data_dir = base.join(spec.rel_user_data_dir);
+    if let Some(profile_key) = profile_opt {
+        if !is_safe_profile_dir_name(profile_key) {
+            return Err(format!("Invalid browser profile name: {profile_key}"));
+        }
+        return Ok(user_data_dir.join(profile_key));
+    }
+
+    if let Some((_, _, first_dir)) = discover_chromium_profiles(&user_data_dir)
+        .into_iter()
+        .next()
+    {
+        return Ok(first_dir);
+    }
+
+    if spec.use_roaming {
+        Ok(user_data_dir)
+    } else {
+        Ok(user_data_dir.join("Default"))
+    }
 }
 
 /// Recursively parses a Chromium/Edge/Brave/Opera `Bookmarks` JSON file, preserving folder names.
@@ -2460,5 +2609,71 @@ mod tests {
         assert!(copy_file_shared(&partial_dir.join("nonexistent.db"), &dst).is_err());
         assert!(!dst.exists());
         let _ = fs::remove_dir_all(&partial_dir);
+    }
+
+    #[test]
+    fn detects_and_imports_multi_profile_chromium_and_vivaldi() {
+        let root = std::env::temp_dir().join(format!("aether-multi-prof-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_ud = local.join("Google/Chrome/User Data");
+        let chrome_default = chrome_ud.join("Default");
+        let chrome_p1 = chrome_ud.join("Profile 1");
+        let chrome_p2 = chrome_ud.join("Profile 2");
+        fs::create_dir_all(&chrome_default).unwrap();
+        fs::create_dir_all(&chrome_p1).unwrap();
+        fs::create_dir_all(&chrome_p2).unwrap();
+
+        fs::write(
+            chrome_ud.join("Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"},"Guest Profile":{"name":"Guest"}}}}"#,
+        )
+        .unwrap();
+
+        let bm_default = r#"{"roots":{"bookmark_bar":{"name":"Bar","type":"folder","children":[{"type":"url","name":"Home","url":"https://home.example"}]}}}"#;
+        let bm_work = r#"{"roots":{"bookmark_bar":{"name":"Bar","type":"folder","children":[{"type":"url","name":"Work","url":"https://work.example"}]}}}"#;
+        let bm_p2 = r#"{"roots":{"bookmark_bar":{"name":"Bar","type":"folder","children":[{"type":"url","name":"Side","url":"https://side.example"}]}}}"#;
+        fs::write(chrome_default.join("Bookmarks"), bm_default).unwrap();
+        fs::write(chrome_p1.join("Bookmarks"), bm_work).unwrap();
+        fs::write(chrome_p2.join("Bookmarks"), bm_p2).unwrap();
+
+        // Vivaldi with Profile 1 only (no Default directory)
+        let viv_p1 = local.join("Vivaldi/User Data/Profile 1");
+        fs::create_dir_all(&viv_p1).unwrap();
+        fs::write(viv_p1.join("Bookmarks"), bm_work).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), None);
+        let chrome_entries: Vec<&DetectedBrowser> = detected
+            .iter()
+            .filter(|b| b.id == "chrome" || b.id.starts_with("chrome:"))
+            .collect();
+        assert_eq!(chrome_entries.len(), 3);
+        assert_eq!(chrome_entries[0].id, "chrome");
+        assert!(chrome_entries[0].name.contains("Personal"));
+        assert_eq!(chrome_entries[1].id, "chrome:Profile 1");
+        assert!(chrome_entries[1].name.contains("Work"));
+        assert_eq!(chrome_entries[2].id, "chrome:Profile 2");
+
+        // Import from specific Chrome Profile 1 and fallback Vivaldi Profile 1
+        let work_bms =
+            import_bookmarks_from_browser_in_roots("chrome:Profile 1", Some(&local), None).unwrap();
+        assert_eq!(work_bms.len(), 1);
+        assert_eq!(work_bms[0].url, "https://work.example");
+
+        let viv = detected
+            .iter()
+            .find(|b| b.id == "vivaldi:Profile 1")
+            .unwrap();
+        assert_eq!(viv.bookmark_count_estimate, 1);
+        let viv_bms =
+            import_bookmarks_from_browser_in_roots("vivaldi", Some(&local), None).unwrap();
+        assert_eq!(viv_bms[0].url, "https://work.example");
+
+        // Path traversal in profile suffix is rejected
+        assert!(
+            import_bookmarks_from_browser_in_roots("chrome:../Profile 1", Some(&local), None)
+                .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -3,6 +3,7 @@ pub mod history_downloads;
 pub mod sessions_notes;
 pub mod settings_workspaces;
 
+pub use crate::secrets::harden_path_user_only_acl;
 pub use bookmarks::{decode_html_entities, parse_netscape_bookmarks_html};
 pub use history_downloads::is_transient_auth_or_redirect_url;
 
@@ -191,7 +192,9 @@ pub struct StorageManager {
     pub(crate) settings_encrypted_ai_key_raw: Option<String>,
     pub(crate) settings_encrypted_proxy_url_raw: Option<String>,
     pub(crate) bookmarks: Arc<Vec<Bookmark>>,
-    pub(crate) history: Arc<Vec<HistoryEntry>>,
+    pub(crate) history: Vec<HistoryEntry>,
+    pub(crate) history_index: HashMap<String, usize>,
+    pub(crate) history_head_seq: usize,
     pub(crate) last_history_persist_at: Option<Instant>,
     pub(crate) history_dirty: AtomicBool,
     pub(crate) workspaces: Arc<Vec<Workspace>>,
@@ -239,12 +242,24 @@ impl StorageManager {
     /// Returns `Err(WouldBlock)` if another active `StorageManager` holds the lock.
     pub fn try_new(data_dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&data_dir)?;
+        if let Err(err) = harden_path_user_only_acl(&data_dir) {
+            eprintln!(
+                "[aether-storage] warning: could not harden ACL on {}: {err}",
+                data_dir.display()
+            );
+        }
         let lock = try_acquire_profile_lock(&data_dir)?;
         Ok(Self::init_with_lock(data_dir, Some(lock)))
     }
 
     pub fn new(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&data_dir);
+        if let Err(err) = harden_path_user_only_acl(&data_dir) {
+            eprintln!(
+                "[aether-storage] warning: could not harden ACL on {}: {err}",
+                data_dir.display()
+            );
+        }
         let lock = match try_acquire_profile_lock(&data_dir) {
             Ok(file) => Some(file),
             Err(err) => {
@@ -263,7 +278,18 @@ impl StorageManager {
         let sentinel_exists = sentinel_path.exists();
 
         let settings_path = data_dir.join("settings.json");
+        let existing_settings_predates_onboarding = fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.as_object()
+                    .map(|obj| !obj.contains_key("onboardingCompleted"))
+            })
+            .unwrap_or(false);
         let mut settings: BrowserSettings = read_json(&settings_path).unwrap_or_default();
+        if existing_settings_predates_onboarding {
+            settings.onboarding_completed = true;
+        }
         let mut settings_encrypted_ai_key_raw: Option<String> = None;
         let mut settings_encrypted_proxy_url_raw: Option<String> = None;
         let mut migrate_plaintext_secret = false;
@@ -344,7 +370,7 @@ impl StorageManager {
                 .map(|s| s.unclean_shutdown)
                 .unwrap_or(false);
 
-        Self {
+        let mut mgr = Self {
             data_dir,
             _profile_lock: profile_lock,
             writer: BackgroundWriter::spawn(),
@@ -353,7 +379,9 @@ impl StorageManager {
             settings_encrypted_ai_key_raw,
             settings_encrypted_proxy_url_raw,
             bookmarks: Arc::new(bookmarks),
-            history: Arc::new(history),
+            history,
+            history_index: HashMap::new(),
+            history_head_seq: 0,
             last_history_persist_at: None,
             history_dirty: AtomicBool::new(false),
             workspaces: Arc::new(workspaces),
@@ -367,7 +395,9 @@ impl StorageManager {
             downloads: Arc::new(downloads),
             last_download_persist_at: None,
             downloads_dirty: false,
-        }
+        };
+        mgr.rebuild_history_index();
+        mgr
     }
 
     /// Returns `true` if this `StorageManager` currently holds the exclusive `profile.lock`.
@@ -382,11 +412,8 @@ impl StorageManager {
     /// Synchronously flushes all queued debounced writes to disk.
     pub fn flush(&self) {
         if self.history_dirty.swap(false, Ordering::AcqRel) {
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
         }
         self.writer.flush();
     }
@@ -425,11 +452,8 @@ impl Drop for StorageManager {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         if self.history_dirty.swap(false, Ordering::AcqRel) {
-            self.writer.schedule_arc(
-                self.data_dir.join("history.json"),
-                Arc::clone(&self.history),
-                false,
-            );
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
         }
         if self.downloads_dirty {
             self.writer.schedule_arc(
@@ -518,8 +542,27 @@ fn move_file_replace_atomic_win32(tmp: &Path, dest: &Path) -> std::io::Result<()
     Err(std::io::Error::other("MoveFileExW retries exhausted"))
 }
 
+fn is_sensitive_filename(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("vault.enc.json")
+        || name.eq_ignore_ascii_case("vault.hello.json")
+        || name.eq_ignore_ascii_case("vault.lockout.json")
+        || name.eq_ignore_ascii_case("vault.lockout.key")
+        || name.eq_ignore_ascii_case("sync.state.json")
+        || name.eq_ignore_ascii_case("settings.json")
+        || name.to_ascii_lowercase().ends_with(".aethersync")
+}
+
+/// Applies user-only ACL hardening (`harden_path_user_only_acl`) to a sensitive persisted file.
+pub fn harden_sensitive_file(path: &Path) -> Result<(), String> {
+    harden_path_user_only_acl(path)
+}
+
 /// Atomically writes `bytes` to `path` via a synced temp file (`create_new`, `0o600` on Unix)
-/// + OS atomic replace (`MoveFileExW` on Windows, `rename` + parent dir `fsync` on Unix).
+/// + OS atomic replace (`MoveFileExW` on Windows, `rename` + parent dir `fsync` on Unix),
+///   and hardens user-only ACLs on sensitive files.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -567,6 +610,14 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .unwrap_or_else(|| Path::new("."));
         if let Ok(dir) = fs::File::open(parent) {
             let _ = dir.sync_all();
+        }
+    }
+    if is_sensitive_filename(path) {
+        if let Err(err) = harden_sensitive_file(path) {
+            eprintln!(
+                "[aether-storage] warning: could not harden ACL on {}: {err}",
+                path.display()
+            );
         }
     }
     Ok(())
@@ -650,5 +701,42 @@ mod tests {
         drop(reacquired);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onboarding_completed_defaults_false_on_fresh_and_true_on_upgrade_settings() {
+        // Fresh install: no settings.json -> onboarding_completed = false
+        let fresh_dir =
+            std::env::temp_dir().join(format!("aether-onboard-fresh-{}", Uuid::new_v4()));
+        let fresh = StorageManager::new(fresh_dir.clone());
+        assert!(!fresh.settings_ref().onboarding_completed);
+        drop(fresh);
+
+        // Existing legacy settings.json without "onboardingCompleted" -> auto-set true
+        let upgrade_dir =
+            std::env::temp_dir().join(format!("aether-onboard-upgrade-{}", Uuid::new_v4()));
+        fs::create_dir_all(&upgrade_dir).unwrap();
+        fs::write(upgrade_dir.join("settings.json"), r#"{"theme":"nord"}"#).unwrap();
+        let upgraded = StorageManager::new(upgrade_dir.clone());
+        assert!(upgraded.settings_ref().onboarding_completed);
+        assert_eq!(upgraded.settings_ref().theme, "nord");
+        drop(upgraded);
+
+        // Explicit onboardingCompleted: false is respected
+        let explicit_dir =
+            std::env::temp_dir().join(format!("aether-onboard-explicit-{}", Uuid::new_v4()));
+        fs::create_dir_all(&explicit_dir).unwrap();
+        fs::write(
+            explicit_dir.join("settings.json"),
+            r#"{"theme":"dark","onboardingCompleted":false}"#,
+        )
+        .unwrap();
+        let explicit = StorageManager::new(explicit_dir.clone());
+        assert!(!explicit.settings_ref().onboarding_completed);
+        drop(explicit);
+
+        let _ = fs::remove_dir_all(&fresh_dir);
+        let _ = fs::remove_dir_all(&upgrade_dir);
+        let _ = fs::remove_dir_all(&explicit_dir);
     }
 }

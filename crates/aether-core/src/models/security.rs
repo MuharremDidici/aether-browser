@@ -171,6 +171,12 @@ pub struct ShieldConfig {
     pub disabled_filter_lists: Vec<String>,
     #[serde(default)]
     pub custom_filter_urls: Vec<String>,
+    #[serde(default = "default_true")]
+    pub smartscreen_enabled: bool,
+    #[serde(default)]
+    pub strict_origin_isolation: bool,
+    #[serde(default)]
+    pub strict_tracking_prevention: bool,
 }
 
 impl Default for ShieldConfig {
@@ -198,6 +204,9 @@ impl Default for ShieldConfig {
             forgetful_domains: Vec::new(),
             disabled_filter_lists: Vec::new(),
             custom_filter_urls: Vec::new(),
+            smartscreen_enabled: true,
+            strict_origin_isolation: false,
+            strict_tracking_prevention: false,
         }
     }
 }
@@ -590,6 +599,9 @@ mod tests {
         assert!(cfg.doh_enabled);
         assert_eq!(cfg.doh_provider, "cloudflare");
         assert!(cfg.forgetful_domains.is_empty());
+        assert!(cfg.smartscreen_enabled);
+        assert!(!cfg.strict_origin_isolation);
+        assert!(!cfg.strict_tracking_prevention);
 
         let legacy_json = r#"{
             "enabled": true,
@@ -610,6 +622,9 @@ mod tests {
         assert!(parsed.doh_enabled);
         assert_eq!(parsed.doh_provider, "cloudflare");
         assert!(parsed.forgetful_domains.is_empty());
+        assert!(parsed.smartscreen_enabled);
+        assert!(!parsed.strict_origin_isolation);
+        assert!(!parsed.strict_tracking_prevention);
 
         let with_forgetful = r#"{
             "enabled": true,

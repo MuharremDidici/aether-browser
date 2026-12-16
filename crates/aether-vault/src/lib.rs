@@ -285,6 +285,7 @@ impl PasswordVault {
         self.lockout_recorded_mono = None;
         self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
+        self.clear_lockout_pepper();
         self.clear_hello_state();
         self.initialize_fresh_vault(new_master_password)
     }
@@ -1076,6 +1077,76 @@ impl PasswordVault {
         }
     }
 
+    fn lockout_pepper_path(&self) -> PathBuf {
+        match self.vault_file_path.parent() {
+            Some(parent) => parent.join("vault.lockout.key"),
+            None => PathBuf::from("vault.lockout.key"),
+        }
+    }
+
+    fn lockout_pepper_entropy(&self) -> Vec<u8> {
+        format!(
+            "aether-vault:lockout-pepper-v1:{}",
+            self.vault_file_path.to_string_lossy()
+        )
+        .into_bytes()
+    }
+
+    fn lockout_header_tag(&self) -> &str {
+        self.persisted
+            .as_ref()
+            .map(|p| {
+                p.integrity_mac
+                    .as_deref()
+                    .unwrap_or(p.verifier.ciphertext.as_str())
+            })
+            .unwrap_or("")
+    }
+
+    fn load_lockout_pepper(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+        let raw = fs::read_to_string(self.lockout_pepper_path())
+            .map_err(|e| format!("Failed to read lockout pepper: {e}"))?;
+        let mut plain = aether_core::secrets::decrypt_secret_bytes_with_entropy(
+            raw.trim(),
+            &self.lockout_pepper_entropy(),
+        )?;
+        if plain.len() != 32 {
+            plain.zeroize();
+            return Err("Invalid lockout pepper length".to_string());
+        }
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(&plain);
+        plain.zeroize();
+        Ok(out)
+    }
+
+    fn load_or_create_lockout_pepper(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+        if let Ok(existing) = self.load_lockout_pepper() {
+            return Ok(existing);
+        }
+        use rand::RngCore;
+        let mut pepper = Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(&mut *pepper);
+        let sealed = aether_core::secrets::encrypt_secret_bytes_with_entropy(
+            &*pepper,
+            &self.lockout_pepper_entropy(),
+        )?;
+        aether_core::storage::write_bytes_atomic(&self.lockout_pepper_path(), sealed.as_bytes())
+            .map_err(|e| format!("Failed to persist lockout pepper: {e}"))?;
+        Ok(pepper)
+    }
+
+    fn clear_lockout_pepper(&self) {
+        let path = self.lockout_pepper_path();
+        if let Ok(meta) = fs::metadata(&path) {
+            let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
+            if !zeros.is_empty() {
+                let _ = fs::write(&path, &zeros);
+            }
+        }
+        let _ = fs::remove_file(&path);
+    }
+
     fn hello_file_path(&self) -> PathBuf {
         match self.vault_file_path.parent() {
             Some(parent) => parent.join("vault.hello.json"),
@@ -1099,20 +1170,25 @@ impl PasswordVault {
             return;
         };
         let salt_ctx = self.lockout_mac_context();
-        let valid_state = serde_json::from_str::<PersistedLockoutState>(&raw)
-            .ok()
-            .filter(|state| {
-                let Some(ref mac) = state.mac else {
-                    return false;
-                };
-                let expected = compute_lockout_mac(
-                    &salt_ctx,
-                    state.failed_attempts,
-                    state.locked_until_ms,
-                    state.last_attempt_ms,
-                );
-                constant_time_eq(mac.as_bytes(), expected.as_bytes())
-            });
+        let header_tag = self.lockout_header_tag();
+        let valid_state = self.load_lockout_pepper().ok().and_then(|pepper| {
+            serde_json::from_str::<PersistedLockoutState>(&raw)
+                .ok()
+                .filter(|state| {
+                    let Some(ref mac) = state.mac else {
+                        return false;
+                    };
+                    let expected = compute_lockout_mac(
+                        &pepper,
+                        &salt_ctx,
+                        header_tag,
+                        state.failed_attempts,
+                        state.locked_until_ms,
+                        state.last_attempt_ms,
+                    );
+                    constant_time_eq(mac.as_bytes(), expected.as_bytes())
+                })
+        });
 
         if let Some(state) = valid_state {
             self.failed_attempts = state.failed_attempts;
@@ -1137,9 +1213,15 @@ impl PasswordVault {
     }
 
     fn persist_lockout_state(&self) {
+        let Ok(pepper) = self.load_or_create_lockout_pepper() else {
+            return;
+        };
         let salt_ctx = self.lockout_mac_context();
+        let header_tag = self.lockout_header_tag();
         let mac = compute_lockout_mac(
+            &pepper,
             &salt_ctx,
+            header_tag,
             self.failed_attempts,
             self.locked_until_ms,
             self.last_attempt_ms,
@@ -1159,16 +1241,19 @@ impl PasswordVault {
         let path = self.lockout_file_path();
         if let Err(err) = fs::remove_file(&path) {
             if err.kind() != std::io::ErrorKind::NotFound {
-                let salt_ctx = self.lockout_mac_context();
-                let mac = compute_lockout_mac(&salt_ctx, 0, None, None);
-                let zeroed = PersistedLockoutState {
-                    failed_attempts: 0,
-                    locked_until_ms: None,
-                    last_attempt_ms: None,
-                    mac: Some(mac),
-                };
-                if let Ok(bytes) = serde_json::to_vec(&zeroed) {
-                    let _ = aether_core::storage::write_bytes_atomic(&path, &bytes);
+                if let Ok(pepper) = self.load_or_create_lockout_pepper() {
+                    let salt_ctx = self.lockout_mac_context();
+                    let header_tag = self.lockout_header_tag();
+                    let mac = compute_lockout_mac(&pepper, &salt_ctx, header_tag, 0, None, None);
+                    let zeroed = PersistedLockoutState {
+                        failed_attempts: 0,
+                        locked_until_ms: None,
+                        last_attempt_ms: None,
+                        mac: Some(mac),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&zeroed) {
+                        let _ = aether_core::storage::write_bytes_atomic(&path, &bytes);
+                    }
                 }
             }
         }
@@ -2342,6 +2427,100 @@ pub(crate) mod tests {
         v1_vault.reset_vault("ResetMaster#2026").unwrap();
         assert!(!hello_path.exists());
         bad_key.zeroize();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lockout_mac_requires_local_pepper_and_header_tag_rejecting_salt_only_forgery() {
+        use sha2::{Digest, Sha256};
+
+        let dir = temp_dir("lockout-pepper-forgery");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("PepperMaster#2026").unwrap();
+        vault.lock();
+
+        // Trigger legitimate failed attempts and verify roundtrip across reload
+        let mut t = 20_000_000u64;
+        for _ in 0..3 {
+            assert!(!vault.unlock_at("WrongPass!", t).unwrap());
+            t += 1000;
+        }
+        assert!(vault.lockout_file_path().exists());
+        assert!(vault.lockout_pepper_path().exists());
+        drop(vault);
+
+        let reloaded = PasswordVault::new(dir.clone());
+        assert_eq!(reloaded.status().failed_attempts, 3);
+        assert!(reloaded.status().locked_until.is_none());
+        drop(reloaded);
+
+        // Attacker reads plaintext kdf.salt from vault.enc.json and forges a legacy v1 salt-only MAC
+        let raw_vault = fs::read_to_string(dir.join("vault.enc.json")).unwrap();
+        let parsed_vault: PersistedVaultFile = serde_json::from_str(&raw_vault).unwrap();
+        let salt_ctx = parsed_vault.kdf.salt.clone();
+
+        let mut legacy_msg = Vec::new();
+        legacy_msg.extend_from_slice(b"aether-vault:lockout:v1:");
+        legacy_msg.extend_from_slice(salt_ctx.as_bytes());
+        legacy_msg.push(0);
+        legacy_msg.extend_from_slice(&0u32.to_le_bytes());
+        legacy_msg.extend_from_slice(&0u64.to_le_bytes());
+        legacy_msg.push(0);
+        legacy_msg.extend_from_slice(&0u64.to_le_bytes());
+        legacy_msg.push(0);
+        let legacy_key: [u8; 32] = Sha256::digest(salt_ctx.as_bytes()).into();
+        let forged_legacy_mac = B64.encode(crypto::hmac_sha256(&legacy_key, &legacy_msg));
+
+        let forged_json = serde_json::json!({
+            "failedAttempts": 0,
+            "lockedUntilMs": null,
+            "lastAttemptMs": null,
+            "mac": forged_legacy_mac,
+        });
+        fs::write(dir.join("vault.lockout.json"), forged_json.to_string()).unwrap();
+
+        let mut after_salt_forgery = PasswordVault::new(dir.clone());
+        assert_eq!(
+            after_salt_forgery.status().failed_attempts,
+            LOCKOUT_THRESHOLD
+        );
+        assert!(after_salt_forgery.status().locked_until.is_some());
+        assert!(after_salt_forgery.unlock("PepperMaster#2026").is_err());
+
+        // Forgery using kdf.salt + integrityMac without DPAPI pepper (zero pepper) also fails
+        let zero_pepper = [0u8; 32];
+        let forged_zero_pepper_mac = compute_lockout_mac(
+            &zero_pepper,
+            &salt_ctx,
+            parsed_vault.integrity_mac.as_deref().unwrap_or(""),
+            0,
+            None,
+            None,
+        );
+        let forged_zero_json = serde_json::json!({
+            "failedAttempts": 0,
+            "lockedUntilMs": null,
+            "lastAttemptMs": null,
+            "mac": forged_zero_pepper_mac,
+        });
+        fs::write(dir.join("vault.lockout.json"), forged_zero_json.to_string()).unwrap();
+
+        let after_zero_pepper = PasswordVault::new(dir.clone());
+        assert_eq!(
+            after_zero_pepper.status().failed_attempts,
+            LOCKOUT_THRESHOLD
+        );
+        assert!(after_zero_pepper.status().locked_until.is_some());
+
+        // Deleting vault.lockout.key while vault.lockout.json exists also fails safe
+        let _ = fs::remove_file(dir.join("vault.lockout.key"));
+        let after_missing_pepper = PasswordVault::new(dir.clone());
+        assert_eq!(
+            after_missing_pepper.status().failed_attempts,
+            LOCKOUT_THRESHOLD
+        );
+        assert!(after_missing_pepper.status().locked_until.is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }
