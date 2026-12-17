@@ -24,7 +24,7 @@ dirs = "6"
 rust-embed = { version = "8", features = ["compression"] }
 mime_guess = { version = "2", default-features = false }
 tao = "0.32"
-wry = { version = "0.50", default-features = false, features = ["protocol", "os-webview"] }
+http = "1"
 sha2 = "0.10"
 hmac = "0.12"
 aes-gcm = { version = "0.10", features = ["zeroize"] }

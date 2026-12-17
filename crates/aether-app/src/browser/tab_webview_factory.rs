@@ -13,12 +13,9 @@ use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 
-/// Unified tab WebView handle backing `BrowserEngine` (shared-env [`AetherWebView`]
-/// plus `wry::WebView` compatibility for adopted/legacy paths).
+/// Unified tab WebView handle backing `BrowserEngine` (shared-env [`AetherWebView`]).
 pub enum TabWebView {
     Aether(AetherWebView),
-    #[allow(dead_code)]
-    Wry(wry::WebView),
 }
 
 impl AsWebViewRef for TabWebView {
@@ -28,14 +25,12 @@ impl AsWebViewRef for TabWebView {
     ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
         match self {
             Self::Aether(awv) => awv.wv_controller(),
-            Self::Wry(wv) => wv.wv_controller(),
         }
     }
 
     fn wv_eval(&self, js: &str) -> Result<(), String> {
         match self {
             Self::Aether(awv) => awv.wv_eval(js),
-            Self::Wry(wv) => wv.wv_eval(js),
         }
     }
 
@@ -43,7 +38,6 @@ impl AsWebViewRef for TabWebView {
     fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
         match self {
             Self::Aether(awv) => awv.wv_core(),
-            Self::Wry(wv) => wv.wv_core(),
         }
     }
 
@@ -51,7 +45,6 @@ impl AsWebViewRef for TabWebView {
     fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
         match self {
             Self::Aether(awv) => awv.wv_hwnd(),
-            Self::Wry(wv) => wv.wv_hwnd(),
         }
     }
 
@@ -59,14 +52,12 @@ impl AsWebViewRef for TabWebView {
     fn wv_on_reparented(&self, new_parent: windows::Win32::Foundation::HWND) {
         match self {
             Self::Aether(awv) => awv.wv_on_reparented(new_parent),
-            Self::Wry(wv) => wv.wv_on_reparented(new_parent),
         }
     }
 
     fn wv_close(&self) {
         match self {
             Self::Aether(awv) => awv.wv_close(),
-            Self::Wry(wv) => wv.wv_close(),
         }
     }
 }
@@ -81,7 +72,6 @@ impl TabWebView {
                 let _ = url;
                 Err("WebView2 unsupported on non-Windows".to_string())
             }
-            Self::Wry(wv) => wv.load_url(url).map_err(|e| e.to_string()),
         }
     }
 
@@ -92,14 +82,12 @@ impl TabWebView {
             Self::Aether(awv) => awv.url(),
             #[cfg(not(target_os = "windows"))]
             Self::Aether(_) => Err("WebView2 unsupported on non-Windows".to_string()),
-            Self::Wry(wv) => wv.url().map_err(|e| e.to_string()),
         }
     }
 
     pub fn evaluate_script(&self, js: &str) -> Result<(), String> {
         match self {
             Self::Aether(awv) => awv.evaluate_script(js),
-            Self::Wry(wv) => wv.evaluate_script(js).map_err(|e| e.to_string()),
         }
     }
 
@@ -113,7 +101,6 @@ impl TabWebView {
                 let _ = scale_factor;
                 Err("WebView2 unsupported on non-Windows".to_string())
             }
-            Self::Wry(wv) => wv.zoom(scale_factor).map_err(|e| e.to_string()),
         }
     }
 
@@ -126,7 +113,6 @@ impl TabWebView {
                 let _ = visible;
                 Ok(())
             }
-            Self::Wry(wv) => wv.set_visible(visible).map_err(|e| e.to_string()),
         }
     }
 
@@ -136,7 +122,6 @@ impl TabWebView {
             Self::Aether(awv) => awv.is_tunneled(),
             #[cfg(not(target_os = "windows"))]
             Self::Aether(_) => false,
-            Self::Wry(_) => false,
         }
     }
 
@@ -146,7 +131,6 @@ impl TabWebView {
             Self::Aether(awv) => awv.is_private(),
             #[cfg(not(target_os = "windows"))]
             Self::Aether(_) => false,
-            Self::Wry(_) => false,
         }
     }
 }

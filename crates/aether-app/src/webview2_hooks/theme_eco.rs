@@ -74,6 +74,8 @@ const BLOCKED_EXTERNAL_WEBVIEW2_FLAGS: &[&str] = &[
     "user-data-dir",
     "proxy-server",
     "proxy-pac-url",
+    "proxy-bypass-list",
+    "disable-quic",
     "disable-site-isolation-trials",
     "allow-running-insecure-content",
     "ignore-certificate-errors",
@@ -89,6 +91,7 @@ fn is_value_taking_blocked_flag(bare_flag: &str) -> bool {
             | "user-data-dir"
             | "proxy-server"
             | "proxy-pac-url"
+            | "proxy-bypass-list"
             | "load-extension"
             | "disable-extensions-except"
     )
@@ -1240,6 +1243,9 @@ mod tests {
             "--proxy-server=http://evil:9000 ",
             "--proxy-server http://evil:9001 ",
             "--proxy-pac-url=http://evil/proxy.pac ",
+            "--proxy-bypass-list=evil.com ",
+            "--proxy-bypass-list *.evil.com ",
+            "--disable-quic ",
             "--disable-site-isolation-trials ",
             "--allow-running-insecure-content ",
             "--ignore-certificate-errors ",

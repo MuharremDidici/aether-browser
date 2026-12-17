@@ -58,7 +58,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
-use wry::WebView;
 
 pub use focus_cutouts::FocusOwner;
 pub use forgetful::{
@@ -346,7 +345,7 @@ pub struct BrowserEngine {
     pub(super) effective_proxy_port: u16,
     pub(super) shutdown_done: bool,
 
-    pub(super) chrome_webview: Option<Rc<WebView>>,
+    pub(super) chrome_webview: Option<Rc<webview2_hooks::AetherWebView>>,
     pub(super) focus_owner: Cell<FocusOwner>,
     pub(super) suppress_chrome_focus_until: Cell<Option<Instant>>,
     pub(super) tab_webviews: HashMap<String, TabWebView>,
@@ -584,7 +583,7 @@ impl BrowserEngine {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn set_chrome_webview(&mut self, wv: Rc<WebView>) {
+    pub fn set_chrome_webview(&mut self, wv: Rc<webview2_hooks::AetherWebView>) {
         self.chrome_webview = Some(wv);
     }
 
@@ -652,8 +651,12 @@ impl BrowserEngine {
         self.emit("event:app-update-state", json!(state));
     }
 
-    pub fn refresh_chrome_process_pids(&mut self, chrome_webview: &WebView) {
-        self.chrome_process_pids = webview2_hooks::get_webview_process_pids(chrome_webview);
+    pub fn refresh_chrome_process_pids<W: webview2_hooks::AsWebViewRef + ?Sized>(
+        &mut self,
+        chrome_webview: &W,
+    ) {
+        let infos = webview2_hooks::get_webview_process_extended_infos(chrome_webview);
+        self.chrome_process_pids = process_attribution::filter_chrome_process_pids(&infos);
     }
 
     pub fn set_effective_proxy_port(&mut self, port: u16) {

@@ -181,12 +181,13 @@ mod imp {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
         ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
-        ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
     use webview2_com::{
         take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -332,7 +333,16 @@ mod imp {
         if let Ok(guard) = shield.read() {
             set_shield_enabled_hint(guard.config().enabled);
         }
-        let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        if let Ok(core22) = core.cast::<ICoreWebView2_22>() {
+            let _ = core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            );
+        } else {
+            let _ =
+                core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        }
         let env = core
             .cast::<ICoreWebView2_2>()
             .ok()
@@ -402,12 +412,6 @@ mod imp {
                     HeavyMediaBlock,
                 }
 
-                let shield_enabled = GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire);
-                let heavy_media_enabled = block_heavy_media_req.load(Ordering::Relaxed);
-                if !shield_enabled && !heavy_media_enabled {
-                    return Ok(());
-                }
-
                 let Some(args) = args else {
                     return Ok(());
                 };
@@ -419,6 +423,25 @@ mod imp {
                     return Ok(());
                 }
                 let uri = take_pwstr(uri_raw);
+                if super::super::navigation_gate::is_chrome_scheme_uri(&uri) {
+                    if let Some(ref env) = env {
+                        if let Ok(resp) = env.CreateWebResourceResponse(
+                            None,
+                            403,
+                            w!("Forbidden"),
+                            w!("Content-Type: text/plain\r\nCache-Control: no-store"),
+                        ) {
+                            let _ = args.SetResponse(&resp);
+                        }
+                    }
+                    return Ok(());
+                }
+
+                let shield_enabled = GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire);
+                let heavy_media_enabled = block_heavy_media_req.load(Ordering::Relaxed);
+                if !shield_enabled && !heavy_media_enabled {
+                    return Ok(());
+                }
                 if is_fast_bypass_uri(&uri) {
                     return Ok(());
                 }

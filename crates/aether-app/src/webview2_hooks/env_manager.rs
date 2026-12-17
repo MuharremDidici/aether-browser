@@ -175,15 +175,66 @@ impl Default for TabEnvConfig {
 }
 
 pub type CustomProtocolHandler = Arc<
-    dyn Fn(
-            &str,
-            wry::http::Request<Vec<u8>>,
-        ) -> wry::http::Response<std::borrow::Cow<'static, [u8]>>
+    dyn Fn(&str, http::Request<Vec<u8>>) -> http::Response<std::borrow::Cow<'static, [u8]>>
         + Send
         + Sync,
 >;
+pub type ChromeProtocolHandler =
+    Arc<dyn Fn(&str) -> http::Response<std::borrow::Cow<'static, [u8]>> + Send + Sync>;
 pub type IpcMessageHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type IpcOriginVerifier = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Dedicated non-tab profile name for the privileged Chrome UI inside `direct_env`.
+/// Never prefixed with `"ws-"` and never falls back to the user's `Default` profile.
+pub const CHROME_PROFILE_NAME: &str = "aether-chrome";
+
+/// Returns custom schemes to register on an environment: only the Direct environment
+/// receives `configured` (`aether-chrome`), while the Tunneled environment always gets `&[]`.
+pub(crate) fn env_custom_schemes(
+    use_tunneled: bool,
+    configured: &[CustomSchemeConfig],
+) -> &[CustomSchemeConfig] {
+    if use_tunneled {
+        &[]
+    } else {
+        configured
+    }
+}
+
+/// Privileged Chrome UI WebView2 creation specification inside `direct_env`.
+pub struct ChromeWebViewSpec {
+    pub bounds: (i32, i32, i32, i32),
+    pub visible: bool,
+    pub z_order_bottom: bool,
+    pub transparent_background: bool,
+    pub devtools_enabled: bool,
+    pub disable_reputation_checking: bool,
+    pub initial_url: String,
+    pub boot_script: Option<String>,
+    pub expose_window_ipc: bool,
+    pub ipc_handler: Option<IpcMessageHandler>,
+    pub ipc_origin_verifier: Option<IpcOriginVerifier>,
+    pub protocol_handler: Option<ChromeProtocolHandler>,
+}
+
+impl Default for ChromeWebViewSpec {
+    fn default() -> Self {
+        Self {
+            bounds: (0, 0, 1, 1),
+            visible: true,
+            z_order_bottom: true,
+            transparent_background: false,
+            devtools_enabled: cfg!(debug_assertions),
+            disable_reputation_checking: true,
+            initial_url: "aether-chrome://localhost/index.html".to_string(),
+            boot_script: None,
+            expose_window_ipc: true,
+            ipc_handler: None,
+            ipc_origin_verifier: None,
+            protocol_handler: None,
+        }
+    }
+}
 
 /// Per-tab WebView2 creation specification.
 pub struct TabWebViewSpec {
@@ -396,7 +447,6 @@ fn rewrite_custom_protocol_url(
 mod imp {
     use super::*;
     use std::cell::Cell;
-    use std::fmt::Write as _;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{mpsc, Once};
     use std::time::Instant;
@@ -405,9 +455,9 @@ mod imp {
         ICoreWebView2Controller2, ICoreWebView2Controller4, ICoreWebView2CustomSchemeRegistration,
         ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5,
         ICoreWebView2EnvironmentOptions, ICoreWebView2Settings2, ICoreWebView2Settings3,
-        ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings9,
-        ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse, ICoreWebView2_22,
-        COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+        ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings8,
+        ICoreWebView2Settings9, ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse,
+        ICoreWebView2_22, COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
         COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT, COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
@@ -415,7 +465,8 @@ mod imp {
         take_pwstr, BrowserProcessExitedEventHandler, CoreWebView2CustomSchemeRegistration,
         CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-        WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+        NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
+        WebResourceRequestedEventHandler,
     };
     use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
@@ -441,9 +492,10 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindow,
         MsgWaitForMultipleObjects, PeekMessageW, PostQuitMessage, RegisterClassExW, SetParent,
         SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GW_CHILD, HCURSOR,
-        HICON, HWND_TOP, MSG, PM_REMOVE, QS_ALLINPUT, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-        WINDOW_EX_STYLE, WM_QUIT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
+        HICON, HWND_BOTTOM, HWND_TOP, MSG, PM_REMOVE, QS_ALLINPUT, SWP_ASYNCWINDOWPOS,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+        SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_QUIT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+        WS_VISIBLE,
     };
 
     static REGISTER_CONTAINER_CLASS: Once = Once::new();
@@ -491,6 +543,7 @@ mod imp {
         parent: HWND,
         bounds: (i32, i32, i32, i32),
         visible: bool,
+        z_order_bottom: bool,
     ) -> Result<HWND, String> {
         if parent.is_invalid() {
             return Err("Parent HWND is invalid".to_string());
@@ -523,9 +576,14 @@ mod imp {
                 None,
             )
             .map_err(|e| format!("CreateWindowExW failed for tab container: {e}"))?;
+            let insert_after = if z_order_bottom {
+                HWND_BOTTOM
+            } else {
+                HWND_TOP
+            };
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOP),
+                Some(insert_after),
                 0,
                 0,
                 0,
@@ -565,8 +623,8 @@ mod imp {
 
     /// Native Win32 WebView2 wrapper owned directly by Aether's shared environment manager.
     ///
-    /// Exposes COM/HWND accessors and lifecycle methods compatible with `wry::WebView` and
-    /// implements [`super::super::AsWebViewRef`].
+    /// Exposes COM/HWND accessors and lifecycle methods for both the Chrome UI and tab WebViews
+    /// and implements [`super::super::AsWebViewRef`].
     pub struct AetherWebView {
         pub(super) id: String,
         parent: Cell<HWND>,
@@ -907,6 +965,213 @@ mod imp {
             .map_err(|e| format!("WebView2 environment creation failed: {e}"))
     }
 
+    fn create_controller_for_profile_strict(
+        hwnd: HWND,
+        env: &ICoreWebView2Environment,
+        profile_name: &str,
+        is_private: bool,
+    ) -> Result<ICoreWebView2Controller, String> {
+        let trimmed = profile_name.trim();
+        if trimmed.is_empty() {
+            return Err("Strict profile isolation requires a non-empty profile name".to_string());
+        }
+        let (tx, rx) = mpsc::channel();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |error_code, controller| {
+                error_code?;
+                tx.send(controller.ok_or_else(|| windows::core::Error::from(E_POINTER)))
+                    .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+            },
+        ));
+
+        unsafe {
+            let env10 = env.cast::<ICoreWebView2Environment10>().map_err(|e| {
+                format!("ICoreWebView2Environment10 required for strict profile isolation: {e}")
+            })?;
+            let opts = env10
+                .CreateCoreWebView2ControllerOptions()
+                .map_err(|e| format!("CreateCoreWebView2ControllerOptions failed: {e}"))?;
+            opts.SetProfileName(&HSTRING::from(trimmed))
+                .map_err(|e| format!("SetProfileName({trimmed}) failed: {e}"))?;
+            opts.SetIsInPrivateModeEnabled(is_private)
+                .map_err(|e| format!("SetIsInPrivateModeEnabled({is_private}) failed: {e}"))?;
+            env10
+                .CreateCoreWebView2ControllerWithOptions(hwnd, &opts, &handler)
+                .map_err(|e| format!("CreateCoreWebView2ControllerWithOptions failed: {e}"))?;
+        }
+
+        webview2_com::wait_with_pump(rx)
+            .map_err(|e| format!("WebView2 strict controller wait failed: {e}"))?
+            .map_err(|e| format!("WebView2 strict controller creation failed: {e}"))
+    }
+
+    fn apply_chrome_spec_settings(
+        webview: &ICoreWebView2,
+        controller: &ICoreWebView2Controller,
+        spec: &ChromeWebViewSpec,
+    ) -> Result<(), String> {
+        unsafe {
+            let settings = webview
+                .Settings()
+                .map_err(|e| format!("CoreWebView2::Settings failed: {e}"))?;
+            let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
+            let _ = settings.SetIsWebMessageEnabled(true);
+            let _ = settings.SetAreHostObjectsAllowed(false);
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetAreDefaultContextMenusEnabled(false);
+            let _ = settings.SetIsZoomControlEnabled(false);
+            let _ = settings.SetAreDevToolsEnabled(spec.devtools_enabled);
+
+            if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+                let _ = s5.SetIsPinchZoomEnabled(false);
+            }
+            if spec.disable_reputation_checking {
+                if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+                    let _ = s8.SetIsReputationCheckingRequired(false);
+                }
+            }
+            if let Ok(s9) = settings.cast::<ICoreWebView2Settings9>() {
+                let _ = s9.SetIsNonClientRegionSupportEnabled(true);
+            }
+        }
+
+        if spec.transparent_background {
+            let _ = set_controller_transparent_background(controller, true);
+        }
+        let _ = controller
+            .cast::<ICoreWebView2Controller4>()
+            .and_then(|c4| unsafe { c4.SetAllowExternalDrop(false) });
+
+        Ok(())
+    }
+
+    fn attach_chrome_protocol_handler(
+        webview: &ICoreWebView2,
+        env: &ICoreWebView2Environment,
+        protocol_handler: &Option<ChromeProtocolHandler>,
+    ) -> Result<(), String> {
+        let Some(ref cb) = protocol_handler else {
+            return Ok(());
+        };
+        unsafe {
+            let filter = w!("aether-chrome://*");
+            if let Ok(wv22) = webview.cast::<ICoreWebView2_22>() {
+                wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    filter,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+                .map_err(|e| format!("AddWebResourceRequestedFilter failed: {e}"))?;
+            } else {
+                webview
+                    .AddWebResourceRequestedFilter(filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                    .map_err(|e| format!("AddWebResourceRequestedFilter failed: {e}"))?;
+            }
+
+            let env_clone = env.clone();
+            let cb_owned = Arc::clone(cb);
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let req = args.Request()?;
+                let mut uri_raw = PWSTR::null();
+                req.Uri(&mut uri_raw)?;
+                let uri = take_pwstr(uri_raw);
+
+                if crate::assets::is_allowed_chrome_uri(&uri) {
+                    let resp = cb_owned(&uri);
+                    if let Ok(wv_resp) = build_web_resource_response(&env_clone, &resp) {
+                        let _ = args.SetResponse(&wv_resp);
+                    }
+                } else if let Ok(wv_resp) = env_clone.CreateWebResourceResponse(
+                    None,
+                    403,
+                    w!("Forbidden"),
+                    w!("Content-Type: text/plain\r\nCache-Control: no-store"),
+                ) {
+                    let _ = args.SetResponse(&wv_resp);
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            webview
+                .add_WebResourceRequested(&handler, &mut token)
+                .map_err(|e| format!("add_WebResourceRequested failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn attach_chrome_new_window_guard(webview: &ICoreWebView2) -> Result<(), String> {
+        unsafe {
+            let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let _ = args.SetHandled(true);
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            webview
+                .add_NewWindowRequested(&handler, &mut token)
+                .map_err(|e| format!("add_NewWindowRequested failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn attach_chrome_ipc_and_boot_script(
+        webview: &ICoreWebView2,
+        spec: &ChromeWebViewSpec,
+    ) -> Result<(), String> {
+        unsafe {
+            if spec.expose_window_ipc {
+                let ipc_shim = w!(
+                    "Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s => window.chrome.webview.postMessage(s) }) });"
+                );
+                let _ = webview.AddScriptToExecuteOnDocumentCreated(ipc_shim, None);
+            }
+
+            if let Some(ref boot_js) = spec.boot_script {
+                if !boot_js.trim().is_empty() {
+                    let js_h = HSTRING::from(boot_js.as_str());
+                    let _ = webview.AddScriptToExecuteOnDocumentCreated(&js_h, None);
+                }
+            }
+
+            if let Some(ref handler_cb) = spec.ipc_handler {
+                let cb = Arc::clone(handler_cb);
+                let verifier = spec.ipc_origin_verifier.clone();
+                let msg_handler =
+                    WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut source_raw = PWSTR::null();
+                        if args.Source(&mut source_raw).is_err() {
+                            return Ok(());
+                        }
+                        let source = take_pwstr(source_raw);
+                        if let Some(ref verify) = verifier {
+                            if !verify(&source) {
+                                return Ok(());
+                            }
+                        }
+                        let mut msg_raw = PWSTR::null();
+                        if args.TryGetWebMessageAsString(&mut msg_raw).is_ok() {
+                            let msg = take_pwstr(msg_raw);
+                            cb(&source, &msg);
+                        }
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                webview
+                    .add_WebMessageReceived(&msg_handler, &mut token)
+                    .map_err(|e| format!("add_WebMessageReceived failed: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
     fn create_controller_for_profile(
         hwnd: HWND,
         env: &ICoreWebView2Environment,
@@ -1053,14 +1318,14 @@ mod imp {
         protocol: &str,
         wv_req: &ICoreWebView2WebResourceRequest,
         uri: &str,
-    ) -> Result<wry::http::Request<Vec<u8>>, String> {
+    ) -> Result<http::Request<Vec<u8>>, String> {
         let mut method_raw = PWSTR::null();
         wv_req
             .Method(&mut method_raw)
             .map_err(|e| format!("Method failed: {e}"))?;
         let method = take_pwstr(method_raw);
 
-        let mut builder = wry::http::Request::builder().method(method.as_str());
+        let mut builder = http::Request::builder().method(method.as_str());
         if let Ok(headers) = wv_req.Headers() {
             if let Ok(iter) = headers.GetIterator() {
                 let mut has = BOOL::default();
@@ -1124,18 +1389,18 @@ mod imp {
 
     unsafe fn build_web_resource_response(
         env: &ICoreWebView2Environment,
-        resp: &wry::http::Response<std::borrow::Cow<'static, [u8]>>,
+        resp: &http::Response<std::borrow::Cow<'static, [u8]>>,
     ) -> windows::core::Result<ICoreWebView2WebResourceResponse> {
         let status = resp.status();
         let status_code = status.as_u16() as i32;
         let reason = HSTRING::from(status.canonical_reason().unwrap_or("OK"));
-        let mut headers_str = String::new();
+        let mut headers_lines: Vec<String> = Vec::with_capacity(resp.headers().len());
         for (k, v) in resp.headers().iter() {
             if let Ok(val) = v.to_str() {
-                let _ = writeln!(headers_str, "{}: {}", k.as_str(), val);
+                headers_lines.push(format!("{}: {}", k.as_str(), val));
             }
         }
-        let headers_h = HSTRING::from(headers_str);
+        let headers_h = HSTRING::from(headers_lines.join("\r\n"));
         let content = resp.body();
         let stream = if content.is_empty() {
             None
@@ -1199,12 +1464,12 @@ mod imp {
                             }
                         }
                         Err(err) => {
-                            let err_h = HSTRING::from(err);
+                            let stream = SHCreateMemStream(Some(err.as_bytes()));
                             if let Ok(wv_resp) = env_clone.CreateWebResourceResponse(
-                                None,
+                                stream.as_ref(),
                                 400,
                                 w!("Bad Request"),
-                                &err_h,
+                                w!("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store"),
                             ) {
                                 let _ = args.SetResponse(&wv_resp);
                             }
@@ -1464,6 +1729,37 @@ mod imp {
             self.spare = None;
         }
 
+        pub fn invalidate_direct_env(&mut self) {
+            if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
+                self.spare = None;
+            }
+            self.direct_env = None;
+        }
+
+        pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
+            let exited = self.direct_env.as_ref().is_some_and(|m| {
+                if m.exited.load(Ordering::Acquire) {
+                    return true;
+                }
+                let pid = m.browser_pid.load(Ordering::Acquire);
+                if pid == 0 {
+                    return false;
+                }
+                let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+                    return true;
+                };
+                let done = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                done
+            });
+            if exited {
+                self.invalidate_direct_env();
+            }
+            exited
+        }
+
         pub fn invalidate_tunneled_env(&mut self) {
             if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
                 self.spare = None;
@@ -1533,13 +1829,14 @@ mod imp {
                 .as_ref()
                 .is_some_and(|(_, m)| m.user_data_dir == primary_dir);
 
+            let direct_schemes = env_custom_schemes(false, &self.config.custom_schemes);
             let (chosen_dir, env) = if !primary_in_use_by_tunneled {
                 match create_environment(
                     &primary_dir,
                     args.clone(),
                     self.config.enable_browser_extensions,
                     self.config.fluent_overlay_scrollbars,
-                    &self.config.custom_schemes,
+                    direct_schemes,
                 ) {
                     Ok(env) => (primary_dir, env),
                     Err(primary_err) if fallback_dir != primary_dir => {
@@ -1548,7 +1845,7 @@ mod imp {
                             args,
                             self.config.enable_browser_extensions,
                             self.config.fluent_overlay_scrollbars,
-                            &self.config.custom_schemes,
+                            direct_schemes,
                         )
                         .map_err(|fb_err| format!("{primary_err}; fallback failed: {fb_err}"))?;
                         (fallback_dir, env)
@@ -1561,7 +1858,7 @@ mod imp {
                     args,
                     self.config.enable_browser_extensions,
                     self.config.fluent_overlay_scrollbars,
-                    &self.config.custom_schemes,
+                    direct_schemes,
                 )?;
                 (fallback_dir, env)
             };
@@ -1616,13 +1913,14 @@ mod imp {
                 .as_ref()
                 .is_some_and(|m| m.user_data_dir == primary_dir);
 
+            let tunneled_schemes = env_custom_schemes(true, &self.config.custom_schemes);
             let (chosen_dir, env) = if !primary_in_use_by_direct {
                 match create_environment(
                     &primary_dir,
                     args.clone(),
                     self.config.enable_browser_extensions,
                     self.config.fluent_overlay_scrollbars,
-                    &self.config.custom_schemes,
+                    tunneled_schemes,
                 ) {
                     Ok(env) => (primary_dir, env),
                     Err(primary_err) if fallback_dir != primary_dir => {
@@ -1631,7 +1929,7 @@ mod imp {
                             args,
                             self.config.enable_browser_extensions,
                             self.config.fluent_overlay_scrollbars,
-                            &self.config.custom_schemes,
+                            tunneled_schemes,
                         )
                         .map_err(|fb_err| format!("{primary_err}; fallback failed: {fb_err}"))?;
                         (fallback_dir, env)
@@ -1644,7 +1942,7 @@ mod imp {
                     args,
                     self.config.enable_browser_extensions,
                     self.config.fluent_overlay_scrollbars,
-                    &self.config.custom_schemes,
+                    tunneled_schemes,
                 )?;
                 (fallback_dir, env)
             };
@@ -1708,7 +2006,8 @@ mod imp {
             let Ok(env) = self.ensure_env_for(use_tunneled_env, proxy_port) else {
                 return false;
             };
-            let Ok(hwnd) = create_tab_container_hwnd(parent_hwnd, (0, 0, 1, 1), false) else {
+            let Ok(hwnd) = create_tab_container_hwnd(parent_hwnd, (0, 0, 1, 1), false, false)
+            else {
                 return false;
             };
             let Ok(controller) =
@@ -1799,7 +2098,7 @@ mod imp {
                 self.storage_layout.default_ws_uses_default_profile,
             );
             let env = self.ensure_env_for(spec.use_tunneled_env, spec.proxy_port)?;
-            let hwnd = create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible)?;
+            let hwnd = create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible, false)?;
             let controller = match create_controller_for_profile(
                 hwnd,
                 &env,
@@ -1880,6 +2179,91 @@ mod imp {
             }
             Ok(())
         }
+
+        /// Creates the privileged Chrome UI [`AetherWebView`] inside `direct_env` using strict
+        /// `ICoreWebView2Environment10` profile isolation (`SetProfileName("aether-chrome")`,
+        /// never falling back to default profile and never prefixed with `"ws-"`).
+        pub fn create_chrome_webview(
+            &mut self,
+            parent_hwnd: HWND,
+            spec: ChromeWebViewSpec,
+        ) -> Result<AetherWebView, String> {
+            self.invalidate_direct_env_if_exited();
+            let env = self.ensure_direct_env()?;
+            let hwnd = create_tab_container_hwnd(
+                parent_hwnd,
+                spec.bounds,
+                spec.visible,
+                spec.z_order_bottom,
+            )?;
+            let controller = match create_controller_for_profile_strict(
+                hwnd,
+                &env,
+                CHROME_PROFILE_NAME,
+                false,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    return Err(e);
+                }
+            };
+            let webview = match unsafe { controller.CoreWebView2() } {
+                Ok(core) => core,
+                Err(e) => {
+                    unsafe {
+                        let _ = controller.Close();
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    return Err(format!("Controller::CoreWebView2 failed: {e}"));
+                }
+            };
+
+            self.note_controller_created_on_env(false, &webview);
+            let controller_guard = self.acquire_controller_guard(false);
+
+            let awv = AetherWebView {
+                id: "aether-chrome".to_string(),
+                parent: Cell::new(parent_hwnd),
+                hwnd,
+                controller,
+                webview,
+                env,
+                profile_name: CHROME_PROFILE_NAME.to_string(),
+                is_private: false,
+                is_tunneled: false,
+                closed: Cell::new(false),
+                controller_guard,
+            };
+
+            Self::finalize_chrome_webview(&awv, &spec)?;
+            Ok(awv)
+        }
+
+        fn finalize_chrome_webview(
+            awv: &AetherWebView,
+            spec: &ChromeWebViewSpec,
+        ) -> Result<(), String> {
+            apply_chrome_spec_settings(&awv.webview, &awv.controller, spec)?;
+            attach_chrome_protocol_handler(&awv.webview, &awv.env, &spec.protocol_handler)?;
+            attach_chrome_new_window_guard(&awv.webview)?;
+            attach_chrome_ipc_and_boot_script(&awv.webview, spec)?;
+
+            let (x, y, w, h) = spec.bounds;
+            awv.set_bounds(x, y, w, h)?;
+            awv.set_visible(spec.visible)?;
+            if spec.z_order_bottom {
+                super::super::send_webview_to_bottom(awv);
+            }
+
+            let nav_url = spec.initial_url.trim();
+            if !nav_url.is_empty() {
+                awv.load_url(nav_url)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1956,6 +2340,10 @@ mod imp {
             false
         }
         pub fn invalidate_spare(&mut self) {}
+        pub fn invalidate_direct_env(&mut self) {}
+        pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
+            false
+        }
         pub fn invalidate_tunneled_env(&mut self) {}
         pub fn shutdown_direct_env_and_wait(&mut self, _timeout: Duration) -> bool {
             true
@@ -1988,6 +2376,13 @@ mod imp {
         ) -> Result<AetherWebView, String> {
             Err("WebView2 unsupported on non-Windows".to_string())
         }
+        pub fn create_chrome_webview(
+            &mut self,
+            _parent_hwnd: isize,
+            _spec: ChromeWebViewSpec,
+        ) -> Result<AetherWebView, String> {
+            Err("WebView2 unsupported on non-Windows".to_string())
+        }
     }
 }
 
@@ -2000,9 +2395,10 @@ pub use imp::{
 mod tests {
     use super::{
         build_direct_env_args, build_tunneled_env_args, controller_profile_name_for_options,
-        is_custom_protocol_request_uri, profile_name_for_tab, resolve_shared_tab_storage_layout,
-        rewrite_custom_protocol_url, sanitize_profile_name, SharedTabEnvManager, TabEnvConfig,
-        TabWebViewSpec,
+        env_custom_schemes, is_custom_protocol_request_uri, profile_name_for_tab,
+        resolve_shared_tab_storage_layout, rewrite_custom_protocol_url, sanitize_profile_name,
+        ChromeWebViewSpec, CustomSchemeConfig, SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
+        CHROME_PROFILE_NAME,
     };
     use aether_core::models::ShieldConfig;
     use std::collections::HashSet;
@@ -2218,6 +2614,49 @@ mod tests {
         assert_eq!(
             rewrite_custom_protocol_url("https://example.com/", "https", &protos),
             "https://example.com/"
+        );
+    }
+
+    #[test]
+    fn chrome_scheme_isolation_registers_only_on_direct_env_and_isolates_chrome_profile() {
+        let schemes = vec![CustomSchemeConfig {
+            scheme_name: "aether-chrome".to_string(),
+            treat_as_secure: true,
+            has_authority_component: true,
+            allowed_origins: Vec::new(),
+        }];
+
+        // Direct env gets aether-chrome; Tunneled env NEVER registers custom schemes.
+        assert_eq!(env_custom_schemes(false, &schemes), schemes.as_slice());
+        assert!(env_custom_schemes(true, &schemes).is_empty());
+
+        // Chrome UI profile name is strictly "aether-chrome", never prefixed with "ws-",
+        // and never collides with workspace or default tab profiles.
+        assert_eq!(CHROME_PROFILE_NAME, "aether-chrome");
+        assert!(!CHROME_PROFILE_NAME.starts_with("ws-"));
+        let spoofed_ws = profile_name_for_tab("aether-chrome", false);
+        assert_eq!(spoofed_ws, "ws-aether-chrome");
+        assert_ne!(spoofed_ws, CHROME_PROFILE_NAME);
+        assert_ne!(
+            controller_profile_name_for_options(&spoofed_ws, false, true),
+            Some(CHROME_PROFILE_NAME)
+        );
+        assert_ne!(
+            controller_profile_name_for_options("ws-default", false, true),
+            Some(CHROME_PROFILE_NAME)
+        );
+        assert_ne!(
+            controller_profile_name_for_options("ws-default", true, true),
+            Some(CHROME_PROFILE_NAME)
+        );
+
+        let chrome_spec = ChromeWebViewSpec::default();
+        assert!(chrome_spec.z_order_bottom);
+        assert!(chrome_spec.disable_reputation_checking);
+        assert!(chrome_spec.expose_window_ipc);
+        assert_eq!(
+            chrome_spec.initial_url,
+            "aether-chrome://localhost/index.html"
         );
     }
 

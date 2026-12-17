@@ -6,7 +6,7 @@ use crate::browser::{self, BrowserEngine, DetachedLiveTab, DetachedWindowPayload
 use crate::compositor;
 use crate::events::UserEvent;
 use crate::instance_bootstrap;
-use crate::webview2_hooks;
+use crate::webview2_hooks::{self, AetherWebView, ChromeWebViewSpec};
 use crate::window_subclass;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -15,11 +15,10 @@ use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Window, WindowBuilder, WindowId};
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 pub struct BrowserWindow {
     pub window: Window,
-    pub chrome_webview: Rc<WebView>,
+    pub chrome_webview: Rc<AetherWebView>,
     pub engine: BrowserEngine,
     pub last_chrome_phys: (u32, u32),
     pub was_minimized: bool,
@@ -37,7 +36,6 @@ pub struct SingleTabDragState {
 pub struct WindowManagerState {
     pub runtime: Arc<AppRuntime>,
     pub proxy: EventLoopProxy<UserEvent>,
-    pub chrome_web_context: WebContext,
     pub windows: HashMap<WindowId, BrowserWindow>,
     pub window_z_order: Vec<WindowId>,
     pub focused_window_id: Option<WindowId>,
@@ -72,7 +70,7 @@ pub(crate) fn resolve_initial_window_theme(
 }
 
 pub fn resolve_ipc_in_chrome(
-    chrome_webview: &WebView,
+    chrome_webview: &AetherWebView,
     id: &str,
     ok: bool,
     payload: &serde_json::Value,
@@ -81,12 +79,13 @@ pub fn resolve_ipc_in_chrome(
     let _ = webview2_hooks::post_chrome_json(chrome_webview, &json_str);
 }
 
-pub fn emit_to_chrome(chrome_webview: &WebView, channel: &str, payload: &serde_json::Value) {
+pub fn emit_to_chrome(chrome_webview: &AetherWebView, channel: &str, payload: &serde_json::Value) {
     let _ = webview2_hooks::post_chrome_event(chrome_webview, channel, payload);
 }
 
-/// Resolves the isolated WebView2 UserDataFolder for the privileged Chrome UI (`persist:chrome`),
-/// strictly separate from untrusted `persist:personal` (`WebView2Profile`) and workspace profiles.
+/// Resolves the legacy isolated WebView2 UserDataFolder (`persist:chrome`); retained for
+/// storage path boundary tests after unifying `chrome_webview` onto `direct_env`.
+#[allow(dead_code)]
 pub(crate) fn chrome_profile_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     browser::partition_profile_dir(data_dir, "persist:chrome")
 }
@@ -204,6 +203,7 @@ fn sanitize_chrome_ui_external_args(external_args: Option<&str>) -> Option<Strin
 /// no loopback proxy, no `--disable-quic`, no `StrictOriginIsolation`, native occlusion kept
 /// intact, and Edge background bloat (`msSmartScreenProtection`, `msWebOOUI`, Privacy Sandbox)
 /// disabled on the offline `connect-src 'none'` Chrome UI environment.
+#[allow(dead_code)]
 pub(crate) fn build_chrome_ui_args(hardware_accel: bool, external_args: Option<&str>) -> String {
     let mut args = vec![
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames",
@@ -218,49 +218,147 @@ pub(crate) fn build_chrome_ui_args(hardware_accel: bool, external_args: Option<&
     webview2_hooks::theme_eco::merge_mandatory_webview2_args(&base, sanitized_ext.as_deref())
 }
 
+fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
+    let custom = custom_accent_hex.trim();
+    if (accent_id.eq_ignore_ascii_case("custom") || !custom.is_empty())
+        && custom.starts_with('#')
+        && (custom.len() == 4 || custom.len() == 7)
+        && custom[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return custom.to_ascii_lowercase();
+    }
+    match accent_id.trim().to_ascii_lowercase().as_str() {
+        "emerald" => "#10b981",
+        "cyan" => "#06b6d4",
+        "violet" => "#8b5cf6",
+        "rose" => "#f43f5e",
+        "amber" => "#f59e0b",
+        "sky" => "#0ea5e9",
+        "teal" => "#14b8a6",
+        _ => "#6366f1",
+    }
+    .to_string()
+}
+
+/// Builds a tiny, CSP-safe `AddScriptToExecuteOnDocumentCreated` boot script injected into
+/// `chrome_webview` before `Navigate("aether-chrome://localhost/index.html")` so first paint
+/// applies `data-theme`, `html.aether-mica`, and `window.__AETHER_BOOT__` with zero white flash.
+pub(crate) fn build_chrome_boot_script(
+    theme: &str,
+    settings: &aether_core::models::BrowserSettings,
+    mica_active: bool,
+) -> String {
+    let clean_theme = if theme.trim().is_empty() {
+        "dark"
+    } else {
+        theme.trim()
+    };
+    let accent_color = resolve_boot_accent_hex(&settings.accent_id, &settings.custom_accent_hex);
+    let eco_mode = serde_json::to_value(settings.eco.mode)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "eco".to_string());
+    let chrome_style = if (settings.tab_layout == "horizontal"
+        && settings.chrome_style == "spatial")
+        || settings.chrome_style.trim().is_empty()
+    {
+        "island"
+    } else {
+        settings.chrome_style.trim()
+    };
+    let boot_json = serde_json::json!({
+        "theme": clean_theme,
+        "accentColor": accent_color,
+        "micaBackdrop": mica_active,
+        "eco": { "mode": eco_mode },
+        "chromeStyle": chrome_style,
+    })
+    .to_string();
+    format!(
+        "(()=>{{try{{const r=document.documentElement;const b={boot_json};window.__AETHER_BOOT__=b;r.setAttribute('data-theme',b.theme);if(b.micaBackdrop){{r.classList.add('aether-mica');r.setAttribute('data-mica-backdrop','true');}}const t=b.theme;const dk=t==='dark'||t==='midnight'||t==='nord'||t==='rose-pine'||t==='forest'||(t==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(dk)r.classList.add('dark');if(t!=='dark'&&t!=='light'&&t!=='system')r.classList.add('theme-'+t);if(b.eco&&b.eco.mode==='ultra-eco')r.classList.add('eco-reduced-motion','aether-eco');r.style.setProperty('--aether-accent',b.accentColor);}}catch(_){{}}}})();"
+    )
+}
+
+fn window_raw_hwnd(window: &Window) -> isize {
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        window.hwnd()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        0
+    }
+}
+
 fn build_chrome_webview_for_window(
     window: &Window,
     window_id: WindowId,
-    chrome_web_context: &mut WebContext,
     runtime: &Arc<AppRuntime>,
     proxy: EventLoopProxy<UserEvent>,
-) -> Result<WebView, String> {
+    mica_active: bool,
+    initial_theme: &str,
+) -> Result<AetherWebView, String> {
     let initial_phys = window.inner_size();
-    let ipc_proxy = proxy.clone();
-    let mut builder = WebViewBuilder::with_web_context(chrome_web_context)
-        .with_url("aether-chrome://localhost/index.html")
-        .with_bounds(wry::Rect {
-            position: wry::dpi::PhysicalPosition::new(0i32, 0i32).into(),
-            size: wry::dpi::PhysicalSize::new(
-                initial_phys.width.max(1),
-                initial_phys.height.max(1),
+    let boot_script = runtime
+        .storage
+        .lock()
+        .map(|s| build_chrome_boot_script(initial_theme, s.settings_ref(), mica_active))
+        .unwrap_or_else(|_| {
+            build_chrome_boot_script(
+                initial_theme,
+                &aether_core::models::BrowserSettings::default(),
+                mica_active,
             )
-            .into(),
         });
-
-    let ext_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
-    let chrome_args = build_chrome_ui_args(runtime.hardware_acceleration, ext_args.as_deref());
-    if !chrome_args.is_empty() {
-        builder = builder.with_additional_browser_args(&chrome_args);
-    }
-
-    let chrome_webview = builder
-        .with_custom_protocol("aether-chrome".into(), move |_wv_id, request| {
-            crate::assets::handle_aether_protocol(&request.uri().to_string())
-        })
-        .with_ipc_handler(move |req| {
-            let uri = req.uri().to_string();
-            if !should_dispatch_chrome_ipc(&uri) {
-                eprintln!("[aether] dropped IPC message from untrusted URI: {uri}");
-                return;
-            }
+    let ipc_proxy = proxy.clone();
+    let spec = ChromeWebViewSpec {
+        bounds: (
+            0,
+            0,
+            initial_phys.width.max(1) as i32,
+            initial_phys.height.max(1) as i32,
+        ),
+        visible: true,
+        z_order_bottom: true,
+        transparent_background: mica_active,
+        devtools_enabled: cfg!(debug_assertions),
+        disable_reputation_checking: true,
+        initial_url: "aether-chrome://localhost/index.html".to_string(),
+        boot_script: Some(boot_script),
+        expose_window_ipc: true,
+        ipc_handler: Some(Arc::new(move |_source, raw| {
             let _ = ipc_proxy.send_event(UserEvent::IpcRequest {
                 window_id,
-                raw: req.body().to_string(),
+                raw: raw.to_string(),
             });
-        })
-        .build_as_child(window)
-        .map_err(|e| format!("Failed to create Chrome WebView2: {e}"))?;
+        })),
+        ipc_origin_verifier: Some(Arc::new(|uri| {
+            let ok = should_dispatch_chrome_ipc(uri);
+            if !ok {
+                eprintln!("[aether] dropped IPC message from untrusted URI: {uri}");
+            }
+            ok
+        })),
+        protocol_handler: Some(Arc::new(crate::assets::handle_aether_protocol)),
+    };
+
+    let raw_hwnd = window_raw_hwnd(window);
+    let env_mgr = runtime.get_or_init_tab_env_manager(raw_hwnd, None);
+    let chrome_webview = {
+        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_os = "windows")]
+        {
+            let parent = windows::Win32::Foundation::HWND(raw_hwnd as *mut _);
+            mgr.create_chrome_webview(parent, spec)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            mgr.create_chrome_webview(raw_hwnd, spec)
+        }
+    }
+    .map_err(|e| format!("Failed to create Chrome WebView2: {e}"))?;
 
     webview2_hooks::sync_webview_to_client_rect(
         &chrome_webview,
@@ -282,16 +380,8 @@ impl WindowManagerState {
         proxy: EventLoopProxy<UserEvent>,
         startup_urls: Vec<String>,
     ) -> Self {
-        // Isolate the privileged Chrome UI in its own `Profiles/persist_chrome` WebView2
-        // UserDataFolder rather than sharing `WebView2Profile` (`persist:personal`) with untrusted
-        // Personal web tabs. `wry` 0.50.5 binds one `UserDataFolder` per `WebContext` (without
-        // exposing `ICoreWebView2ControllerOptions::put_ProfileName`), and all browser windows
-        // share this single `chrome_web_context` instance so secondary windows add zero extra
-        // Chrome WebView2 environments while keeping `aether-chrome://` and session restore intact.
-        let chrome_dir = chrome_profile_dir(&runtime.data_dir);
-        let _ = std::fs::create_dir_all(&chrome_dir);
         let prune_data_dir = runtime.data_dir.clone();
-        let prune_chrome_dir = chrome_dir.clone();
+        let prune_chrome_dir = chrome_profile_dir(&runtime.data_dir);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
             let _ = instance_bootstrap::prune_stale_chrome_webview_dirs_for(
@@ -302,7 +392,6 @@ impl WindowManagerState {
         Self {
             runtime,
             proxy,
-            chrome_web_context: WebContext::new(Some(chrome_dir)),
             windows: HashMap::new(),
             window_z_order: Vec::new(),
             focused_window_id: None,
@@ -431,9 +520,10 @@ impl WindowManagerState {
         let chrome_wv = match build_chrome_webview_for_window(
             &window,
             window_id,
-            &mut self.chrome_web_context,
             &self.runtime,
             self.proxy.clone(),
+            mica_active,
+            &initial_theme,
         ) {
             Ok(wv) => Rc::new(wv),
             Err(err) => {
@@ -556,28 +646,82 @@ impl WindowManagerState {
         let Some(bw) = self.windows.get_mut(&window_id) else {
             return;
         };
-        match build_chrome_webview_for_window(
+        let (mica_requested, initial_theme) = if bw.engine.is_private_window_context() {
+            let mica = self
+                .runtime
+                .storage
+                .lock()
+                .map(|s| s.settings_ref().mica_backdrop)
+                .unwrap_or(false);
+            (mica, "dark".to_string())
+        } else {
+            self.runtime
+                .storage
+                .lock()
+                .map(|s| {
+                    let cfg = s.settings_ref();
+                    (
+                        cfg.mica_backdrop,
+                        aether_core::models::effective_global_theme(cfg),
+                    )
+                })
+                .unwrap_or_else(|_| (false, "dark".to_string()))
+        };
+        let mica_active = compositor::should_enable_mica_backdrop(mica_requested);
+
+        bw.chrome_webview.close();
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self
+                .runtime
+                .get_or_init_tab_env_manager(window_raw_hwnd(&bw.window), None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = mgr.invalidate_direct_env_if_exited();
+        }
+
+        let mut rebuilt = build_chrome_webview_for_window(
             &bw.window,
             window_id,
-            &mut self.chrome_web_context,
             &self.runtime,
             self.proxy.clone(),
-        ) {
+            mica_active,
+            &initial_theme,
+        );
+        if rebuilt.is_err() && self.runtime.has_tab_env_manager() {
+            // BrowserProcessExited (kind == 0) may have killed the shared direct_env before its
+            // async exit notification arrived; invalidate direct_env and retry once cleanly.
+            let env_mgr = self
+                .runtime
+                .get_or_init_tab_env_manager(window_raw_hwnd(&bw.window), None);
+            {
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.invalidate_direct_env();
+            }
+            rebuilt = build_chrome_webview_for_window(
+                &bw.window,
+                window_id,
+                &self.runtime,
+                self.proxy.clone(),
+                mica_active,
+                &initial_theme,
+            );
+        }
+
+        match rebuilt {
             Ok(new_wv) => {
                 let rc = Rc::new(new_wv);
-                let mica_requested = self
-                    .runtime
-                    .storage
-                    .lock()
-                    .map(|s| s.settings_ref().mica_backdrop)
-                    .unwrap_or(false);
-                if compositor::should_enable_mica_backdrop(mica_requested) {
-                    let _ = webview2_hooks::set_webview_transparent_background(&*rc, true);
+                if mica_active {
+                    let _ = compositor::apply_window_mica_policy(
+                        &bw.window,
+                        &*rc,
+                        &initial_theme,
+                        true,
+                    );
                 }
                 window_subclass::subclass_tab_webview_child(&rc, &bw.window);
                 webview2_hooks::send_webview_to_bottom(&rc);
                 bw.chrome_webview = Rc::clone(&rc);
-                bw.engine.set_chrome_webview(rc);
+                bw.engine.set_chrome_webview(Rc::clone(&rc));
+                bw.engine.refresh_chrome_process_pids(&*rc);
                 bw.engine.layout_webviews(&bw.window);
             }
             Err(err) => {
@@ -713,6 +857,9 @@ impl WindowManagerState {
             // finishes flushing cookies and SQLite WALs in the background (~300ms).
             bw.window.set_visible(false);
             webview2_hooks::cancel_all_downloads();
+            // Release chrome_webview's controller before shutdown_cleanly() so
+            // live_direct_controllers drops to 0 and shutdown_all_and_wait waits for flush/exit.
+            bw.chrome_webview.close();
             if is_app_quit {
                 bw.engine.shutdown_cleanly_for_quit();
             } else {
@@ -1108,5 +1255,29 @@ mod tests {
         assert!(!merged.contains("--remote-debugging-port"));
         assert!(!merged.contains("StrictOriginIsolation"));
         assert!(!merged.contains("CalculateNativeWinOcclusion"));
+    }
+
+    #[test]
+    fn chrome_boot_script_sets_theme_mica_and_boot_payload() {
+        let mut settings = BrowserSettings {
+            theme: "nord".into(),
+            accent_id: "emerald".into(),
+            chrome_style: "spatial".into(),
+            tab_layout: "horizontal".into(),
+            ..Default::default()
+        };
+        settings.eco.mode = aether_core::models::EcoMode::UltraEco;
+
+        let script = super::build_chrome_boot_script("nord", &settings, true);
+        assert!(script.contains("window.__AETHER_BOOT__="));
+        assert!(script.contains("\"theme\":\"nord\""));
+        assert!(script.contains("\"accentColor\":\"#10b981\""));
+        assert!(script.contains("\"micaBackdrop\":true"));
+        assert!(script.contains("\"mode\":\"ultra-eco\""));
+        // Normalized when tabLayout is horizontal + chromeStyle is spatial
+        assert!(script.contains("\"chromeStyle\":\"island\""));
+        assert!(script.contains("setAttribute('data-theme',b.theme)"));
+        assert!(script.contains("classList.add('aether-mica')"));
+        assert!(script.contains("eco-reduced-motion"));
     }
 }
