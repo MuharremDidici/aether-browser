@@ -830,4 +830,58 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }
+
+    #[test]
+    fn prune_stale_chrome_webview_dirs_never_touches_persistent_web_profiles() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "aether-prune-profiles-guard-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let active_chrome = sandbox.join("webview-chrome-active");
+        let stale_chrome = sandbox.join("webview-chrome-stale");
+        std::fs::create_dir_all(&active_chrome).unwrap();
+        std::fs::create_dir_all(&stale_chrome).unwrap();
+
+        let protected_dirs = [
+            sandbox.join("WebView2Profile"),
+            sandbox.join("WebView2Profiles"),
+            sandbox.join("Profiles").join("shared-tabs").join("direct"),
+            sandbox
+                .join("Profiles")
+                .join("shared-tabs")
+                .join("tunneled"),
+            sandbox.join("Profiles").join("shared_direct"),
+            sandbox.join("Profiles").join("shared_tunneled"),
+            sandbox.join("Profiles").join("persist_personal"),
+            sandbox.join("Profiles").join("persist_work"),
+            sandbox.join("Profiles").join("persist_chrome"),
+            sandbox.join("shared_direct"),
+            sandbox.join("shared_tunneled"),
+        ];
+        for dir in &protected_dirs {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("Cookies"), b"keep-me").unwrap();
+        }
+
+        let removed = prune_stale_chrome_webview_dirs_in_with_min_age(
+            &sandbox,
+            &active_chrome,
+            "webview-chrome-",
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(removed, 1);
+        assert!(!stale_chrome.exists());
+        assert!(active_chrome.is_dir());
+
+        let _ = prune_stale_chrome_webview_dirs_for(&sandbox, &active_chrome);
+        for dir in &protected_dirs {
+            assert!(
+                dir.join("Cookies").is_file(),
+                "persistent web profile directory must never be pruned: {}",
+                dir.display()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
 }

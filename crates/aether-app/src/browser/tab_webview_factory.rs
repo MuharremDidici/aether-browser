@@ -261,7 +261,12 @@ impl BrowserEngine {
             TunnelEnvTarget::Tunneled { .. } => true,
             TunnelEnvTarget::FailClosedWaiting => return,
         };
-        let is_private = self.is_tor_ephemeral_private_active();
+        let active_ws_private = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.active_workspace_id)
+            .is_some_and(|w| w.is_private);
+        let is_private = active_ws_private || self.is_tor_ephemeral_private_active();
         let ws_id = self.active_workspace_id.clone();
         let raw_hwnd = window_raw_hwnd(window);
         let env_mgr = self.runtime.get_or_init_tab_env_manager(raw_hwnd, None);
@@ -302,22 +307,23 @@ impl BrowserEngine {
         window: &Window,
     ) {
         let target = resolve_tunnel_env_target(mode, proxy_port);
-        if self.runtime.has_tab_env_manager() {
-            let env_mgr = self
-                .runtime
-                .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
-            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.invalidate_spare();
-            if mode == TunnelMode::Off || proxy_port == 0 {
-                mgr.invalidate_tunneled_env();
-            }
-        }
-
         if target == TunnelEnvTarget::FailClosedWaiting {
+            if self.runtime.has_tab_env_manager() {
+                let env_mgr = self
+                    .runtime
+                    .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
+                let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.invalidate_spare();
+                if mode == TunnelMode::Off || proxy_port == 0 {
+                    mgr.invalidate_tunneled_env();
+                }
+            }
+            self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
             return;
         }
 
         let force_private = self.is_tor_ephemeral_private_active();
+        let mut migrating_ids: Vec<String> = Vec::new();
         let live_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for tid in live_ids {
             let (current_tunneled, current_private) = self
@@ -333,24 +339,93 @@ impl BrowserEngine {
                 force_private,
                 target,
             ) {
-                self.pending_env_migration_tabs.insert(tid);
+                migrating_ids.push(tid);
             } else {
                 self.pending_env_migration_tabs.remove(&tid);
             }
         }
 
+        #[cfg(target_os = "windows")]
+        let sidebar_needs_migration = self.sidebar_webview.as_ref().is_some_and(|swv| {
+            tab_needs_env_migration(
+                swv.is_tunneled(),
+                self.sidebar_proxy_port,
+                swv.is_private(),
+                force_private,
+                target,
+            )
+        });
+        #[cfg(not(target_os = "windows"))]
+        let sidebar_needs_migration = false;
+
+        let reopen_sidebar = if sidebar_needs_migration {
+            let saved = if self.sidebar_open {
+                self.sidebar_app_id
+                    .clone()
+                    .zip(self.sidebar_app_url.clone())
+                    .map(|(id, url)| (id, url, self.sidebar_panel_width))
+            } else {
+                None
+            };
+            // Close the outgoing sidebar controller BEFORE shutting down the outgoing environment
+            // so the shared primary UserDataFolder is cleanly released for the incoming mode.
+            self.reconcile_sidebar_tunnel_env(TunnelMode::Tor, 0, window);
+            saved
+        } else {
+            None
+        };
+
         let visible_ids = self.visible_tab_ids();
-        let mut migrated_any = false;
-        for tid in visible_ids {
-            if self.pending_env_migration_tabs.remove(&tid) {
-                self.migrate_tab_webview_to_current_env(&tid, window);
-                migrated_any = true;
+        let mut visible_to_recreate: Vec<String> = Vec::new();
+        for tid in &migrating_ids {
+            if visible_ids.contains(tid) {
+                visible_to_recreate.push(tid.clone());
             }
+            // Close EVERY outgoing controller (visible and background) so the outgoing
+            // WebView2 browser process can flush cookies and exit cleanly before the incoming
+            // environment opens the same shared UserDataFolder. Background tabs lazy-mount
+            // on the new environment when activated.
+            self.remove_tab_webview(tid);
+        }
+
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self
+                .runtime
+                .get_or_init_tab_env_manager(window_raw_hwnd(window), None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.invalidate_spare();
+            let timeout = webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
+            match target {
+                TunnelEnvTarget::DirectQuic => {
+                    let _ = mgr.shutdown_tunneled_env_and_wait(timeout);
+                }
+                TunnelEnvTarget::Tunneled { proxy_port: next } => {
+                    let _ = mgr.shutdown_direct_env_and_wait(timeout);
+                    if mgr.tunneled_proxy_port().is_some_and(|p| p != next) {
+                        let _ = mgr.shutdown_tunneled_env_and_wait(timeout);
+                    }
+                }
+                TunnelEnvTarget::FailClosedWaiting => {}
+            }
+        }
+
+        let mut migrated_any = false;
+        for tid in visible_to_recreate {
+            self.migrate_tab_webview_to_current_env(&tid, window);
+            migrated_any = true;
         }
         if migrated_any {
             self.layout_webviews(window);
         }
-        self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
+        if let Some((app_id, url, width)) = reopen_sidebar {
+            let _ = self.handle_ipc_sidebar(
+                "sidebar:open-app",
+                &[json!({ "appId": app_id, "url": url, "width": width })],
+                window,
+            );
+        } else if !sidebar_needs_migration {
+            self.reconcile_sidebar_tunnel_env(mode, proxy_port, window);
+        }
         self.warm_spare_tab_if_idle(window);
     }
 
@@ -434,7 +509,7 @@ impl BrowserEngine {
         }
     }
 
-    pub fn cleanup_private_profile_with_mode(&mut self, _sync_remove: bool) {
+    pub fn cleanup_private_profile_with_mode(&mut self, sync_remove: bool) {
         let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for id in all_ids {
             if let Some(wv) = self.tab_webviews.get(&id) {
@@ -452,7 +527,13 @@ impl BrowserEngine {
         if self.runtime.has_tab_env_manager() {
             let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
             let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.invalidate_spare();
+            if sync_remove {
+                mgr.shutdown_all_and_wait(
+                    webview2_hooks::env_manager::DEFAULT_ENV_SHUTDOWN_TIMEOUT,
+                );
+            } else {
+                mgr.invalidate_spare();
+            }
         }
     }
 
@@ -987,6 +1068,35 @@ mod tests {
             false,
             false,
             TunnelEnvTarget::DirectQuic
+        ));
+    }
+
+    #[test]
+    fn normal_tabs_never_enable_inprivate_unless_private_workspace_or_tor_ephemeral() {
+        let spec = crate::webview2_hooks::TabWebViewSpec::new("tab-normal", "ws-default");
+        assert!(!spec.is_private);
+        assert_eq!(
+            crate::webview2_hooks::env_manager::profile_name_for_tab(
+                &spec.workspace_id,
+                spec.is_private
+            ),
+            "ws-default"
+        );
+        // Fast-DPI / DoH / Proxy tunnel modes keep normal tabs non-private (persistent cookies)
+        assert!(!tab_needs_env_migration(
+            true,
+            47189,
+            false,
+            false,
+            TunnelEnvTarget::Tunneled { proxy_port: 47189 }
+        ));
+        // Only tor_ephemeral_private forces non-private tabs to migrate to InPrivate
+        assert!(tab_needs_env_migration(
+            true,
+            47189,
+            false,
+            true,
+            TunnelEnvTarget::Tunneled { proxy_port: 47189 }
         ));
     }
 }

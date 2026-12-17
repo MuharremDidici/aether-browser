@@ -124,10 +124,12 @@ impl BrowserEngine {
             .unmount_partitions(self.mounted_partitions.drain());
         self.chrome_webview = None;
 
+        // Release and wait for shared tab WebView2 environments to flush SQLite cookies/storage
+        // and exit cleanly BEFORE shutting down the local tunnel or exiting the host process.
+        self.cleanup_private_profile_with_mode(true);
         if let Some(ref tunnel) = self.tunnel {
             tunnel.shutdown();
         }
-        self.cleanup_private_profile_with_mode(true);
     }
 
     pub fn spawn_new_browser_window(
