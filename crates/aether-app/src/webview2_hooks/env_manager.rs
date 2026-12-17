@@ -21,6 +21,11 @@ use std::time::Duration;
 /// SQLite cookies/storage and exit cleanly during app shutdown or Direct <-> Tunneled switch.
 pub const DEFAULT_ENV_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
 
+/// Strict finite cap on Win32 messages drained per slice in `pump_pending_messages`.
+/// Prevents nested message-pump livelocks (such as `tao`'s `WM_PAINT` <-> `RDW_INTERNALPAINT`
+/// re-arming cycle during `WindowEvent::CloseRequested`).
+pub(crate) const MAX_PUMP_MSGS_PER_SLICE: usize = 64;
+
 /// Deterministic WebView2 UserDataFolder layout resolved for [`SharedTabEnvManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedTabStorageLayout {
@@ -492,10 +497,10 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindow,
         MsgWaitForMultipleObjects, PeekMessageW, PostQuitMessage, RegisterClassExW, SetParent,
         SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GW_CHILD, HCURSOR,
-        HICON, HWND_BOTTOM, HWND_TOP, MSG, PM_REMOVE, QS_ALLINPUT, SWP_ASYNCWINDOWPOS,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-        SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_QUIT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-        WS_VISIBLE,
+        HICON, HWND_BOTTOM, HWND_TOP, MSG, PM_QS_POSTMESSAGE, PM_QS_SENDMESSAGE, PM_REMOVE,
+        QS_POSTMESSAGE, QS_SENDMESSAGE, QS_TIMER, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+        WINDOW_EX_STYLE, WM_QUIT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
     };
 
     static REGISTER_CONTAINER_CLASS: Once = Once::new();
@@ -1543,10 +1548,24 @@ mod imp {
         }
     }
 
-    fn pump_pending_messages(deferred_quit: &mut Option<i32>) {
+    pub(super) fn pump_pending_messages(deferred_quit: &mut Option<i32>) -> usize {
+        // Pump only posted/sent messages (COM STA marshaling + BrowserProcessExited) with a
+        // strict finite slice cap. Never include `PM_QS_PAINT` so `WM_PAINT` cannot be pulled
+        // out of `tao`'s queue while `event_loop_runner.should_buffer()` is active.
         unsafe {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let mut pumped = 0usize;
+            while pumped < MAX_PUMP_MSGS_PER_SLICE
+                && PeekMessageW(
+                    &mut msg,
+                    None,
+                    0,
+                    0,
+                    PM_REMOVE | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE,
+                )
+                .as_bool()
+            {
+                pumped += 1;
                 if msg.message == WM_QUIT {
                     *deferred_quit = Some(msg.wParam.0 as i32);
                     break;
@@ -1554,6 +1573,7 @@ mod imp {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            pumped
         }
     }
 
@@ -1577,11 +1597,6 @@ mod imp {
             return true;
         }
         let Ok(proc_handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
-            let mut deferred_quit = None;
-            pump_pending_messages(&mut deferred_quit);
-            if let Some(code) = deferred_quit {
-                unsafe { PostQuitMessage(code) };
-            }
             return true;
         };
 
@@ -1608,8 +1623,14 @@ mod imp {
                 break;
             }
             let handles = [proc_handle];
-            let wait_res =
-                unsafe { MsgWaitForMultipleObjects(Some(&handles), false, slice_ms, QS_ALLINPUT) };
+            let wait_res = unsafe {
+                MsgWaitForMultipleObjects(
+                    Some(&handles),
+                    false,
+                    slice_ms,
+                    QS_POSTMESSAGE | QS_SENDMESSAGE | QS_TIMER,
+                )
+            };
             if wait_res == WAIT_OBJECT_0 {
                 exited = true;
                 break;
@@ -2398,7 +2419,7 @@ mod tests {
         env_custom_schemes, is_custom_protocol_request_uri, profile_name_for_tab,
         resolve_shared_tab_storage_layout, rewrite_custom_protocol_url, sanitize_profile_name,
         ChromeWebViewSpec, CustomSchemeConfig, SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
-        CHROME_PROFILE_NAME,
+        CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
     };
     use aether_core::models::ShieldConfig;
     use std::collections::HashSet;
@@ -2658,6 +2679,135 @@ mod tests {
             chrome_spec.initial_url,
             "aether-chrome://localhost/index.html"
         );
+    }
+
+    #[test]
+    fn teardown_message_pump_slice_is_bounded_and_skips_paint() {
+        assert_eq!(MAX_PUMP_MSGS_PER_SLICE, 64);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::time::Duration;
+            use windows::core::{w, PCWSTR};
+            use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+            use windows::Win32::Graphics::Gdi::{
+                RedrawWindow, ValidateRect, HBRUSH, RDW_INTERNALPAINT,
+            };
+            use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, PostQuitMessage,
+                RegisterClassExW, HCURSOR, HICON, WINDOW_EX_STYLE, WM_APP, WM_PAINT, WNDCLASSEXW,
+                WS_OVERLAPPEDWINDOW,
+            };
+
+            static PAINT_COUNT: AtomicUsize = AtomicUsize::new(0);
+            static APP_MSG_COUNT: AtomicUsize = AtomicUsize::new(0);
+            const TEST_APP_MSG: u32 = WM_APP + 17;
+
+            unsafe extern "system" fn test_wnd_proc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                if msg == WM_PAINT {
+                    PAINT_COUNT.fetch_add(1, Ordering::SeqCst);
+                    let _ = ValidateRect(Some(hwnd), None);
+                    return LRESULT(0);
+                }
+                if msg == TEST_APP_MSG {
+                    APP_MSG_COUNT.fetch_add(1, Ordering::SeqCst);
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+
+            assert!(super::wait_for_browser_pid_exit(
+                0,
+                Duration::from_millis(10)
+            ));
+            assert!(super::wait_for_browser_pid_exit(
+                u32::MAX,
+                Duration::from_millis(10)
+            ));
+
+            std::thread::spawn(|| unsafe {
+                PAINT_COUNT.store(0, Ordering::SeqCst);
+                APP_MSG_COUNT.store(0, Ordering::SeqCst);
+
+                let cls = w!("AETHER_PUMP_BOUND_TEST");
+                let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(test_wnd_proc),
+                    hInstance: hinst,
+                    hIcon: HICON::default(),
+                    hCursor: HCURSOR::default(),
+                    hbrBackground: HBRUSH::default(),
+                    lpszClassName: cls,
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    cls,
+                    w!("pump-test"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    100,
+                    100,
+                    None,
+                    None,
+                    Some(hinst),
+                    None,
+                )
+                .expect("CreateWindowExW");
+
+                // Drain any initial window-creation posted messages before arming our test queue.
+                let mut init_quit = None;
+                let _ = super::imp::pump_pending_messages(&mut init_quit);
+                PAINT_COUNT.store(0, Ordering::SeqCst);
+                APP_MSG_COUNT.store(0, Ordering::SeqCst);
+
+                // Arm a pending internal WM_PAINT and post more than MAX_PUMP_MSGS_PER_SLICE
+                // application messages; one pump slice must drain at most 64 posted messages
+                // and must NEVER dispatch WM_PAINT.
+                let _ = RedrawWindow(Some(hwnd), None, None, RDW_INTERNALPAINT);
+                let extra = 10usize;
+                for _ in 0..(MAX_PUMP_MSGS_PER_SLICE + extra) {
+                    PostMessageW(Some(hwnd), TEST_APP_MSG, WPARAM(0), LPARAM(0))
+                        .expect("PostMessageW");
+                }
+
+                let mut deferred_quit = None;
+                let pumped1 = super::imp::pump_pending_messages(&mut deferred_quit);
+                assert!(deferred_quit.is_none());
+                assert_eq!(pumped1, MAX_PUMP_MSGS_PER_SLICE);
+                assert_eq!(
+                    APP_MSG_COUNT.load(Ordering::SeqCst),
+                    MAX_PUMP_MSGS_PER_SLICE
+                );
+                assert_eq!(PAINT_COUNT.load(Ordering::SeqCst), 0);
+
+                let pumped2 = super::imp::pump_pending_messages(&mut deferred_quit);
+                assert_eq!(pumped2, extra);
+                assert_eq!(
+                    APP_MSG_COUNT.load(Ordering::SeqCst),
+                    MAX_PUMP_MSGS_PER_SLICE + extra
+                );
+                assert_eq!(PAINT_COUNT.load(Ordering::SeqCst), 0);
+
+                PostQuitMessage(42);
+                super::imp::pump_pending_messages(&mut deferred_quit);
+                assert_eq!(deferred_quit, Some(42));
+
+                let _ = DestroyWindow(hwnd);
+            })
+            .join()
+            .expect("pump test thread panicked");
+        }
     }
 
     /// Real Edge WebView2 end-to-end persistence gate (isolated in `%TEMP%`, never touches

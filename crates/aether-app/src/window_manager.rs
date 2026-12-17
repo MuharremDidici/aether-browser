@@ -228,6 +228,8 @@ fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
         return custom.to_ascii_lowercase();
     }
     match accent_id.trim().to_ascii_lowercase().as_str() {
+        "cobalt" => "#5b8def",
+        "indigo" => "#6366f1",
         "emerald" => "#10b981",
         "cyan" => "#06b6d4",
         "violet" => "#8b5cf6",
@@ -235,7 +237,7 @@ fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
         "amber" => "#f59e0b",
         "sky" => "#0ea5e9",
         "teal" => "#14b8a6",
-        _ => "#6366f1",
+        _ => "#5b8def",
     }
     .to_string()
 }
@@ -1279,5 +1281,26 @@ mod tests {
         assert!(script.contains("setAttribute('data-theme',b.theme)"));
         assert!(script.contains("classList.add('aether-mica')"));
         assert!(script.contains("eco-reduced-motion"));
+    }
+
+    #[test]
+    fn resolve_boot_accent_hex_defaults_to_cobalt_and_keeps_indigo_explicit() {
+        assert_eq!(super::resolve_boot_accent_hex("cobalt", ""), "#5b8def");
+        assert_eq!(super::resolve_boot_accent_hex("COBALT", ""), "#5b8def");
+        assert_eq!(super::resolve_boot_accent_hex("", ""), "#5b8def");
+        assert_eq!(super::resolve_boot_accent_hex("unknown", ""), "#5b8def");
+        assert_eq!(super::resolve_boot_accent_hex("indigo", ""), "#6366f1");
+        assert_eq!(
+            super::resolve_boot_accent_hex("custom", "#AABBCC"),
+            "#aabbcc"
+        );
+
+        let settings = BrowserSettings {
+            theme: "dark".into(),
+            accent_id: "cobalt".into(),
+            ..Default::default()
+        };
+        let script = super::build_chrome_boot_script("dark", &settings, false);
+        assert!(script.contains("\"accentColor\":\"#5b8def\""));
     }
 }
