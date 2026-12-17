@@ -2,7 +2,6 @@
 //! and parity tests across DPI scales, viewport sizes, layout modes, and themes.
 
 use crate::compositor::{DwmWindowPolicy, WindowGeometryFlags};
-use crate::d2d_backend::{NativeShellAction, NativeShellFrameState};
 use crate::hit_test::{hit_test_shell, HitTestResult};
 use crate::layout::{ShellLayout, ShellLayoutConfig};
 use crate::theme::{ShellThemeTokens, ThemeModifiers, ThemePreset};
@@ -54,45 +53,6 @@ pub fn run_shell_frame_pass(
         policy,
         hit_test,
     }
-}
-
-/// Executes a full native shell frame pass from [`NativeShellFrameState`], returning the
-/// deterministic [`FramePassOutput`] alongside any semantic [`NativeShellAction`] at `pointer_phys`.
-pub fn run_native_frame_state_pass(
-    state: &NativeShellFrameState,
-    pointer_phys: (i32, i32),
-) -> (FramePassOutput, Option<NativeShellAction>) {
-    let layout = state.solve_layout();
-    let tokens = state.theme;
-    let modifiers = ThemeModifiers::new(
-        if state.is_private {
-            crate::theme::PrivateOverride::Enabled
-        } else {
-            crate::theme::PrivateOverride::Disabled
-        },
-        tokens.high_contrast,
-        tokens.eco_reduced_motion,
-    );
-    let policy = DwmWindowPolicy::derive(
-        tokens.preset,
-        modifiers,
-        WindowGeometryFlags {
-            is_maximized: layout.is_maximized,
-            is_fullscreen: layout.is_fullscreen,
-            preferred_backdrop: None,
-        },
-    );
-    let hit_test = hit_test_shell(&layout, pointer_phys.0, pointer_phys.1);
-    let action = state.resolve_action_at(&layout, pointer_phys.0, pointer_phys.1);
-    (
-        FramePassOutput {
-            layout,
-            tokens,
-            policy,
-            hit_test,
-        },
-        action,
-    )
 }
 
 /// Benchmarks `iterations` consecutive [`run_shell_frame_pass`] executions and returns

@@ -730,12 +730,11 @@ describe('Wave 7B Part 2: Mica, Live Thumbnails, Vault Cards/Addresses, GPU Tele
     });
   });
 
-  it('7. Settings sections: ThemeAppearanceSection Mica & Shell Engine controls + PrivacySecuritySection Extensions controls', async () => {
+  it('7. Settings sections: ThemeAppearanceSection Mica controls + PrivacySecuritySection Extensions controls', async () => {
     const api = createPreviewFallbackAPI();
     const updateSpy = vi.spyOn(api.settings, 'update').mockResolvedValue({
       ...DEFAULT_SETTINGS,
       micaBackdrop: true,
-      shellEngine: 'native-d2d',
       extensionsEnabled: false,
     });
     const openInternalPage = vi.fn(async () => {});
@@ -746,7 +745,6 @@ describe('Wave 7B Part 2: Mica, Live Thumbnails, Vault Cards/Addresses, GPU Tele
         tabsOverride={{ openInternalPage }}
         settingsOverride={{
           micaBackdrop: false,
-          shellEngine: 'aura-webview',
           extensionsEnabled: true,
         }}
       >
@@ -767,15 +765,8 @@ describe('Wave 7B Part 2: Mica, Live Thumbnails, Vault Cards/Addresses, GPU Tele
       expect(document.documentElement.classList.contains('aether-mica')).toBe(true);
     });
 
-    // Shell Engine selector + restart hint
-    expect(screen.getByText(translateCached('en', 'settings.restartRequired'))).toBeTruthy();
-    const shellSelect = screen.getByLabelText(
-      translateCached('en', 'settings.shellEngine')
-    ) as HTMLSelectElement;
-    fireEvent.change(shellSelect, { target: { value: 'native-d2d' } });
-    await waitFor(() => {
-      expect(updateSpy).toHaveBeenCalledWith({ shellEngine: 'native-d2d' });
-    });
+    // Legacy dual-mode Shell Engine selector must no longer exist
+    expect(screen.queryByRole('option', { name: /Direct2D/i })).toBeNull();
 
     // Extensions toggle + open aether://extensions button
     fireEvent.click(

@@ -19,7 +19,6 @@ import type {
   BrowserSettings,
   ChromeStyleMode,
   NtpWidgetConfig,
-  ShellEngine,
   ThemeMode,
 } from '@shared/types';
 import { useI18n } from '../../i18n';
@@ -977,29 +976,6 @@ export const ThemeAppearanceSection: React.FC<{
               });
             }}
           />
-        </div>
-
-        <div className="pt-2 border-t border-chrome flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[13px] font-semibold">{t('settings.shellEngine')}</span>
-              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10.5px] font-medium">
-                {t('settings.restartRequired')}
-              </span>
-            </div>
-            <p className="text-[11px] text-chrome-muted mt-0.5">{t('settings.shellEngineDesc')}</p>
-          </div>
-          <select
-            aria-label={t('settings.shellEngine')}
-            value={settings.shellEngine ?? 'aura-webview'}
-            onChange={(e) =>
-              updateSetting({ shellEngine: e.target.value as ShellEngine })
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] text-chrome shrink-0"
-          >
-            <option value="aura-webview">{t('settings.shellEngineAura')}</option>
-            <option value="native-d2d">{t('settings.shellEngineNativeD2d')}</option>
-          </select>
         </div>
       </SettingCard>
 

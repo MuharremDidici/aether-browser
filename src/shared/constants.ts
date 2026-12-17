@@ -199,7 +199,6 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   shortcutOverrides: {},
   onboardingCompleted: false,
   micaBackdrop: false,
-  shellEngine: 'aura-webview',
   extensionsEnabled: true,
 };
 

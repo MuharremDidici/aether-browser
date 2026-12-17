@@ -30,7 +30,6 @@ export type ThemeMode =
   | 'paper';
 export type TabLayoutMode = 'horizontal' | 'vertical';
 export type ChromeStyleMode = 'island' | 'spatial' | 'classic';
-export type ShellEngine = 'aura-webview' | 'native-d2d';
 export type SidebarPanel =
   | 'none'
   | 'bookmarks'
@@ -604,7 +603,6 @@ export interface BrowserSettings {
   shortcutOverrides?: Record<string, string>;
   onboardingCompleted?: boolean;
   micaBackdrop?: boolean;
-  shellEngine?: ShellEngine;
   extensionsEnabled?: boolean;
 }
 

@@ -1422,10 +1422,6 @@ const fr: TranslationDictionary = {
   "tunnel.tunneledModeBadge": "Proxy tunnellisé",
   "settings.micaBackdrop": "Arrière-plan Windows Mica",
   "settings.micaBackdropDesc": "Applique le matériau translucide Windows 11 Mica derrière le cadre du navigateur",
-  "settings.shellEngine": "Moteur de rendu du shell",
-  "settings.shellEngineDesc": "Choisissez entre l’interface standard Aura WebView2 et le shell expérimental natif Direct2D",
-  "settings.shellEngineAura": "Aura WebView2 (Par défaut)",
-  "settings.shellEngineNativeD2d": "Shell natif Direct2D",
   "settings.extensionsSection": "Extensions",
 };
 

@@ -221,9 +221,10 @@ fn extensions_manifest_and_permissions_roundtrip_and_persist() {
 fn wave5_settings_tunnel_and_tab_fields_preserve_backward_compat() {
     let legacy_settings: BrowserSettings = serde_json::from_str(r#"{"theme":"nord"}"#).unwrap();
     assert!(!legacy_settings.mica_backdrop);
-    assert_eq!(legacy_settings.shell_engine, "aura-webview");
     assert!(legacy_settings.extensions_enabled);
 
+    // Users who previously saved `"shellEngine": "native-d2d"` in settings.json must
+    // still deserialize cleanly into the unified single-shell BrowserSettings without error.
     let wave5_settings: BrowserSettings = serde_json::from_str(
         r#"{
             "micaBackdrop": true,
@@ -233,8 +234,9 @@ fn wave5_settings_tunnel_and_tab_fields_preserve_backward_compat() {
     )
     .unwrap();
     assert!(wave5_settings.mica_backdrop);
-    assert_eq!(wave5_settings.shell_engine, "native-d2d");
     assert!(!wave5_settings.extensions_enabled);
+    let serialized = serde_json::to_string(&wave5_settings).unwrap();
+    assert!(!serialized.contains("shellEngine"));
 
     let legacy_tunnel: TunnelConfig = serde_json::from_str(r#"{"mode":"tor"}"#).unwrap();
     assert!(legacy_tunnel.tor_bridges.is_empty());

@@ -10,7 +10,6 @@ mod installer;
 mod instance_bootstrap;
 mod limiter;
 mod locale_strings;
-mod native_shell_window;
 mod translator;
 mod updater;
 mod user_event_dispatch;
@@ -95,49 +94,6 @@ fn main() {
         proxy.clone(),
         custom_pipe_dir.as_deref(),
     );
-
-    let settings_shell_engine = runtime
-        .storage
-        .lock()
-        .map(|s| s.settings_ref().shell_engine.clone())
-        .unwrap_or_else(|_| "aura-webview".to_string());
-    let effective_shell_engine = resolve_effective_shell_engine(
-        cli_overrides.shell_engine_override.as_deref(),
-        &settings_shell_engine,
-    );
-
-    if effective_shell_engine == "native-d2d" {
-        let mut native_win = match native_shell_window::NativeShellWindow::create(
-            &event_loop,
-            Arc::clone(&runtime),
-            proxy.clone(),
-            launch_opts.startup_urls,
-        ) {
-            Ok(win) => win,
-            Err(err) => {
-                instance_bootstrap::show_fatal_error("Aether Native Shell Error", &err);
-                return;
-            }
-        };
-        let native_wid = native_win.window_id();
-        event_loop.run(move |event, _target, control_flow| {
-            *control_flow = ControlFlow::Wait;
-            match event {
-                Event::WindowEvent {
-                    window_id, event, ..
-                } if window_id == native_wid => {
-                    native_win.handle_window_event(event, control_flow);
-                }
-                Event::UserEvent(user_event) => {
-                    native_win.handle_user_event(user_event, control_flow);
-                }
-                Event::RedrawRequested(window_id) if window_id == native_wid => {
-                    native_win.render();
-                }
-                _ => {}
-            }
-        });
-    }
 
     let mut mgr = window_manager::WindowManagerState::new(
         Arc::clone(&runtime),
@@ -373,15 +329,6 @@ fn format_profile_locked_message(data_dir: &std::path::Path) -> String {
 struct CliLaunchOverrides {
     profile_id: String,
     user_data_dir: Option<std::path::PathBuf>,
-    shell_engine_override: Option<String>,
-}
-
-fn normalize_shell_engine_flag(raw: &str) -> Option<String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "native-d2d" | "native" | "d2d" => Some("native-d2d".to_string()),
-        "aura-webview" | "aura" | "webview" => Some("aura-webview".to_string()),
-        _ => None,
-    }
 }
 
 fn parse_cli_launch_overrides<I, S>(args: I) -> CliLaunchOverrides
@@ -396,15 +343,12 @@ where
         .collect();
     let mut profile_id = "default".to_string();
     let mut user_data_dir: Option<std::path::PathBuf> = None;
-    let mut shell_engine_override: Option<String> = None;
 
     let mut i = 0usize;
     while i < raw_vec.len() {
         let arg = raw_vec[i].as_str();
         let lower = arg.to_ascii_lowercase();
-        if lower == "--native-shell" {
-            shell_engine_override = Some("native-d2d".to_string());
-        } else if let Some((_, val)) = arg.split_once('=') {
+        if let Some((_, val)) = arg.split_once('=') {
             let key = lower.split_once('=').map(|(k, _)| k).unwrap_or("");
             let trimmed = val.trim();
             match key {
@@ -413,11 +357,6 @@ where
                 }
                 "--user-data-dir" if !trimmed.is_empty() && !trimmed.starts_with("--") => {
                     user_data_dir = Some(std::path::PathBuf::from(trimmed));
-                }
-                "--shell" => {
-                    if let Some(norm) = normalize_shell_engine_flag(trimmed) {
-                        shell_engine_override = Some(norm);
-                    }
                 }
                 _ => {}
             }
@@ -435,13 +374,6 @@ where
                     i += 1;
                 }
             }
-        } else if lower == "--shell" {
-            if let Some(next) = raw_vec.get(i + 1).map(|s| s.trim()) {
-                if let Some(norm) = normalize_shell_engine_flag(next) {
-                    shell_engine_override = Some(norm);
-                    i += 1;
-                }
-            }
         }
         i += 1;
     }
@@ -449,7 +381,6 @@ where
     CliLaunchOverrides {
         profile_id,
         user_data_dir,
-        shell_engine_override,
     }
 }
 
@@ -485,13 +416,6 @@ fn resolve_custom_pipe_dir(
     } else {
         None
     }
-}
-
-fn resolve_effective_shell_engine(cli_override: Option<&str>, settings_engine: &str) -> String {
-    cli_override
-        .and_then(normalize_shell_engine_flag)
-        .or_else(|| normalize_shell_engine_flag(settings_engine))
-        .unwrap_or_else(|| "aura-webview".to_string())
 }
 
 fn is_critical_window_event(event: &WindowEvent<'_>) -> bool {
@@ -788,24 +712,22 @@ mod tests {
     }
 
     #[test]
-    fn cli_profile_user_data_dir_and_native_shell_overrides_resolve_cleanly() {
+    fn cli_profile_and_user_data_dir_overrides_resolve_cleanly() {
         let def = super::parse_cli_launch_overrides(["aether-browser.exe"]);
         assert_eq!(def.profile_id, "default");
         assert_eq!(def.user_data_dir, None);
-        assert_eq!(def.shell_engine_override, None);
 
         let parsed = super::parse_cli_launch_overrides([
             "aether-browser.exe",
             "--profile=Work_01",
             "--user-data-dir=C:\\AetherRoot",
-            "--native-shell",
+            "--unknown-legacy-flag",
         ]);
         assert_eq!(parsed.profile_id, "Work_01");
         assert_eq!(
             parsed.user_data_dir,
             Some(std::path::PathBuf::from("C:\\AetherRoot"))
         );
-        assert_eq!(parsed.shell_engine_override.as_deref(), Some("native-d2d"));
 
         let base = super::resolve_base_data_dir(
             parsed.user_data_dir.as_deref(),
@@ -827,24 +749,6 @@ mod tests {
             std::path::PathBuf::from("C:\\AetherRoot")
                 .join("profiles")
                 .join("bad")
-        );
-
-        let aura_override =
-            super::parse_cli_launch_overrides(["aether-browser.exe", "--shell=aura-webview"]);
-        assert_eq!(
-            super::resolve_effective_shell_engine(
-                aura_override.shell_engine_override.as_deref(),
-                "native-d2d"
-            ),
-            "aura-webview"
-        );
-        assert_eq!(
-            super::resolve_effective_shell_engine(None, "native-d2d"),
-            "native-d2d"
-        );
-        assert_eq!(
-            super::resolve_effective_shell_engine(None, "unknown"),
-            "aura-webview"
         );
     }
 }

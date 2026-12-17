@@ -106,10 +106,6 @@ fn default_chrome_style() -> String {
     "island".into()
 }
 
-fn default_shell_engine() -> String {
-    "aura-webview".into()
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteBoostConfig {
@@ -337,8 +333,6 @@ pub struct BrowserSettings {
     pub onboarding_completed: bool,
     #[serde(default)]
     pub mica_backdrop: bool,
-    #[serde(default = "default_shell_engine")]
-    pub shell_engine: String,
     #[serde(default = "default_true")]
     pub extensions_enabled: bool,
 }
@@ -389,7 +383,6 @@ impl Default for BrowserSettings {
             shortcut_overrides: HashMap::new(),
             onboarding_completed: false,
             mica_backdrop: false,
-            shell_engine: default_shell_engine(),
             extensions_enabled: true,
         }
     }
@@ -859,5 +852,26 @@ mod tests {
             "tr" | "de" | "fr" | "es" | "en"
         ));
         assert!(!BrowserSettings::default().onboarding_completed);
+    }
+
+    #[test]
+    fn legacy_shell_engine_native_d2d_json_deserializes_cleanly_without_error() {
+        let legacy_native_d2d_json = r#"{
+            "theme": "nord",
+            "micaBackdrop": true,
+            "shellEngine": "native-d2d",
+            "extensionsEnabled": false
+        }"#;
+        let parsed: BrowserSettings = serde_json::from_str(legacy_native_d2d_json)
+            .expect("settings.json with legacy shellEngine=native-d2d must deserialize cleanly");
+        assert_eq!(parsed.theme, "nord");
+        assert!(parsed.mica_backdrop);
+        assert!(!parsed.extensions_enabled);
+
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert!(
+            !reserialized.contains("shellEngine"),
+            "removed shellEngine key should not be re-emitted on save"
+        );
     }
 }

@@ -1422,10 +1422,6 @@ const de: TranslationDictionary = {
   "tunnel.tunneledModeBadge": "Getunnelter Proxy",
   "settings.micaBackdrop": "Windows-Mica-Hintergrund",
   "settings.micaBackdropDesc": "Wendet einen durchscheinenden Windows-11-Mica-Effekt hinter dem Browserrahmen an",
-  "settings.shellEngine": "Shell-Rendering-Engine",
-  "settings.shellEngineDesc": "Zwischen dem Standard-Aura-WebView2-Chrome und der experimentellen nativen Direct2D-Shell wählen",
-  "settings.shellEngineAura": "Aura WebView2 (Standard)",
-  "settings.shellEngineNativeD2d": "Native Direct2D-Shell",
   "settings.extensionsSection": "Erweiterungen",
 };
 

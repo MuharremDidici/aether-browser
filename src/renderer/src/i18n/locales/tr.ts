@@ -1422,10 +1422,6 @@ const tr: TranslationDictionary = {
   "tunnel.tunneledModeBadge": "Tünellenmiş Vekil",
   "settings.micaBackdrop": "Windows Mica Arka Planı",
   "settings.micaBackdropDesc": "Tarayıcı çerçevesinin arkasında yarı saydam Windows 11 Mica malzemesi uygular",
-  "settings.shellEngine": "Kabuk İşleme Motoru",
-  "settings.shellEngineDesc": "Standart Aura WebView2 arayüzü veya deneysel Yerel Direct2D kabuğu arasında seçim yapın",
-  "settings.shellEngineAura": "Aura WebView2 (Varsayılan)",
-  "settings.shellEngineNativeD2d": "Yerel Direct2D Kabuğu",
   "settings.extensionsSection": "Uzantılar",
 };
 
