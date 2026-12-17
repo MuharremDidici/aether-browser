@@ -16,6 +16,7 @@ export interface AccentPreset {
   id: string;
   label: string;
   hex: string;
+  lightHex?: string;
   hover: string;
   soft: string;
 }
@@ -41,11 +42,11 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'dark',
     labelKey: 'settings.themeDark',
     swatches: {
-      bg: '#0e1016',
-      surface: '#161a24',
-      elevated: '#1f2433',
-      border: 'rgba(255,255,255,0.08)',
-      text: '#f3f5f9',
+      bg: '#111216',
+      surface: '#181a20',
+      elevated: '#232630',
+      border: 'rgba(255,255,255,0.075)',
+      text: '#f2f4f8',
     },
   },
   {
@@ -53,11 +54,11 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'light',
     labelKey: 'settings.themeLight',
     swatches: {
-      bg: '#eceff5',
+      bg: '#f3f4f6',
       surface: '#ffffff',
-      elevated: '#e6eaf2',
-      border: '#d3dae8',
-      text: '#0f172a',
+      elevated: '#e5e7eb',
+      border: 'rgba(15,23,42,0.10)',
+      text: '#111827',
     },
   },
   {
@@ -135,6 +136,14 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
 ];
 
 export const ACCENT_PRESETS: AccentPreset[] = [
+  {
+    id: 'cobalt',
+    label: 'Cobalt',
+    hex: '#5b8def',
+    lightHex: '#2563eb',
+    hover: '#7ca5f5',
+    soft: 'rgba(91, 141, 239, 0.16)',
+  },
   { id: 'indigo', label: 'Indigo', hex: '#6366f1', hover: '#818cf8', soft: 'rgba(99, 102, 241, 0.18)' },
   { id: 'emerald', label: 'Emerald', hex: '#10b981', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.18)' },
   { id: 'cyan', label: 'Cyan', hex: '#06b6d4', hover: '#22d3ee', soft: 'rgba(6, 182, 212, 0.18)' },
@@ -342,9 +351,9 @@ export function isDarkTheme(theme: ThemeMode): boolean {
 
 export function getSavedAccentId(): string {
   try {
-    return localStorage.getItem(ACCENT_STORAGE_KEY) || 'indigo';
+    return localStorage.getItem(ACCENT_STORAGE_KEY) || 'cobalt';
   } catch {
-    return 'indigo';
+    return 'cobalt';
   }
 }
 
@@ -379,14 +388,16 @@ export function saveCustomAccentHex(hex: string): void {
 
 export function resolveActiveAccent(
   accentId: string,
-  customAccentHex?: string
+  customAccentHex?: string,
+  darkPolarity = true
 ): { id: string; hex: string; isCustom: boolean } {
   const custom = normalizeHexColor(customAccentHex);
   if ((accentId === 'custom' || Boolean(custom)) && custom && (accentId === 'custom' || !ACCENT_PRESETS.some((p) => p.id === accentId))) {
     return { id: 'custom', hex: custom, isCustom: true };
   }
   const preset = ACCENT_PRESETS.find((p) => p.id === accentId) ?? ACCENT_PRESETS[0]!;
-  return { id: preset.id, hex: preset.hex, isCustom: false };
+  const hex = !darkPolarity && preset.lightHex ? preset.lightHex : preset.hex;
+  return { id: preset.id, hex, isCustom: false };
 }
 
 export function getEffectiveSurfaceHex(theme: ThemeMode, highContrast = false): string {
@@ -495,23 +506,32 @@ export function applyThemeToDocument(
       : accentId === 'custom'
         ? getSavedCustomAccentHex()
         : undefined;
-  const activeAccent = resolveActiveAccent(accentId, effectiveCustomHex);
+  const activeAccent = effectivePrivate
+    ? { id: 'private', hex: highContrast ? '#c4b5fd' : '#a78bfa', isCustom: false }
+    : resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
   const { r, g, b } = hexToRgb(activeAccent.hex);
-  const surfaceHex = getEffectiveSurfaceHex(theme, highContrast);
+  const surfaceHex = effectivePrivate
+    ? highContrast
+      ? '#120e1f'
+      : '#1b1823'
+    : getEffectiveSurfaceHex(theme, highContrast);
   const accentHover = computeAccentHover(activeAccent.hex, darkPolarity);
-  const accentFg = getContrastTextColor(activeAccent.hex);
-  const accentText = computeAccessibleAccentText(
-    activeAccent.hex,
-    darkPolarity,
-    surfaceHex,
-    highContrast ? 7.0 : 4.5
-  );
-  const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.17) : 0.12;
-  const ringAlpha = darkPolarity ? 0.36 : 0.28;
-  const ambientAlpha = darkPolarity ? (effective === 'midnight' ? 0.12 : 0.15) : 0.11;
+  const accentFg = effectivePrivate ? '#0f0a1a' : getContrastTextColor(activeAccent.hex);
+  const accentText = effectivePrivate
+    ? highContrast
+      ? '#ede9fe'
+      : '#ddd6fe'
+    : computeAccessibleAccentText(
+        activeAccent.hex,
+        darkPolarity,
+        surfaceHex,
+        highContrast ? 7.0 : 4.5
+      );
+  const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.15) : 0.1;
+  const ringAlpha = darkPolarity ? 0.34 : 0.26;
   const tintColor = normalizeHexColor(workspaceTintHex) ?? activeAccent.hex;
   const tintRgb = hexToRgb(tintColor);
-  const tintAlpha = workspaceTintHex ? (darkPolarity ? 0.085 : 0.055) : darkPolarity ? 0.075 : 0.055;
+  const tintAlpha = workspaceTintHex ? (darkPolarity ? 0.08 : 0.05) : darkPolarity ? 0.065 : 0.05;
 
   root.style.setProperty('--aether-accent', activeAccent.hex);
   root.style.setProperty('--aether-accent-rgb', `${r} ${g} ${b}`);
@@ -523,7 +543,7 @@ export function applyThemeToDocument(
   root.style.setProperty('--aether-accent-text', accentText);
   root.style.setProperty(
     '--aether-ambient',
-    `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, ${ambientAlpha}), transparent 72%)`
+    `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.04), transparent 72%)`
   );
   root.style.setProperty(
     '--aether-workspace-tint',

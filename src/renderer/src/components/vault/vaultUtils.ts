@@ -2,6 +2,27 @@ export const MIN_MASTER_PASSWORD_LENGTH = 10;
 export const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
 export const NEVER_SAVE_CHANGED_EVENT = 'aether:vault-never-save-changed';
 
+const VAULT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validates and normalizes a vault entry origin to a strict `http:` or `https:` origin.
+ * Returns `''` for empty input, canonical `parsed.origin` for valid HTTP(S) URLs, or `null` if invalid.
+ */
+export function normalizeVaultOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (VAULT_CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function loadNeverSaveOrigins(): string[] {
   try {
     const raw = localStorage.getItem(NEVER_SAVE_STORAGE_KEY);

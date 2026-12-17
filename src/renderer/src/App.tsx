@@ -1,5 +1,4 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CreditCard, KeyRound, Lock, MapPin, RotateCcw, X } from 'lucide-react';
 import {
   BOOKMARKS_BAR_FOLDER_ID,
   INTERNAL_NEW_TAB_URL,
@@ -35,20 +34,50 @@ import {
 import { hasActiveFocusTrap } from './hooks/useFocusTrap';
 import { I18nProvider, useI18n } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Titlebar } from './components/Titlebar';
-import { Toolbar } from './components/Toolbar';
 import { UnifiedIslandBar } from './components/UnifiedIslandBar';
-import { GlassDrawer } from './components/GlassDrawer';
-import { AuraCaptionBar } from './components/AuraCaptionBar';
-import { ZenCommandIsland } from './components/ZenCommandIsland';
-import { BookmarksBar } from './components/BookmarksBar';
-import { SplitViewBar } from './components/SplitViewBar';
-import { VerticalTabBar } from './components/VerticalTabBar';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
 import type { ChromeLayoutInsets, OverlayCutoutRect } from '@shared/types';
 import { isInternalUrl } from './utils/format';
+
+const Titlebar = lazy(() =>
+  import('./components/Titlebar').then((m) => ({ default: m.Titlebar }))
+);
+const Toolbar = lazy(() =>
+  import('./components/Toolbar').then((m) => ({ default: m.Toolbar }))
+);
+const GlassDrawer = lazy(() =>
+  import('./components/GlassDrawer').then((m) => ({ default: m.GlassDrawer }))
+);
+const AuraCaptionBar = lazy(() =>
+  import('./components/AuraCaptionBar').then((m) => ({ default: m.AuraCaptionBar }))
+);
+const ZenCommandIsland = lazy(() =>
+  import('./components/ZenCommandIsland').then((m) => ({ default: m.ZenCommandIsland }))
+);
+const BookmarksBar = lazy(() =>
+  import('./components/BookmarksBar').then((m) => ({ default: m.BookmarksBar }))
+);
+const SplitViewBar = lazy(() =>
+  import('./components/SplitViewBar').then((m) => ({ default: m.SplitViewBar }))
+);
+const VerticalTabBar = lazy(() =>
+  import('./components/VerticalTabBar').then((m) => ({ default: m.VerticalTabBar }))
+);
+const MouseGestureOverlay = lazy(() =>
+  import('./components/shell/MouseGestureOverlay').then((m) => ({
+    default: m.MouseGestureOverlay,
+  }))
+);
+const InlineAutofillBanner = lazy(() =>
+  import('./components/shell/InlineAutofillBanner').then((m) => ({
+    default: m.InlineAutofillBanner,
+  }))
+);
+const ShellBanners = lazy(() =>
+  import('./components/shell/ShellBanners').then((m) => ({ default: m.ShellBanners }))
+);
 
 const TabContextMenu = lazy(() =>
   import('./components/TabContextMenu').then((m) => ({ default: m.TabContextMenu }))
@@ -230,183 +259,26 @@ const PermissionPromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
 );
 PermissionPromptRegion.displayName = 'PermissionPromptRegion';
 
-/** Isolated inline autofill pill/banner so vault card/address/login requests never re-render BrowserShell. */
-const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
-  const {
-    inlineAutofillPrompt,
-    vaultCards,
-    vaultAddresses,
-    triggerInlineAutofill,
-    dismissInlineAutofillPrompt,
-  } = useVaultAutofill();
-  const { activeTabId, openInternalPage } = useTabsCore();
-  const { showToast } = useToast();
-  const { t } = useI18n();
-
-  if (isFullScreen || !inlineAutofillPrompt) return null;
-
-  const targetTabId = inlineAutofillPrompt.tabId || activeTabId || undefined;
-  const kind = inlineAutofillPrompt.kind;
-  const KindIcon = kind === 'card' ? CreditCard : kind === 'address' ? MapPin : KeyRound;
-
-  const handleFill = async (itemId?: string) => {
-    const res = await triggerInlineAutofill({
-      tabId: targetTabId,
-      kind,
-      itemId,
-    });
-    if (res.ok) {
-      showToast(t('vault.autofilledToast'), 'shield');
-    } else {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const renderUnlockedActions = () => {
-    if (kind === 'card') {
-      const cards = (inlineAutofillPrompt.cards ?? vaultCards).slice(0, 3);
-      if (cards.length > 0) {
-        return cards.map((card) => (
-          <button
-            key={card.id}
-            type="button"
-            onClick={() => void handleFill(card.id)}
-            className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-          >
-            <CreditCard className="w-3 h-3" />
-            <span>
-              {card.label || card.brand} •••• {card.last4}
-            </span>
-          </button>
-        ));
-      }
-      return (
-        <button
-          type="button"
-          onClick={() => void handleFill()}
-          className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-        >
-          <CreditCard className="w-3 h-3" />
-          <span>{t('vault.inlineFillCard')}</span>
-        </button>
-      );
-    }
-
-    if (kind === 'address') {
-      const addresses = (inlineAutofillPrompt.addresses ?? vaultAddresses).slice(0, 3);
-      if (addresses.length > 0) {
-        return addresses.map((addr) => (
-          <button
-            key={addr.id}
-            type="button"
-            onClick={() => void handleFill(addr.id)}
-            className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-          >
-            <MapPin className="w-3 h-3" />
-            <span>{addr.label || addr.fullName}</span>
-          </button>
-        ));
-      }
-      return (
-        <button
-          type="button"
-          onClick={() => void handleFill()}
-          className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-        >
-          <MapPin className="w-3 h-3" />
-          <span>{t('vault.inlineFillAddress')}</span>
-        </button>
-      );
-    }
-
-    const entries = (inlineAutofillPrompt.entries ?? []).slice(0, 3);
-    if (entries.length > 0) {
-      return entries.map((entry) => (
-        <button
-          key={entry.id}
-          type="button"
-          onClick={() => void handleFill(entry.id)}
-          className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-        >
-          <KeyRound className="w-3 h-3" />
-          <span>{entry.username || entry.title}</span>
-        </button>
-      ));
-    }
+/** Isolated inline autofill slot so lazy InlineAutofillBanner only loads when a prompt is active. */
+const InlineAutofillRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
+  ({ isFullScreen }) => {
+    const { inlineAutofillPrompt } = useVaultAutofill();
+    if (isFullScreen || !inlineAutofillPrompt) return null;
     return (
-      <button
-        type="button"
-        onClick={() => void handleFill()}
-        className="aether-btn-primary px-2.5 py-1 text-[11px] shrink-0"
-      >
-        <KeyRound className="w-3 h-3" />
-        <span>{t('vault.inlineFillLogin')}</span>
-      </button>
+      <Suspense fallback={null}>
+        <InlineAutofillBanner isFullScreen={isFullScreen} />
+      </Suspense>
     );
-  };
-
-  return (
-    <div
-      role="region"
-      aria-label={t('vault.inlineTitle')}
-      data-aether-cutout="true"
-      data-cutout-interactive="true"
-      className="aether-pop-in surface-popover fixed bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-chrome-surface border border-chrome-strong text-[12px] text-chrome"
-    >
-      <span className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center shrink-0">
-        {inlineAutofillPrompt.locked ? (
-          <Lock className="w-3.5 h-3.5" />
-        ) : (
-          <KindIcon className="w-3.5 h-3.5" />
-        )}
-      </span>
-
-      <div className="min-w-0">
-        <div className="text-[11.5px] font-semibold text-chrome truncate">
-          {t('vault.inlineTitle')}
-        </div>
-        <div className="text-[10.5px] text-chrome-muted truncate">
-          {inlineAutofillPrompt.locked ? t('vault.inlineLocked') : inlineAutofillPrompt.origin}
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-        {inlineAutofillPrompt.locked ? (
-          <button
-            type="button"
-            onClick={() => {
-              dismissInlineAutofillPrompt();
-              void openInternalPage('vault');
-            }}
-            className="aether-btn-primary px-2.5 py-1 text-[11px]"
-          >
-            <Lock className="w-3 h-3" />
-            <span>{t('vault.unlockBtn')}</span>
-          </button>
-        ) : (
-          renderUnlockedActions()
-        )}
-      </div>
-
-      <button
-        type="button"
-        aria-label={t('common.close')}
-        title={t('common.close')}
-        onClick={dismissInlineAutofillPrompt}
-        className="btn-ghost w-6 h-6 shrink-0"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
-});
-InlineAutofillBanner.displayName = 'InlineAutofillBanner';
+  }
+);
+InlineAutofillRegion.displayName = 'InlineAutofillRegion';
 
 /** Isolated telemetry toggle watcher so perf panel checks stay out of BrowserShell. */
 const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
   const api = useApi();
   const { activeTab } = useTabsCore();
   const { activePopover, sidebarPanel, glassDrawerOpen = false } = useOverlayCore();
+  const prevTelemetryActiveRef = useRef(false);
   const isPerfOpen =
     Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
     activePopover === 'eco' ||
@@ -415,6 +287,8 @@ const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.memo(({ 
     (glassDrawerOpen && !isFullScreen);
 
   useEffect(() => {
+    if (prevTelemetryActiveRef.current === isPerfOpen) return;
+    prevTelemetryActiveRef.current = isPerfOpen;
     api.performance.setTelemetryActive(isPerfOpen).catch(() => {});
   }, [api, isPerfOpen]);
 
@@ -422,13 +296,10 @@ const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.memo(({ 
 });
 PerfTelemetryWatcher.displayName = 'PerfTelemetryWatcher';
 
-/** Isolated banners region (bootstrap error, unresponsive tab, crash recovery). */
-const ShellBanners: React.FC<{ edgeToEdge: boolean }> = React.memo(({ edgeToEdge }) => {
+/** Isolated banners slot so lazy ShellBanners only loads when an error/crash/unresponsive banner is active. */
+const ShellBannersRegion: React.FC<{ edgeToEdge: boolean }> = React.memo(({ edgeToEdge }) => {
   const api = useApi();
-  const { tabs, activeTab, uncleanShutdown, bootstrapError, retryBootstrap, dismissCrashBanner } =
-    useTabsCore();
-  const { showToast } = useToast();
-  const { t } = useI18n();
+  const { tabs, activeTab, uncleanShutdown, bootstrapError } = useTabsCore();
   const [unresponsiveTabIds, setUnresponsiveTabIds] = useState<string[]>([]);
 
   useEffect(() => {
@@ -454,300 +325,31 @@ const ShellBanners: React.FC<{ edgeToEdge: boolean }> = React.memo(({ edgeToEdge
     });
   }, [tabs]);
 
+  const handleDismissHungTab = useCallback((tabId: string) => {
+    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
+  }, []);
+
   const showHungTabBanner = Boolean(
     !edgeToEdge && activeTab && unresponsiveTabIds.includes(activeTab.id)
   );
   const showCrashBanner = Boolean(!edgeToEdge && uncleanShutdown);
   const showBootstrapBanner = Boolean(bootstrapError);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('aether:sync-insets'));
-    }
-  }, [showBootstrapBanner, showHungTabBanner, showCrashBanner]);
-
-  const handleRestoreCrash = async () => {
-    try {
-      const res = await api.sessions.restoreCrash();
-      showToast(t('crash.restoredToast', { count: res.restoredCount ?? 0 }), 'success');
-    } catch {
-      showToast(t('crash.title'), 'error');
-    } finally {
-      dismissCrashBanner();
-    }
-  };
-
-  const handleWaitHungTab = (tabId: string) => {
-    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
-  };
-
-  const handleKillHungTab = async (tabId: string) => {
-    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
-    try {
-      await api.performance.killTab(tabId);
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
+  if (!showBootstrapBanner && !showHungTabBanner && !showCrashBanner) {
+    return null;
+  }
 
   return (
-    <>
-      {bootstrapError && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-rose-500/35 text-[12px] shrink-0"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
-            <span className="font-semibold text-[var(--aether-danger-fg)] truncate">
-              {t('bootstrap.errorTitle')}
-            </span>
-            <span className="hidden md:inline text-chrome-muted truncate">{bootstrapError}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => retryBootstrap?.()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
-            >
-              <RotateCcw className="w-3 h-3" />
-              {t('bootstrap.retry')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showHungTabBanner && activeTab && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
-              {t('tabs.unresponsiveTitle')}
-            </span>
-            <span className="hidden md:inline text-chrome-muted truncate">
-              {t('tabs.unresponsiveDesc', { title: activeTab.title || activeTab.url })}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleWaitHungTab(activeTab.id)}
-              className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-medium hover:bg-chrome-hover"
-            >
-              {t('tabs.unresponsiveWait')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleKillHungTab(activeTab.id)}
-              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:opacity-90"
-            >
-              {t('tabs.unresponsiveKill')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showCrashBanner && (
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
-              {t('crash.title')}
-            </span>
-            <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleRestoreCrash}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
-            >
-              <RotateCcw className="w-3 h-3" />
-              {t('crash.restoreBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={dismissCrashBanner}
-              aria-label={t('crash.dismissBtn')}
-              className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-    </>
+    <Suspense fallback={null}>
+      <ShellBanners
+        edgeToEdge={edgeToEdge}
+        unresponsiveTabIds={unresponsiveTabIds}
+        onDismissHungTab={handleDismissHungTab}
+      />
+    </Suspense>
   );
 });
-ShellBanners.displayName = 'ShellBanners';
-
-/** Isolated mouse-gesture controller & HUD so gesture moves never re-render BrowserShell. */
-const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
-  const { settings } = useSettingsCore();
-  const { t } = useI18n();
-  const tRef = useRef(t);
-  tRef.current = t;
-  const [gestureHud, setGestureHud] = useState<string | null>(null);
-  const gestureRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    seq: string;
-    suppressContext: boolean;
-  }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
-
-  useEffect(() => {
-    if (!settings.mouseGesturesEnabled) {
-      setGestureHud(null);
-      return;
-    }
-
-    const THRESHOLD = 48;
-    let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearSuppressTimer = () => {
-      if (suppressResetTimer !== null) {
-        clearTimeout(suppressResetTimer);
-        suppressResetTimer = null;
-      }
-    };
-    const labelForSeq = (seq: string): string | null => {
-      if (seq === 'L') return tRef.current('gestures.back');
-      if (seq === 'R') return tRef.current('gestures.forward');
-      if (seq === 'U') return tRef.current('gestures.newTab');
-      if (seq === 'DR') return tRef.current('gestures.closeTab');
-      return null;
-    };
-
-    const resetGesture = () => {
-      clearSuppressTimer();
-      const g = gestureRef.current;
-      if (!g.active && !g.suppressContext && !g.seq) return;
-      g.active = false;
-      g.seq = '';
-      g.suppressContext = false;
-      setGestureHud(null);
-    };
-
-    const isEditableEventTarget = (target: EventTarget | null): boolean => {
-      if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
-      const el = target as HTMLElement;
-      if (
-        el.tagName === 'INPUT' ||
-        el.tagName === 'TEXTAREA' ||
-        el.tagName === 'SELECT' ||
-        el.isContentEditable
-      ) {
-        return true;
-      }
-      const ce = el.getAttribute?.('contenteditable');
-      if (ce !== null && ce !== 'false') return true;
-      return Boolean(
-        el.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
-      );
-    };
-
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      if (isEditableEventTarget(e.target)) return;
-      clearSuppressTimer();
-      gestureRef.current = {
-        active: true,
-        startX: e.clientX,
-        startY: e.clientY,
-        seq: '',
-        suppressContext: false,
-      };
-    };
-
-    const onMouseMove = (e: MouseEvent) => {
-      const g = gestureRef.current;
-      if (!g.active) return;
-      if ((e.buttons & 2) !== 2) {
-        resetGesture();
-        return;
-      }
-      const dx = e.clientX - g.startX;
-      const dy = e.clientY - g.startY;
-      if (Math.hypot(dx, dy) < THRESHOLD) return;
-
-      const dir =
-        Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U';
-      if (!g.seq.endsWith(dir) && g.seq.length < 2) {
-        g.seq += dir;
-        g.suppressContext = true;
-      }
-      g.startX = e.clientX;
-      g.startY = e.clientY;
-      const lbl = labelForSeq(g.seq);
-      setGestureHud(lbl ?? g.seq);
-    };
-
-    const dispatchAction = (shortcutId: string) => {
-      window.dispatchEvent(new CustomEvent('aether:run-shortcut', { detail: shortcutId }));
-    };
-
-    const onMouseUp = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      const g = gestureRef.current;
-      if (!g.active) return;
-      g.active = false;
-      const seq = g.seq;
-      g.seq = '';
-      setGestureHud(null);
-
-      if (g.suppressContext) {
-        clearSuppressTimer();
-        suppressResetTimer = setTimeout(() => {
-          gestureRef.current.suppressContext = false;
-          suppressResetTimer = null;
-        }, 250);
-      }
-
-      if (seq === 'L') dispatchAction('nav.back');
-      else if (seq === 'R') dispatchAction('nav.forward');
-      else if (seq === 'U') dispatchAction('tab.new');
-      else if (seq === 'DR') dispatchAction('tab.close');
-    };
-
-    const onContextMenu = (e: MouseEvent) => {
-      if (gestureRef.current.suppressContext) {
-        e.preventDefault();
-        clearSuppressTimer();
-        gestureRef.current.suppressContext = false;
-      }
-    };
-
-    window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    window.addEventListener('contextmenu', onContextMenu);
-    window.addEventListener('blur', resetGesture);
-    window.addEventListener('pointercancel', resetGesture);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      window.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('blur', resetGesture);
-      window.removeEventListener('pointercancel', resetGesture);
-      resetGesture();
-    };
-  }, [settings.mouseGesturesEnabled]);
-
-  if (isFullScreen || !gestureHud) return null;
-  return (
-    <div
-      data-aether-cutout="true"
-      className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
-    >
-      {gestureHud}
-    </div>
-  );
-});
-MouseGestureOverlay.displayName = 'MouseGestureOverlay';
+ShellBannersRegion.displayName = 'ShellBannersRegion';
 
 /** Isolated shortcut & keydown dispatcher using TabsRefContext and BookmarksActionsContext. */
 const ShellShortcutController: React.FC = React.memo(() => {
@@ -2045,10 +1647,10 @@ const BrowserShell: React.FC = () => {
           ? ''
           : useFramedCanvas
             ? `aether-stage-frame ${
-                isPrivateMode ? 'border-violet-400/35' : ''
+                isPrivateMode ? 'border-[var(--aether-private-border)]' : ''
               }`
             : isPrivateMode
-              ? 'border-t border-violet-400/35'
+              ? 'border-t border-[var(--aether-private-border)]'
               : 'border-t border-chrome'
       }`}
     >
@@ -2251,6 +1853,7 @@ const BrowserShell: React.FC = () => {
 
   return (
     <div
+      data-has-web-tab={hasVisibleWebTab ? 'true' : 'false'}
       style={{ '--aether-left-offset': `${viewportLeft}px` } as React.CSSProperties}
       className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
         settings.compactMode ? 'compact-mode' : ''
@@ -2260,7 +1863,7 @@ const BrowserShell: React.FC = () => {
         <div
           aria-hidden="true"
           data-private-hairline="true"
-          className="h-[2px] w-full shrink-0 bg-gradient-to-r from-violet-600 via-purple-500 to-indigo-500 pointer-events-none"
+          className="h-[1px] w-full shrink-0 bg-[var(--aether-private-border)] pointer-events-none"
         />
       )}
       <TorConnectReloader />
@@ -2297,7 +1900,9 @@ const BrowserShell: React.FC = () => {
       >
         {useVerticalAura && (
           <div ref={verticalRegionRef} className="contents">
-            <VerticalTabBar />
+            <Suspense fallback={null}>
+              <VerticalTabBar />
+            </Suspense>
           </div>
         )}
         <div
@@ -2309,7 +1914,9 @@ const BrowserShell: React.FC = () => {
             <>
               {useVerticalAura ? (
                 <div ref={toolbarRegionRef} className="contents">
-                  <AuraCaptionBar />
+                  <Suspense fallback={null}>
+                    <AuraCaptionBar />
+                  </Suspense>
                 </div>
               ) : useIslandHeader ? (
                 <div ref={toolbarRegionRef} className="contents">
@@ -2317,21 +1924,29 @@ const BrowserShell: React.FC = () => {
                 </div>
               ) : (
                 <div ref={toolbarRegionRef} className="contents">
-                  <Titlebar />
-                  <Toolbar />
+                  <Suspense fallback={null}>
+                    <Titlebar />
+                    <Toolbar />
+                  </Suspense>
                 </div>
               )}
               {settings.showBookmarksBar && (
                 <div ref={bookmarksRegionRef} className="contents">
-                  <BookmarksBar />
+                  <Suspense fallback={null}>
+                    <BookmarksBar />
+                  </Suspense>
                 </div>
               )}
-              <SplitViewBar />
+              {isSplitActive && (
+                <Suspense fallback={null}>
+                  <SplitViewBar />
+                </Suspense>
+              )}
               <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
             </>
           )}
 
-          <ShellBanners edgeToEdge={edgeToEdge} />
+          <ShellBannersRegion edgeToEdge={edgeToEdge} />
 
           {/* Main Content Area: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
           <div
@@ -2344,11 +1959,15 @@ const BrowserShell: React.FC = () => {
             }`}
           >
             {!edgeToEdge && !useVerticalAura && useIslandHeader && glassDrawerOpen && (
-              <GlassDrawer />
+              <Suspense fallback={null}>
+                <GlassDrawer />
+              </Suspense>
             )}
             {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
               <div ref={verticalRegionRef} className="contents">
-                <VerticalTabBar />
+                <Suspense fallback={null}>
+                  <VerticalTabBar />
+                </Suspense>
               </div>
             )}
             {stageMainContent}
@@ -2392,16 +2011,20 @@ const BrowserShell: React.FC = () => {
         </Suspense>
 
         {/* Zen Mode 2.0 Floating Hover Command Island */}
-        {!isFullScreen && zenMode && <ZenCommandIsland />}
+        <Suspense fallback={null}>{!isFullScreen && zenMode && <ZenCommandIsland />}</Suspense>
 
-        {/* Mouse Gesture HUD */}
-        <MouseGestureOverlay isFullScreen={isFullScreen} />
+        {/* Mouse Gesture HUD (lazy-loaded only when gestures are enabled) */}
+        {settings.mouseGesturesEnabled && (
+          <Suspense fallback={null}>
+            <MouseGestureOverlay isFullScreen={isFullScreen} />
+          </Suspense>
+        )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}
         {!isFullScreen && <StatusBarPill />}
 
         {/* Compact Inline Vault Autofill Pill/Banner */}
-        <InlineAutofillBanner isFullScreen={isFullScreen} />
+        <InlineAutofillRegion isFullScreen={isFullScreen} />
 
         {/* Lightweight Bottom-Right Toast Stack */}
         {!isFullScreen && <ToastContainer />}

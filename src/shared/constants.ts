@@ -84,12 +84,15 @@ export const DEFAULT_SIDEBAR_APPS: SidebarApp[] = [
   { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com', icon: 'sparkles', enabled: false },
 ];
 
+export const DEFAULT_NTP_BACKDROP = 'minimal' as const;
+
 export const DEFAULT_NTP_WIDGETS: NtpWidgetConfig = {
   showClock: true,
   showEcoStats: true,
   showShieldStats: true,
   showSpeedDial: true,
   showNotes: false,
+  showRecent: false,
   customWallpaperUrl: '',
 };
 
@@ -150,7 +153,7 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',
-  accentId: 'indigo',
+  accentId: 'cobalt',
   customAccentHex: '',
   highContrast: false,
   themeScheduleEnabled: false,

@@ -8,9 +8,105 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
     />
     <title>Aether Browser</title>
+    <style>
+      :root {
+        --boot-bg: #f3f4f6;
+        --boot-fg: #111827;
+        --boot-border: rgba(15, 23, 42, 0.08);
+        --boot-bar-bg: rgba(243, 244, 246, 0.62);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --boot-bg: #111216;
+          --boot-fg: #f2f4f8;
+          --boot-border: rgba(255, 255, 255, 0.075);
+          --boot-bar-bg: rgba(17, 18, 22, 0.58);
+        }
+      }
+      html[data-theme="light"] {
+        --boot-bg: #f3f4f6;
+        --boot-fg: #111827;
+        --boot-border: rgba(15, 23, 42, 0.08);
+        --boot-bar-bg: rgba(243, 244, 246, 0.62);
+      }
+      html.theme-paper {
+        --boot-bg: #f3ede0;
+        --boot-fg: #1f1c18;
+        --boot-border: rgba(31, 28, 24, 0.1);
+        --boot-bar-bg: rgba(243, 237, 224, 0.64);
+      }
+      html.dark {
+        --boot-bg: #111216;
+        --boot-fg: #f2f4f8;
+        --boot-border: rgba(255, 255, 255, 0.075);
+        --boot-bar-bg: rgba(17, 18, 22, 0.58);
+      }
+      html.theme-midnight {
+        --boot-bg: #000000;
+        --boot-bar-bg: rgba(0, 0, 0, 0.64);
+      }
+      html.theme-nord {
+        --boot-bg: #232832;
+        --boot-bar-bg: rgba(35, 40, 50, 0.62);
+      }
+      html.theme-rose-pine {
+        --boot-bg: #171522;
+        --boot-bar-bg: rgba(23, 21, 34, 0.62);
+      }
+      html.theme-forest {
+        --boot-bg: #0c1511;
+        --boot-bar-bg: rgba(12, 21, 17, 0.62);
+      }
+      html.aether-private-mode {
+        --boot-bg: #131118;
+        --boot-fg: #f3f1f8;
+        --boot-border: rgba(216, 204, 245, 0.12);
+        --boot-bar-bg: rgba(19, 17, 24, 0.58);
+      }
+      html,
+      body,
+      #root {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background-color: var(--boot-bg);
+        color: var(--boot-fg);
+      }
+      html.aether-mica,
+      html.aether-mica body,
+      html.aether-mica #root {
+        background: transparent;
+        background-color: transparent;
+      }
+      .aether-boot-shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      .aether-boot-bar {
+        height: 44px;
+        width: 100%;
+        border-bottom: 1px solid var(--boot-border);
+        background-color: var(--boot-bg);
+      }
+      html.aether-mica .aether-boot-bar {
+        background-color: var(--boot-bar-bg);
+      }
+      .aether-boot-stage {
+        flex: 1;
+        background-color: var(--boot-bg);
+      }
+    </style>
   </head>
   <body class="overflow-hidden select-none antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div class="aether-boot-shell" aria-hidden="true">
+        <div class="aether-boot-bar"></div>
+        <div class="aether-boot-stage"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

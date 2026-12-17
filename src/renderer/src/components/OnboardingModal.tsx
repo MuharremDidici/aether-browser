@@ -6,9 +6,9 @@ import {
   CheckCircle2,
   Globe,
   Loader2,
-  Sparkles,
   Upload,
 } from 'lucide-react';
+import { AetherMonogram } from './chrome/AetherMonogram';
 import type { BrowserSettings, ChromeStyleMode, DetectedBrowser, ThemeMode } from '@shared/types';
 import {
   BookmarksActionsContext,
@@ -205,7 +205,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       scrim
       icon={
         <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center">
-          <Sparkles className="w-4 h-4" />
+          <AetherMonogram size={17} />
         </div>
       }
       headerExtra={

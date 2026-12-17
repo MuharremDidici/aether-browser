@@ -33,7 +33,9 @@ import {
   getSavedCustomAccentHex,
   saveAccentId,
   saveCustomAccentHex,
+  shouldReduceMotionForEco,
 } from '../utils/theme';
+import { consumeInitialSnapshot } from './bootSnapshot';
 import { normalizeLang, translateCached } from '../i18n/localeCache';
 import type { LanguageCode } from '../i18n/types';
 import {
@@ -334,7 +336,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   useEffect(() => {
     if (typeof document === 'undefined' || !settingsHydrated) return;
     void scheduleTick;
-    const ecoReduced = settingEcoMode === 'ultra-eco';
+    const ecoReduced = shouldReduceMotionForEco(settingEcoMode);
     const highContrast = Boolean(settingHighContrast);
     const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
       resolveEffectiveThemeAndAccent(
@@ -370,6 +372,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('aether.theme', settingTheme);
         localStorage.setItem('aether.highContrast', String(highContrast));
+        localStorage.setItem('aether.micaBackdrop', String(Boolean(settings.micaBackdrop)));
       }
     } catch {
       // ignore storage errors
@@ -913,7 +916,8 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       let lastErr: unknown = null;
       for (let attempt = 0; attempt <= delays.length; attempt++) {
         try {
-          return await api.app.getSnapshot();
+          const prefetched = attempt === 0 ? consumeInitialSnapshot(api) : null;
+          return await (prefetched ?? api.app.getSnapshot());
         } catch (err) {
           lastErr = err;
           if (!mounted || attempt >= delays.length) {
@@ -950,18 +954,8 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       const startShieldEpoch = shieldStatsSeqRef?.current ?? 0;
 
       try {
-        // Defer sysinfo/GetProcessExtendedInfos metrics to lazy telemetry (perf:set-telemetry-active)
-        const [snapshot, bms, dls] = await Promise.all([
-          fetchSnapshotWithRetry(),
-          api.bookmarks.list().catch((err) => {
-            console.warn('[useBrowserStore] Failed to load bookmarks:', err);
-            return [] as Bookmark[];
-          }),
-          api.downloads.list().catch((err) => {
-            console.warn('[useBrowserStore] Failed to load downloads:', err);
-            return [] as DownloadItem[];
-          }),
-        ]);
+        // Hydrate critical shell snapshot immediately; defer secondary collections (bookmarks/downloads/boosts) until after snapshot resolves.
+        const snapshot = await fetchSnapshotWithRetry();
         if (!mounted) return;
         setBootstrapError(null);
         if (tabsEpochRef.current === startTabsEpoch) {
@@ -1020,20 +1014,6 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           };
           setActiveSiteSecurity(snapshot.activeSiteSecurity);
         }
-        if (bookmarksEpochRef.current === startBookmarksEpoch) {
-          setBookmarks(bms);
-        }
-        if (downloadsEpochRef.current === startDownloadsEpoch) {
-          if (!downloadsBootstrappedRef.current) {
-            seedDownloadNotificationSets(
-              dls,
-              notifiedStartedIdsRef.current,
-              notifiedTerminalIdsRef.current
-            );
-            downloadsBootstrappedRef.current = true;
-          }
-          setDownloads(dls);
-        }
         if (!settingsSeqRef || settingsSeqRef.current === startSettingsEpoch) {
           const normalizedSettings = normalizeShellSettings(snapshot.settings);
           langRef.current = normalizeLang(normalizedSettings.language);
@@ -1044,6 +1024,34 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         if (!shieldStatsSeqRef || shieldStatsSeqRef.current === startShieldEpoch) {
           telemetryDispatch.setShieldStats(snapshot.shieldStats);
         }
+        api.bookmarks
+          .list()
+          .then((bms) => {
+            if (mounted && bookmarksEpochRef.current === startBookmarksEpoch) {
+              setBookmarks(bms);
+            }
+          })
+          .catch((err) => {
+            console.warn('[useBrowserStore] Failed to load bookmarks:', err);
+          });
+        api.downloads
+          .list()
+          .then((dls) => {
+            if (mounted && downloadsEpochRef.current === startDownloadsEpoch) {
+              if (!downloadsBootstrappedRef.current) {
+                seedDownloadNotificationSets(
+                  dls,
+                  notifiedStartedIdsRef.current,
+                  notifiedTerminalIdsRef.current
+                );
+                downloadsBootstrappedRef.current = true;
+              }
+              setDownloads(dls);
+            }
+          })
+          .catch((err) => {
+            console.warn('[useBrowserStore] Failed to load downloads:', err);
+          });
         api.boosts
           .list()
           .then((b) => {

@@ -224,14 +224,17 @@ export function isSafeNavigationUrl(rawUrl?: string | null): rawUrl is string {
 
 /**
  * Only renders chrome UI images with schemes permitted by CHROME_CSP:
- * same-origin paths (`/...`), `data:image/*`, `blob:`, and `aether://`.
- * Rejects `http(s):`, non-image `data:` URLs, protocol-relative URLs (`//...`, `/\...`), and control characters.
+ * same-origin paths (`/...`), `data:image/*`, `blob:`, `aether://`,
+ * `aether-chrome://localhost/(favicon|thumb)/`, and `https://aether-chrome.localhost/(favicon|thumb)/`.
+ * Rejects arbitrary `http(s):`, non-image `data:` URLs, protocol-relative URLs (`//...`, `/\...`), and control characters.
  */
 export function isSafeChromeImageSrc(src?: string | null): src is string {
   if (typeof src !== 'string') return false;
   const trimmed = src.trim();
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
-  return /^(data:image\/|blob:|aether:\/\/|\/(?![/\\]))/i.test(trimmed);
+  return /^(data:image\/|blob:|aether:\/\/|aether-chrome:\/\/localhost\/(?:favicon|thumb)\/|https:\/\/aether-chrome\.localhost\/(?:favicon|thumb)\/|\/(?![/\\]))/i.test(
+    trimmed
+  );
 }
 
 const INTERNAL_PAGE_TITLE_KEYS: Record<string, string> = {

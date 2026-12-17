@@ -10,6 +10,7 @@ export default {
           secondary: 'rgb(var(--aether-text-secondary-rgb) / <alpha-value>)',
           bg: 'rgb(var(--aether-bg-rgb) / <alpha-value>)',
           surface: 'rgb(var(--aether-surface-rgb) / <alpha-value>)',
+          'surface-2': 'rgb(var(--aether-surface-2-rgb) / <alpha-value>)',
           input: 'rgb(var(--aether-input-rgb) / <alpha-value>)',
           elevated: 'rgb(var(--aether-elevated-rgb) / <alpha-value>)',
           hover: 'rgb(var(--aether-hover-rgb) / <alpha-value>)',
@@ -34,8 +35,15 @@ export default {
         },
       },
       fontFamily: {
+        display: ['Segoe UI Variable Display', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
         sans: ['Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
+      },
+      borderRadius: {
+        'r-xs': 'var(--r-xs, 4px)',
+        'r-sm': 'var(--r-sm, 6px)',
+        'r-md': 'var(--r-md, 8px)',
+        'r-lg': 'var(--r-lg, 12px)',
       },
     },
   },

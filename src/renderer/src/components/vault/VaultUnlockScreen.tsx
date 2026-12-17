@@ -92,7 +92,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
   };
 
   return (
-    <div className="h-full flex items-center justify-center bg-chrome-bg ambient-newtab text-chrome p-6 overflow-y-auto">
+    <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome p-6 overflow-y-auto">
       <div className="surface-popover w-full max-w-[390px] rounded-2xl bg-chrome-surface border border-chrome p-7 space-y-5">
         <div className="flex flex-col items-center text-center space-y-2.5">
           <div className="w-14 h-14 rounded-2xl bg-accent-soft border border-chrome flex items-center justify-center shadow-sm">

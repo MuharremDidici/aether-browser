@@ -247,8 +247,11 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   // Full-viewport overlays (Reader Mode, Region Capture) hide child WebView2; floating popovers/dropdowns/menus
   // render live at 60 FPS over playing video via Win32 SetWindowRgn cutouts (`setOverlayCutouts`).
   const hasOverlay = readerContent !== null || regionCaptureOpen;
+  const prevHasOverlayRef = useRef(false);
 
   useEffect(() => {
+    if (prevHasOverlayRef.current === hasOverlay) return;
+    prevHasOverlayRef.current = hasOverlay;
     api.window.setOverlayVisible(hasOverlay).catch(() => {});
   }, [api, hasOverlay]);
 

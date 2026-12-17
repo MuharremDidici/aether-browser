@@ -386,6 +386,7 @@ export interface NtpWidgetConfig {
   showShieldStats: boolean;
   showSpeedDial: boolean;
   showNotes: boolean;
+  showRecent?: boolean;
   customWallpaperUrl: string;
 }
 

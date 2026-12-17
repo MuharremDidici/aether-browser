@@ -280,7 +280,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
   return (
     <div
       data-error-kind={kind}
-      className="h-full w-full overflow-y-auto bg-chrome-bg ambient-newtab text-chrome flex items-center justify-center p-6"
+      className="h-full w-full overflow-y-auto bg-chrome-bg text-chrome flex items-center justify-center p-6"
     >
       <div className="aether-card w-full max-w-xl rounded-2xl p-7 sm:p-8 space-y-6">
         <div className="flex items-start gap-4">

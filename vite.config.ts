@@ -26,9 +26,6 @@ export default defineConfig({
           if (normalized.includes('node_modules/react') || normalized.includes('node_modules/react-dom')) {
             return 'react-vendor';
           }
-          if (normalized.includes('node_modules/lucide-react')) {
-            return 'icons';
-          }
           const localeMatch = normalized.match(/i18n\/locales\/(en|tr|de|fr|es)(?:\.ts)?$/);
           if (localeMatch) {
             return `i18n-${localeMatch[1]}`;
