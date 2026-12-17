@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   MapPin,
+  MoreHorizontal,
   Plus,
   Search,
   Shield,
@@ -46,7 +47,6 @@ import { clipboardAutoClear, flushClipboardAutoClear } from '../../utils/clipboa
 import { useVirtualList } from '../../hooks/useVirtualList';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
 import { TotpCountdownRing } from '../vault/TotpCountdownRing';
-import { normalizeVaultOrigin } from '../vault/VaultEntryForm';
 import {
   NEVER_SAVE_CHANGED_EVENT,
   clearNeverSaveOrigins,
@@ -55,6 +55,22 @@ import {
   normalizeTimestampMs,
   removeNeverSaveOrigin,
 } from '../vault/vaultUtils';
+
+const VAULT_ORIGIN_CTRL_RE = /[\u0000-\u001f\u007f]/;
+function normalizeVaultOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (VAULT_ORIGIN_CTRL_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 const VaultHealthPanel = lazy(() =>
   import('../vault/VaultHealthPanel').then((m) => ({ default: m.VaultHealthPanel }))
@@ -184,8 +200,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const [notes, setNotes] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
 
-  // Password Generator drawer state
+  // Password Generator drawer & Vault Settings menu state
   const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+  const vaultMenuRef = useRef<HTMLDivElement>(null);
   const [genLength, setGenLength] = useState(20);
   const [genUpper, setGenUpper] = useState(true);
   const [genLower, setGenLower] = useState(true);
@@ -285,6 +303,24 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
       setAutoLockMinutes(settings.vaultAutoLockMinutes);
     }
   }, [settings.vaultAutoLockMinutes]);
+
+  useEffect(() => {
+    if (!vaultMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (vaultMenuRef.current && !vaultMenuRef.current.contains(e.target as Node)) {
+        setVaultMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVaultMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [vaultMenuOpen]);
 
   const flashDetailCopy = useCallback((field: 'user' | 'pass' | 'totp') => {
     setDetailCopied(field);
@@ -1349,7 +1385,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   const masterVirtual = useVirtualList<VaultEntrySummary>({
     items: filtered,
-    itemHeight: 92,
+    itemHeight: 68,
     overscan: 4,
   });
 
@@ -1408,6 +1444,11 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     );
   }
 
+  const trFallback = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
+  const vaultSettingsLabel = trFallback('vault.settingsMenu', 'Vault Settings');
   const scoreColor =
     (health?.score ?? 100) >= 85
       ? 'text-[var(--aether-success-fg)]'
@@ -1420,81 +1461,21 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
       <div
         className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
-        {/* Header */}
+        {/* Header (3 actions: + Add, Lock, ··· Vault Settings menu) */}
         <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="space-y-0.5 min-w-0">
-            <h1 className="text-xl font-bold tracking-tight flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] flex items-center justify-center shrink-0">
+            <h1 className="text-[20px] font-semibold tracking-[-0.02em] flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-[8px] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <span className="truncate">{t('vault.title')}</span>
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-chrome-muted tabular-nums pl-0.5">
-              <span>
-                AES-256-GCM · {entries.length} {t('vault.entriesUnit')}
-              </span>
-              <span className="opacity-40">•</span>
-              <label
-                className="inline-flex items-center gap-1.5"
-                title={t('vault.autoLockBackendNote')}
-              >
-                <span>{t('vault.autoLock')}:</span>
-                <select
-                  aria-label={t('vault.autoLock')}
-                  value={autoLockMinutes}
-                  onChange={async (e) => {
-                    const prev = autoLockMinutes;
-                    const next = Number(e.target.value);
-                    setAutoLockMinutes(next);
-                    try {
-                      const updated = await api.vault.setAutoLock(next);
-                      setStatus(updated);
-                      await api.settings.update({ vaultAutoLockMinutes: next });
-                      showToast(
-                        `${t('vault.autoLock')}: ${
-                          next === 0 ? t('common.never') : `${next} ${t('common.min')}`
-                        }`,
-                        'info'
-                      );
-                    } catch {
-                      setAutoLockMinutes(prev);
-                      showToast(t('common.actionFailed'), 'error');
-                    }
-                  }}
-                  className="px-2 py-0.5 rounded-lg bg-chrome-surface border border-chrome text-[11px] text-chrome"
-                >
-                  {AUTO_LOCK_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {m === 0 ? t('common.never') : `${m} ${t('common.min')}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="text-[11.5px] text-chrome-muted tabular-nums pl-0.5">
+              AES-256-GCM · {entries.length} {t('vault.entriesUnit')}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-pressed={generatorOpen}
-              onClick={() => {
-                const next = !generatorOpen;
-                setGeneratorOpen(next);
-                if (next && !generatedPreview) {
-                  void handleGenerate(false);
-                } else if (!next) {
-                  setGeneratedPreview('');
-                }
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[12px] font-medium transition-colors ${
-                generatorOpen
-                  ? 'border-accent bg-accent-soft text-accent'
-                  : 'bg-chrome-surface border-chrome hover:bg-chrome-hover text-chrome'
-              }`}
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              {t('vault.generate')}
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1506,54 +1487,150 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                   openNewForm();
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shadow-sm"
+              className="aether-btn-primary"
             >
               <Plus className="w-3.5 h-3.5" />
-              {t('common.add')}
+              <span>{t('common.add')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setChangeMasterOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              {!compact && <span>{t('vault.changeMaster')}</span>}
-            </button>
-            {helloStatus && (
-              <button
-                type="button"
-                disabled={!helloStatus.available || helloBusy}
-                aria-pressed={helloStatus.enabled}
-                title={
-                  helloStatus.available
-                    ? helloStatus.enabled
-                      ? t('vault.helloDisable')
-                      : t('vault.helloEnable')
-                    : t('vault.helloUnavailableTooltip')
-                }
-                onClick={() => void handleToggleHello()}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[12px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                  helloStatus.available && helloStatus.enabled
-                    ? 'border-[var(--aether-success-border)] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
-                    : 'bg-chrome-surface border-chrome hover:bg-chrome-hover text-chrome'
-                }`}
-              >
-                <Fingerprint className="w-3.5 h-3.5" />
-                {!compact && (
-                  <span>
-                    {helloStatus.enabled ? t('vault.helloDisable') : t('vault.helloEnable')}
-                  </span>
-                )}
-              </button>
-            )}
+
             <button
               type="button"
               onClick={() => void handleLock()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+              className="aether-btn-secondary"
             >
               <Lock className="w-3.5 h-3.5" />
-              {t('vault.lock')}
+              <span>{t('vault.lock')}</span>
             </button>
+
+            <div ref={vaultMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label={vaultSettingsLabel}
+                aria-haspopup="menu"
+                aria-expanded={vaultMenuOpen}
+                title={vaultSettingsLabel}
+                onClick={() => setVaultMenuOpen((v) => !v)}
+                className={`aether-btn-secondary px-2.5 ${
+                  vaultMenuOpen ? 'border-accent bg-accent-soft text-accent' : ''
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {vaultMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label={vaultSettingsLabel}
+                  className="surface-popover aether-pop-in absolute right-0 top-10 z-40 w-64 rounded-[12px] bg-chrome-elevated border border-chrome-strong divide-y divide-[var(--aether-border)] text-[12px] overflow-hidden"
+                >
+                  <div className="p-1.5 space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVaultMenuOpen(false);
+                        const next = !generatorOpen;
+                        setGeneratorOpen(next);
+                        if (next && !generatedPreview) {
+                          void handleGenerate(false);
+                        } else if (!next) {
+                          setGeneratedPreview('');
+                        }
+                      }}
+                      className="aether-menu-item"
+                    >
+                      <Sliders className="w-4 h-4 text-accent shrink-0" />
+                      <span className="flex-1 truncate">{t('vault.generate')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVaultMenuOpen(false);
+                        setChangeMasterOpen(true);
+                      }}
+                      className="aether-menu-item"
+                    >
+                      <KeyRound className="w-4 h-4 text-chrome-muted shrink-0" />
+                      <span className="flex-1 truncate">{t('vault.changeMaster')}</span>
+                    </button>
+
+                    {helloStatus && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!helloStatus.available || helloBusy}
+                        title={
+                          helloStatus.available
+                            ? helloStatus.enabled
+                              ? t('vault.helloDisable')
+                              : t('vault.helloEnable')
+                            : t('vault.helloUnavailableTooltip')
+                        }
+                        onClick={() => {
+                          setVaultMenuOpen(false);
+                          void handleToggleHello();
+                        }}
+                        className="aether-menu-item"
+                      >
+                        <Fingerprint
+                          className={`w-4 h-4 shrink-0 ${
+                            helloStatus.available && helloStatus.enabled
+                              ? 'text-[var(--aether-success-fg)]'
+                              : 'text-chrome-muted'
+                          }`}
+                        />
+                        <span className="flex-1 truncate">
+                          {helloStatus.enabled ? t('vault.helloDisable') : t('vault.helloEnable')}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="vault-auto-lock-select"
+                      title={t('vault.autoLockBackendNote')}
+                      className="text-[11.5px] font-medium text-chrome-secondary truncate"
+                    >
+                      {t('vault.autoLock')}
+                    </label>
+                    <select
+                      id="vault-auto-lock-select"
+                      aria-label={t('vault.autoLock')}
+                      value={autoLockMinutes}
+                      onChange={async (e) => {
+                        const prev = autoLockMinutes;
+                        const next = Number(e.target.value);
+                        setAutoLockMinutes(next);
+                        try {
+                          const updated = await api.vault.setAutoLock(next);
+                          setStatus(updated);
+                          await api.settings.update({ vaultAutoLockMinutes: next });
+                          showToast(
+                            `${t('vault.autoLock')}: ${
+                              next === 0 ? t('common.never') : `${next} ${t('common.min')}`
+                            }`,
+                            'info'
+                          );
+                        } catch {
+                          setAutoLockMinutes(prev);
+                          showToast(t('common.actionFailed'), 'error');
+                        }
+                      }}
+                      className="px-2 py-1 rounded-[6px] bg-chrome-input border border-chrome text-[11.5px] text-chrome"
+                    >
+                      {AUTO_LOCK_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {m === 0 ? t('common.never') : `${m} ${t('common.min')}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2556,7 +2633,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       />
                     </Suspense>
                   ) : selectedEntry ? (
-                    <div className="aether-card rounded-2xl p-5 space-y-5">
+                    <div className="rounded-[12px] bg-chrome-surface border border-chrome p-5 space-y-5">
                       <div className="flex items-start justify-between gap-3 pb-4 border-b border-chrome">
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">

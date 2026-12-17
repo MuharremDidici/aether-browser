@@ -99,14 +99,14 @@ export function getBackdropLabel(
 }
 
 export const DIAL_COLORS = [
-  '#dc2626',
+  '#2563EB',
   '#27272a',
-  '#4f46e5',
-  '#2563eb',
+  '#dc2626',
   '#059669',
   '#ea580c',
   '#0d9488',
-  '#7c3aed',
+  '#4f46e5',
+  '#475569',
 ];
 
 export const QUICK_DIALS_KEY = 'aether.quickDials.v2';
@@ -187,7 +187,7 @@ export function loadBackdrop(): BackdropId {
   } catch {
     // ignore
   }
-  return 'aurora';
+  return 'minimal';
 }
 
 export function isDirectUrlOrBang(raw: string): boolean {

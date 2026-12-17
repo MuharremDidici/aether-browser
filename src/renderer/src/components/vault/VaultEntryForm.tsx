@@ -133,7 +133,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         setFormError('');
         onSubmit(e);
       }}
-      className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-accent space-y-3"
+      className="p-4 rounded-[12px] bg-chrome-surface border border-chrome-strong space-y-3"
     >
       <div className="flex items-center justify-between">
         <div className="text-[13px] font-semibold">

@@ -118,7 +118,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   offset = 6,
   fallbackTop = 84,
   fallbackRight = 12,
-  widthClassName = 'w-80 max-w-[calc(100vw-16px)]',
+  widthClassName = 'w-[320px] max-w-[calc(100vw-16px)]',
   className = '',
   bodyClassName = 'overflow-y-auto flex-1 min-h-0',
   title,
@@ -323,7 +323,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-[12px] bg-chrome-elevated border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
@@ -357,7 +357,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         )}
         <div className={bodyClassName}>{children}</div>
         {footer && (
-          <div className="px-4 py-2.5 border-t border-chrome bg-chrome-bg/50 shrink-0">
+          <div className="px-4 py-3 border-t border-chrome bg-chrome-surface/60 shrink-0">
             {footer}
           </div>
         )}

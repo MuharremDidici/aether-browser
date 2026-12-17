@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
+  Eraser,
   Flame,
   Gauge,
   Leaf,
   MemoryStick,
   Moon,
-  Sparkles,
   Wifi,
   Zap,
 } from 'lucide-react';
@@ -235,7 +235,7 @@ export const EcoPopover: React.FC = () => {
               onClick={() => void handleTrimMemory()}
               className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+              <Eraser className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
               <span className="truncate">{t('limiter.trimMemory')}</span>
             </button>
             <button
@@ -258,22 +258,22 @@ export const EcoPopover: React.FC = () => {
         </div>
       }
     >
-      <div className="p-3.5 space-y-3">
+      <div className="divide-y divide-[var(--aether-border)]">
         {/* Live Telemetry Bar */}
-        <div className="grid grid-cols-3 divide-x divide-[var(--aether-border)] rounded-xl bg-chrome-bg border border-chrome overflow-hidden text-center">
-          <div className="py-2.5 px-2">
+        <div className="grid grid-cols-3 divide-x divide-[var(--aether-border)] text-center">
+          <div className="py-3 px-2">
             <div className="text-[13.5px] font-bold text-chrome tabular-nums">
               {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
             </div>
             <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
           </div>
-          <div className="py-2.5 px-2">
+          <div className="py-3 px-2">
             <div className="text-[13.5px] font-bold text-[var(--aether-success-fg)] tabular-nums">
               {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
             <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
           </div>
-          <div className="py-2.5 px-2">
+          <div className="py-3 px-2">
             <div className="text-[13.5px] font-bold text-chrome tabular-nums">
               {metrics?.hibernatedTabCount ?? 0}
             </div>
@@ -282,7 +282,7 @@ export const EcoPopover: React.FC = () => {
         </div>
 
         {/* 4 Eco Mode Profile Cards */}
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="px-4 py-3 grid grid-cols-2 gap-1.5">
           {ECO_PROFILES.map((p) => {
             const active = settings.eco.mode === p.mode;
             return (
@@ -291,10 +291,10 @@ export const EcoPopover: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => void handleSetEcoMode(p.mode)}
-                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-xl border text-left transition-colors ${
+                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-[8px] border text-left transition-colors ${
                   active
                     ? p.accent
-                    : 'border-chrome bg-chrome-bg hover:bg-chrome-hover hover:border-chrome-strong'
+                    : 'border-chrome bg-chrome-surface/60 hover:bg-chrome-hover hover:border-chrome-strong'
                 }`}
               >
                 <span className="mt-0.5 shrink-0">{p.icon}</span>
@@ -312,7 +312,7 @@ export const EcoPopover: React.FC = () => {
         </div>
 
         {/* Resource Limiter Controls */}
-        <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-3">
+        <div className="px-4 py-3 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="aether-section-label">{t('limiter.title')}</span>
             {(limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled) && (

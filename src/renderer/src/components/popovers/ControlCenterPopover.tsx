@@ -6,7 +6,6 @@ import {
   Cpu,
   Globe,
   GlobeLock,
-  Headphones,
   KeyRound,
   Maximize2,
   Moon,
@@ -19,7 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { EcoMode, ThemeMode } from '@shared/types';
+import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
   useApi,
   useAutofillOverlay,
@@ -139,11 +138,22 @@ export const ControlCenterPopover: React.FC = () => {
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const blockedCount = isInternal ? shieldStats.totalBlocked : (activeTab?.blockedCount ?? 0);
   const readerActive = readerContent !== null;
-  const isVerticalLayout = settings.tabLayout === 'vertical';
+  const activeChromeStyle: ChromeStyleMode =
+    settings.chromeStyle === 'classic'
+      ? 'classic'
+      : settings.tabLayout === 'vertical' || settings.chromeStyle === 'spatial'
+        ? 'spatial'
+        : 'island';
+  const isSystemTheme = settings.theme === 'system' && !settings.themeScheduleEnabled;
   const effectiveTheme = settings.themeScheduleEnabled
     ? resolveScheduledTheme(settings)
     : settings.theme;
-  const isDarkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
+  const isDarkPolarity = !isSystemTheme && resolveThemePolarity(effectiveTheme) === 'dark';
+  const isLightPolarity = !isSystemTheme && resolveThemePolarity(effectiveTheme) === 'light';
+  const trFallback = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
 
   const tunnelModeLabel =
     tunnelStatus.mode === 'tor'
@@ -208,16 +218,27 @@ export const ControlCenterPopover: React.FC = () => {
     }
   };
 
-  const handleSwitchLayout = (mode: 'vertical' | 'horizontal') => {
+  const handleSwitchLayout = (style: ChromeStyleMode) => {
     void api.settings
       .update({
-        tabLayout: mode,
-        chromeStyle: mode === 'vertical' ? 'spatial' : 'island',
+        tabLayout: style === 'spatial' ? 'vertical' : 'horizontal',
+        chromeStyle: style,
       })
       .catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
-  const handleSwitchTheme = (targetPolarity: 'dark' | 'light') => {
+  const handleSwitchTheme = (target: 'dark' | 'light' | 'system') => {
+    if (target === 'system') {
+      if (settings.theme === 'system' && !settings.themeScheduleEnabled) return;
+      void api.settings
+        .update({
+          theme: 'system',
+          ...(settings.themeScheduleEnabled ? { themeScheduleEnabled: false } : {}),
+        })
+        .catch(() => showToast(t('common.actionFailed'), 'error'));
+      return;
+    }
+    const targetPolarity = target;
     if (
       settings.theme !== 'system' &&
       !settings.themeScheduleEnabled &&
@@ -284,13 +305,13 @@ export const ControlCenterPopover: React.FC = () => {
       anchorRect={anchorRect}
       align={anchorSource === 'vertical' ? 'start' : 'end'}
       side={anchorSource === 'vertical' ? 'top' : 'bottom'}
-      widthClassName="w-[364px] max-w-[calc(100vw-16px)]"
+      widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
       className="aether-glass-popover"
       title={t('controlCenter.title')}
       subtitle={t('controlCenter.subtitle')}
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+        <div className="w-7 h-7 rounded-[8px] bg-accent-soft text-accent flex items-center justify-center">
           <SlidersHorizontal className="w-3.5 h-3.5" />
         </div>
       }
@@ -300,30 +321,42 @@ export const ControlCenterPopover: React.FC = () => {
             <span className="text-[11px] font-semibold tracking-tight text-chrome-muted shrink-0">
               {t('controlCenter.layoutLabel')}
             </span>
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-chrome-input border border-chrome">
+            <div className="inline-flex items-center p-0.5 rounded-[8px] bg-chrome-input border border-chrome">
               <button
                 type="button"
-                aria-pressed={isVerticalLayout}
-                onClick={() => handleSwitchLayout('vertical')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                  isVerticalLayout
+                aria-pressed={activeChromeStyle === 'island'}
+                onClick={() => handleSwitchLayout('island')}
+                className={`px-2.5 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  activeChromeStyle === 'island'
                     ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
                     : 'text-chrome-secondary hover:text-chrome'
                 }`}
               >
-                {t('controlCenter.layoutVertical')}
+                {trFallback('controlCenter.layoutIsland', 'Island')}
               </button>
               <button
                 type="button"
-                aria-pressed={!isVerticalLayout}
-                onClick={() => handleSwitchLayout('horizontal')}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                  !isVerticalLayout
+                aria-pressed={activeChromeStyle === 'spatial'}
+                onClick={() => handleSwitchLayout('spatial')}
+                className={`px-2.5 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  activeChromeStyle === 'spatial'
                     ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
                     : 'text-chrome-secondary hover:text-chrome'
                 }`}
               >
-                {t('controlCenter.layoutTopGlass')}
+                {trFallback('controlCenter.layoutSpatial', 'Spatial')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeChromeStyle === 'classic'}
+                onClick={() => handleSwitchLayout('classic')}
+                className={`px-2.5 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  activeChromeStyle === 'classic'
+                    ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
+                    : 'text-chrome-secondary hover:text-chrome'
+                }`}
+              >
+                {trFallback('controlCenter.layoutClassic', 'Classic')}
               </button>
             </div>
           </div>
@@ -332,13 +365,13 @@ export const ControlCenterPopover: React.FC = () => {
             <span className="text-[11px] font-semibold tracking-tight text-chrome-muted shrink-0">
               {t('controlCenter.themeLabel')}
             </span>
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-              <div className="inline-flex items-center p-0.5 rounded-xl bg-chrome-input border border-chrome">
+            <div className="flex items-center justify-end gap-1.5">
+              <div className="inline-flex items-center p-0.5 rounded-[8px] bg-chrome-input border border-chrome">
                 <button
                   type="button"
                   aria-pressed={isDarkPolarity}
                   onClick={() => handleSwitchTheme('dark')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
                     isDarkPolarity
                       ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
                       : 'text-chrome-secondary hover:text-chrome'
@@ -349,10 +382,10 @@ export const ControlCenterPopover: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  aria-pressed={!isDarkPolarity}
+                  aria-pressed={isLightPolarity}
                   onClick={() => handleSwitchTheme('light')}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
-                    !isDarkPolarity
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                    isLightPolarity
                       ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
                       : 'text-chrome-secondary hover:text-chrome'
                   }`}
@@ -360,26 +393,19 @@ export const ControlCenterPopover: React.FC = () => {
                   <Sun className="w-3 h-3" />
                   <span>{t('controlCenter.themeLight')}</span>
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={isSystemTheme}
+                  onClick={() => handleSwitchTheme('system')}
+                  className={`px-2 py-1 rounded-[6px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                    isSystemTheme
+                      ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
+                      : 'text-chrome-secondary hover:text-chrome'
+                  }`}
+                >
+                  {t('settings.themeSystem')}
+                </button>
               </div>
-              <button
-                type="button"
-                aria-pressed={splitView.enabled}
-                onClick={() => {
-                  setActivePopover('none');
-                  const op = splitView.enabled
-                    ? api.splitView.disable()
-                    : api.splitView.enable();
-                  void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
-                  splitView.enabled
-                    ? 'bg-accent-soft border-accent text-accent'
-                    : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-                }`}
-              >
-                <Columns2 className="w-3 h-3" />
-                <span>{t('controlCenter.quickSplit')}</span>
-              </button>
               <button
                 type="button"
                 aria-pressed={zenMode}
@@ -387,7 +413,7 @@ export const ControlCenterPopover: React.FC = () => {
                   setActivePopover('none');
                   setZenMode(!zenMode);
                 }}
-                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-[8px] border text-[11px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
                   zenMode
                     ? 'bg-accent-soft border-accent text-accent'
                     : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
@@ -401,21 +427,21 @@ export const ControlCenterPopover: React.FC = () => {
         </div>
       }
     >
-      <div className="p-3 space-y-2.5">
+      <div className="divide-y divide-[var(--aether-border)]">
         {/* 2x2 Quick Toggle Tiles */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="px-4 py-3 grid grid-cols-2 gap-2">
           <div
-            className={`surface-specular relative rounded-xl border transition-colors ${
+            className={`relative rounded-[8px] border transition-colors ${
               shieldEnabled
                 ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)]'
-                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+                : 'bg-chrome-surface/60 border-chrome hover:border-chrome-strong'
             }`}
           >
             <button
               type="button"
               aria-pressed={shieldEnabled}
               onClick={() => void handleToggleShield()}
-              className="w-full p-2.5 pr-7 rounded-xl text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-[8px] text-left transition-[transform] active:scale-[0.985]"
             >
               <Shield
                 className={`w-4 h-4 mb-1.5 ${
@@ -442,17 +468,17 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
 
           <div
-            className={`surface-specular relative rounded-xl border transition-colors ${
+            className={`relative rounded-[8px] border transition-colors ${
               tunnelStatus.mode !== 'off'
                 ? 'bg-accent-soft border-accent'
-                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+                : 'bg-chrome-surface/60 border-chrome hover:border-chrome-strong'
             }`}
           >
             <button
               type="button"
               aria-pressed={tunnelStatus.mode !== 'off'}
               onClick={() => void quickToggleTunnel()}
-              className="w-full p-2.5 pr-7 rounded-xl text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-[8px] text-left transition-[transform] active:scale-[0.985]"
             >
               <GlobeLock
                 className={`w-4 h-4 mb-1.5 ${
@@ -477,16 +503,16 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
 
           <div
-            className={`surface-specular relative rounded-xl border transition-colors ${
+            className={`relative rounded-[8px] border transition-colors ${
               settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
                 ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)]'
-                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+                : 'bg-chrome-surface/60 border-chrome hover:border-chrome-strong'
             }`}
           >
             <button
               type="button"
               onClick={() => void handleCycleEco()}
-              className="w-full p-2.5 pr-7 rounded-xl text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-[8px] text-left transition-[transform] active:scale-[0.985]"
             >
               <Cpu className="w-4 h-4 mb-1.5 text-accent" />
               <div className="text-[12px] font-semibold tracking-tight text-chrome truncate">
@@ -507,37 +533,70 @@ export const ControlCenterPopover: React.FC = () => {
             </button>
           </div>
 
-          <button
-            type="button"
-            disabled={isInternal}
-            aria-pressed={readerActive}
-            onClick={() => {
-              setActivePopover('none');
-              void toggleReaderMode();
-            }}
-            className={`surface-specular rounded-xl border p-2.5 text-left transition-[background-color,border-color,transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed ${
-              readerActive
+          <div
+            className={`relative rounded-[8px] border transition-colors ${
+              readerActive || splitView.enabled
                 ? 'bg-accent-soft border-accent'
-                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+                : 'bg-chrome-surface/60 border-chrome hover:border-chrome-strong'
             }`}
           >
-            <BookOpen
-              className={`w-4 h-4 mb-1.5 ${readerActive ? 'text-accent' : 'text-chrome-muted'}`}
-            />
-            <div className="text-[12px] font-semibold tracking-tight text-chrome truncate">
-              {t('reader.title')}
-            </div>
-            <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">
-              {readerActive ? t('common.active') : t('common.disabled')}
-            </div>
-          </button>
+            <button
+              type="button"
+              disabled={isInternal && !splitView.enabled}
+              aria-pressed={readerActive}
+              onClick={() => {
+                setActivePopover('none');
+                if (!isInternal) {
+                  void toggleReaderMode();
+                } else {
+                  const op = splitView.enabled ? api.splitView.disable() : api.splitView.enable();
+                  void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                }
+              }}
+              className="w-full p-2.5 pr-7 rounded-[8px] text-left transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <BookOpen
+                className={`w-4 h-4 mb-1.5 ${
+                  readerActive || splitView.enabled ? 'text-accent' : 'text-chrome-muted'
+                }`}
+              />
+              <div className="text-[12px] font-semibold tracking-tight text-chrome truncate">
+                {t('reader.title')}
+              </div>
+              <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">
+                {readerActive
+                  ? t('common.active')
+                  : splitView.enabled
+                    ? t('controlCenter.quickSplit')
+                    : t('common.disabled')}
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-pressed={splitView.enabled}
+              aria-label={t('controlCenter.quickSplit')}
+              title={t('controlCenter.quickSplit')}
+              onClick={() => {
+                setActivePopover('none');
+                const op = splitView.enabled ? api.splitView.disable() : api.splitView.enable();
+                void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
+              className={`absolute top-2 right-2 w-6 h-6 rounded-[6px] inline-flex items-center justify-center transition-colors ${
+                splitView.enabled
+                  ? 'bg-accent text-[var(--aether-accent-fg)]'
+                  : 'btn-ghost'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        {/* Live Media Strip */}
-        {primaryMedia ? (
-          <div className="surface-specular flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome">
+        {/* Live Media Strip — shown only when active/paused media exists */}
+        {primaryMedia && (
+          <div className="flex items-center justify-between gap-2.5 px-4 py-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+              <span className="w-8 h-8 rounded-[8px] bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
                 {isSafeChromeImageSrc(primaryMedia.favicon) && !mediaFaviconFailed ? (
                   <img
                     src={primaryMedia.favicon}
@@ -606,7 +665,7 @@ export const ControlCenterPopover: React.FC = () => {
                 onClick={() =>
                   void handleMediaControl(primaryMedia.tabId, 'pip', Boolean(primaryMedia.isPip))
                 }
-                className={`w-7 h-7 rounded-lg inline-flex items-center justify-center transition-colors ${
+                className={`w-7 h-7 rounded-[6px] inline-flex items-center justify-center transition-colors ${
                   primaryMedia.isPip
                     ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
                     : 'btn-ghost'
@@ -626,18 +685,6 @@ export const ControlCenterPopover: React.FC = () => {
               )}
             </div>
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setActivePopover('media')}
-            className="surface-specular w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-left transition-[background-color,border-color,transform] active:scale-[0.99]"
-          >
-            <span className="flex items-center gap-2 text-[12px] text-chrome-muted">
-              <Headphones className="w-4 h-4 shrink-0" />
-              <span>{t('controlCenter.mediaIdle')}</span>
-            </span>
-            <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-          </button>
         )}
 
         {/* Vault / Autofill Strip */}
@@ -651,7 +698,7 @@ export const ControlCenterPopover: React.FC = () => {
               void openInternalPage('vault');
             }
           }}
-          className="surface-specular w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-left transition-[background-color,border-color,transform] active:scale-[0.99]"
+          className="w-full flex items-center justify-between gap-2.5 px-4 py-2.5 hover:bg-chrome-hover text-left transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-[12px] font-medium text-chrome">
             <KeyRound className="w-4 h-4 text-accent shrink-0" />

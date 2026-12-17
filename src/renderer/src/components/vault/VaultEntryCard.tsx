@@ -6,14 +6,14 @@ import { formatTotpDisplay } from './vaultUtils';
 import { TotpCountdownRing } from './TotpCountdownRing';
 
 const AVATAR_PALETTE = [
-  '#4f46e5',
+  '#2563EB',
   '#0891b2',
   '#059669',
-  '#7c3aed',
+  '#6366f1',
   '#d97706',
   '#e11d48',
-  '#2563eb',
   '#0d9488',
+  '#475569',
 ];
 
 function getEntryAvatarColor(seed: string): string {
@@ -21,7 +21,7 @@ function getEntryAvatarColor(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? '#4f46e5';
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? '#2563EB';
 }
 
 function getEntryMonogram(title: string, origin: string): string {
@@ -104,12 +104,85 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   const totpPeriod = totp?.period || 30;
   const effectiveTotpRemaining = totpRemainingSecs ?? totp?.remainingSecs ?? totpPeriod;
 
+  // Master-Detail left list row: calm 2-line scannable row (32x32 monogram + Title + Username + optional 2FA + hover Copy Password)
+  if (onSelect && !compact) {
+    return (
+      <div
+        className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border transition-[background-color,border-color] ${
+          selected
+            ? 'border-accent bg-accent-soft/50'
+            : 'border-chrome bg-chrome-surface hover:border-chrome-strong hover:bg-chrome-hover/50'
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={0}
+          onClick={() => onSelect(entry.id)}
+          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+        >
+          <div
+            aria-hidden="true"
+            className="w-8 h-8 rounded-[8px] border border-chrome flex items-center justify-center text-[11px] font-semibold tracking-tight shrink-0"
+            style={{
+              backgroundColor: `${avatarColor}18`,
+              color: avatarColor,
+            }}
+          >
+            {monogram}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-semibold text-chrome truncate">
+                {entry.title}
+              </span>
+              {entry.hasTotp && (
+                <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10px] font-semibold shrink-0">
+                  {t('vault.totpBadge')}
+                </span>
+              )}
+            </div>
+            <div className="text-[11.5px] text-chrome-muted truncate">
+              {entry.username || entry.origin}
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          aria-label={`${t('common.copy')} ${t('vault.passBtn')}: ${entry.title}`}
+          title={`${t('common.copy')} ${t('vault.passBtn')}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void Promise.resolve(onCopyPassword(entry.id)).then((ok) => {
+              if (ok !== false) flashCopied('pass');
+            });
+          }}
+          className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-[11px] font-medium transition-opacity ${
+            copiedField === 'pass'
+              ? 'opacity-100 bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-chrome-elevated border border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+          }`}
+        >
+          {copiedField === 'pass' ? (
+            <Check className="w-3 h-3" />
+          ) : (
+            <Copy className="w-3 h-3" />
+          )}
+          <span className="hidden sm:inline">{t('vault.passBtn')}</span>
+        </button>
+      </div>
+    );
+  }
+
   const entrySummary = (
     <>
       <div
         aria-hidden="true"
-        className="w-9 h-9 rounded-xl flex items-center justify-center text-[12px] font-bold text-white shrink-0 shadow-sm mt-0.5"
-        style={{ backgroundColor: avatarColor }}
+        className="w-8 h-8 rounded-[8px] border border-chrome flex items-center justify-center text-[11px] font-semibold shrink-0 mt-0.5"
+        style={{
+          backgroundColor: `${avatarColor}18`,
+          color: avatarColor,
+        }}
       >
         {monogram}
       </div>

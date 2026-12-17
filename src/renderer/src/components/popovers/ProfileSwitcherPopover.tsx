@@ -6,6 +6,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  User,
   Users,
 } from 'lucide-react';
 import type { BrowserProfile } from '@shared/types';
@@ -20,17 +21,26 @@ import {
 } from './usePopoverAnchor';
 
 const PROFILE_COLOR_SWATCHES = [
-  '#6366f1',
+  '#2563EB',
   '#10b981',
   '#06b6d4',
   '#f59e0b',
   '#f43f5e',
-  '#8b5cf6',
+  '#6366f1',
   '#ec4899',
   '#0ea5e9',
 ] as const;
 
-const PROFILE_EMOJIS = ['🌐', '💼', '🎮', '🧪', '🎨', '🛡️', '🚀', '📚'] as const;
+const PROFILE_BADGE_OPTIONS = ['', '💼', '🎮', '🧪', '🎨', '🛡️', '🚀', '📚'] as const;
+
+function getProfileMonogram(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase();
+  }
+  const word = parts[0] ?? '';
+  return word.slice(0, 2).toUpperCase();
+}
 
 interface ProfileFormFieldsProps {
   title: string;
@@ -88,22 +98,32 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
           {t('profiles.avatarEmoji')}
         </span>
         <div className="grid grid-cols-8 gap-1">
-          {PROFILE_EMOJIS.map((emoji) => {
-            const selected = avatarEmoji === emoji;
+          {PROFILE_BADGE_OPTIONS.map((emoji) => {
+            const isMonogram = emoji === '';
+            const selected = isMonogram ? !avatarEmoji || avatarEmoji === '🌐' : avatarEmoji === emoji;
+            const monogramText = getProfileMonogram(name);
             return (
               <button
-                key={emoji}
+                key={emoji || 'monogram'}
                 type="button"
-                aria-label={emoji}
+                aria-label={isMonogram ? t('profiles.avatarEmoji') : emoji}
                 aria-pressed={selected}
                 onClick={() => onAvatarEmojiChange(emoji)}
-                className={`h-7 rounded-lg border text-[14px] flex items-center justify-center transition-colors ${
+                className={`h-7 rounded-[6px] border text-[13px] flex items-center justify-center transition-colors ${
                   selected
-                    ? 'bg-accent-soft border-accent'
-                    : 'bg-chrome-surface border-chrome hover:border-chrome-strong'
+                    ? 'bg-accent-soft border-accent text-accent'
+                    : 'bg-chrome-surface border-chrome hover:border-chrome-strong text-chrome-secondary'
                 }`}
               >
-                {emoji}
+                {isMonogram ? (
+                  monogramText ? (
+                    <span className="text-[11px] font-semibold tracking-tight">{monogramText}</span>
+                  ) : (
+                    <User className="w-3.5 h-3.5" />
+                  )
+                ) : (
+                  emoji
+                )}
               </button>
             );
           })}
@@ -172,12 +192,12 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
-  const [newEmoji, setNewEmoji] = useState<string>(PROFILE_EMOJIS[0]);
+  const [newEmoji, setNewEmoji] = useState<string>('');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState<string>(PROFILE_COLOR_SWATCHES[0]);
-  const [editEmoji, setEditEmoji] = useState<string>(PROFILE_EMOJIS[0]);
+  const [editEmoji, setEditEmoji] = useState<string>('');
 
   const [busy, setBusy] = useState(false);
 
@@ -186,7 +206,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
     setEditingId(profile.id);
     setEditName(profile.name);
     setEditColor(profile.avatarColor || PROFILE_COLOR_SWATCHES[0]);
-    setEditEmoji(profile.avatarEmoji || PROFILE_EMOJIS[0]);
+    setEditEmoji(profile.avatarEmoji === '🌐' ? '' : profile.avatarEmoji || '');
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -308,13 +328,15 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                 className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
                 <span
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[15px] shrink-0 shadow-sm border border-white/15"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-semibold tracking-tight shrink-0"
                   style={{
                     backgroundColor: swatchHex,
                     color: getContrastTextColor(swatchHex),
                   }}
                 >
-                  {profile.avatarEmoji || profile.name.charAt(0).toUpperCase() || '🌐'}
+                  {profile.avatarEmoji && profile.avatarEmoji !== '🌐'
+                    ? profile.avatarEmoji
+                    : getProfileMonogram(profile.name) || <User className="w-4 h-4" />}
                 </span>
 
                 <div className="flex-1 min-w-0">
@@ -437,17 +459,17 @@ export const ProfileSwitcherPopover: React.FC<ProfileSwitcherPopoverProps> = ({
       anchorRef={anchorRef}
       anchorRect={anchorRef ? undefined : fallbackRect}
       align="end"
-      widthClassName="w-[372px] max-w-[calc(100vw-16px)]"
+      widthClassName="w-[320px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+        <div className="w-7 h-7 rounded-[8px] bg-accent-soft text-accent flex items-center justify-center">
           <Users className="w-3.5 h-3.5" />
         </div>
       }
       title={t('profiles.title')}
       subtitle={t('profiles.subtitle')}
     >
-      <div className="p-3.5">
+      <div className="px-4 py-3">
         <ProfileSwitcherContent onClose={onClose} />
       </div>
     </AnchoredPopover>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AppWindow,
@@ -29,18 +29,26 @@ import {
   QrCode,
   Search,
   Settings,
-  Sparkles,
   StickyNote,
   Terminal,
   Timer,
   Trash2,
   VenetianMask,
+  Wand2,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import { useApi, useOverlayCore, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { ProfilesContext } from '../../store/contexts';
+import {
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
+import { getContrastTextColor } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 import {
   ariaLabelButtonSelector,
@@ -48,9 +56,20 @@ import {
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 
+function getProfileMonogram(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase();
+  }
+  const word = parts[0] ?? 'A';
+  return word.slice(0, 2).toUpperCase();
+}
+
 export const BrowserMenuPopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const profilesCtx = useContext(ProfilesContext);
+  const activeProfile = profilesCtx?.activeProfile ?? null;
   const { activeTab, activeTabId, openInternalPage, toggleReaderMode } = useTabsCore();
   const {
     activePopover,
@@ -90,6 +109,12 @@ export const BrowserMenuPopover: React.FC = () => {
   const close = () => setActivePopover('none');
   const zoom = activeTab?.zoomFactor ?? 1;
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
+  const profileName = activeProfile?.name || t('profiles.defaultBadge');
+  const profileColor = activeProfile?.avatarColor || '#2563EB';
+  const profileGlyph =
+    activeProfile?.avatarEmoji && activeProfile.avatarEmoji !== '🌐'
+      ? activeProfile.avatarEmoji
+      : getProfileMonogram(profileName);
 
   const adjustZoom = async (delta: number) => {
     if (!activeTabId || !isWebPage) return;
@@ -136,7 +161,7 @@ export const BrowserMenuPopover: React.FC = () => {
       ariaLabel={menuLabel}
       anchorRect={anchorRect}
       align="end"
-      widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
+      widthClassName="w-[320px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       title={t('toolbar.menu')}
       footer={
@@ -161,76 +186,36 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
       }
     >
-      <div className="p-2.5 space-y-2.5 text-[12px]">
-        {/* Quick Actions Bar */}
-        <div className="grid grid-cols-3 gap-1.5">
-          <QuickTile
-            icon={<Plus className="w-4 h-4 text-accent" />}
-            label={t('tabs.newTab')}
-            title={`${t('tabs.newTab')} (${shortcuts['tab.new']})`}
-            onClick={async () => {
-              close();
-              try {
-                await api.tabs.create({ activate: true });
-                focusOmnibox();
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <QuickTile
-            icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
-            label={t('private.badge')}
-            title={`${t('private.newWindow')} (${shortcuts['privacy.privateTab']})`}
-            onClick={async () => {
-              close();
-              try {
-                await api.window.newWindow({ isPrivate: true });
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <QuickTile
-            icon={<Camera className="w-4 h-4 text-chrome-secondary" />}
-            label={t('screenshot.title')}
-            title={`${t('screenshot.title')} (${shortcuts['tools.screenshot']})`}
-            onClick={() => setActivePopover('screenshot')}
-          />
-          <QuickTile
-            icon={<BookOpen className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-            label={t('reader.title')}
-            title={`${t('reader.title')} (${shortcuts['view.readerMode']})`}
-            disabled={!isWebPage || !activeTabId}
-            onClick={async () => {
-              close();
-              await toggleReaderMode();
-            }}
-          />
-          <QuickTile
-            icon={<Bot className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-            label={t('controlCenter.quickAi')}
-            title={t('ai.title')}
-            onClick={() => {
-              close();
-              setSidebarPanel('ai');
-            }}
-          />
-          <QuickTile
-            icon={<Maximize2 className="w-4 h-4 text-[var(--aether-info-fg)]" />}
-            label={zenMode ? t('zen.exit') : t('menu.zenShort')}
-            title={`${zenMode ? t('zen.exit') : t('zen.enter')} (${shortcuts['ui.toggle-zen-mode']})`}
-            active={zenMode}
-            onClick={() => {
-              close();
-              setZenMode(!zenMode);
-            }}
-          />
-        </div>
+      <div className="divide-y divide-[var(--aether-border)] text-[12px]">
+        {/* Compact Profile Strip */}
+        <button
+          type="button"
+          onClick={() => handleOpenPage('profiles')}
+          className="w-full flex items-center justify-between gap-2.5 px-4 py-2.5 hover:bg-chrome-hover text-left transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold tracking-tight shrink-0"
+              style={{
+                backgroundColor: profileColor,
+                color: getContrastTextColor(profileColor),
+              }}
+            >
+              {profileGlyph}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold text-chrome truncate">{profileName}</div>
+              <div className="text-[10.5px] text-chrome-muted truncate">{t('profiles.title')}</div>
+            </div>
+          </div>
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        </button>
 
-        {/* Inline Zoom Bar */}
-        <div className="px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome flex items-center justify-between gap-2">
-          <span className="text-[11.5px] font-medium text-chrome-secondary">{t('menu.zoom')}</span>
+        {/* Inline Zoom (- 100% + | Fullscreen) Row */}
+        <div className="px-4 py-2 flex items-center justify-between gap-2">
+          <span className="text-[12px] font-medium text-chrome-secondary shrink-0">
+            {t('menu.zoom')}
+          </span>
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -248,7 +233,7 @@ export const BrowserMenuPopover: React.FC = () => {
               aria-label={`${t('menu.zoom')} ${Math.round(zoom * 100)}% - ${t('common.reset')}`}
               title={`${t('common.reset')} (${shortcuts['view.zoomReset']})`}
               onClick={() => void resetZoom()}
-              className="min-w-[52px] px-2 py-0.5 rounded-lg bg-chrome-surface border border-chrome font-mono text-[11px] font-semibold text-chrome hover:border-accent disabled:opacity-40 tabular-nums text-center"
+              className="min-w-[48px] px-2 py-0.5 rounded-[6px] bg-chrome-input border border-chrome font-mono text-[11px] font-semibold text-chrome hover:border-accent disabled:opacity-40 tabular-nums text-center"
             >
               {Math.round(zoom * 100)}%
             </button>
@@ -262,180 +247,248 @@ export const BrowserMenuPopover: React.FC = () => {
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
+            <span className="h-4 w-px bg-[var(--aether-border)] mx-1" aria-hidden="true" />
+            <button
+              type="button"
+              aria-label={t('titlebar.maximize')}
+              title={`${t('titlebar.maximize')} (F11)`}
+              onClick={() => {
+                close();
+                void api.window.toggleFullScreen().catch(() => {
+                  showToast(t('common.actionFailed'), 'error');
+                });
+              }}
+              className="btn-ghost w-7 h-7"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
         {/* Window & Navigation */}
-        <MenuSection label={t('menu.sectionWindow')}>
-          <MenuBtn
-            icon={<AppWindow className="w-4 h-4" />}
-            label={t('menu.newWindow')}
-            shortcut={shortcuts['window.new']}
-            onClick={async () => {
-              close();
-              try {
-                await api.window.newWindow();
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <MenuBtn
-            icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
-            label={t('private.newWindow')}
-            shortcut={shortcuts['privacy.privateTab']}
-            onClick={async () => {
-              close();
-              try {
-                await api.window.newWindow({ isPrivate: true });
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <MenuBtn
-            icon={<EyeOff className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
-            label={t('private.newPrivateTab')}
-            onClick={async () => {
-              close();
-              try {
-                await api.tabs.create({ isPrivate: true, activate: true });
-                focusOmnibox();
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <MenuBtn
-            icon={<Command className="w-4 h-4 text-accent" />}
-            label={t('menu.commandPalette')}
-            shortcut={shortcuts['view.commandPalette']}
-            onClick={() => {
-              close();
-              setCommandPaletteOpen(true);
-            }}
-          />
-          <MenuBtn
-            icon={<Layers className="w-4 h-4 text-accent" />}
-            label={t('switcher.title')}
-            shortcut={shortcuts['tab.visual-switcher']}
-            onClick={() => {
-              close();
-              setVisualSwitcherOpen(true);
-            }}
-          />
-          <MenuBtn
-            icon={<Search className="w-4 h-4" />}
-            label={t('menu.findInPage')}
-            shortcut={shortcuts['tools.findInPage']}
-            onClick={() => {
-              close();
-              setFindBarOpen(true);
-            }}
-          />
-        </MenuSection>
+        <div className="p-1.5">
+          <MenuSection label={t('menu.sectionWindow')}>
+            <MenuBtn
+              icon={<Plus className="w-4 h-4" />}
+              label={t('tabs.newTab')}
+              shortcut={shortcuts['tab.new']}
+              onClick={async () => {
+                close();
+                try {
+                  await api.tabs.create({ activate: true });
+                  focusOmnibox();
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <MenuBtn
+              icon={<AppWindow className="w-4 h-4" />}
+              label={t('menu.newWindow')}
+              shortcut={shortcuts['window.new']}
+              onClick={async () => {
+                close();
+                try {
+                  await api.window.newWindow();
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <MenuBtn
+              icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
+              label={t('private.newWindow')}
+              shortcut={shortcuts['privacy.privateTab']}
+              onClick={async () => {
+                close();
+                try {
+                  await api.window.newWindow({ isPrivate: true });
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <MenuBtn
+              icon={<EyeOff className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
+              label={t('private.newPrivateTab')}
+              onClick={async () => {
+                close();
+                try {
+                  await api.tabs.create({ isPrivate: true, activate: true });
+                  focusOmnibox();
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <MenuBtn
+              icon={<Command className="w-4 h-4 text-accent" />}
+              label={t('menu.commandPalette')}
+              shortcut={shortcuts['view.commandPalette']}
+              onClick={() => {
+                close();
+                setCommandPaletteOpen(true);
+              }}
+            />
+            <MenuBtn
+              icon={<Layers className="w-4 h-4 text-accent" />}
+              label={t('switcher.title')}
+              shortcut={shortcuts['tab.visual-switcher']}
+              onClick={() => {
+                close();
+                setVisualSwitcherOpen(true);
+              }}
+            />
+            <MenuBtn
+              icon={<Search className="w-4 h-4" />}
+              label={t('menu.findInPage')}
+              shortcut={shortcuts['tools.findInPage']}
+              onClick={() => {
+                close();
+                setFindBarOpen(true);
+              }}
+            />
+            <MenuBtn
+              icon={<Maximize2 className="w-4 h-4 text-[var(--aether-info-fg)]" />}
+              label={zenMode ? t('zen.exit') : t('zen.enter')}
+              shortcut={shortcuts['ui.toggle-zen-mode']}
+              onClick={() => {
+                close();
+                setZenMode(!zenMode);
+              }}
+            />
+          </MenuSection>
+        </div>
 
         {/* Library */}
-        <MenuSection label={t('menu.sectionLibrary')}>
-          <MenuBtn
-            icon={<Bookmark className="w-4 h-4" />}
-            label={t('menu.bookmarks')}
-            shortcut={shortcuts['tools.bookmarks']}
-            onClick={() => handleOpenPage('bookmarks')}
-          />
-          <MenuBtn
-            icon={<History className="w-4 h-4" />}
-            label={t('menu.history')}
-            shortcut={shortcuts['tools.history']}
-            onClick={() => handleOpenPage('history')}
-          />
-          <MenuBtn
-            icon={<Download className="w-4 h-4" />}
-            label={t('menu.downloads')}
-            shortcut={shortcuts['tools.downloads']}
-            onClick={() => handleOpenPage('downloads')}
-          />
-          <MenuBtn
-            icon={<KeyRound className="w-4 h-4 text-accent" />}
-            label={t('menu.vault')}
-            onClick={() => handleOpenPage('vault')}
-          />
-          <MenuBtn
-            icon={<Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-            label={t('menu.performance')}
-            onClick={() => handleOpenPage('performance')}
-          />
-          <MenuBtn
-            icon={<BookMarked className="w-4 h-4 text-accent" />}
-            label={t('menu.readingList')}
-            onClick={() => {
-              setSidebarPanel('reading-list');
-              close();
-            }}
-          />
-          <MenuBtn
-            icon={<StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
-            label={t('menu.quickNotes')}
-            onClick={() => {
-              setSidebarPanel('notes');
-              close();
-            }}
-          />
-        </MenuSection>
+        <div className="p-1.5">
+          <MenuSection label={t('menu.sectionLibrary')}>
+            <MenuBtn
+              icon={<Bookmark className="w-4 h-4" />}
+              label={t('menu.bookmarks')}
+              shortcut={shortcuts['tools.bookmarks']}
+              onClick={() => handleOpenPage('bookmarks')}
+            />
+            <MenuBtn
+              icon={<History className="w-4 h-4" />}
+              label={t('menu.history')}
+              shortcut={shortcuts['tools.history']}
+              onClick={() => handleOpenPage('history')}
+            />
+            <MenuBtn
+              icon={<Download className="w-4 h-4" />}
+              label={t('menu.downloads')}
+              shortcut={shortcuts['tools.downloads']}
+              onClick={() => handleOpenPage('downloads')}
+            />
+            <MenuBtn
+              icon={<KeyRound className="w-4 h-4 text-accent" />}
+              label={t('menu.vault')}
+              onClick={() => handleOpenPage('vault')}
+            />
+            <MenuBtn
+              icon={<Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={t('menu.performance')}
+              onClick={() => handleOpenPage('performance')}
+            />
+            <MenuBtn
+              icon={<BookMarked className="w-4 h-4 text-accent" />}
+              label={t('menu.readingList')}
+              onClick={() => {
+                setSidebarPanel('reading-list');
+                close();
+              }}
+            />
+            <MenuBtn
+              icon={<StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+              label={t('menu.quickNotes')}
+              onClick={() => {
+                setSidebarPanel('notes');
+                close();
+              }}
+            />
+            <MenuBtn
+              icon={<Bot className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={t('controlCenter.quickAi')}
+              onClick={() => {
+                close();
+                setSidebarPanel('ai');
+              }}
+            />
+          </MenuSection>
+        </div>
 
         {/* Page & Tools */}
-        <MenuSection label={t('menu.sectionPage')}>
-          <MenuBtn
-            icon={<Languages className="w-4 h-4 text-accent" />}
-            label={t('menu.translatePage')}
-            disabled={!isWebPage || !activeTabId}
-            onClick={() => setActivePopover('translate')}
-          />
-          <MenuBtn
-            icon={<Sparkles className="w-4 h-4 text-accent" />}
-            label={t('boost.title')}
-            disabled={!isWebPage || !activeTabId}
-            onClick={() => setActivePopover('boost')}
-          />
-          <MenuBtn
-            icon={<Printer className="w-4 h-4" />}
-            label={t('menu.print')}
-            shortcut={shortcuts['tools.print']}
-            disabled={!isWebPage || !activeTabId}
-            onClick={async () => {
-              close();
-              if (!activeTabId) return;
-              try {
-                await api.tabs.print(activeTabId);
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-          <MenuBtn
-            icon={<Terminal className="w-4 h-4" />}
-            label={t('menu.devTools')}
-            shortcut={shortcuts['tools.devTools']}
-            disabled={!isWebPage || !activeTabId}
-            onClick={async () => {
-              close();
-              if (!activeTabId) return;
-              try {
-                await api.tabs.toggleDevTools(activeTabId);
-              } catch {
-                showToast(t('common.actionFailed'), 'error');
-              }
-            }}
-          />
-        </MenuSection>
+        <div className="p-1.5">
+          <MenuSection label={t('menu.sectionPage')}>
+            <MenuBtn
+              icon={<BookOpen className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={t('reader.title')}
+              shortcut={shortcuts['view.readerMode']}
+              disabled={!isWebPage || !activeTabId}
+              onClick={async () => {
+                close();
+                await toggleReaderMode();
+              }}
+            />
+            <MenuBtn
+              icon={<Languages className="w-4 h-4 text-accent" />}
+              label={t('menu.translatePage')}
+              disabled={!isWebPage || !activeTabId}
+              onClick={() => setActivePopover('translate')}
+            />
+            <MenuBtn
+              icon={<Wand2 className="w-4 h-4 text-accent" />}
+              label={t('boost.title')}
+              disabled={!isWebPage || !activeTabId}
+              onClick={() => setActivePopover('boost')}
+            />
+            <MenuBtn
+              icon={<Camera className="w-4 h-4" />}
+              label={t('screenshot.title')}
+              shortcut={shortcuts['tools.screenshot']}
+              onClick={() => setActivePopover('screenshot')}
+            />
+            <MenuBtn
+              icon={<Printer className="w-4 h-4" />}
+              label={t('menu.print')}
+              shortcut={shortcuts['tools.print']}
+              disabled={!isWebPage || !activeTabId}
+              onClick={async () => {
+                close();
+                if (!activeTabId) return;
+                try {
+                  await api.tabs.print(activeTabId);
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <MenuBtn
+              icon={<Terminal className="w-4 h-4" />}
+              label={t('menu.devTools')}
+              shortcut={shortcuts['tools.devTools']}
+              disabled={!isWebPage || !activeTabId}
+              onClick={async () => {
+                close();
+                if (!activeTabId) return;
+                try {
+                  await api.tabs.toggleDevTools(activeTabId);
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+          </MenuSection>
+        </div>
 
         {/* Collapsible More Tools */}
-        <div className="rounded-xl border border-chrome bg-chrome-bg/60 overflow-hidden">
+        <div>
           <button
             type="button"
             onClick={() => setMoreToolsOpen((v) => !v)}
             aria-expanded={moreToolsOpen}
-            className="w-full flex items-center justify-between px-3 py-2 text-[11.5px] font-semibold text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+            className="w-full flex items-center justify-between px-4 py-2.5 text-[11.5px] font-semibold text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
           >
             <span>{t('menu.moreTools')}</span>
             {moreToolsOpen ? (
@@ -558,7 +611,7 @@ export const BrowserMenuPopover: React.FC = () => {
                       aria-label={l.nativeName}
                       aria-pressed={lang === l.code}
                       onClick={() => setLang(l.code)}
-                      className={`py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                      className={`py-1 rounded-[6px] text-[11px] font-semibold transition-colors ${
                         lang === l.code
                           ? 'bg-accent text-[var(--aether-accent-fg)]'
                           : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
@@ -575,7 +628,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Privacy & Chrome Toggles */}
-        <div className="pt-1 border-t border-chrome space-y-0.5">
+        <div className="p-1.5 space-y-0.5">
           <MenuBtn
             icon={<Bookmark className="w-4 h-4" />}
             label={settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')}
@@ -612,31 +665,6 @@ const MenuSection: React.FC<{ label: string; children: React.ReactNode }> = ({
     <div className="aether-section-label px-2.5 pt-1 pb-0.5">{label}</div>
     {children}
   </div>
-);
-
-const QuickTile: React.FC<{
-  icon: React.ReactNode;
-  label: string;
-  title?: string;
-  disabled?: boolean;
-  active?: boolean;
-  onClick: () => void;
-}> = ({ icon, label, title, disabled, active, onClick }) => (
-  <button
-    type="button"
-    disabled={disabled}
-    aria-pressed={active}
-    title={title ?? label}
-    onClick={onClick}
-    className={`flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-xl border text-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-      active
-        ? 'bg-accent-soft border-accent text-accent'
-        : 'bg-chrome-bg border-chrome text-chrome hover:bg-chrome-hover hover:border-chrome-strong'
-    }`}
-  >
-    {icon}
-    <span className="text-[11px] font-medium leading-tight line-clamp-1 w-full">{label}</span>
-  </button>
 );
 
 const MenuBtn: React.FC<{
