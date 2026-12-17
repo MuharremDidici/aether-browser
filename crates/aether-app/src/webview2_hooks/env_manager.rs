@@ -13,8 +13,131 @@
 
 use aether_core::models::ShieldConfig;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Default bounded wait for a WebView2 browser process (`msedgewebview2.exe`) to flush
+/// SQLite cookies/storage and exit cleanly during app shutdown or Direct <-> Tunneled switch.
+pub const DEFAULT_ENV_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// Deterministic WebView2 UserDataFolder layout resolved for [`SharedTabEnvManager`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedTabStorageLayout {
+    /// Primary UserDataFolder shared across Direct and Tunneled modes so toggling tunnel
+    /// modes or restarting with `autoConnectOnStart: false` never splits cookie jars.
+    pub primary_user_data_dir: PathBuf,
+    /// Deterministic fallback UserDataFolder if the primary UDF is temporarily held open by
+    /// another window's Direct environment during a live multi-window switch.
+    pub direct_fallback_dir: PathBuf,
+    /// Deterministic, port-free fallback UserDataFolder if the primary UDF is temporarily held
+    /// open by another window's Direct environment during a live multi-window switch.
+    pub tunneled_fallback_dir: PathBuf,
+    /// When `true`, the default Personal workspace (`"ws-default"`) uses WebView2's native
+    /// `Default` profile (omitting `SetProfileName`), allowing v2.6.8 `WebView2Profile`
+    /// cookies, localStorage, and DPAPI `Local State` keys to load in-place non-destructively.
+    pub default_ws_uses_default_profile: bool,
+}
+
+fn resolve_app_data_dir_from_shared_tabs_root(data_root: &Path) -> Option<PathBuf> {
+    let leaf = data_root.file_name()?.to_str()?;
+    if !leaf.eq_ignore_ascii_case("shared-tabs") {
+        return None;
+    }
+    let profiles_dir = data_root.parent()?;
+    let profiles_name = profiles_dir.file_name()?.to_str()?;
+    if !profiles_name.eq_ignore_ascii_case("Profiles") {
+        return None;
+    }
+    profiles_dir.parent().map(Path::to_path_buf)
+}
+
+/// Resolves the deterministic, non-destructive WebView2 UserDataFolder layout for tabs:
+///
+/// - **Upgrading from v2.6.8 / v2.9.x** (`<data_dir>/WebView2Profile/EBWebView/Default` exists):
+///   Reuses `<data_dir>/WebView2Profile` in-place with `"ws-default"` mapped to the native
+///   `Default` profile so all existing cookies & DPAPI-encrypted `Local State` keys stay intact
+///   without copying or deleting any profile directory.
+/// - **Upgrading from a fresh v3.0.0 install** (no `WebView2Profile/EBWebView/Default`, but
+///   `<data_root>/direct/EBWebView/WV2Profile_ws-default` exists):
+///   Preserves `<data_root>/direct` + `SetProfileName("ws-default")` so fresh v3.0.0 users do
+///   not lose existing logins either.
+/// - **Brand-new install** (neither exists):
+///   Uses `<data_dir>/WebView2Profile` with `"ws-default"` on the `Default` profile.
+/// - **Direct & Tunneled environments** share `primary_user_data_dir` (and fall back to the
+///   port-free `tunneled_fallback_dir` only if another window holds the primary UDF during a
+///   live switch) — never embedding ephemeral proxy ports in folder names.
+pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLayout {
+    let v3_direct_dir = data_root.join("direct");
+    let tunneled_fallback_dir = data_root.join("tunneled");
+
+    if let Some(app_data_dir) = resolve_app_data_dir_from_shared_tabs_root(data_root) {
+        let v2_profile_dir = app_data_dir.join("WebView2Profile");
+        let v2_has_default = v2_profile_dir.join("EBWebView").join("Default").is_dir();
+        let v3_has_ws_default = v3_direct_dir
+            .join("EBWebView")
+            .join("WV2Profile_ws-default")
+            .is_dir();
+
+        if v2_has_default || !v3_has_ws_default {
+            return SharedTabStorageLayout {
+                primary_user_data_dir: v2_profile_dir,
+                direct_fallback_dir: v3_direct_dir,
+                tunneled_fallback_dir,
+                default_ws_uses_default_profile: true,
+            };
+        }
+
+        return SharedTabStorageLayout {
+            primary_user_data_dir: v3_direct_dir.clone(),
+            direct_fallback_dir: v3_direct_dir,
+            tunneled_fallback_dir,
+            default_ws_uses_default_profile: false,
+        };
+    }
+
+    let root_has_default = data_root.join("EBWebView").join("Default").is_dir();
+    let v3_has_ws_default = v3_direct_dir
+        .join("EBWebView")
+        .join("WV2Profile_ws-default")
+        .is_dir();
+    if root_has_default && !v3_has_ws_default {
+        SharedTabStorageLayout {
+            primary_user_data_dir: data_root.to_path_buf(),
+            direct_fallback_dir: v3_direct_dir,
+            tunneled_fallback_dir,
+            default_ws_uses_default_profile: true,
+        }
+    } else {
+        SharedTabStorageLayout {
+            primary_user_data_dir: v3_direct_dir.clone(),
+            direct_fallback_dir: v3_direct_dir,
+            tunneled_fallback_dir,
+            default_ws_uses_default_profile: false,
+        }
+    }
+}
+
+/// Resolves the `ICoreWebView2ControllerOptions::SetProfileName` argument for a tab:
+/// - Private tabs ALWAYS use `Some("ws-private")` (with `SetIsInPrivateModeEnabled(true)`)
+///   and NEVER touch the `Default` profile.
+/// - Regular tabs in the default Personal workspace (`"ws-default"`) return `None` (omit
+///   `SetProfileName`, opening WebView2's native `Default` profile) when
+///   `default_ws_uses_default_profile` is `true`.
+/// - All other workspaces use their deterministic `Some("ws-<id>")` profile name.
+pub fn controller_profile_name_for_options(
+    profile_name: &str,
+    is_private: bool,
+    default_ws_uses_default_profile: bool,
+) -> Option<&str> {
+    if is_private {
+        Some("ws-private")
+    } else if default_ws_uses_default_profile && profile_name == "ws-default" {
+        None
+    } else {
+        Some(profile_name)
+    }
+}
 
 /// Custom scheme registration descriptor for `ICoreWebView2EnvironmentOptions4`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,27 +397,30 @@ mod imp {
     use super::*;
     use std::cell::Cell;
     use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{mpsc, Once};
+    use std::time::Instant;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
         ICoreWebView2Controller2, ICoreWebView2Controller4, ICoreWebView2CustomSchemeRegistration,
-        ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-        ICoreWebView2Settings2, ICoreWebView2Settings3, ICoreWebView2Settings5,
-        ICoreWebView2Settings6, ICoreWebView2Settings9, ICoreWebView2WebResourceRequest,
-        ICoreWebView2WebResourceResponse, ICoreWebView2_22, COREWEBVIEW2_COLOR,
-        COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT,
-        COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5,
+        ICoreWebView2EnvironmentOptions, ICoreWebView2Settings2, ICoreWebView2Settings3,
+        ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings9,
+        ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse, ICoreWebView2_22,
+        COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+        COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT, COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
     use webview2_com::{
-        take_pwstr, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions,
-        CreateCoreWebView2ControllerCompletedHandler,
+        take_pwstr, BrowserProcessExitedEventHandler, CoreWebView2CustomSchemeRegistration,
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
         WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+        CloseHandle, E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+        WAIT_OBJECT_0, WPARAM,
     };
     use windows::Win32::Globalization::{
         GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
@@ -306,14 +432,18 @@ mod imp {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, RegisterClassExW, SetParent,
-        SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, GW_CHILD, HCURSOR, HICON, HWND_TOP,
-        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSEXW, WS_CHILD,
-        WS_CLIPCHILDREN, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindow,
+        MsgWaitForMultipleObjects, PeekMessageW, PostQuitMessage, RegisterClassExW, SetParent,
+        SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GW_CHILD, HCURSOR,
+        HICON, HWND_TOP, MSG, PM_REMOVE, QS_ALLINPUT, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+        WINDOW_EX_STYLE, WM_QUIT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
     };
 
     static REGISTER_CONTAINER_CLASS: Once = Once::new();
@@ -406,6 +536,33 @@ mod imp {
         }
     }
 
+    struct ControllerCounterGuard {
+        counter: Arc<AtomicUsize>,
+        released: Cell<bool>,
+    }
+
+    impl ControllerCounterGuard {
+        fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+            counter.fetch_add(1, Ordering::AcqRel);
+            Self {
+                counter: Arc::clone(counter),
+                released: Cell::new(false),
+            }
+        }
+
+        fn release(&self) {
+            if !self.released.replace(true) {
+                self.counter.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    impl Drop for ControllerCounterGuard {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
     /// Native Win32 WebView2 wrapper owned directly by Aether's shared environment manager.
     ///
     /// Exposes COM/HWND accessors and lifecycle methods compatible with `wry::WebView` and
@@ -421,6 +578,7 @@ mod imp {
         is_private: bool,
         is_tunneled: bool,
         closed: Cell<bool>,
+        controller_guard: ControllerCounterGuard,
     }
 
     impl Drop for AetherWebView {
@@ -618,6 +776,7 @@ mod imp {
                 unsafe {
                     let _ = self.controller.Close();
                 }
+                self.controller_guard.release();
             }
         }
     }
@@ -751,7 +910,7 @@ mod imp {
     fn create_controller_for_profile(
         hwnd: HWND,
         env: &ICoreWebView2Environment,
-        profile_name: &str,
+        profile_name: Option<&str>,
         is_private: bool,
     ) -> Result<ICoreWebView2Controller, String> {
         let (tx, rx) = mpsc::channel();
@@ -768,8 +927,10 @@ mod imp {
                 let opts = env10
                     .CreateCoreWebView2ControllerOptions()
                     .map_err(|e| format!("CreateCoreWebView2ControllerOptions failed: {e}"))?;
-                opts.SetProfileName(&HSTRING::from(profile_name))
-                    .map_err(|e| format!("SetProfileName({profile_name}) failed: {e}"))?;
+                if let Some(name) = profile_name.filter(|s| !s.is_empty()) {
+                    opts.SetProfileName(&HSTRING::from(name))
+                        .map_err(|e| format!("SetProfileName({name}) failed: {e}"))?;
+                }
                 opts.SetIsInPrivateModeEnabled(is_private)
                     .map_err(|e| format!("SetIsInPrivateModeEnabled({is_private}) failed: {e}"))?;
                 env10
@@ -1060,6 +1221,171 @@ mod imp {
         Ok(())
     }
 
+    struct ManagedEnv {
+        env: ICoreWebView2Environment,
+        user_data_dir: PathBuf,
+        browser_pid: Arc<AtomicU32>,
+        exited: Arc<AtomicBool>,
+        exited_token: i64,
+    }
+
+    impl ManagedEnv {
+        fn new(env: ICoreWebView2Environment, user_data_dir: PathBuf) -> Self {
+            let exited = Arc::new(AtomicBool::new(false));
+            let mut exited_token = 0i64;
+            if let Ok(env5) = env.cast::<ICoreWebView2Environment5>() {
+                let exited_cb = Arc::clone(&exited);
+                let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                    exited_cb.store(true, Ordering::Release);
+                    Ok(())
+                }));
+                unsafe {
+                    let _ = env5.add_BrowserProcessExited(&handler, &mut exited_token);
+                }
+            }
+            Self {
+                env,
+                user_data_dir,
+                browser_pid: Arc::new(AtomicU32::new(0)),
+                exited,
+                exited_token,
+            }
+        }
+
+        fn note_controller_created(&self, webview: &ICoreWebView2) {
+            let mut pid = 0u32;
+            if unsafe { webview.BrowserProcessId(&mut pid) }.is_ok() && pid != 0 {
+                self.browser_pid.store(pid, Ordering::Release);
+                self.exited.store(false, Ordering::Release);
+            }
+        }
+
+        fn detach_exit_handler(&mut self) {
+            if self.exited_token != 0 {
+                if let Ok(env5) = self.env.cast::<ICoreWebView2Environment5>() {
+                    unsafe {
+                        let _ = env5.remove_BrowserProcessExited(self.exited_token);
+                    }
+                }
+                self.exited_token = 0;
+            }
+        }
+    }
+
+    impl Drop for ManagedEnv {
+        fn drop(&mut self) {
+            self.detach_exit_handler();
+        }
+    }
+
+    fn pump_pending_messages(deferred_quit: &mut Option<i32>) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    *deferred_quit = Some(msg.wParam.0 as i32);
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    fn wait_for_browser_exit_inner(
+        pid: u32,
+        exited_flag: Option<&AtomicBool>,
+        timeout: Duration,
+    ) -> bool {
+        if exited_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            if pid != 0 {
+                if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                    unsafe {
+                        let _ = WaitForSingleObject(handle, 150);
+                        let _ = CloseHandle(handle);
+                    }
+                }
+            }
+            return true;
+        }
+        if pid == 0 {
+            return true;
+        }
+        let Ok(proc_handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+            let mut deferred_quit = None;
+            pump_pending_messages(&mut deferred_quit);
+            if let Some(code) = deferred_quit {
+                unsafe { PostQuitMessage(code) };
+            }
+            return true;
+        };
+
+        let mut deferred_quit = None;
+        let mut exited = unsafe { WaitForSingleObject(proc_handle, 0) } == WAIT_OBJECT_0;
+        let start = Instant::now();
+        while !exited && start.elapsed() < timeout {
+            pump_pending_messages(&mut deferred_quit);
+            if exited_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+                // Ensure the OS process handle & EBWebView lockfile finish releasing.
+                unsafe {
+                    let _ = WaitForSingleObject(proc_handle, 150);
+                }
+                exited = true;
+                break;
+            }
+            if unsafe { WaitForSingleObject(proc_handle, 0) } == WAIT_OBJECT_0 {
+                exited = true;
+                break;
+            }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            let slice_ms = remaining.as_millis().min(50) as u32;
+            if slice_ms == 0 {
+                break;
+            }
+            let handles = [proc_handle];
+            let wait_res =
+                unsafe { MsgWaitForMultipleObjects(Some(&handles), false, slice_ms, QS_ALLINPUT) };
+            if wait_res == WAIT_OBJECT_0 {
+                exited = true;
+                break;
+            }
+        }
+        pump_pending_messages(&mut deferred_quit);
+        unsafe {
+            let _ = CloseHandle(proc_handle);
+        }
+        if let Some(code) = deferred_quit {
+            unsafe { PostQuitMessage(code) };
+        }
+        exited
+    }
+
+    /// Pumps Win32 messages and waits up to `timeout` for a WebView2 browser process (`pid`)
+    /// to flush its SQLite stores and exit cleanly before host process termination.
+    pub fn wait_for_browser_pid_exit(pid: u32, timeout: Duration) -> bool {
+        wait_for_browser_exit_inner(pid, None, timeout)
+    }
+
+    fn shutdown_managed_env_and_wait(
+        mut managed: ManagedEnv,
+        live_controllers: usize,
+        timeout: Duration,
+    ) -> bool {
+        if live_controllers > 0 {
+            // Another window still holds an active controller on this environment; do not
+            // block the UI thread waiting for an exit that cannot happen yet.
+            managed.detach_exit_handler();
+            drop(managed);
+            return false;
+        }
+        let pid = managed.browser_pid.load(Ordering::Acquire);
+        let exited_ref = Arc::clone(&managed.exited);
+        let ok = wait_for_browser_exit_inner(pid, Some(&exited_ref), timeout);
+        managed.detach_exit_handler();
+        drop(managed);
+        ok
+    }
+
     struct SpareTabEntry {
         webview: AetherWebView,
         profile_name: String,
@@ -1073,17 +1399,24 @@ mod imp {
     /// pre-warmed spare tab `AetherWebView`.
     pub struct SharedTabEnvManager {
         config: TabEnvConfig,
-        direct_env: Option<ICoreWebView2Environment>,
-        tunneled_env: Option<(u16, ICoreWebView2Environment)>,
+        storage_layout: SharedTabStorageLayout,
+        direct_env: Option<ManagedEnv>,
+        tunneled_env: Option<(u16, ManagedEnv)>,
+        live_direct_controllers: Arc<AtomicUsize>,
+        live_tunneled_controllers: Arc<AtomicUsize>,
         spare: Option<SpareTabEntry>,
     }
 
     impl SharedTabEnvManager {
         pub fn new(config: TabEnvConfig) -> Self {
+            let storage_layout = resolve_shared_tab_storage_layout(&config.data_root);
             Self {
                 config,
+                storage_layout,
                 direct_env: None,
                 tunneled_env: None,
+                live_direct_controllers: Arc::new(AtomicUsize::new(0)),
+                live_tunneled_controllers: Arc::new(AtomicUsize::new(0)),
                 spare: None,
             }
         }
@@ -1092,7 +1425,14 @@ mod imp {
             &self.config
         }
 
+        pub fn storage_layout(&self) -> &SharedTabStorageLayout {
+            &self.storage_layout
+        }
+
         pub fn update_config(&mut self, config: TabEnvConfig) {
+            if config.data_root != self.config.data_root {
+                self.storage_layout = resolve_shared_tab_storage_layout(&config.data_root);
+            }
             self.config = config;
         }
 
@@ -1104,6 +1444,18 @@ mod imp {
             self.tunneled_env.is_some()
         }
 
+        pub fn tunneled_proxy_port(&self) -> Option<u16> {
+            self.tunneled_env.as_ref().map(|(port, _)| *port)
+        }
+
+        pub fn live_direct_controller_count(&self) -> usize {
+            self.live_direct_controllers.load(Ordering::Acquire)
+        }
+
+        pub fn live_tunneled_controller_count(&self) -> usize {
+            self.live_tunneled_controllers.load(Ordering::Acquire)
+        }
+
         pub fn has_spare(&self) -> bool {
             self.spare.is_some()
         }
@@ -1113,43 +1465,142 @@ mod imp {
         }
 
         pub fn invalidate_tunneled_env(&mut self) {
-            self.tunneled_env = None;
             if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
                 self.spare = None;
             }
+            self.tunneled_env = None;
+        }
+
+        /// Releases the Direct WebView2 environment and, when no controllers remain live on it,
+        /// pumps Win32 messages until `msedgewebview2.exe` flushes cookies/storage and exits.
+        pub fn shutdown_direct_env_and_wait(&mut self, timeout: Duration) -> bool {
+            if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
+                self.spare = None;
+            }
+            let Some(managed) = self.direct_env.take() else {
+                return true;
+            };
+            let live = self.live_direct_controllers.load(Ordering::Acquire);
+            shutdown_managed_env_and_wait(managed, live, timeout)
+        }
+
+        /// Releases the Tunneled WebView2 environment and, when no controllers remain live on it,
+        /// pumps Win32 messages until `msedgewebview2.exe` flushes cookies/storage and exits.
+        pub fn shutdown_tunneled_env_and_wait(&mut self, timeout: Duration) -> bool {
+            if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
+                self.spare = None;
+            }
+            let Some((_, managed)) = self.tunneled_env.take() else {
+                return true;
+            };
+            let live = self.live_tunneled_controllers.load(Ordering::Acquire);
+            shutdown_managed_env_and_wait(managed, live, timeout)
+        }
+
+        /// Gracefully releases all managed WebView2 environments (spare, direct, tunneled) and
+        /// waits up to `timeout` for their browser processes to flush SQLite cookie/storage WALs
+        /// and exit cleanly before `tao` terminates the host process.
+        pub fn shutdown_all_and_wait(&mut self, timeout: Duration) {
+            self.invalidate_spare();
+            let start = Instant::now();
+            let _ = self.shutdown_direct_env_and_wait(timeout);
+            let remaining = timeout.saturating_sub(start.elapsed());
+            let _ = self.shutdown_tunneled_env_and_wait(remaining);
         }
 
         /// Lazily initializes and returns the single shared Direct WebView2 environment.
         pub fn ensure_direct_env(&mut self) -> Result<ICoreWebView2Environment, String> {
-            if let Some(ref env) = self.direct_env {
-                return Ok(env.clone());
+            if let Some(ref managed) = self.direct_env {
+                return Ok(managed.env.clone());
+            }
+            if self.tunneled_env.is_some() {
+                if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
+                    self.spare = None;
+                }
+                if self.live_tunneled_controllers.load(Ordering::Acquire) == 0 {
+                    let _ = self.shutdown_tunneled_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT);
+                }
             }
             let args = build_direct_env_args(
                 &self.config.shield_config,
                 self.config.hardware_acceleration,
                 self.config.external_args.as_deref(),
             );
-            let dir = self.config.data_root.join("direct");
-            let env = create_environment(
-                &dir,
-                args,
-                self.config.enable_browser_extensions,
-                self.config.fluent_overlay_scrollbars,
-                &self.config.custom_schemes,
-            )?;
-            self.direct_env = Some(env.clone());
+            let primary_dir = self.storage_layout.primary_user_data_dir.clone();
+            let fallback_dir = self.storage_layout.direct_fallback_dir.clone();
+            let primary_in_use_by_tunneled = self
+                .tunneled_env
+                .as_ref()
+                .is_some_and(|(_, m)| m.user_data_dir == primary_dir);
+
+            let (chosen_dir, env) = if !primary_in_use_by_tunneled {
+                match create_environment(
+                    &primary_dir,
+                    args.clone(),
+                    self.config.enable_browser_extensions,
+                    self.config.fluent_overlay_scrollbars,
+                    &self.config.custom_schemes,
+                ) {
+                    Ok(env) => (primary_dir, env),
+                    Err(primary_err) if fallback_dir != primary_dir => {
+                        let env = create_environment(
+                            &fallback_dir,
+                            args,
+                            self.config.enable_browser_extensions,
+                            self.config.fluent_overlay_scrollbars,
+                            &self.config.custom_schemes,
+                        )
+                        .map_err(|fb_err| format!("{primary_err}; fallback failed: {fb_err}"))?;
+                        (fallback_dir, env)
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                let env = create_environment(
+                    &fallback_dir,
+                    args,
+                    self.config.enable_browser_extensions,
+                    self.config.fluent_overlay_scrollbars,
+                    &self.config.custom_schemes,
+                )?;
+                (fallback_dir, env)
+            };
+
+            let managed = ManagedEnv::new(env.clone(), chosen_dir);
+            self.direct_env = Some(managed);
             Ok(env)
         }
 
         /// Lazily initializes and returns the shared Tunneled WebView2 environment for `proxy_port`.
         /// Never created until explicitly requested with `proxy_port > 0`.
+        ///
+        /// Reuses the same `primary_user_data_dir` as Direct mode once the Direct environment has
+        /// exited cleanly so toggling Fast-DPI/DoH/Proxy or restarting with `autoConnectOnStart: false`
+        /// never logs the user out. If another window still holds the primary UDF open, falls back
+        /// to a deterministic port-free `tunneled` directory (never `tunneled-{proxy_port}`).
         pub fn ensure_tunneled_env(
             &mut self,
             proxy_port: u16,
         ) -> Result<ICoreWebView2Environment, String> {
-            if let Some((cached_port, ref env)) = self.tunneled_env {
+            if let Some((cached_port, ref managed)) = self.tunneled_env {
                 if cached_port == proxy_port && proxy_port > 0 {
-                    return Ok(env.clone());
+                    return Ok(managed.env.clone());
+                }
+            }
+            if self.tunneled_env.is_some() {
+                if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
+                    self.spare = None;
+                }
+                if self.live_tunneled_controllers.load(Ordering::Acquire) == 0 {
+                    let _ = self.shutdown_tunneled_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT);
+                }
+            }
+            if self.direct_env.is_some() {
+                if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
+                    self.spare = None;
+                }
+                if self.live_direct_controllers.load(Ordering::Acquire) == 0 {
+                    let _ = self.shutdown_direct_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT);
                 }
             }
             let args = build_tunneled_env_args(
@@ -1158,15 +1609,48 @@ mod imp {
                 proxy_port,
                 self.config.external_args.as_deref(),
             )?;
-            let dir = self.config.data_root.join(format!("tunneled-{proxy_port}"));
-            let env = create_environment(
-                &dir,
-                args,
-                self.config.enable_browser_extensions,
-                self.config.fluent_overlay_scrollbars,
-                &self.config.custom_schemes,
-            )?;
-            self.tunneled_env = Some((proxy_port, env.clone()));
+            let primary_dir = self.storage_layout.primary_user_data_dir.clone();
+            let fallback_dir = self.storage_layout.tunneled_fallback_dir.clone();
+            let primary_in_use_by_direct = self
+                .direct_env
+                .as_ref()
+                .is_some_and(|m| m.user_data_dir == primary_dir);
+
+            let (chosen_dir, env) = if !primary_in_use_by_direct {
+                match create_environment(
+                    &primary_dir,
+                    args.clone(),
+                    self.config.enable_browser_extensions,
+                    self.config.fluent_overlay_scrollbars,
+                    &self.config.custom_schemes,
+                ) {
+                    Ok(env) => (primary_dir, env),
+                    Err(primary_err) if fallback_dir != primary_dir => {
+                        let env = create_environment(
+                            &fallback_dir,
+                            args,
+                            self.config.enable_browser_extensions,
+                            self.config.fluent_overlay_scrollbars,
+                            &self.config.custom_schemes,
+                        )
+                        .map_err(|fb_err| format!("{primary_err}; fallback failed: {fb_err}"))?;
+                        (fallback_dir, env)
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                let env = create_environment(
+                    &fallback_dir,
+                    args,
+                    self.config.enable_browser_extensions,
+                    self.config.fluent_overlay_scrollbars,
+                    &self.config.custom_schemes,
+                )?;
+                (fallback_dir, env)
+            };
+
+            let managed = ManagedEnv::new(env.clone(), chosen_dir);
+            self.tunneled_env = Some((proxy_port, managed));
             Ok(env)
         }
 
@@ -1179,6 +1663,24 @@ mod imp {
                 self.ensure_tunneled_env(proxy_port)
             } else {
                 self.ensure_direct_env()
+            }
+        }
+
+        fn note_controller_created_on_env(&self, use_tunneled: bool, webview: &ICoreWebView2) {
+            if use_tunneled {
+                if let Some((_, ref managed)) = self.tunneled_env {
+                    managed.note_controller_created(webview);
+                }
+            } else if let Some(ref managed) = self.direct_env {
+                managed.note_controller_created(webview);
+            }
+        }
+
+        fn acquire_controller_guard(&self, use_tunneled: bool) -> ControllerCounterGuard {
+            if use_tunneled {
+                ControllerCounterGuard::acquire(&self.live_tunneled_controllers)
+            } else {
+                ControllerCounterGuard::acquire(&self.live_direct_controllers)
             }
         }
 
@@ -1198,6 +1700,11 @@ mod imp {
                 return false;
             }
             let profile_name = profile_name_for_tab(workspace_id, is_private);
+            let opt_profile_name = controller_profile_name_for_options(
+                &profile_name,
+                is_private,
+                self.storage_layout.default_ws_uses_default_profile,
+            );
             let Ok(env) = self.ensure_env_for(use_tunneled_env, proxy_port) else {
                 return false;
             };
@@ -1205,7 +1712,7 @@ mod imp {
                 return false;
             };
             let Ok(controller) =
-                create_controller_for_profile(hwnd, &env, &profile_name, is_private)
+                create_controller_for_profile(hwnd, &env, opt_profile_name, is_private)
             else {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -1219,6 +1726,8 @@ mod imp {
                 }
                 return false;
             };
+            self.note_controller_created_on_env(use_tunneled_env, &webview);
+            let controller_guard = self.acquire_controller_guard(use_tunneled_env);
             unsafe {
                 let _ = controller.SetIsVisible(false);
                 let _ = webview.Navigate(w!("about:blank"));
@@ -1234,6 +1743,7 @@ mod imp {
                 is_private,
                 is_tunneled: use_tunneled_env,
                 closed: Cell::new(false),
+                controller_guard,
             };
             self.spare = Some(SpareTabEntry {
                 webview: wv,
@@ -1283,18 +1793,27 @@ mod imp {
             spec: TabWebViewSpec,
         ) -> Result<AetherWebView, String> {
             let profile_name = profile_name_for_tab(&spec.workspace_id, spec.is_private);
+            let opt_profile_name = controller_profile_name_for_options(
+                &profile_name,
+                spec.is_private,
+                self.storage_layout.default_ws_uses_default_profile,
+            );
             let env = self.ensure_env_for(spec.use_tunneled_env, spec.proxy_port)?;
             let hwnd = create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible)?;
-            let controller =
-                match create_controller_for_profile(hwnd, &env, &profile_name, spec.is_private) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        unsafe {
-                            let _ = DestroyWindow(hwnd);
-                        }
-                        return Err(e);
+            let controller = match create_controller_for_profile(
+                hwnd,
+                &env,
+                opt_profile_name,
+                spec.is_private,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
                     }
-                };
+                    return Err(e);
+                }
+            };
             let webview = match unsafe { controller.CoreWebView2() } {
                 Ok(core) => core,
                 Err(e) => {
@@ -1305,6 +1824,9 @@ mod imp {
                     return Err(format!("Controller::CoreWebView2 failed: {e}"));
                 }
             };
+
+            self.note_controller_created_on_env(spec.use_tunneled_env, &webview);
+            let controller_guard = self.acquire_controller_guard(spec.use_tunneled_env);
 
             let awv = AetherWebView {
                 id: spec.tab_id.clone(),
@@ -1317,6 +1839,7 @@ mod imp {
                 is_private: spec.is_private,
                 is_tunneled: spec.use_tunneled_env,
                 closed: Cell::new(false),
+                controller_guard,
             };
 
             Self::finalize_tab_webview(&awv, &spec)?;
@@ -1364,6 +1887,10 @@ mod imp {
 mod imp {
     use super::*;
 
+    pub fn wait_for_browser_pid_exit(_pid: u32, _timeout: Duration) -> bool {
+        true
+    }
+
     pub struct AetherWebView {
         id: String,
     }
@@ -1387,16 +1914,27 @@ mod imp {
 
     pub struct SharedTabEnvManager {
         config: TabEnvConfig,
+        storage_layout: SharedTabStorageLayout,
     }
 
     impl SharedTabEnvManager {
         pub fn new(config: TabEnvConfig) -> Self {
-            Self { config }
+            let storage_layout = resolve_shared_tab_storage_layout(&config.data_root);
+            Self {
+                config,
+                storage_layout,
+            }
         }
         pub fn config(&self) -> &TabEnvConfig {
             &self.config
         }
+        pub fn storage_layout(&self) -> &SharedTabStorageLayout {
+            &self.storage_layout
+        }
         pub fn update_config(&mut self, config: TabEnvConfig) {
+            if config.data_root != self.config.data_root {
+                self.storage_layout = resolve_shared_tab_storage_layout(&config.data_root);
+            }
             self.config = config;
         }
         pub fn has_direct_env(&self) -> bool {
@@ -1405,11 +1943,27 @@ mod imp {
         pub fn has_tunneled_env(&self) -> bool {
             false
         }
+        pub fn tunneled_proxy_port(&self) -> Option<u16> {
+            None
+        }
+        pub fn live_direct_controller_count(&self) -> usize {
+            0
+        }
+        pub fn live_tunneled_controller_count(&self) -> usize {
+            0
+        }
         pub fn has_spare(&self) -> bool {
             false
         }
         pub fn invalidate_spare(&mut self) {}
         pub fn invalidate_tunneled_env(&mut self) {}
+        pub fn shutdown_direct_env_and_wait(&mut self, _timeout: Duration) -> bool {
+            true
+        }
+        pub fn shutdown_tunneled_env_and_wait(&mut self, _timeout: Duration) -> bool {
+            true
+        }
+        pub fn shutdown_all_and_wait(&mut self, _timeout: Duration) {}
         pub fn warm_spare_if_idle(
             &mut self,
             _parent_hwnd: isize,
@@ -1437,13 +1991,18 @@ mod imp {
     }
 }
 
-pub use imp::{set_webview_transparent_background, AetherWebView, SharedTabEnvManager};
+pub use imp::{
+    set_webview_transparent_background, wait_for_browser_pid_exit, AetherWebView,
+    SharedTabEnvManager,
+};
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_direct_env_args, build_tunneled_env_args, is_custom_protocol_request_uri,
-        profile_name_for_tab, rewrite_custom_protocol_url, sanitize_profile_name,
+        build_direct_env_args, build_tunneled_env_args, controller_profile_name_for_options,
+        is_custom_protocol_request_uri, profile_name_for_tab, resolve_shared_tab_storage_layout,
+        rewrite_custom_protocol_url, sanitize_profile_name, SharedTabEnvManager, TabEnvConfig,
+        TabWebViewSpec,
     };
     use aether_core::models::ShieldConfig;
     use std::collections::HashSet;
@@ -1475,6 +2034,149 @@ mod tests {
 
         assert_eq!(profile_name_for_tab("personal", true), "ws-private");
         assert_eq!(profile_name_for_tab("personal", false), "ws-personal");
+    }
+
+    #[test]
+    fn workspace_profile_names_are_deterministic_and_isolate_default_and_private() {
+        // Repeated resolutions across simulated restarts produce byte-identical profile names.
+        for _ in 0..5 {
+            assert_eq!(profile_name_for_tab("ws-default", false), "ws-default");
+            assert_eq!(profile_name_for_tab("ws-work", false), "ws-work");
+            assert_eq!(profile_name_for_tab("ws-research", false), "ws-research");
+            assert_eq!(profile_name_for_tab("sidebar", false), "ws-sidebar");
+            assert_eq!(
+                profile_name_for_tab("Custom Türkçe / Ü", false),
+                profile_name_for_tab("Custom Türkçe / Ü", false)
+            );
+            assert_eq!(profile_name_for_tab("ws-default", true), "ws-private");
+            assert_eq!(profile_name_for_tab("ws-work", true), "ws-private");
+        }
+
+        // Default Personal workspace uses WebView2's native Default profile (None) when enabled,
+        // while non-default workspaces and private tabs NEVER collide with Default.
+        assert_eq!(
+            controller_profile_name_for_options("ws-default", false, true),
+            None
+        );
+        assert_eq!(
+            controller_profile_name_for_options("ws-default", false, false),
+            Some("ws-default")
+        );
+        assert_eq!(
+            controller_profile_name_for_options("ws-work", false, true),
+            Some("ws-work")
+        );
+        assert_eq!(
+            controller_profile_name_for_options("ws-personal", false, true),
+            Some("ws-personal")
+        );
+        assert_eq!(
+            controller_profile_name_for_options("ws-default", true, true),
+            Some("ws-private")
+        );
+        assert_eq!(
+            controller_profile_name_for_options("ws-private", true, true),
+            Some("ws-private")
+        );
+
+        // Normal TabWebViewSpec never defaults to InPrivate mode.
+        let normal_spec = TabWebViewSpec::new("tab-1", "ws-default");
+        assert!(!normal_spec.is_private);
+        assert!(!normal_spec.use_tunneled_env);
+        assert_eq!(normal_spec.proxy_port, 0);
+    }
+
+    #[test]
+    fn shared_tab_storage_layout_preserves_v268_and_v300_profiles_non_destructively() {
+        let sandbox =
+            std::env::temp_dir().join(format!("aether-udf-layout-{}", uuid::Uuid::new_v4()));
+
+        // Case 1: Upgrading directly from v2.6.8 (WebView2Profile\EBWebView\Default exists)
+        let app_v2 = sandbox.join("v2-upgrade");
+        let v2_default = app_v2
+            .join("WebView2Profile")
+            .join("EBWebView")
+            .join("Default");
+        std::fs::create_dir_all(&v2_default).unwrap();
+        std::fs::write(v2_default.join("Cookies"), b"v268-cookie-sentinel").unwrap();
+        let data_root_v2 = app_v2.join("Profiles").join("shared-tabs");
+        let layout_v2 = resolve_shared_tab_storage_layout(&data_root_v2);
+        assert_eq!(
+            layout_v2.primary_user_data_dir,
+            app_v2.join("WebView2Profile")
+        );
+        assert!(layout_v2.default_ws_uses_default_profile);
+        assert_eq!(
+            layout_v2.tunneled_fallback_dir,
+            data_root_v2.join("tunneled")
+        );
+        assert!(!layout_v2
+            .tunneled_fallback_dir
+            .to_string_lossy()
+            .contains("tunneled-"));
+        assert!(v2_default.join("Cookies").is_file());
+
+        // Case 2: Upgraded from v2.6.8 -> broken v3.0.0 -> fixed v3.0.1 (BOTH dirs exist)
+        let app_both = sandbox.join("v2-then-v3");
+        let both_v2 = app_both
+            .join("WebView2Profile")
+            .join("EBWebView")
+            .join("Default");
+        let data_root_both = app_both.join("Profiles").join("shared-tabs");
+        let both_v3 = data_root_both
+            .join("direct")
+            .join("EBWebView")
+            .join("WV2Profile_ws-default");
+        std::fs::create_dir_all(&both_v2).unwrap();
+        std::fs::create_dir_all(&both_v3).unwrap();
+        std::fs::write(both_v2.join("Cookies"), b"v268-cookies").unwrap();
+        std::fs::write(both_v3.join("Cookies"), b"v300-cookies").unwrap();
+        let layout_both = resolve_shared_tab_storage_layout(&data_root_both);
+        assert_eq!(
+            layout_both.primary_user_data_dir,
+            app_both.join("WebView2Profile")
+        );
+        assert!(layout_both.default_ws_uses_default_profile);
+        // Strictly non-destructive: neither legacy v2.6.8 nor v3.0.0 folders are deleted.
+        assert!(both_v2.join("Cookies").is_file());
+        assert!(both_v3.join("Cookies").is_file());
+
+        // Case 3: Fresh v3.0.0 user (NO WebView2Profile, only Profiles\shared-tabs\direct\...\WV2Profile_ws-default)
+        let app_v3 = sandbox.join("fresh-v3");
+        let data_root_v3 = app_v3.join("Profiles").join("shared-tabs");
+        let only_v3 = data_root_v3
+            .join("direct")
+            .join("EBWebView")
+            .join("WV2Profile_ws-default");
+        std::fs::create_dir_all(&only_v3).unwrap();
+        let layout_v3 = resolve_shared_tab_storage_layout(&data_root_v3);
+        assert_eq!(layout_v3.primary_user_data_dir, data_root_v3.join("direct"));
+        assert!(!layout_v3.default_ws_uses_default_profile);
+
+        // Case 4: Brand-new install (neither exists yet)
+        let app_new = sandbox.join("brand-new");
+        let data_root_new = app_new.join("Profiles").join("shared-tabs");
+        let layout_new = resolve_shared_tab_storage_layout(&data_root_new);
+        assert_eq!(
+            layout_new.primary_user_data_dir,
+            app_new.join("WebView2Profile")
+        );
+        assert!(layout_new.default_ws_uses_default_profile);
+
+        // Memoized on SharedTabEnvManager across restarts
+        let mgr1 = SharedTabEnvManager::new(TabEnvConfig {
+            data_root: data_root_v2.clone(),
+            ..TabEnvConfig::default()
+        });
+        let mgr2 = SharedTabEnvManager::new(TabEnvConfig {
+            data_root: data_root_v2,
+            ..TabEnvConfig::default()
+        });
+        assert_eq!(mgr1.storage_layout(), mgr2.storage_layout());
+        assert_eq!(mgr1.live_direct_controller_count(), 0);
+        assert_eq!(mgr1.live_tunneled_controller_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 
     #[test]
@@ -1517,5 +2219,340 @@ mod tests {
             rewrite_custom_protocol_url("https://example.com/", "https", &protos),
             "https://example.com/"
         );
+    }
+
+    /// Real Edge WebView2 end-to-end persistence gate (isolated in `%TEMP%`, never touches
+    /// `%APPDATA%\AetherBrowser`). Run explicitly with:
+    /// `cargo test -p aether-app live_shared_tab_env_persists_cookies -- --ignored --nocapture`
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn live_shared_tab_env_persists_cookies_across_restart_and_tunnel_switch() {
+        use super::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::path::PathBuf;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::{Duration, Instant};
+        use webview2_com::NavigationCompletedEventHandler;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::HBRUSH;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+            RegisterClassExW, TranslateMessage, HCURSOR, HICON, MSG, PM_REMOVE, WINDOW_EX_STYLE,
+            WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        };
+
+        unsafe extern "system" fn host_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        fn create_hidden_host() -> HWND {
+            unsafe {
+                let cls = w!("AETHER_PERSIST_TEST_HOST");
+                let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(host_wnd_proc),
+                    hInstance: hinst,
+                    hIcon: HICON::default(),
+                    hCursor: HCURSOR::default(),
+                    hbrBackground: HBRUSH::default(),
+                    lpszClassName: cls,
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    cls,
+                    w!("persist-test"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    400,
+                    300,
+                    None,
+                    None,
+                    Some(hinst),
+                    None,
+                )
+                .expect("CreateWindowExW")
+            }
+        }
+
+        fn pump_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+            let start = Instant::now();
+            while start.elapsed() < timeout {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if pred() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pred()
+        }
+
+        fn wait_nav(awv: &super::AetherWebView, url: &str) {
+            let done = Arc::new(AtomicBool::new(false));
+            let done_cb = Arc::clone(&done);
+            let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                done_cb.store(true, Ordering::SeqCst);
+                Ok(())
+            }));
+            let mut tok = 0i64;
+            unsafe {
+                let _ = awv
+                    .core_webview2()
+                    .add_NavigationCompleted(&handler, &mut tok);
+            }
+            awv.load_url(url).expect("load_url");
+            assert!(
+                pump_until(Duration::from_secs(15), || done.load(Ordering::SeqCst)),
+                "navigation timeout for {url}"
+            );
+            unsafe {
+                let _ = awv.core_webview2().remove_NavigationCompleted(tok);
+            }
+        }
+
+        fn eval_sync(awv: &super::AetherWebView, js: &str) -> String {
+            let res = Arc::new(Mutex::new(None::<String>));
+            let res_cb = Arc::clone(&res);
+            awv.evaluate_script_with_callback(js, move |s| {
+                *res_cb.lock().unwrap() = Some(s);
+            })
+            .expect("eval");
+            pump_until(Duration::from_secs(5), || res.lock().unwrap().is_some());
+            let out = res.lock().unwrap().clone().unwrap_or_default();
+            out
+        }
+
+        if let Ok(mode) = std::env::var("AETHER_PERSIST_CHILD") {
+            let data_root = PathBuf::from(std::env::var("AETHER_PERSIST_DATA_ROOT").unwrap());
+            let port: u16 = std::env::var("AETHER_PERSIST_PORT")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let host = create_hidden_host();
+            let mut mgr = SharedTabEnvManager::new(TabEnvConfig {
+                data_root,
+                enable_browser_extensions: true,
+                ..TabEnvConfig::default()
+            });
+
+            match mode.as_str() {
+                "login_and_shutdown" => {
+                    let t1 = mgr
+                        .create_tab_webview(host, TabWebViewSpec::new("t1", "ws-default"))
+                        .expect("create t1");
+                    assert!(!t1.is_private());
+                    assert_eq!(mgr.live_direct_controller_count(), 1);
+                    wait_nav(&t1, &format!("http://127.0.0.1:{port}/login"));
+                    pump_until(Duration::from_millis(200), || false);
+                    t1.close();
+                    drop(t1);
+                    assert_eq!(mgr.live_direct_controller_count(), 0);
+                    mgr.shutdown_all_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT);
+                }
+                "relaunch_verify_and_switch_tunnel" => {
+                    // 1. Default workspace tab after restart sees persisted cookie & localStorage
+                    let t_def = mgr
+                        .create_tab_webview(host, TabWebViewSpec::new("t-def", "ws-default"))
+                        .expect("create t-def");
+                    assert!(!t_def.is_private());
+                    wait_nav(
+                        &t_def,
+                        &format!("http://127.0.0.1:{port}/check?stage=relaunch_default"),
+                    );
+                    let ls = eval_sync(&t_def, "localStorage.getItem('ls_auth')");
+                    assert!(
+                        ls.contains("ls789"),
+                        "expected localStorage ls789, got {ls}"
+                    );
+                    t_def.close();
+                    drop(t_def);
+
+                    // 2. Non-default workspace (ws-work) is isolated from ws-default
+                    let t_work = mgr
+                        .create_tab_webview(host, TabWebViewSpec::new("t-work", "ws-work"))
+                        .expect("create t-work");
+                    assert!(!t_work.is_private());
+                    wait_nav(
+                        &t_work,
+                        &format!("http://127.0.0.1:{port}/check?stage=ws_work"),
+                    );
+                    t_work.close();
+                    drop(t_work);
+
+                    // 3. Private tab is isolated from ws-default
+                    let mut priv_spec = TabWebViewSpec::new("t-priv", "ws-default");
+                    priv_spec.is_private = true;
+                    let t_priv = mgr
+                        .create_tab_webview(host, priv_spec)
+                        .expect("create t-priv");
+                    assert!(t_priv.is_private());
+                    wait_nav(
+                        &t_priv,
+                        &format!("http://127.0.0.1:{port}/check?stage=private"),
+                    );
+                    t_priv.close();
+                    drop(t_priv);
+
+                    // 4. Switch Direct -> Tunneled (reusing primary UDF after clean exit).
+                    // Point proxy_port at our local test server so Chromium's HTTP proxy request
+                    // (`GET http://127.0.0.1:<port>/check?stage=tunneled_shared`) proves the
+                    // Tunneled env routes through --proxy-server AND shares the exact cookie jar!
+                    assert!(mgr.shutdown_direct_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
+                    let mut tun_spec = TabWebViewSpec::new("t-tun", "ws-default");
+                    tun_spec.use_tunneled_env = true;
+                    tun_spec.proxy_port = port;
+                    let t_tun = mgr
+                        .create_tab_webview(host, tun_spec)
+                        .expect("create tunneled tab on shared UDF");
+                    assert!(t_tun.is_tunneled());
+                    assert!(!t_tun.is_private());
+                    wait_nav(
+                        &t_tun,
+                        &format!("http://127.0.0.1:{port}/check?stage=tunneled_shared"),
+                    );
+                    t_tun.close();
+                    drop(t_tun);
+                    mgr.shutdown_all_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT);
+                }
+                other => panic!("unknown child mode: {other}"),
+            }
+
+            unsafe {
+                let _ = DestroyWindow(host);
+            }
+            std::process::exit(0);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let received: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_srv = Arc::clone(&received);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let srv = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let raw_target = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        // Normalize proxy-form (`http://127.0.0.1:<port>/path`) and origin-form (`/path`)
+                        let path = if let Some(rest) = raw_target.strip_prefix("http://") {
+                            rest.find('/').map(|i| &rest[i..]).unwrap_or("/")
+                        } else {
+                            raw_target
+                        };
+                        let cookie_hdr = req
+                            .lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                            .map(|l| l[7..].trim().to_string())
+                            .unwrap_or_default();
+                        if path.starts_with("/login") {
+                            let body = "<html><body><script>localStorage.setItem('ls_auth','ls789');</script>OK</body></html>";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: persistent_auth=secret123; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            rec_srv
+                                .lock()
+                                .unwrap()
+                                .push((path.to_string(), cookie_hdr.clone()));
+                            let body = format!("<html><body>{cookie_hdr}</body></html>");
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("aether-persist-e2e-{}", uuid::Uuid::new_v4()));
+        let data_root = root.join("Profiles").join("shared-tabs");
+        std::fs::create_dir_all(&data_root).unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        for mode in ["login_and_shutdown", "relaunch_verify_and_switch_tunnel"] {
+            let out = std::process::Command::new(&exe)
+                .arg("webview2_hooks::env_manager::tests::live_shared_tab_env_persists_cookies_across_restart_and_tunnel_switch")
+                .arg("--ignored")
+                .arg("--nocapture")
+                .env("AETHER_PERSIST_CHILD", mode)
+                .env("AETHER_PERSIST_DATA_ROOT", &data_root)
+                .env("AETHER_PERSIST_PORT", port.to_string())
+                .output()
+                .expect("spawn child");
+            assert!(
+                out.status.success(),
+                "child {mode} failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = srv.join();
+
+        let captured = received.lock().unwrap();
+        let cookie_for = |stage: &str| {
+            captured
+                .iter()
+                .find(|(p, _)| p == &format!("/check?stage={stage}"))
+                .map(|(_, c)| c.as_str())
+                .unwrap_or("<MISSING>")
+        };
+        assert_eq!(cookie_for("relaunch_default"), "persistent_auth=secret123");
+        assert_eq!(cookie_for("ws_work"), "");
+        assert_eq!(cookie_for("private"), "");
+        assert_eq!(cookie_for("tunneled_shared"), "persistent_auth=secret123");
+        assert!(root
+            .join("WebView2Profile")
+            .join("EBWebView")
+            .join("Default")
+            .is_dir());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

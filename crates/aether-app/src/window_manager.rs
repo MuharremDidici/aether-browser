@@ -694,8 +694,24 @@ impl WindowManagerState {
                 .or_else(|| self.windows.keys().next().copied());
         }
         let is_last_window = self.windows.is_empty();
+        #[cfg(target_os = "windows")]
+        let chrome_browser_pid = if is_last_window {
+            use crate::webview2_hooks::AsWebViewRef;
+            bw.chrome_webview
+                .wv_core()
+                .and_then(|core| {
+                    let mut pid = 0u32;
+                    unsafe { core.BrowserProcessId(&mut pid).ok().map(|_| pid) }
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
         if is_last_window {
             self.exit_armed = true;
+            // Hide the closing window immediately so close feels instant while WebView2
+            // finishes flushing cookies and SQLite WALs in the background (~300ms).
+            bw.window.set_visible(false);
             webview2_hooks::cancel_all_downloads();
             if is_app_quit {
                 bw.engine.shutdown_cleanly_for_quit();
@@ -717,6 +733,13 @@ impl WindowManagerState {
             .telemetry_tx
             .send(browser::TelemetryJob::RemoveWindow(window_id));
         drop(bw);
+        #[cfg(target_os = "windows")]
+        if is_last_window && chrome_browser_pid != 0 {
+            let _ = webview2_hooks::env_manager::wait_for_browser_pid_exit(
+                chrome_browser_pid,
+                std::time::Duration::from_millis(1000),
+            );
+        }
     }
 
     pub fn execute_panic_burn(&mut self, origin_window_id: WindowId, ipc_id: &str) {

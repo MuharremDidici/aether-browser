@@ -787,6 +787,35 @@ mod tests {
     }
 
     #[test]
+    fn sweep_orphan_private_profiles_never_matches_persistent_web_profiles() {
+        let empty_live = std::collections::HashSet::new();
+        for protected in [
+            "WebView2Profile",
+            "WebView2Profiles",
+            "Profiles",
+            "shared-tabs",
+            "shared_direct",
+            "shared_tunneled",
+            "direct",
+            "tunneled",
+            "persist_personal",
+            "persist_work",
+            "persist_chrome",
+            "WV2Profile_ws-default",
+            "AetherBrowser",
+        ] {
+            assert!(
+                !should_sweep_private_profile_dir(protected, &empty_live, false),
+                "private sweeper must never match persistent dir {protected}"
+            );
+            assert!(
+                !should_sweep_private_profile_dir(protected, &empty_live, true),
+                "private sweeper must never match persistent dir {protected}"
+            );
+        }
+    }
+
+    #[test]
     fn filter_trimmable_pids_excludes_host_zero_and_skip_list() {
         let host = std::process::id();
         let filtered = filter_trimmable_pids(&[0, host, 101, 202, 101, 303, 404], &[202, 404]);
