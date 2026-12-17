@@ -2,10 +2,10 @@ import React, { useContext, useLayoutEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownToLine,
+  ArrowUpCircle,
   CheckCircle2,
   ExternalLink,
   RefreshCw,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -178,7 +178,7 @@ export const UpdateBanner: React.FC = () => {
           ) : updateState.status === 'ready' ? (
             <CheckCircle2 className="w-4 h-4" />
           ) : (
-            <Sparkles className="w-4 h-4" />
+            <ArrowUpCircle className="w-4 h-4" />
           )}
         </div>
         <div className="min-w-0 flex-1">

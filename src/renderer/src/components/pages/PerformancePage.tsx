@@ -10,9 +10,9 @@ import {
   MemoryStick,
   Moon,
   Network,
+  RefreshCw,
   Search,
   Sliders,
-  Sparkles,
   Square,
   Sun,
   X,
@@ -993,7 +993,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               onClick={() => void handleTrimMemory()}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-semibold disabled:opacity-50"
             >
-              <Sparkles className={`w-3.5 h-3.5 text-accent ${trimming ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 text-accent ${trimming ? 'animate-spin' : ''}`} />
               {t('limiter.trimMemory')}
             </button>
             <button

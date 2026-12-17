@@ -1178,6 +1178,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   const handleLock = async () => {
     setActionError('');
+    setVaultMenuOpen(false);
     try {
       await flushClipboardAutoClear();
       await api.vault.lock();

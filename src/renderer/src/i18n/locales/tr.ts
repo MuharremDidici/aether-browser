@@ -1115,6 +1115,9 @@ const tr: TranslationDictionary = {
   "controlCenter.layoutLabel": "Düzen",
   "controlCenter.layoutVertical": "Dikey (Aura)",
   "controlCenter.layoutTopGlass": "Üst Cam",
+  "controlCenter.layoutIsland": "Ada",
+  "controlCenter.layoutSpatial": "Uzamsal",
+  "controlCenter.layoutClassic": "Klasik",
   "controlCenter.themeLabel": "Görünüm",
   "controlCenter.themeDark": "Koyu",
   "controlCenter.themeLight": "Açık",
@@ -1423,6 +1426,8 @@ const tr: TranslationDictionary = {
   "settings.micaBackdrop": "Windows Mica Arka Planı",
   "settings.micaBackdropDesc": "Tarayıcı çerçevesinin arkasında yarı saydam Windows 11 Mica malzemesi uygular",
   "settings.extensionsSection": "Uzantılar",
+  "tunnel.advancedTor": "Gelişmiş Tor Ayarları",
+  "vault.settingsMenu": "Kasa Ayarları",
 };
 
 export default tr;

@@ -1115,6 +1115,9 @@ const de: TranslationDictionary = {
   "controlCenter.layoutLabel": "Layout",
   "controlCenter.layoutVertical": "Vertikal (Aura)",
   "controlCenter.layoutTopGlass": "Obere Glasleiste",
+  "controlCenter.layoutIsland": "Insel",
+  "controlCenter.layoutSpatial": "Räumlich",
+  "controlCenter.layoutClassic": "Klassisch",
   "controlCenter.themeLabel": "Darstellung",
   "controlCenter.themeDark": "Dunkel",
   "controlCenter.themeLight": "Hell",
@@ -1423,6 +1426,8 @@ const de: TranslationDictionary = {
   "settings.micaBackdrop": "Windows-Mica-Hintergrund",
   "settings.micaBackdropDesc": "Wendet einen durchscheinenden Windows-11-Mica-Effekt hinter dem Browserrahmen an",
   "settings.extensionsSection": "Erweiterungen",
+  "tunnel.advancedTor": "Erweiterte Tor-Einstellungen",
+  "vault.settingsMenu": "Tresor-Einstellungen",
 };
 
 export default de;

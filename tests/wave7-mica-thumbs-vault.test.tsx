@@ -676,8 +676,8 @@ describe('Wave 7B Part 2: Mica, Live Thumbnails, Vault Cards/Addresses, GPU Tele
       </Wrapper>
     );
 
-    expect(screen.getByText(translateCached('en', 'tunnel.quicDirectBadge'))).toBeTruthy();
-    expect(screen.getByText(translateCached('en', 'tunnel.onionActiveHint'))).toBeTruthy();
+    expect(screen.getAllByText(translateCached('en', 'tunnel.modeOff')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(translateCached('en', 'tunnel.advancedTor'))).toBeNull();
 
     // Switch to Tor mode with onionSupported=true
     rerender(
@@ -701,6 +701,11 @@ describe('Wave 7B Part 2: Mica, Live Thumbnails, Vault Cards/Addresses, GPU Tele
       >
         <TunnelPopover />
       </Wrapper>
+    );
+
+    // Open collapsible Advanced Tor Settings disclosure
+    fireEvent.click(
+      screen.getByRole('button', { name: translateCached('en', 'tunnel.advancedTor') })
     );
 
     expect(screen.getByText(translateCached('en', 'tunnel.onionSupportedBadge'))).toBeTruthy();

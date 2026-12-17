@@ -5,10 +5,12 @@ import {
   Bookmark as BookmarkIcon,
   BookMarked,
   BookOpen,
+  Bot,
   Camera,
   Columns2,
   Contrast,
   Download,
+  Eraser,
   EyeOff,
   FileDown,
   Flame,
@@ -32,14 +34,15 @@ import {
   Settings,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   StickyNote,
   Sun,
   Terminal,
   Timer,
   Trash2,
   VenetianMask,
+  Wand2,
 } from 'lucide-react';
+import { AetherMonogram } from './chrome/AetherMonogram';
 import type { HistoryEntry } from '@shared/types';
 import {
   useApi,
@@ -219,7 +222,7 @@ export const CommandPalette: React.FC = () => {
         label: t('ai.title'),
         subtitle: t('ai.summarizePage'),
         category: cmdCat,
-        icon: <Sparkles className="w-4 h-4 text-accent" />,
+        icon: <Bot className="w-4 h-4 text-accent" />,
         run: () => setSidebarPanel('ai'),
       },
       {
@@ -258,7 +261,7 @@ export const CommandPalette: React.FC = () => {
         label: t('limiter.trimMemory'),
         subtitle: t('limiter.subtitle'),
         category: cmdCat,
-        icon: <Sparkles className="w-4 h-4 text-[var(--aether-success-fg)]" />,
+        icon: <Eraser className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: async () => {
           const res = await api.performance.trimMemory();
           showToast(t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }), 'success');
@@ -416,7 +419,7 @@ export const CommandPalette: React.FC = () => {
         id: 'cmd-boost',
         label: t('boost.title'),
         category: cmdCat,
-        icon: <Sparkles className="w-4 h-4 text-accent" />,
+        icon: <Wand2 className="w-4 h-4 text-accent" />,
         run: () => setActivePopover('boost'),
       },
       {
@@ -609,7 +612,7 @@ export const CommandPalette: React.FC = () => {
           src={tab.favicon}
           fallback={
             isInternalUrl(tab.url) ? (
-              <Sparkles className="w-4 h-4 text-accent" />
+              <AetherMonogram size={16} className="text-accent" />
             ) : (
               <Globe className="w-4 h-4 text-accent" />
             )

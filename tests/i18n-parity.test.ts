@@ -134,7 +134,7 @@ describe('i18n 5-Locale Translation Parity', () => {
     };
     walk(srcRoot);
 
-    const keyPattern = /\b(?:t|tr)\(\s*['"]([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.-]+)['"]/g;
+    const keyPattern = /\b(?:t|tr|trFallback)\(\s*['"]([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.-]+)['"]/g;
     const missing: Array<{ file: string; key: string }> = [];
 
     for (const file of files) {

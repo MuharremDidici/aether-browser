@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { Globe, Moon, RotateCcw, Search, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { AetherMonogram } from './chrome/AetherMonogram';
 import type { ClosedTabEntry } from '@shared/types';
 import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -15,7 +16,7 @@ const TabSearchFavicon: React.FC<{
   fallback: React.ReactNode;
 }> = ({ src, url, fallback }) => {
   if (isInternalUrl(url)) {
-    return <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />;
+    return <AetherMonogram size={14} className="text-accent shrink-0" />;
   }
   return (
     <SiteFavicon

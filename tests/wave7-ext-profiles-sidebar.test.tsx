@@ -601,7 +601,7 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
     portalHost.remove();
   });
 
-  it('renders profile avatar trigger in UnifiedIslandBar and Toolbar and opens ProfileSwitcherPopover', () => {
+  it('renders profile avatar trigger in UnifiedIslandBar and Toolbar and opens lazy ProfileSwitcherPopover', async () => {
     const portalHost = document.createElement('div');
     portalHost.id = 'aether-floating-layer';
     document.body.appendChild(portalHost);
@@ -616,7 +616,7 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
     });
     fireEvent.click(islandTrigger);
     expect(
-      screen.getByRole('dialog', { name: translateCached('en', 'profiles.title') })
+      await screen.findByRole('dialog', { name: translateCached('en', 'profiles.title') })
     ).toBeTruthy();
     r1.unmount();
 
@@ -630,7 +630,7 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
     });
     fireEvent.click(toolbarTrigger);
     expect(
-      screen.getByRole('dialog', { name: translateCached('en', 'profiles.title') })
+      await screen.findByRole('dialog', { name: translateCached('en', 'profiles.title') })
     ).toBeTruthy();
 
     portalHost.remove();

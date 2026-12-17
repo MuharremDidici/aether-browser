@@ -445,8 +445,9 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(torHtml).toContain('64%');
     expect(torHtml).toContain('Bootstrapping Tor (64%)');
     expect(torHtml).toContain('Yeni Tor Devresi');
-    expect(torHtml).toContain('Tor Çıkış Ülkesi');
-    expect(torHtml).toContain('value="CA"');
+    // Advanced Tor settings (including Tor Exit Country) are tucked inside the collapsible disclosure
+    expect(torHtml).toContain('Gelişmiş Tor Ayarları');
+    expect(torHtml).not.toContain('Tor Çıkış Ülkesi');
 
     const proxyHtml = renderToStaticMarkup(
       React.createElement(
@@ -526,7 +527,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
           language: 'tr',
           eco: {
             ...baseSettings.settings.eco,
-            mode: ecoReducedMotion ? ('eco' as const) : ('balanced' as const),
+            mode: ecoReducedMotion ? ('ultra-eco' as const) : ('balanced' as const),
           },
         },
       };
@@ -554,10 +555,9 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
         )
       );
 
+    // Progressive disclosure: Tunnel button is hidden in Toolbar while mode === 'off'
     const offToolbar = renderToolbar(DEFAULT_TUNNEL_STATUS);
-    expect(offToolbar).toContain('aria-label="Aether Tüneli"');
-    expect(offToolbar).toContain('Aether Tüneli: Kapalı (Doğrudan)');
-    expect(offToolbar).toContain('>Tünel<');
+    expect(offToolbar).not.toContain('aria-label="Aether Tüneli"');
 
     const dohToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,

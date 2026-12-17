@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EyeOff, Info, Moon, RotateCcw, Sparkles, Sun, Type } from 'lucide-react';
+import { Contrast, EyeOff, Info, Moon, RotateCcw, Sun, Type, Wand2 } from 'lucide-react';
 import {
   useBoosts,
   useOverlayCore,
@@ -141,7 +141,7 @@ export const BoostPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
-          <Sparkles className="w-3.5 h-3.5" />
+          <Wand2 className="w-3.5 h-3.5" />
         </div>
       }
       title={t('boost.title')}
@@ -248,7 +248,7 @@ export const BoostPopover: React.FC = () => {
 
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-chrome-secondary">
-              <Sparkles className="w-3.5 h-3.5 text-chrome-muted" />
+              <Contrast className="w-3.5 h-3.5 text-chrome-muted" />
               {t('boost.grayscale')}
             </span>
             <ToggleSwitch

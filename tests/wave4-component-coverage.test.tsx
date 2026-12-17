@@ -42,6 +42,7 @@ import {
   TunnelContext,
   WindowStateContext,
 } from '../src/renderer/src/store/contexts';
+import { BrowserProvider } from '../src/renderer/src/store/useBrowserStore';
 import type { ActivePopover } from '../src/renderer/src/store/types';
 
 // All 19 previously unreferenced components + FloatingLayerPortal
@@ -73,10 +74,14 @@ import { TotpCountdownRing } from '../src/renderer/src/components/vault/TotpCoun
 import { VaultChangePasswordModal } from '../src/renderer/src/components/vault/VaultChangePasswordModal';
 import { VaultEntryForm } from '../src/renderer/src/components/vault/VaultEntryForm';
 import { VaultGeneratorDrawer } from '../src/renderer/src/components/vault/VaultGeneratorDrawer';
+import { AetherMonogram } from '../src/renderer/src/components/chrome/AetherMonogram';
 import { HorizontalTabStrip } from '../src/renderer/src/components/chrome/HorizontalTabStrip';
 import { NavigationCluster } from '../src/renderer/src/components/chrome/NavigationCluster';
 import { SiteFavicon } from '../src/renderer/src/components/chrome/SiteFavicon';
 import { WindowControls } from '../src/renderer/src/components/chrome/WindowControls';
+import { InlineAutofillBanner } from '../src/renderer/src/components/shell/InlineAutofillBanner';
+import { MouseGestureOverlay } from '../src/renderer/src/components/shell/MouseGestureOverlay';
+import { ShellBanners } from '../src/renderer/src/components/shell/ShellBanners';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -726,6 +731,31 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
     expect(minSpy).toHaveBeenCalledTimes(1);
     fireEvent.click(container.querySelector('[data-aether-max-button="true"]')!);
     expect(maxSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders extracted v3.1 chrome/shell components (AetherMonogram, MouseGestureOverlay, ShellBanners, InlineAutofillBanner) cleanly', () => {
+    const dismissHungTab = vi.fn();
+    const { container } = render(
+      <CoverageBrowserWrapper>
+        <div>
+          <AetherMonogram size={18} className="text-accent" />
+          <MouseGestureOverlay isFullScreen={false} />
+          <ShellBanners
+            edgeToEdge={false}
+            unresponsiveTabIds={[]}
+            onDismissHungTab={dismissHungTab}
+          />
+          <BrowserProvider>
+            <I18nProvider>
+              <InlineAutofillBanner isFullScreen={false} />
+            </I18nProvider>
+          </BrowserProvider>
+        </div>
+      </CoverageBrowserWrapper>
+    );
+
+    const svg = container.querySelector('svg[width="18"][height="18"]');
+    expect(svg).not.toBeNull();
   });
 
   it('static guardrail: every .tsx component under src/renderer/src/components is referenced by at least one test file under tests/', () => {
