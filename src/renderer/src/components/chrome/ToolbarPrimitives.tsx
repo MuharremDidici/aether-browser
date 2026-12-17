@@ -3,6 +3,7 @@ import {
   BookOpen,
   Briefcase,
   Code2,
+  Compass,
   Download,
   Gamepad2,
   Globe,
@@ -12,8 +13,8 @@ import {
   Leaf,
   Music,
   Shield,
-  Sparkles,
   Timer,
+  User,
 } from 'lucide-react';
 import {
   useDownloads,
@@ -26,6 +27,7 @@ import {
 import { useI18n } from '../../i18n';
 import { computeAggregateDownloadProgress } from '../../utils/downloads';
 import { formatCountdown } from '../../utils/format';
+import { shouldReduceMotionForEco } from '../../utils/theme';
 
 export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): React.ReactNode {
   if (icon === 'briefcase') return <Briefcase className={className} />;
@@ -34,7 +36,7 @@ export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): Re
   if (icon === 'layers') return <Layers className={className} />;
   if (icon === 'code') return <Code2 className={className} />;
   if (icon === 'home') return <Home className={className} />;
-  if (icon === 'sparkles') return <Sparkles className={className} />;
+  if (icon === 'sparkles') return <Compass className={className} />;
   if (icon === 'music') return <Music className={className} />;
   if (icon === 'gamepad') return <Gamepad2 className={className} />;
   return <Globe className={className} />;
@@ -138,6 +140,25 @@ export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ c
   );
 });
 
+export function renderProfileAvatar(
+  profile?: { name?: string | null; avatarEmoji?: string | null } | null
+): React.ReactNode {
+  const customEmoji = profile?.avatarEmoji?.trim();
+  if (customEmoji && customEmoji !== '🌐') {
+    return customEmoji;
+  }
+  const trimmed = (profile?.name ?? '').trim();
+  if (trimmed) {
+    const parts = trimmed.split(/\s+/).filter(Boolean);
+    const monogram =
+      parts.length >= 2
+        ? `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase()
+        : trimmed.slice(0, 2).toUpperCase();
+    return <span className="text-[10.5px] font-semibold tracking-tight leading-none">{monogram}</span>;
+  }
+  return <User className="w-3.5 h-3.5" />;
+}
+
 export const TunnelStatusButton: React.FC<{
   className?: string;
   compactLabelBreakpoint?: 'lg' | '2xl' | 'never';
@@ -146,7 +167,7 @@ export const TunnelStatusButton: React.FC<{
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
-  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
   const isOpen = activePopover === 'tunnel';
   const isError = tunnelStatus.state === 'error';
@@ -240,12 +261,15 @@ export const TunnelStatusButton: React.FC<{
   );
 };
 
-export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ className = '' }) => {
+export const DownloadsBadgeButton: React.FC<{
+  className?: string;
+  hideWhenIdle?: boolean;
+}> = ({ className = '', hideWhenIdle = false }) => {
   const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
-  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
   const { activeCount, isIndeterminate, percent } = useMemo(
     () => computeAggregateDownloadProgress(downloads),
@@ -253,6 +277,10 @@ export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ classNa
   );
   const hasActive = activeCount > 0;
   const isOpen = activePopover === 'downloads';
+
+  if (hideWhenIdle && !hasActive && !hasUnreadDownload && !isOpen) {
+    return null;
+  }
 
   const tooltip = hasActive
     ? isIndeterminate

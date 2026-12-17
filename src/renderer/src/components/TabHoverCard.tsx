@@ -1,11 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ExternalLink, Globe, Moon, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { ExternalLink, Globe, Moon, Shield, Volume2, VolumeX } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { useI18n } from '../i18n';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
-import { getLocalizedWorkspaceName } from './TabItem';
+import { getLocalizedWorkspaceName, renderInternalPageIcon } from './TabItem';
 
 function isSafeTabThumbnailSrc(src?: string | null): src is string {
   if (typeof src !== 'string') return false;
@@ -30,7 +30,7 @@ const TabPreviewFavicon: React.FC<{
   }, [favicon]);
 
   if (url.startsWith('aether://')) {
-    return <Sparkles className={`${sizeClassName} text-accent`} />;
+    return renderInternalPageIcon(url, `${sizeClassName} text-accent`);
   }
   if (isSafeChromeImageSrc(favicon) && !failed) {
     return (
@@ -105,87 +105,102 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
 
   const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
+  const isInternalPage = tab.url.startsWith('aether://');
+  const showRam = !isInternalPage && !tab.isHibernated && !tab.isSuspended && (tab.memoryKB ?? 0) > 0;
+  const hasFooterMeta =
+    tab.isPrivate ||
+    tab.isHibernated ||
+    tab.isSuspended ||
+    showRam ||
+    tab.isAudible ||
+    tab.isMuted ||
+    isInSplit ||
+    Boolean(showWs && wsHex);
 
   return (
     <FloatingLayerPortal>
       <div
         ref={cardRef}
-      data-aether-cutout="true"
-      className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-xl bg-chrome-surface border border-chrome-strong p-3 text-[11px] text-chrome space-y-2"
-      style={{ left, top }}
-    >
-      {showThumbnail && (
-        <div className="w-full aspect-[16/10] rounded-lg overflow-hidden border border-chrome bg-chrome-bg">
-          <img
-            src={tab.thumbnailUrl}
-            alt={title}
-            className="w-full h-full object-cover object-top"
-            onError={() => setThumbFailed(true)}
-          />
-        </div>
-      )}
-      <div className="flex items-start gap-2">
-        <div className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center">
-          <TabPreviewFavicon url={tab.url} favicon={tab.favicon} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-[12px] leading-snug line-clamp-2 break-words">
-            {title}
+        data-aether-cutout="true"
+        className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-[12px] overflow-hidden bg-chrome-elevated border border-chrome-strong text-[11px] text-chrome"
+        style={{ left, top }}
+      >
+        {showThumbnail && (
+          <div className="w-full aspect-[16/10] overflow-hidden border-b border-chrome bg-chrome-bg">
+            <img
+              src={tab.thumbnailUrl}
+              alt={title}
+              className="w-full h-full object-cover object-top"
+              onError={() => setThumbFailed(true)}
+            />
           </div>
-          {host && host !== title && (
-            <div className="text-[10px] text-chrome-muted truncate mt-0.5">{host}</div>
+        )}
+        <div className="p-3 space-y-2">
+          <div className="flex items-start gap-2">
+            <div className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center">
+              <TabPreviewFavicon url={tab.url} favicon={tab.favicon} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-[12.5px] leading-snug line-clamp-2 break-words">
+                {title}
+              </div>
+              {host && host !== title && (
+                <div className="text-[11px] text-chrome-muted truncate mt-0.5">{host}</div>
+              )}
+            </div>
+          </div>
+
+          {hasFooterMeta && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-chrome text-[10px] text-chrome-muted">
+              {tab.isPrivate && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
+                  <Shield className="w-2.5 h-2.5" />
+                  {t('tabs.privateBadge')}
+                </span>
+              )}
+              {tab.isHibernated ? (
+                <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)] font-medium">
+                  <Moon className="w-2.5 h-2.5" />
+                  {t('tabs.hibernated')}
+                </span>
+              ) : tab.isSuspended ? (
+                <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)]">
+                  <Moon className="w-2.5 h-2.5" />
+                  {t('eco.sleeping')}
+                </span>
+              ) : showRam ? (
+                <span className="tabular-nums">
+                  {t('tabs.ramUsage', { size: formatKB(tab.memoryKB) })}
+                </span>
+              ) : null}
+
+              {(tab.isAudible || tab.isMuted) && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    tab.isMuted ? 'text-[var(--aether-danger-fg)]' : 'text-[var(--aether-success-fg)]'
+                  }`}
+                >
+                  {tab.isMuted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
+                  {tab.isMuted ? t('tabs.stateMuted') : t('tabs.stateAudio')}
+                </span>
+              )}
+
+              {isInSplit && (
+                <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent font-medium">
+                  {t('tabs.splitBadge')}
+                </span>
+              )}
+
+              {showWs && wsHex && (
+                <span className="inline-flex items-center gap-1 ml-auto">
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: wsHex }} />
+                  <span className="truncate max-w-[70px]">{getLocalizedWorkspaceName(workspace, t)}</span>
+                </span>
+              )}
+            </div>
           )}
         </div>
       </div>
-
-      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-chrome text-[10px] text-chrome-muted">
-        {tab.isPrivate && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
-            <Shield className="w-2.5 h-2.5" />
-            {t('tabs.privateBadge')}
-          </span>
-        )}
-        {tab.isHibernated ? (
-          <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)] font-medium">
-            <Moon className="w-2.5 h-2.5" />
-            {t('tabs.hibernated')}
-          </span>
-        ) : tab.isSuspended ? (
-          <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)]">
-            <Moon className="w-2.5 h-2.5" />
-            {t('eco.sleeping')}
-          </span>
-        ) : (
-          <span className="tabular-nums">
-            {t('tabs.ramUsage', { size: formatKB(tab.memoryKB) })}
-          </span>
-        )}
-
-        {(tab.isAudible || tab.isMuted) && (
-          <span
-            className={`inline-flex items-center gap-1 ${
-              tab.isMuted ? 'text-[var(--aether-danger-fg)]' : 'text-[var(--aether-success-fg)]'
-            }`}
-          >
-            {tab.isMuted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
-            {tab.isMuted ? t('tabs.stateMuted') : t('tabs.stateAudio')}
-          </span>
-        )}
-
-        {isInSplit && (
-          <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent font-medium">
-            {t('tabs.splitBadge')}
-          </span>
-        )}
-
-        {showWs && wsHex && (
-          <span className="inline-flex items-center gap-1 ml-auto">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: wsHex }} />
-            <span className="truncate max-w-[70px]">{getLocalizedWorkspaceName(workspace, t)}</span>
-          </span>
-        )}
-      </div>
-    </div>
     </FloatingLayerPortal>
   );
 };
@@ -271,11 +286,11 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
                 <Moon className="w-2.5 h-2.5" />
                 {t('eco.sleeping')}
               </span>
-            ) : (
+            ) : !tab.url.startsWith('aether://') && (tab.memoryKB ?? 0) > 0 ? (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-chrome-elevated border border-chrome tabular-nums">
                 {t('tabs.ramUsage', { size: formatKB(tab.memoryKB) })}
               </span>
-            )}
+            ) : null}
           </div>
 
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent font-semibold shrink-0 ml-auto">

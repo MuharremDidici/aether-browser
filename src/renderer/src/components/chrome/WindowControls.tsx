@@ -1,5 +1,4 @@
 import React from 'react';
-import { Copy, Minus, Square, X } from 'lucide-react';
 import { useApi, useWindowState } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
@@ -10,12 +9,13 @@ export interface WindowControlsProps {
 }
 
 /**
- * Shared native-style Windows caption controls (Minimize, Maximize/Restore, Close).
+ * Shared native Windows 11 caption controls (Minimize, Maximize/Restore, Close)
+ * with crisp 1px SVG glyphs and uniform 46px hit targets across all shell styles.
  */
 export const WindowControls: React.FC<WindowControlsProps> = React.memo(
   ({
-    buttonClassName = 'w-11 h-full',
-    className = 'ml-0.5 h-full',
+    buttonClassName = 'w-[46px] h-full rounded-none',
+    className = 'h-full',
     iconColorClassName = 'text-chrome-secondary',
   }) => {
     const api = useApi();
@@ -29,9 +29,18 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           aria-label={t('titlebar.minimize')}
           title={t('titlebar.minimize')}
           onClick={() => void api.window.minimize()}
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-elevated transition-colors`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-active transition-colors`}
         >
-          <Minus className="w-3.5 h-3.5" />
+          <svg
+            aria-hidden="true"
+            width="10"
+            height="10"
+            viewBox="0 0 10 10"
+            fill="none"
+            className="w-[10px] h-[10px]"
+          >
+            <path d="M0 5.5H10" stroke="currentColor" strokeWidth="1" />
+          </svg>
         </button>
         <button
           type="button"
@@ -39,12 +48,51 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => void api.window.toggleMaximize()}
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-elevated transition-colors`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-active transition-colors`}
         >
           {windowState.isMaximized ? (
-            <Copy className="w-3 h-3" />
+            <svg
+              aria-hidden="true"
+              width="10"
+              height="10"
+              viewBox="0 0 10 10"
+              fill="none"
+              className="w-[10px] h-[10px]"
+            >
+              <rect
+                x="0.5"
+                y="2.5"
+                width="7"
+                height="7"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1"
+              />
+              <path
+                d="M2.5 2.5V1.5C2.5 0.947715 2.94772 0.5 3.5 0.5H8.5C9.05228 0.5 9.5 0.947715 9.5 1.5V6.5C9.5 7.05228 9.05228 7.5 8.5 7.5H7.5"
+                stroke="currentColor"
+                strokeWidth="1"
+              />
+            </svg>
           ) : (
-            <Square className="w-3 h-3" />
+            <svg
+              aria-hidden="true"
+              width="10"
+              height="10"
+              viewBox="0 0 10 10"
+              fill="none"
+              className="w-[10px] h-[10px]"
+            >
+              <rect
+                x="0.5"
+                y="0.5"
+                width="9"
+                height="9"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1"
+              />
+            </svg>
           )}
         </button>
         <button
@@ -52,9 +100,23 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={() => void api.window.close()}
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-white hover:bg-rose-600 active:bg-rose-700 transition-colors`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-white hover:bg-[#C42B1C] active:bg-[#B22216] transition-colors`}
         >
-          <X className="w-3.5 h-3.5" />
+          <svg
+            aria-hidden="true"
+            width="10"
+            height="10"
+            viewBox="0 0 10 10"
+            fill="none"
+            className="w-[10px] h-[10px]"
+          >
+            <path
+              d="M0.75 0.75L9.25 9.25M9.25 0.75L0.75 9.25"
+              stroke="currentColor"
+              strokeWidth="1"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
       </div>
     );

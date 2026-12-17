@@ -12,7 +12,11 @@ import { getIslandColor, getTabIslandKey, useTabIslands } from '../../store/tabI
 import { startWindowDrag } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../../hooks/useTabDrag';
-import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../../utils/theme';
+import {
+  getGroupColorHex,
+  normalizeHexColor,
+  shouldReduceMotionForEco,
+} from '../../utils/theme';
 import { TabDragGhost, TabHoverCard } from '../TabHoverCard';
 import {
   clearTabSelection,
@@ -50,6 +54,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     } = useTabsCore();
     const {
       activePopover,
+      setActivePopover,
       tabContextMenu,
       setTabContextMenu,
       focusOmnibox,
@@ -62,7 +67,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     const tabStripRef = useRef<HTMLDivElement>(null);
     const activeTabIdRef = useRef(activeTabId);
     activeTabIdRef.current = activeTabId;
-    const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+    const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
     const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
     const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
@@ -113,7 +118,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
 
     const workspaceColorHex = activeWorkspace
       ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-      : '#6366f1';
+      : '#2563eb';
 
     const handleReorder = useCallback(
       async (fromId: string, toId: string, placeAfter: boolean) => {
@@ -434,19 +439,29 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                     setTabContextMenu(null);
                     setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
                   }}
-                  className={`app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm hover:opacity-90 ${
+                  className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-[8px] border text-[11px] font-semibold text-chrome shrink-0 hover:opacity-90 ${
                     capsule
                       ? 'transition-[opacity,transform] active:scale-[0.97]'
                       : 'mb-[4px] transition-opacity'
                   }`}
-                  style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
+                  style={{
+                    backgroundColor: `${hex}24`,
+                    borderColor: `${hex}4d`,
+                  }}
                   title={`${grp.name} (${count})`}
                 >
-                  <ChevronRight className="w-3 h-3" />
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: hex }}
+                  />
+                  <ChevronRight className="w-3 h-3 text-chrome-muted" />
                   <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
                     {grp.name}
                   </span>
-                  <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">{count}</span>
+                  <span className="px-1 rounded bg-chrome-surface/75 text-chrome-muted text-[10px] tabular-nums">
+                    {count}
+                  </span>
                 </button>
               );
             }
@@ -485,24 +500,29 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 setTabContextMenu(null);
                 setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
               }}
-              className={`app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm hover:opacity-90 ${
+              className={`app-no-drag flex items-center gap-1.5 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-[8px] border text-[11px] font-semibold text-chrome shrink-0 hover:opacity-90 ${
                 capsule
                   ? 'transition-[opacity,transform] active:scale-[0.97]'
                   : 'mb-[4px] transition-opacity'
               }`}
               style={{
-                backgroundColor: hex,
-                color: getContrastTextColor(hex),
+                backgroundColor: `${hex}24`,
+                borderColor: `${hex}4d`,
                 ...groupHeaderDragStyle,
               }}
               title={`${grp.name} (${totalGroupCount})`}
             >
-              <ChevronDown className="w-3 h-3" />
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: hex }}
+              />
+              <ChevronDown className="w-3 h-3 text-chrome-muted" />
               <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
                 {grp.name}
               </span>
               {isContinuation && (
-                <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">
+                <span className="px-1 rounded bg-chrome-surface/75 text-chrome-muted text-[10px] tabular-nums">
                   {segmentTabs.length}
                 </span>
               )}
@@ -595,8 +615,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                     : 'items-end pt-0.5 rounded-t-xl border-x border-t border-transparent'
                 }`}
                 style={{
-                  backgroundColor: `${colorHex}12`,
-                  borderColor: capsule ? `${colorHex}2e` : `${colorHex}26`,
+                  backgroundColor: `${colorHex}14`,
+                  borderColor: `${colorHex}45`,
                 }}
               >
                 {!capsule && (
@@ -607,10 +627,14 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   />
                 )}
                 <div
-                  className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] pl-1.5 pr-1 rounded-lg text-[10.5px] font-semibold shrink-0 border bg-chrome-surface text-chrome shadow-sm ${
+                  className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] pl-1.5 pr-1 rounded-[8px] text-[10.5px] font-semibold shrink-0 border text-chrome ${
                     capsule ? '' : 'mb-[4px]'
                   }`}
-                  style={{ borderColor: `${colorHex}66`, ...islandHeaderDragStyle }}
+                  style={{
+                    backgroundColor: `${colorHex}24`,
+                    borderColor: `${colorHex}4d`,
+                    ...islandHeaderDragStyle,
+                  }}
                 >
                   <button
                     type="button"
@@ -992,6 +1016,25 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             >
               <Plus className="w-4 h-4" />
             </button>
+            {capsule && (
+              <button
+                type="button"
+                data-tab-search-trigger="true"
+                aria-label={t('tabs.searchTabs')}
+                aria-expanded={activePopover === 'tab-search'}
+                title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+                onClick={() =>
+                  setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
+                }
+                className={`app-no-drag btn-ghost w-7 h-7 shrink-0 ${
+                  activePopover === 'tab-search'
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-chrome-muted hover:text-chrome'
+                }`}
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           {scrollState.canRight && (
             <button
