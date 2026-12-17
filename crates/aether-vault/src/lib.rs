@@ -39,11 +39,12 @@ use aether_core::net::PUBLIC_SUFFIXES;
 use aether_core::net::{host_matches_suffix, registrable_domain};
 
 use crypto::{
-    build_persisted_vault, compute_lockout_mac, compute_vault_mac, constant_time_eq,
+    build_persisted_vault, compute_lockout_mac, compute_lockout_mac_legacy_v1, constant_time_eq,
     decrypt_bytes_with_aad, decrypt_persisted_vault_data, derive_key, persist_vault_atomic,
-    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, zeroize_address,
-    zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map, zeroize_entry,
-    KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R, VAULT_VERSION,
+    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, verify_v2_vault_mac,
+    zeroize_address, zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map,
+    zeroize_entry, KdfMeta, PersistedVaultFile, VaultMacMatch, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P,
+    SCRYPT_R, VAULT_VERSION,
 };
 
 const HELLO_VERIFIER_PLAINTEXT: &[u8] = b"aether-vault-v2-verified";
@@ -375,7 +376,9 @@ impl PasswordVault {
         }
 
         let is_v2 = persisted.version >= 2;
-        let Some(candidate_key) = verify_persisted_password(&persisted, master_password)? else {
+        let Some((candidate_key, mac_match)) =
+            verify_persisted_password(&persisted, master_password)?
+        else {
             self.record_failed_attempt(now_ms);
             return Ok(false);
         };
@@ -385,11 +388,31 @@ impl PasswordVault {
 
         let mut active_key = candidate_key;
         let mut migrated_persisted = None;
-        if !is_v2 {
-            // Re-derive key with current hardened scrypt parameters (`SCRYPT_LOG_N`/`R`/`P`) and fresh salt.
-            let new_salt = random_salt();
-            let upgraded_key =
-                match derive_key(master_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
+        if mac_match != VaultMacMatch::Current {
+            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
+                let (mut e, mut c, mut a) =
+                    (decrypted_entries, decrypted_cards, decrypted_addresses);
+                zeroize_entries_map(&mut e);
+                zeroize_cards_map(&mut c);
+                zeroize_addresses_map(&mut a);
+                return Err(err);
+            }
+
+            let needs_kdf_upgrade = mac_match == VaultMacMatch::LegacyV1NoMac
+                || persisted.kdf.log_n < SCRYPT_LOG_N
+                || persisted.kdf.r != SCRYPT_R
+                || persisted.kdf.p != SCRYPT_P;
+
+            let (next_key, next_kdf) = if needs_kdf_upgrade {
+                // Re-derive key with current hardened scrypt parameters (`SCRYPT_LOG_N`/`R`/`P`) and fresh salt.
+                let new_salt = random_salt();
+                let upgraded_key = match derive_key(
+                    master_password,
+                    &new_salt,
+                    SCRYPT_LOG_N,
+                    SCRYPT_R,
+                    SCRYPT_P,
+                ) {
                     Ok(k) => k,
                     Err(err) => {
                         let (mut e, mut c, mut a) =
@@ -400,12 +423,17 @@ impl PasswordVault {
                         return Err(err);
                     }
                 };
+                (upgraded_key, KdfMeta::new_scrypt(&new_salt))
+            } else {
+                (active_key, persisted.kdf.clone())
+            };
+
             let upgraded = match build_persisted_vault(
                 &decrypted_entries,
                 &decrypted_cards,
                 &decrypted_addresses,
-                &upgraded_key,
-                KdfMeta::new_scrypt(&new_salt),
+                &next_key,
+                next_kdf,
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -425,7 +453,7 @@ impl PasswordVault {
                 zeroize_addresses_map(&mut a);
                 return Err(err);
             }
-            active_key = upgraded_key;
+            active_key = next_key;
             migrated_persisted = Some(upgraded);
         }
 
@@ -553,15 +581,10 @@ impl PasswordVault {
             return Ok(false);
         }
 
-        let Some(ref stored_mac) = persisted.integrity_mac else {
+        let Some(mac_match) = verify_v2_vault_mac(&persisted, derived_key) else {
             self.record_failed_attempt(now_ms);
             return Ok(false);
         };
-        let expected_mac = compute_vault_mac(&persisted, derived_key);
-        if !constant_time_eq(stored_mac.as_bytes(), expected_mac.as_bytes()) {
-            self.record_failed_attempt(now_ms);
-            return Ok(false);
-        }
 
         let (decrypted_entries, decrypted_cards, decrypted_addresses) =
             match decrypt_persisted_vault_data(&persisted, derived_key, true) {
@@ -572,7 +595,48 @@ impl PasswordVault {
                 }
             };
 
+        let mut migrated_persisted = None;
+        if mac_match == VaultMacMatch::LegacyV2NoTimestamp {
+            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
+                let (mut e, mut c, mut a) =
+                    (decrypted_entries, decrypted_cards, decrypted_addresses);
+                zeroize_entries_map(&mut e);
+                zeroize_cards_map(&mut c);
+                zeroize_addresses_map(&mut a);
+                return Err(err);
+            }
+            let upgraded = match build_persisted_vault(
+                &decrypted_entries,
+                &decrypted_cards,
+                &decrypted_addresses,
+                derived_key,
+                persisted.kdf.clone(),
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    let (mut e, mut c, mut a) =
+                        (decrypted_entries, decrypted_cards, decrypted_addresses);
+                    zeroize_entries_map(&mut e);
+                    zeroize_cards_map(&mut c);
+                    zeroize_addresses_map(&mut a);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
+                let (mut e, mut c, mut a) =
+                    (decrypted_entries, decrypted_cards, decrypted_addresses);
+                zeroize_entries_map(&mut e);
+                zeroize_cards_map(&mut c);
+                zeroize_addresses_map(&mut a);
+                return Err(err);
+            }
+            migrated_persisted = Some(upgraded);
+        }
+
         self.lock();
+        if let Some(upgraded) = migrated_persisted {
+            self.persisted = Some(upgraded);
+        }
         {
             let mut session = self.session_lock();
             session.derived_key = Some(Zeroizing::new(*derived_key));
@@ -636,13 +700,14 @@ impl PasswordVault {
             .cloned()
             .ok_or_else(|| "Vault is not initialized".to_string())?;
 
-        let mut old_key = match verify_persisted_password(&persisted, current_password)? {
-            Some(key) => key,
-            None => {
-                self.record_failed_attempt(now_ms);
-                return Err("Current master password is incorrect".to_string());
-            }
-        };
+        let (mut old_key, mac_match) =
+            match verify_persisted_password(&persisted, current_password)? {
+                Some(pair) => pair,
+                None => {
+                    self.record_failed_attempt(now_ms);
+                    return Err("Current master password is incorrect".to_string());
+                }
+            };
 
         // Current password verified: clear failed attempt counters.
         self.failed_attempts = 0;
@@ -706,6 +771,14 @@ impl PasswordVault {
         };
 
         // Persist BEFORE mutating in-memory key/persisted state so failures roll back cleanly.
+        if mac_match != VaultMacMatch::Current {
+            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
+                zeroize_entries_map(&mut temp_entries);
+                zeroize_cards_map(&mut temp_cards);
+                zeroize_addresses_map(&mut temp_addresses);
+                return Err(err);
+            }
+        }
         if let Err(err) = persist_vault_atomic(&self.vault_file_path, &new_persisted) {
             zeroize_entries_map(&mut temp_entries);
             zeroize_cards_map(&mut temp_cards);
@@ -1455,15 +1528,30 @@ impl PasswordVault {
         let _ = fs::remove_file(&path);
     }
 
+    fn apply_loaded_lockout_state(&mut self, state: PersistedLockoutState) {
+        self.failed_attempts = state.failed_attempts;
+        self.locked_until_ms = state.locked_until_ms;
+        self.last_attempt_ms = state.last_attempt_ms;
+        if let Some(until) = state.locked_until_ms {
+            let rem = until.saturating_sub(now_millis()).min(MAX_LOCKOUT_MS);
+            if rem > 0 {
+                self.lockout_recorded_mono = Some(Instant::now());
+                self.lockout_backoff_ms = rem;
+            }
+        }
+    }
+
     fn load_lockout_state(&mut self) {
         let Ok(raw) = fs::read_to_string(self.lockout_file_path()) else {
             return;
         };
         let salt_ctx = self.lockout_mac_context();
         let header_tag = self.lockout_header_tag();
-        let valid_state = self.load_lockout_pepper().ok().and_then(|pepper| {
-            serde_json::from_str::<PersistedLockoutState>(&raw)
-                .ok()
+        let parsed = serde_json::from_str::<PersistedLockoutState>(&raw).ok();
+
+        let valid_v2 = self.load_lockout_pepper().ok().and_then(|pepper| {
+            parsed
+                .as_ref()
                 .filter(|state| {
                     let Some(ref mac) = state.mac else {
                         return false;
@@ -1478,28 +1566,51 @@ impl PasswordVault {
                     );
                     constant_time_eq(mac.as_bytes(), expected.as_bytes())
                 })
+                .cloned()
         });
 
-        if let Some(state) = valid_state {
-            self.failed_attempts = state.failed_attempts;
-            self.locked_until_ms = state.locked_until_ms;
-            self.last_attempt_ms = state.last_attempt_ms;
-            if let Some(until) = state.locked_until_ms {
-                let rem = until.saturating_sub(now_millis()).min(MAX_LOCKOUT_MS);
-                if rem > 0 {
-                    self.lockout_recorded_mono = Some(Instant::now());
-                    self.lockout_backoff_ms = rem;
+        if let Some(state) = valid_v2 {
+            self.apply_loaded_lockout_state(state);
+            return;
+        }
+
+        // One-time backwards-compatible migration for legacy v2.6.5–v2.9.2 lockout files ONLY
+        // when this profile has not yet established a v3 DPAPI lockout pepper (`vault.lockout.key`).
+        // Once `vault.lockout.key` exists, legacy v1/unsigned lockout files are NEVER accepted.
+        if !self.lockout_pepper_path().exists() {
+            if let Some(state) = parsed.as_ref() {
+                let legacy_v1_valid = state.mac.as_deref().is_some_and(|mac| {
+                    let expected = compute_lockout_mac_legacy_v1(
+                        &salt_ctx,
+                        state.failed_attempts,
+                        state.locked_until_ms,
+                        state.last_attempt_ms,
+                    );
+                    constant_time_eq(mac.as_bytes(), expected.as_bytes())
+                });
+                let legacy_unsigned_valid = state.mac.is_none() && state.failed_attempts > 0;
+                if legacy_v1_valid || legacy_unsigned_valid {
+                    self.apply_loaded_lockout_state(state.clone());
+                    if self.failed_attempts == 0 && self.locked_until_ms.is_none() {
+                        self.clear_lockout_state();
+                    } else {
+                        self.persist_lockout_state();
+                    }
+                    return;
                 }
             }
-        } else {
-            // Tampered or unauthenticated lockout file: fail safe into temporary lockout.
-            let now = now_millis();
-            self.failed_attempts = LOCKOUT_THRESHOLD;
-            self.locked_until_ms = Some(now.saturating_add(BASE_LOCKOUT_MS));
-            self.last_attempt_ms = Some(now);
-            self.lockout_recorded_mono = Some(Instant::now());
-            self.lockout_backoff_ms = BASE_LOCKOUT_MS;
         }
+
+        // Tampered or unauthenticated lockout file: fail safe into temporary lockout AND persist
+        // the authenticated v2 cooldown so the penalty expires cleanly after `BASE_LOCKOUT_MS`
+        // instead of re-arming indefinitely on subsequent `PasswordVault::new()` reloads.
+        let now = now_millis();
+        self.failed_attempts = LOCKOUT_THRESHOLD;
+        self.locked_until_ms = Some(now.saturating_add(BASE_LOCKOUT_MS));
+        self.last_attempt_ms = Some(now);
+        self.lockout_recorded_mono = Some(Instant::now());
+        self.lockout_backoff_ms = BASE_LOCKOUT_MS;
+        self.persist_lockout_state();
     }
 
     fn persist_lockout_state(&self) {
@@ -1673,6 +1784,28 @@ impl PasswordVault {
         self.persisted = Some(next_persisted);
         Ok(())
     }
+}
+
+/// Returns the safety backup path written before migrating a legacy vault file (`<path>.v2bak`).
+fn migration_backup_path(vault_file_path: &Path) -> PathBuf {
+    let mut raw = vault_file_path.as_os_str().to_os_string();
+    raw.push(".v2bak");
+    PathBuf::from(raw)
+}
+
+/// Preserves an untouched copy of `vault_file_path` at `<path>.v2bak` prior to transparent format
+/// migration, if no backup exists yet. Applies user-only ACL hardening to the backup file.
+fn ensure_migration_backup(vault_file_path: &Path) -> Result<(), String> {
+    let backup_path = migration_backup_path(vault_file_path);
+    if backup_path.exists() {
+        return Ok(());
+    }
+    let raw = fs::read(vault_file_path)
+        .map_err(|e| format!("Failed to read vault before migration backup: {e}"))?;
+    aether_core::storage::write_bytes_atomic(&backup_path, &raw)
+        .map_err(|e| format!("Failed to write vault migration backup: {e}"))?;
+    let _ = aether_core::storage::harden_sensitive_file(&backup_path);
+    Ok(())
 }
 
 /// Zeroizes a heap-allocated `String` in place.
