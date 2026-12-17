@@ -71,23 +71,25 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
           : 'text-chrome-muted';
 
   return (
-    <div className="surface-specular inline-flex flex-wrap items-center justify-center gap-2.5 px-3.5 h-8 rounded-full bg-chrome-surface/90 border border-chrome text-[11.5px] text-chrome-muted">
+    <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-chrome-muted">
       {showShieldStats && (
         <button
           type="button"
           onClick={() => onOpenInternalPage('settings?section=privacy')}
           title={`${t('newtab.adsBlocked')}: ${blockedDisplay}`}
           aria-label={`${t('newtab.adsBlocked')}: ${blockedDisplay}`}
-          className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full hover:bg-chrome-hover hover:text-chrome transition-colors"
+          className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
         >
-          <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
-          <strong className="text-chrome font-semibold tabular-nums">{blockedDisplay}</strong>
+          <Shield className="w-3 h-3 text-[var(--aether-success-fg)] shrink-0" />
+          <strong className="text-chrome-secondary font-semibold tabular-nums">{blockedDisplay}</strong>
           <span className="hidden sm:inline">{t('shield.adsBlocked')}</span>
         </button>
       )}
 
       {showShieldStats && showEcoStats && (
-        <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)]" />
+        <span aria-hidden="true" className="opacity-45">
+          ·
+        </span>
       )}
 
       {showEcoStats && (
@@ -97,59 +99,62 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
             onClick={() => onOpenInternalPage('performance')}
             title={`${t('newtab.ramSaved')}: ${ramSavedDisplay}`}
             aria-label={`${t('newtab.ramSaved')}: ${ramSavedDisplay}`}
-            className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full hover:bg-chrome-hover hover:text-chrome transition-colors"
+            className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
           >
-            <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-            <strong className="text-chrome font-semibold tabular-nums">{ramSavedDisplay}</strong>
+            <Moon className="w-3 h-3 text-[var(--aether-warning-fg)] shrink-0" />
+            <strong className="text-chrome-secondary font-semibold tabular-nums">{ramSavedDisplay}</strong>
             <span className="hidden md:inline">{t('eco.ramSaved')}</span>
           </button>
 
           {cpuDisplay && ramDisplay && (
             <>
-              <span
-                aria-hidden="true"
-                className="hidden lg:inline-block w-px h-3.5 bg-[var(--aether-border-strong)]"
-              />
+              <span aria-hidden="true" className="hidden lg:inline opacity-45">
+                ·
+              </span>
               <button
                 type="button"
                 onClick={() => onOpenInternalPage('performance')}
                 title={`${t('perf.totalCpu')}: ${cpuDisplay} · ${t('perf.totalRam')}: ${ramDisplay}`}
-                className="hidden lg:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full hover:bg-chrome-hover hover:text-chrome transition-colors tabular-nums"
+                className="hidden lg:inline-flex items-center gap-1 hover:text-chrome transition-colors tabular-nums"
               >
-                <Cpu className="w-3.5 h-3.5 text-accent shrink-0" />
-                <span className="text-chrome font-medium">{cpuDisplay}</span>
+                <Cpu className="w-3 h-3 text-accent shrink-0" />
+                <span>{cpuDisplay}</span>
                 <span className="opacity-45">·</span>
-                <span className="text-chrome font-medium">{ramDisplay}</span>
+                <span>{ramDisplay}</span>
               </button>
             </>
           )}
 
-          <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)]" />
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
 
           <button
             type="button"
             onClick={() => onOpenInternalPage('performance')}
             title={`${t('newtab.activeEco')}: ${ecoLabel}`}
             aria-label={`${t('newtab.activeEco')}: ${ecoLabel}`}
-            className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full hover:bg-chrome-hover hover:text-chrome transition-colors"
+            className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
           >
-            <Leaf className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
-            <span className="font-medium text-chrome">{ecoLabel}</span>
+            <Leaf className="w-3 h-3 text-[var(--aether-success-fg)] shrink-0" />
+            <span>{ecoLabel}</span>
           </button>
         </>
       )}
 
-      <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)]" />
+      <span aria-hidden="true" className="opacity-45">
+        ·
+      </span>
 
       <button
         type="button"
         onClick={() => setActivePopover('tunnel')}
         title={`${t('tunnel.title')}: ${tunnelLabel}`}
         aria-label={`${t('tunnel.title')}: ${tunnelLabel}`}
-        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full hover:bg-chrome-hover transition-colors font-medium ${tunnelToneClass}`}
+        className={`inline-flex items-center gap-1 hover:text-chrome transition-colors ${tunnelToneClass}`}
       >
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tunnelDotClass}`} />
-        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+        <ShieldCheck className="w-3 h-3 shrink-0" />
         <span className="tabular-nums">{tunnelLabel}</span>
       </button>
     </div>

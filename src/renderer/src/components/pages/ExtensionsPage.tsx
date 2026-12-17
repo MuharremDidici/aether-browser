@@ -5,7 +5,6 @@ import {
   FolderPlus,
   Puzzle,
   Search,
-  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
@@ -30,7 +29,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(({ ext, onToggle,
 
   return (
     <div
-      className={`surface-specular p-4 rounded-2xl bg-chrome-surface border space-y-3 transition-[border-color,background-color] duration-150 ${
+      className={`p-4 rounded-[12px] bg-chrome-surface border space-y-3 transition-[border-color,background-color] duration-150 ${
         ext.enabled ? 'border-chrome hover:border-chrome-strong' : 'border-chrome opacity-80'
       }`}
     >
@@ -256,18 +255,20 @@ export const ExtensionsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <div className="inline-flex items-center rounded-[8px] border border-chrome overflow-hidden shrink-0">
             <button
               type="button"
               onClick={() => {
                 setInstallMode((prev) => (prev === 'unpacked' ? null : 'unpacked'));
                 setInstallPath('');
               }}
-              className={`aether-btn-secondary text-[12px] ${
-                installMode === 'unpacked' ? 'border-accent bg-accent-soft text-accent' : ''
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium transition-colors border-r border-chrome ${
+                installMode === 'unpacked'
+                  ? 'bg-accent-soft text-accent'
+                  : 'bg-chrome-surface hover:bg-chrome-hover text-chrome'
               }`}
             >
-              <FolderPlus className="w-4 h-4 text-accent" />
+              <FolderPlus className="w-3.5 h-3.5 text-accent" />
               <span>{t('extensions.installUnpacked')}</span>
             </button>
             <button
@@ -276,11 +277,13 @@ export const ExtensionsPage: React.FC = () => {
                 setInstallMode((prev) => (prev === 'archive' ? null : 'archive'));
                 setInstallPath('');
               }}
-              className={`aether-btn-primary text-[12px] ${
-                installMode === 'archive' ? 'ring-2 ring-[var(--aether-accent-ring)]' : ''
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                installMode === 'archive'
+                  ? 'bg-accent text-[var(--aether-accent-fg)]'
+                  : 'bg-accent text-[var(--aether-accent-fg)] hover:opacity-90'
               }`}
             >
-              <Archive className="w-4 h-4" />
+              <Archive className="w-3.5 h-3.5" />
               <span>{t('extensions.installArchive')}</span>
             </button>
           </div>
@@ -352,33 +355,6 @@ export const ExtensionsPage: React.FC = () => {
           </form>
         )}
 
-        {/* Global Toggle & Private Notice */}
-        <div className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-chrome space-y-3">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-accent mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-chrome">
-                  {t('extensions.globalToggle')}
-                </div>
-                <p className="text-[11.5px] text-chrome-muted mt-0.5">
-                  {t('extensions.globalToggleDesc')}
-                </p>
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={extensionsEnabled}
-              onChange={(next) => void handleGlobalToggle(next)}
-              ariaLabel={t('extensions.globalToggle')}
-            />
-          </div>
-
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-info-bg)] border border-[var(--aether-info-border)] text-[11.5px] text-[var(--aether-info-fg)]">
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>{t('extensions.privateNotice')}</span>
-          </div>
-        </div>
-
         {/* Search Filter */}
         <div className="relative flex items-center">
           <Search className="w-4 h-4 text-chrome-muted absolute left-3 pointer-events-none" />
@@ -392,14 +368,34 @@ export const ExtensionsPage: React.FC = () => {
           />
         </div>
 
+        {/* Global Toggle */}
+        <div className="p-4 rounded-[12px] bg-chrome-surface border border-chrome flex items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-chrome">
+                {t('extensions.globalToggle')}
+              </div>
+              <p className="text-[11.5px] text-chrome-muted mt-0.5">
+                {t('extensions.globalToggleDesc')}
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={extensionsEnabled}
+            onChange={(next) => void handleGlobalToggle(next)}
+            ariaLabel={t('extensions.globalToggle')}
+          />
+        </div>
+
         {/* Extension List / Empty State */}
         {extensionsLoading && extensions.length === 0 ? (
           <div className="py-12 flex items-center justify-center">
             <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
           </div>
         ) : filtered.length === 0 ? (
-          <div className="surface-specular p-8 rounded-2xl bg-chrome-surface border border-chrome text-center space-y-2">
-            <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent flex items-center justify-center mx-auto">
+          <div className="p-8 rounded-[12px] bg-chrome-surface border border-chrome text-center space-y-2">
+            <div className="w-10 h-10 rounded-[12px] bg-accent-soft text-accent flex items-center justify-center mx-auto">
               <Puzzle className="w-5 h-5" />
             </div>
             <div className="text-[13.5px] font-semibold text-chrome">{t('extensions.empty')}</div>
@@ -419,6 +415,11 @@ export const ExtensionsPage: React.FC = () => {
             ))}
           </div>
         )}
+
+        {/* Quiet Private Mode Footer Note */}
+        <p className="text-[11.5px] text-chrome-muted pt-1">
+          {t('extensions.privateNotice')}
+        </p>
       </div>
     </div>
   );

@@ -455,13 +455,13 @@ export const SettingsPage: React.FC<{
         compact ? 'flex-col' : 'flex-col md:flex-row'
       }`}
     >
-      {/* Left Settings Nav (or Compact / Narrow Top Nav + Search) */}
+      {/* Left Settings Nav (WinUI 3 fixed 240px rail) */}
       <nav
         aria-label={t('settings.title')}
         className={`${
           compact
-            ? 'p-2.5 border-b border-chrome bg-chrome-surface/60 space-y-2 shrink-0'
-            : 'w-full md:w-64 lg:w-[17rem] p-3 md:p-4 border-b md:border-b-0 md:border-r border-chrome bg-chrome-surface/50 space-y-2.5 md:space-y-2 shrink-0 overflow-y-auto'
+            ? 'p-2.5 border-b border-chrome bg-[var(--aether-surface-2,var(--aether-surface))] space-y-2 shrink-0'
+            : 'w-full md:w-[240px] p-3 border-b md:border-b-0 md:border-r border-chrome bg-[var(--aether-surface-2,var(--aether-surface))] space-y-2.5 shrink-0 overflow-y-auto'
         }`}
       >
         {!compact && (
@@ -530,20 +530,20 @@ export const SettingsPage: React.FC<{
                     lastHandledUrlRef.current = null;
                     setSection(item.id);
                   }}
-                  className={`relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium shrink-0 transition-colors ${
+                  className={`relative flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-[12.5px] font-medium shrink-0 transition-colors ${
                     compact
                       ? 'whitespace-nowrap'
                       : 'whitespace-nowrap md:whitespace-normal md:w-full md:text-left'
                   } ${
                     active
-                      ? 'bg-accent-soft text-accent font-semibold'
-                      : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+                      ? 'bg-chrome-hover text-chrome font-semibold'
+                      : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover/70'
                   }`}
                 >
                   {active && !compact && (
                     <span
                       aria-hidden="true"
-                      className="hidden md:block absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"
+                      className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-accent"
                     />
                   )}
                   <span className="shrink-0">{item.icon}</span>
@@ -566,12 +566,12 @@ export const SettingsPage: React.FC<{
         </div>
       </nav>
 
-      {/* Main Content (centered on wide viewports for balanced Opera/Brave ergonomics) */}
+      {/* Main Content (WinUI 3 max-w-[740px]) */}
       <div
         ref={contentScrollRef}
-        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-6 sm:px-8 sm:py-8'}`}
+        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-6 py-6 sm:px-8 sm:py-8'}`}
       >
-        <div className="max-w-3xl mx-auto space-y-6 pb-8">
+        <div className="max-w-[740px] mx-auto space-y-5 pb-8">
           {section === 'appearance' && (
             <ThemeAppearanceSection
               compact={compact}
@@ -620,90 +620,92 @@ export const SettingsPage: React.FC<{
               </SettingCard>
 
               <SettingCard title={t('settings.fineGovernance')}>
-                <SettingRow label={t('settings.hibernateAfter')}>
-                  <select
-                    aria-label={t('settings.hibernateAfter')}
-                    value={settings.eco.hibernateAfterMinutes}
-                    onChange={(e) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({
-                          hibernateAfterMinutes: Number(e.target.value),
-                        })
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
-                  >
-                    <option value={0}>{t('common.never')}</option>
-                    <option value={2}>2 {t('common.min')}</option>
-                    <option value={5}>5 {t('common.min')}</option>
-                    <option value={15}>15 {t('common.min')}</option>
-                    <option value={30}>30 {t('common.min')}</option>
-                    <option value={60}>60 {t('common.min')}</option>
-                  </select>
-                </SettingRow>
-                <SettingRow label={t('perf.throttleBg')}>
-                  <ToggleSwitch
-                    ariaLabel={t('perf.throttleBg')}
-                    checked={settings.eco.throttleBackgroundTabs}
-                    onChange={(v) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })
-                      )
-                    }
-                  />
-                </SettingRow>
-                <SettingRow label={t('perf.blockHeavyMedia')}>
-                  <ToggleSwitch
-                    ariaLabel={t('perf.blockHeavyMedia')}
-                    checked={settings.eco.blockHeavyMedia}
-                    onChange={(v) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ blockHeavyMedia: v })
-                      )
-                    }
-                  />
-                </SettingRow>
-                <SettingRow label={t('perf.aggressiveGc')}>
-                  <ToggleSwitch
-                    ariaLabel={t('perf.aggressiveGc')}
-                    checked={settings.eco.aggressiveGc}
-                    onChange={(v) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ aggressiveGc: v })
-                      )
-                    }
-                  />
-                </SettingRow>
-                <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-                  <span className="flex items-center gap-2 flex-wrap">
-                    <span>{t('settings.hwAccel')}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-semibold">
-                      {t('settings.restartRequired')}
+                <div className="divide-y divide-[var(--aether-border)]">
+                  <SettingRow label={t('settings.hibernateAfter')}>
+                    <select
+                      aria-label={t('settings.hibernateAfter')}
+                      value={settings.eco.hibernateAfterMinutes}
+                      onChange={(e) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({
+                            hibernateAfterMinutes: Number(e.target.value),
+                          })
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-[8px] bg-chrome-bg border border-chrome text-[12px]"
+                    >
+                      <option value={0}>{t('common.never')}</option>
+                      <option value={2}>2 {t('common.min')}</option>
+                      <option value={5}>5 {t('common.min')}</option>
+                      <option value={15}>15 {t('common.min')}</option>
+                      <option value={30}>30 {t('common.min')}</option>
+                      <option value={60}>60 {t('common.min')}</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow label={t('perf.throttleBg')}>
+                    <ToggleSwitch
+                      ariaLabel={t('perf.throttleBg')}
+                      checked={settings.eco.throttleBackgroundTabs}
+                      onChange={(v) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })
+                        )
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow label={t('perf.blockHeavyMedia')}>
+                    <ToggleSwitch
+                      ariaLabel={t('perf.blockHeavyMedia')}
+                      checked={settings.eco.blockHeavyMedia}
+                      onChange={(v) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({ blockHeavyMedia: v })
+                        )
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow label={t('perf.aggressiveGc')}>
+                    <ToggleSwitch
+                      ariaLabel={t('perf.aggressiveGc')}
+                      checked={settings.eco.aggressiveGc}
+                      onChange={(v) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({ aggressiveGc: v })
+                        )
+                      }
+                    />
+                  </SettingRow>
+                  <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
+                    <span className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium">{t('settings.hwAccel')}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-semibold">
+                        {t('settings.restartRequired')}
+                      </span>
                     </span>
-                  </span>
-                  <ToggleSwitch
-                    ariaLabel={t('settings.hwAccel')}
-                    checked={settings.eco.hardwareAcceleration}
-                    onChange={(v) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ hardwareAcceleration: v })
-                      )
-                    }
-                  />
+                    <ToggleSwitch
+                      ariaLabel={t('settings.hwAccel')}
+                      checked={settings.eco.hardwareAcceleration}
+                      onChange={(v) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({ hardwareAcceleration: v })
+                        )
+                      }
+                    />
+                  </div>
+                  <SettingRow label={t('settings.suspendMedia')}>
+                    <ToggleSwitch
+                      ariaLabel={t('settings.suspendMedia')}
+                      checked={settings.eco.suspendAudiolessBackgroundMedia}
+                      onChange={(v) =>
+                        void runSettingUpdate(() =>
+                          api.performance.updateEcoPolicy({
+                            suspendAudiolessBackgroundMedia: v,
+                          })
+                        )
+                      }
+                    />
+                  </SettingRow>
                 </div>
-                <SettingRow label={t('settings.suspendMedia')}>
-                  <ToggleSwitch
-                    ariaLabel={t('settings.suspendMedia')}
-                    checked={settings.eco.suspendAudiolessBackgroundMedia}
-                    onChange={(v) =>
-                      void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({
-                          suspendAudiolessBackgroundMedia: v,
-                        })
-                      )
-                    }
-                  />
-                </SettingRow>
               </SettingCard>
             </>
           )}

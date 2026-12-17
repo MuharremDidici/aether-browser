@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Dices,
   ExternalLink,
   Eye,
   EyeOff,
@@ -14,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   User,
   X,
 } from 'lucide-react';
@@ -493,7 +493,7 @@ export const PasswordPopover: React.FC = () => {
         ) : undefined
       }
     >
-      <div className="p-3.5 space-y-3">
+      <div className="px-4 py-3 space-y-3">
         {passwordPrompt ? (
           <form onSubmit={(e) => void handleCommitPrompt(e)} className="space-y-3">
             <div className="space-y-2.5">
@@ -743,7 +743,7 @@ export const PasswordPopover: React.FC = () => {
                     onClick={() => void handleQuickGenerate()}
                     className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <Dices className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span className="truncate">{t('vault.generate')}</span>
                   </button>
                 </div>

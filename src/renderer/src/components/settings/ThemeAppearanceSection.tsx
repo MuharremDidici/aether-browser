@@ -1,19 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
   Contrast,
   Globe,
   Image as ImageIcon,
-  Lock,
-  Minus,
   Palette,
   RotateCcw,
-  Sparkles,
-  Square,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   BrowserSettings,
@@ -36,14 +31,12 @@ import {
   THEME_DEFINITIONS,
   applyMicaBackdrop,
   applyThemeToDocument,
-  computeAccessibleAccentText,
-  getContrastRatio,
   getContrastTextColor,
   getSavedCustomAccentHex,
   normalizeHexColor,
   resolveActiveAccent,
   resolveScheduledTheme,
-  resolveThemePolarity,
+  shouldReduceMotionForEco,
   saveAccentId,
   saveCustomAccentHex,
 } from '../../utils/theme';
@@ -76,7 +69,6 @@ export const ThemeAppearanceSection: React.FC<{
     : wsAccentOverride
       ? ''
       : effectiveCustomHex;
-  const activeAccent = resolveActiveAccent(effectivePreviewAccentId, effectivePreviewCustomHex);
   const globalAccent = resolveActiveAccent(accentId, effectiveCustomHex);
   const [hexInput, setHexInput] = useState(globalAccent.hex);
   const [hexError, setHexError] = useState('');
@@ -137,7 +129,7 @@ export const ThemeAppearanceSection: React.FC<{
     };
   }, []);
 
-  const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const ecoReduced = shouldReduceMotionForEco(settings.eco.mode);
   const highContrast = Boolean(settings.highContrast);
   const wsThemeOverride = activeWorkspace?.themeOverride;
   const displayedTheme = wsThemeOverride
@@ -145,58 +137,6 @@ export const ThemeAppearanceSection: React.FC<{
     : settings.themeScheduleEnabled
       ? resolveScheduledTheme(settings)
       : settings.theme;
-  const activePolarity = resolveThemePolarity(displayedTheme);
-  const previewSuccessFg =
-    activePolarity === 'dark'
-      ? highContrast
-        ? '#a7f3d0'
-        : '#6ee7b7'
-      : highContrast
-        ? '#064e3b'
-        : '#065f46';
-  const activeThemeDef =
-    THEME_DEFINITIONS.find((def) => def.id === displayedTheme) ?? THEME_DEFINITIONS[0]!;
-
-  const previewSwatches = useMemo(() => {
-    const base =
-      displayedTheme !== 'system'
-        ? activeThemeDef.swatches
-        : (
-            THEME_DEFINITIONS.find((d) => d.id === (activePolarity === 'dark' ? 'dark' : 'light')) ??
-            activeThemeDef
-          ).swatches;
-    if (!highContrast) return base;
-    return activePolarity === 'dark'
-      ? {
-          bg: '#000000',
-          surface: '#050508',
-          elevated: '#11131a',
-          border: 'rgba(255,255,255,0.42)',
-          text: '#ffffff',
-        }
-      : {
-          bg: '#ffffff',
-          surface: '#ffffff',
-          elevated: '#f1f5f9',
-          border: '#334155',
-          text: '#000000',
-        };
-  }, [displayedTheme, activePolarity, activeThemeDef, highContrast]);
-
-  const accentFg = getContrastTextColor(activeAccent.hex);
-  const buttonContrast = getContrastRatio(activeAccent.hex, accentFg);
-  const accentText = computeAccessibleAccentText(
-    activeAccent.hex,
-    activePolarity === 'dark',
-    previewSwatches.surface,
-    highContrast ? 7.0 : 4.5
-  );
-  const textContrast = getContrastRatio(accentText, previewSwatches.surface);
-  const badgeContrast = highContrast ? textContrast : buttonContrast;
-  const badgeLabel =
-    highContrast && badgeContrast >= 7.0
-      ? t('settings.contrastBadgeAaa')
-      : t('settings.contrastBadge');
 
   const updateSetting = (patch: Partial<BrowserSettings>, onRollback?: () => void) => {
     void api.settings
@@ -345,152 +285,10 @@ export const ThemeAppearanceSection: React.FC<{
       <SectionTitle title={t('settings.appearance')} desc={t('settings.appearanceDesc')} />
 
       {hasWsAppearanceOverride && activeWorkspace && (
-        <div className="rounded-xl bg-[var(--aether-info-bg)] border border-accent/40 px-3.5 py-2.5 text-[12px] text-[var(--aether-info-fg)] leading-snug">
+        <div className="rounded-[12px] bg-[var(--aether-info-bg)] border border-accent/40 px-3.5 py-2.5 text-[12px] text-[var(--aether-info-fg)] leading-snug">
           {t('settings.workspaceThemeOverrideNotice', { workspace: activeWsDisplayName })}
         </div>
       )}
-
-      {/* Live Interactive Browser Chrome Preview */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-accent" />
-            {t('settings.livePreview')}
-          </span>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted tabular-nums">
-            {badgeLabel}: {badgeContrast.toFixed(1)}:1
-          </span>
-        </div>
-
-        <div
-          className="rounded-xl overflow-hidden border"
-          style={{
-            backgroundColor: previewSwatches.bg,
-            borderColor: previewSwatches.border,
-            color: previewSwatches.text,
-          }}
-        >
-          {/* Mini Windows Titlebar */}
-          <div
-            className="flex items-center justify-between gap-2 px-2.5 h-7 border-b"
-            style={{
-              backgroundColor: previewSwatches.bg,
-              borderColor: previewSwatches.border,
-            }}
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div
-                className="relative flex items-center gap-1.5 px-2.5 h-5 rounded-t-md text-[10px] font-medium mt-1 border-t border-x"
-                style={{
-                  backgroundColor: previewSwatches.surface,
-                  borderColor: previewSwatches.border,
-                }}
-              >
-                <span
-                  className="absolute top-0 left-2 right-2 h-[2px] rounded-b-full"
-                  style={{ backgroundColor: activeAccent.hex }}
-                />
-                <span>Aether</span>
-              </div>
-              <div
-                className="px-2 h-4 rounded text-[10px] opacity-65 flex items-center"
-                style={{ backgroundColor: previewSwatches.elevated }}
-              >
-                Docs
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 opacity-60 shrink-0" aria-hidden="true">
-              <Minus className="w-2.5 h-2.5" />
-              <Square className="w-2 h-2" />
-              <X className="w-2.5 h-2.5" />
-            </div>
-          </div>
-
-          {/* Mini Toolbar + Omnibox */}
-          <div
-            className="flex items-center gap-2 px-2.5 h-8 border-b"
-            style={{
-              backgroundColor: previewSwatches.surface,
-              borderColor: previewSwatches.border,
-            }}
-          >
-            <div
-              className="flex-1 flex items-center gap-1.5 px-2.5 h-5 rounded-full border text-[10px]"
-              style={{
-                backgroundColor: previewSwatches.elevated,
-                borderColor: previewSwatches.border,
-              }}
-            >
-              <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: previewSuccessFg }} />
-              <span className="opacity-80 truncate">aether://newtab</span>
-            </div>
-            <span
-              className="px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
-              style={{ backgroundColor: activeAccent.hex, color: accentFg }}
-            >
-              {settings.compactMode ? t('settings.compactMode') : t('settings.standardDensity')}
-            </span>
-          </div>
-
-          {/* Mini Viewport */}
-          <div
-            className="p-3 flex items-center gap-3"
-            style={{
-              backgroundImage: `radial-gradient(ellipse 75% 80% at 50% -10%, ${activeAccent.hex}26, transparent 72%)`,
-            }}
-          >
-            {settings.tabLayout === 'vertical' && (
-              <div
-                className="w-12 h-12 rounded-lg border p-1 space-y-1 shrink-0"
-                style={{
-                  backgroundColor: previewSwatches.surface,
-                  borderColor: previewSwatches.border,
-                }}
-              >
-                <div
-                  className="h-2 rounded"
-                  style={{ backgroundColor: activeAccent.hex, opacity: 0.9 }}
-                />
-                <div
-                  className="h-2 rounded opacity-45"
-                  style={{ backgroundColor: previewSwatches.elevated }}
-                />
-                <div
-                  className="h-2 rounded opacity-45"
-                  style={{ backgroundColor: previewSwatches.elevated }}
-                />
-              </div>
-            )}
-            <div
-              className="flex-1 rounded-xl border p-2.5 flex items-center justify-between gap-2"
-              style={{
-                backgroundColor: previewSwatches.surface,
-                borderColor: previewSwatches.border,
-              }}
-            >
-              <div className="space-y-1 min-w-0">
-                <div
-                  className="text-[11px] font-semibold truncate"
-                  style={{ color: highContrast ? accentText : previewSwatches.text }}
-                >
-                  {t(activeThemeDef.labelKey)}
-                </div>
-                <div className="text-[10px] opacity-70 truncate">
-                  {settings.tabLayout === 'vertical'
-                    ? t('settings.tabVertical')
-                    : t('settings.tabHorizontal')}
-                </div>
-              </div>
-              <span
-                className="px-2.5 py-1 rounded-lg text-[10px] font-semibold shrink-0"
-                style={{ backgroundColor: activeAccent.hex, color: accentFg }}
-              >
-                {t('common.active')}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
 
       {/* Browser Language */}
       <SettingCard title={t('settings.languageTitle')}>
@@ -505,7 +303,7 @@ export const ThemeAppearanceSection: React.FC<{
                 onSettingSaved?.();
                 showToast(`${t('common.language')}: ${l.nativeName}`, 'success');
               }}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border text-[12px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-[8px] border text-[12px] font-medium transition-colors ${
                 lang === l.code
                   ? 'border-accent bg-accent-soft text-accent font-semibold'
                   : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
@@ -518,7 +316,7 @@ export const ThemeAppearanceSection: React.FC<{
         </div>
       </SettingCard>
 
-      {/* 8 Curated Zero-GPU Theme Cards */}
+      {/* 8 Curated Theme Cards (4x2 grid) */}
       <SettingCard
         title={t('settings.theme')}
         headerAction={
@@ -537,7 +335,7 @@ export const ThemeAppearanceSection: React.FC<{
           </div>
         }
       >
-        <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {THEME_DEFINITIONS.map((th) => {
             const active = settings.theme === th.id;
             const isSystem = th.id === 'system';
@@ -547,75 +345,41 @@ export const ThemeAppearanceSection: React.FC<{
                 type="button"
                 aria-pressed={active}
                 onClick={() => updateSetting({ theme: th.id as ThemeMode })}
-                className={`group flex flex-col gap-2 p-2 rounded-2xl border text-left transition-colors ${
+                className={`group flex flex-col gap-2 p-2 rounded-[10px] border text-left transition-colors ${
                   active
                     ? 'border-accent bg-accent-soft'
                     : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
                 }`}
               >
                 <div
-                  className="w-full h-14 rounded-xl overflow-hidden flex flex-col border"
+                  className="w-full h-11 rounded-[6px] overflow-hidden flex border"
                   style={{
                     background: isSystem
-                      ? 'linear-gradient(135deg, #090a0f 50%, #f4f5f8 50%)'
+                      ? 'linear-gradient(135deg, #111216 50%, #f3f4f6 50%)'
                       : th.swatches.bg,
                     borderColor: th.swatches.border,
                   }}
                 >
-                  <div
-                    className="h-4 px-1.5 flex items-center justify-between gap-1"
-                    style={{
-                      backgroundColor: isSystem ? '#161a25' : th.swatches.surface,
-                    }}
-                  >
-                    <span
-                      className="h-1.5 w-8 rounded-full"
-                      style={{ backgroundColor: activeAccent.hex, opacity: 0.85 }}
-                    />
-                    <span className="flex items-center gap-1 opacity-55" aria-hidden="true">
+                  {!isSystem && (
+                    <div className="flex-1 p-1.5 flex items-end gap-1.5">
                       <span
-                        className="w-1.5 h-0.5 rounded-full"
-                        style={{ backgroundColor: th.swatches.text }}
+                        className="h-5 flex-1 rounded-[4px] border"
+                        style={{
+                          backgroundColor: th.swatches.surface,
+                          borderColor: th.swatches.border,
+                        }}
                       />
                       <span
-                        className="w-1.5 h-1.5 border"
-                        style={{ borderColor: th.swatches.text }}
+                        className="h-5 w-5 rounded-[4px]"
+                        style={{ backgroundColor: th.swatches.elevated }}
                       />
-                    </span>
-                  </div>
-                  <div className="flex-1 p-1.5 flex gap-1.5">
-                    <div
-                      className="w-1/3 rounded-md"
-                      style={{
-                        backgroundColor: isSystem ? '#1f2433' : th.swatches.elevated,
-                      }}
-                    />
-                    <div
-                      className="flex-1 rounded-md p-1 flex flex-col justify-between"
-                      style={{
-                        backgroundColor: isSystem ? activeAccent.hex : th.swatches.surface,
-                        opacity: isSystem ? 0.85 : 1,
-                      }}
-                    >
-                      {!isSystem && (
-                        <>
-                          <span
-                            className="h-1 w-3/4 rounded-full opacity-75"
-                            style={{ backgroundColor: th.swatches.text }}
-                          />
-                          <span
-                            className="h-1 w-1/2 rounded-full opacity-60"
-                            style={{ backgroundColor: activeAccent.hex }}
-                          />
-                        </>
-                      )}
                     </div>
-                  </div>
+                  )}
                 </div>
-                <div className="flex items-start justify-between gap-1 px-0.5 min-h-[30px]">
+                <div className="flex items-center justify-between gap-1 px-0.5">
                   <div className="min-w-0 flex-1">
                     <div
-                      className={`text-[11.5px] font-medium leading-tight truncate ${
+                      className={`text-[12px] font-medium leading-tight truncate ${
                         active ? 'text-accent font-semibold' : 'text-chrome'
                       }`}
                     >
@@ -625,7 +389,7 @@ export const ThemeAppearanceSection: React.FC<{
                       {getPolarityLabel(th.polarity)}
                     </div>
                   </div>
-                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0 mt-0.5" />}
+                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
                 </div>
               </button>
             );
@@ -634,13 +398,13 @@ export const ThemeAppearanceSection: React.FC<{
       </SettingCard>
 
       {/* High-Contrast AAA Mode & Automatic Day/Night Schedule */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
-        <div className="flex items-start justify-between gap-4">
+      <div className="rounded-[12px] bg-chrome-surface border border-chrome divide-y divide-[var(--aether-border)]">
+        <div className="p-4 flex items-start justify-between gap-4">
           <div className="flex items-start gap-2.5 min-w-0">
             <Contrast className="w-4 h-4 text-accent mt-0.5 shrink-0" />
             <div className="min-w-0">
               <div className="text-[13px] font-semibold">{t('settings.highContrast')}</div>
-              <p className="text-[11px] text-chrome-muted mt-0.5">
+              <p className="text-[11.5px] text-chrome-muted mt-0.5">
                 {t('settings.highContrastDesc')}
               </p>
             </div>
@@ -670,7 +434,7 @@ export const ThemeAppearanceSection: React.FC<{
           />
         </div>
 
-        <div className="pt-3 border-t border-chrome space-y-3">
+        <div className="p-4 space-y-3">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-2.5 min-w-0">
               <Clock className="w-4 h-4 text-accent mt-0.5 shrink-0" />
@@ -981,40 +745,41 @@ export const ThemeAppearanceSection: React.FC<{
 
       {/* Chrome Layout & Density */}
       <SettingCard title={t('settings.layout')}>
-        <SettingRow label={t('settings.showBookmarksBar')}>
-          <ToggleSwitch
-            ariaLabel={t('settings.showBookmarksBar')}
-            checked={settings.showBookmarksBar}
-            onChange={(v) => updateSetting({ showBookmarksBar: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('settings.compactMode')}>
-          <ToggleSwitch
-            ariaLabel={t('settings.compactMode')}
-            checked={settings.compactMode}
-            onChange={(v) => updateSetting({ compactMode: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('settings.defaultZoom')}>
-          <select
-            aria-label={t('settings.defaultZoom')}
-            value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
-            onChange={(e) => updateSetting({ defaultZoomFactor: Number(e.target.value) })}
-            className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] tabular-nums"
-          >
-            {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
-              <option key={zf} value={zf}>
-                {Math.round(zf * 100)}%
-              </option>
-            ))}
-          </select>
-        </SettingRow>
+        <div className="divide-y divide-[var(--aether-border)]">
+          <SettingRow label={t('settings.showBookmarksBar')}>
+            <ToggleSwitch
+              ariaLabel={t('settings.showBookmarksBar')}
+              checked={settings.showBookmarksBar}
+              onChange={(v) => updateSetting({ showBookmarksBar: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.compactMode')}>
+            <ToggleSwitch
+              ariaLabel={t('settings.compactMode')}
+              checked={settings.compactMode}
+              onChange={(v) => updateSetting({ compactMode: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.defaultZoom')}>
+            <select
+              aria-label={t('settings.defaultZoom')}
+              value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
+              onChange={(e) => updateSetting({ defaultZoomFactor: Number(e.target.value) })}
+              className="px-2.5 py-1 rounded-[8px] bg-chrome-bg border border-chrome text-[12px] tabular-nums"
+            >
+              {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
+                <option key={zf} value={zf}>
+                  {Math.round(zf * 100)}%
+                </option>
+              ))}
+            </select>
+          </SettingRow>
+        </div>
       </SettingCard>
 
       {/* New Tab Page & Ambient Backdrop */}
       <SettingCard title={t('tabs.newTab')}>
-
-        <div className="space-y-2 pb-2 border-b border-chrome">
+        <div className="space-y-2 pb-3 border-b border-chrome">
           <div className="text-[12px] font-medium text-chrome-muted">
             {t('settings.ntpBackdrop')}
           </div>
@@ -1031,7 +796,7 @@ export const ThemeAppearanceSection: React.FC<{
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSelectBackdrop(opt.id)}
-                  className={`flex flex-col items-center gap-1.5 p-2 rounded-xl border text-[11px] transition-colors ${
+                  className={`flex flex-col items-center gap-1.5 p-2 rounded-[8px] border text-[11px] transition-colors ${
                     active
                       ? 'border-accent bg-accent-soft text-accent font-semibold'
                       : 'border-chrome bg-chrome-bg hover:bg-chrome-hover text-chrome-muted'
@@ -1048,41 +813,43 @@ export const ThemeAppearanceSection: React.FC<{
           </div>
         </div>
 
-        <SettingRow label={t('newtab.quickDials')}>
-          <ToggleSwitch
-            ariaLabel={t('newtab.quickDials')}
-            checked={ntpWidgets.showSpeedDial}
-            onChange={(v) => void onUpdateNtpWidgets({ showSpeedDial: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('newtab.showClock')}>
-          <ToggleSwitch
-            ariaLabel={t('newtab.showClock')}
-            checked={ntpWidgets.showClock}
-            onChange={(v) => void onUpdateNtpWidgets({ showClock: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('newtab.activeEco')}>
-          <ToggleSwitch
-            ariaLabel={t('newtab.activeEco')}
-            checked={ntpWidgets.showEcoStats}
-            onChange={(v) => void onUpdateNtpWidgets({ showEcoStats: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('newtab.adsBlocked')}>
-          <ToggleSwitch
-            ariaLabel={t('newtab.adsBlocked')}
-            checked={ntpWidgets.showShieldStats}
-            onChange={(v) => void onUpdateNtpWidgets({ showShieldStats: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('notes.title')}>
-          <ToggleSwitch
-            ariaLabel={t('notes.title')}
-            checked={ntpWidgets.showNotes}
-            onChange={(v) => void onUpdateNtpWidgets({ showNotes: v })}
-          />
-        </SettingRow>
+        <div className="divide-y divide-[var(--aether-border)]">
+          <SettingRow label={t('newtab.quickDials')}>
+            <ToggleSwitch
+              ariaLabel={t('newtab.quickDials')}
+              checked={ntpWidgets.showSpeedDial}
+              onChange={(v) => void onUpdateNtpWidgets({ showSpeedDial: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('newtab.showClock')}>
+            <ToggleSwitch
+              ariaLabel={t('newtab.showClock')}
+              checked={ntpWidgets.showClock}
+              onChange={(v) => void onUpdateNtpWidgets({ showClock: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('newtab.activeEco')}>
+            <ToggleSwitch
+              ariaLabel={t('newtab.activeEco')}
+              checked={ntpWidgets.showEcoStats}
+              onChange={(v) => void onUpdateNtpWidgets({ showEcoStats: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('newtab.adsBlocked')}>
+            <ToggleSwitch
+              ariaLabel={t('newtab.adsBlocked')}
+              checked={ntpWidgets.showShieldStats}
+              onChange={(v) => void onUpdateNtpWidgets({ showShieldStats: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t('notes.title')}>
+            <ToggleSwitch
+              ariaLabel={t('notes.title')}
+              checked={ntpWidgets.showNotes}
+              onChange={(v) => void onUpdateNtpWidgets({ showNotes: v })}
+            />
+          </SettingRow>
+        </div>
 
         {/* Custom Wallpaper URL */}
         {(() => {

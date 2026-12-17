@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowRight,
-  Bookmark,
   Bot,
   Building2,
-  Clock,
-  Command,
+  ChevronDown,
   Cookie,
   Download,
   Eye,
@@ -14,17 +11,11 @@ import {
   Globe,
   GlobeLock,
   History,
-  KeyRound,
-  Layers,
-  Lock,
   Palette,
   RotateCcw,
   Search,
-  Settings,
-  Shield,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   StickyNote,
   VenetianMask,
   Wifi,
@@ -33,7 +24,6 @@ import {
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type {
-  ChromeStyleMode,
   ClosedTabEntry,
   HistoryEntry,
   NtpWidgetConfig,
@@ -51,13 +41,11 @@ import { useI18n } from '../../i18n';
 import {
   formatDate,
   formatTime,
-  fuzzyMatch,
   getHostname,
   isInternalUrl,
   isSafeChromeImageSrc,
 } from '../../utils/format';
 import { openUrlInBrowser } from '../../utils/navigation';
-import { getGroupColorHex } from '../../utils/theme';
 import {
   createNotesSaveController,
   getDisplayNoteTitle,
@@ -66,7 +54,6 @@ import {
   updateActiveNoteContent,
   type NotesStateV2,
 } from '../../utils/notesUtils';
-import { getLocalizedWorkspaceName } from '../TabItem';
 import { OmniboxSuggestions } from '../omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
@@ -75,10 +62,8 @@ import {
   shouldFetchRemoteOmniboxSuggestions,
 } from '../omnibox/omniboxUtils';
 import { NtpCustomizer } from './newtab/NtpCustomizer';
-import { NtpQuickControls } from './newtab/NtpQuickControls';
 import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
-import { setPrivatePendingAiPrompt } from '../panels/AiAssistantPanel';
 import {
   BACKDROP_KEY,
   BACKDROPS,
@@ -93,20 +78,19 @@ import {
   type BackdropId,
   type QuickDial,
 } from './newtab/ntpTypes';
+import './NewTabPage.css';
 
 export { validateCustomWallpaperUrl } from './newtab/ntpTypes';
 
-type NexusMode = 'search' | 'ai' | 'tabs';
-const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
+type NtpWidgetConfigExtended = NtpWidgetConfig & { showRecent?: boolean };
 
 export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { setCommandPaletteOpen, setSidebarPanel, setActivePopover, setZenMode } = useOverlayCore();
+  const { setCommandPaletteOpen, setActivePopover } = useOverlayCore();
   const {
     tabs,
-    workspaceTabs,
     activeTab,
     activeTabId,
     workspaces,
@@ -123,7 +107,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     [tabs, resolvedTabId, activeTab]
   );
   const isPrivateMode = Boolean(resolvedTab?.isPrivate || activeWorkspace?.isPrivate);
-  const widgets: NtpWidgetConfig = useMemo(
+  const widgets: NtpWidgetConfigExtended = useMemo(
     () => ({
       ...DEFAULT_NTP_WIDGETS,
       ...(settings.ntpWidgets ?? {}),
@@ -134,6 +118,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   widgetsRef.current = widgets;
   const newTabPageSettingRef = useRef(settings.newTabPage);
   newTabPageSettingRef.current = settings.newTabPage;
+
+  const showRecentStrip = widgets.showRecent === true;
 
   const allSearchEngines = useMemo(
     () => [...SEARCH_ENGINES, ...(settings.customSearchEngines ?? [])],
@@ -149,6 +135,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   );
 
   const [selectedEngineId, setSelectedEngineId] = useState<string>(defaultEngine.id);
+  const [engineMenuOpen, setEngineMenuOpen] = useState(false);
   useEffect(() => {
     setSelectedEngineId(defaultEngine.id);
   }, [defaultEngine.id]);
@@ -163,7 +150,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     [settings.shortcutOverrides]
   );
 
-  const [nexusMode, setNexusMode] = useState<NexusMode>('search');
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
@@ -176,6 +162,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const hasManualSelectionRef = useRef(false);
   const searchBlurTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const enginePickerRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => new Date());
   const [dials, setDials] = useState<QuickDial[]>(() => loadQuickDials());
   const [backdrop, setBackdrop] = useState<BackdropId>(() => loadBackdrop());
@@ -218,6 +205,24 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       () => showToastRef.current(tRef.current('common.actionFailed'), 'error')
     )
   );
+
+  useEffect(() => {
+    if (!engineMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (enginePickerRef.current && !enginePickerRef.current.contains(e.target as Node)) {
+        setEngineMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEngineMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [engineMenuOpen]);
 
   useEffect(() => {
     if (!widgets.showNotes || isPrivateMode) {
@@ -278,7 +283,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   }, [api, widgets.showNotes, isPrivateMode]);
 
   useEffect(() => {
-    if (isPrivateMode) return;
+    if (isPrivateMode || !showRecentStrip) return;
     let active = true;
     const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
     Promise.all([
@@ -294,7 +299,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         if (seenHosts.has(host)) continue;
         seenHosts.add(host);
         unique.push(h);
-        if (unique.length >= 6) break;
+        if (unique.length >= 4) break;
       }
       setRecentHistory(unique);
       setClosedTabs(closed.slice(0, 2));
@@ -302,7 +307,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     return () => {
       active = false;
     };
-  }, [api, isPrivateMode, activeWorkspace?.strictIsolation, activeWorkspaceId]);
+  }, [api, isPrivateMode, showRecentStrip, activeWorkspace?.strictIsolation, activeWorkspaceId]);
 
   useEffect(() => {
     return () => {
@@ -325,7 +330,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
   useEffect(() => {
     const q = query.trim();
-    if (nexusMode !== 'search' || !searchFocused || !q || q.startsWith('?')) {
+    if (!searchFocused || !q || q.startsWith('?')) {
       remoteSuggestSeqRef.current += 1;
       latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
@@ -348,10 +353,10 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       }
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [api, query, searchFocused, nexusMode, activeWorkspaceId, activeWorkspace?.strictIsolation]);
+  }, [api, query, searchFocused, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
   const ntpSuggestions = useMemo(() => {
-    if (nexusMode !== 'search' || !query.trim()) return [];
+    if (!query.trim()) return [];
     return buildOmniboxSuggestions({
       query,
       bookmarks,
@@ -365,7 +370,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       customSearchEngines: allSearchEngines,
     });
   }, [
-    nexusMode,
     query,
     bookmarks,
     tabs,
@@ -378,35 +382,13 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     allSearchEngines,
   ]);
 
-  const matchingTabs = useMemo(() => {
-    if (nexusMode !== 'tabs') return [];
-    const q = query.trim();
-    const candidates = tabs.filter((tab) => tab.id !== resolvedTabId);
-    if (!q) return candidates.slice(0, 6);
-    return candidates
-      .map((tab) => ({
-        tab,
-        score: Math.max(fuzzyMatch(q, tab.title || ''), fuzzyMatch(q, tab.url) * 0.8),
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 6)
-      .map((x) => x.tab);
-  }, [nexusMode, query, tabs, resolvedTabId]);
-
   useEffect(() => {
     setSelectedIndex(0);
     hasManualSelectionRef.current = false;
-  }, [ntpSuggestions.length, matchingTabs.length, query, nexusMode]);
+  }, [ntpSuggestions.length, query]);
 
   const safeSelectedIndex =
-    nexusMode === 'tabs'
-      ? matchingTabs.length > 0
-        ? Math.min(selectedIndex, matchingTabs.length - 1)
-        : 0
-      : ntpSuggestions.length > 0
-        ? Math.min(selectedIndex, ntpSuggestions.length - 1)
-        : 0;
+    ntpSuggestions.length > 0 ? Math.min(selectedIndex, ntpSuggestions.length - 1) : 0;
 
   useEffect(() => {
     if (!widgets.showClock) return;
@@ -559,42 +541,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
-
-    if (nexusMode === 'ai') {
-      if (q) {
-        if (isPrivateMode) {
-          setPrivatePendingAiPrompt(q);
-        } else {
-          try {
-            sessionStorage.setItem(AI_PENDING_PROMPT_KEY, q);
-          } catch {
-            // ignore
-          }
-        }
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('aether:ai-prefill', { detail: q }));
-        }
-      }
-      setQuery('');
-      setSidebarPanel('ai');
-      return;
-    }
-
-    if (nexusMode === 'tabs') {
-      const target = matchingTabs[safeSelectedIndex] ?? matchingTabs[0];
-      if (target) {
-        try {
-          if (target.workspaceId !== activeWorkspaceId) {
-            await api.workspaces.switch(target.workspaceId);
-          }
-          await api.tabs.activate(target.id);
-        } catch {
-          showToast(t('common.actionFailed'), 'error');
-        }
-      }
-      return;
-    }
-
     if (!q) return;
 
     let activeSuggestions = ntpSuggestions;
@@ -680,13 +626,6 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     }
   };
 
-  const switchShellLayout = (mode: ChromeStyleMode) => {
-    const tabLayout = mode === 'spatial' ? 'vertical' : 'horizontal';
-    void api.settings
-      .update({ chromeStyle: mode, tabLayout })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
-
   const hour = now.getHours();
   const greeting =
     hour < 5 || hour >= 22
@@ -703,14 +642,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     day: 'numeric',
   });
 
-  const activeBackdrop = BACKDROPS.find((b) => b.id === backdrop) ?? BACKDROPS[0]!;
-  const wsColorHex = activeWorkspace ? getGroupColorHex(activeWorkspace.color) : '#6366f1';
-  const currentShellMode: ChromeStyleMode =
-    settings.tabLayout === 'vertical'
-      ? 'spatial'
-      : settings.chromeStyle === 'classic'
-        ? 'classic'
-        : 'island';
+  const activeBackdrop = BACKDROPS.find((b) => b.id === backdrop) ?? BACKDROPS[BACKDROPS.length - 1]!;
 
   const ecoModeLabels: Record<string, string> = {
     performance: t('eco.performance'),
@@ -734,7 +666,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           onClick={() => openInternalPage('settings')}
           aria-label={t('settings.title')}
           title={t('settings.title')}
-          className="absolute bottom-4 right-4 surface-specular btn-ghost w-9 h-9 rounded-full bg-chrome-surface border border-chrome flex"
+          className="absolute bottom-4 right-4 btn-ghost w-9 h-9 rounded-full"
         >
           <SlidersHorizontal className="w-4 h-4" />
         </button>
@@ -742,45 +674,35 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     );
   }
 
-  const nexusPlaceholder =
-    nexusMode === 'ai'
-      ? t('newtab.aiPromptPlaceholder')
-      : nexusMode === 'tabs'
-        ? t('newtab.tabsPlaceholder')
-        : t('newtab.searchPlaceholder', { engine: activeEngine.name });
+  const searchPlaceholder = t('newtab.searchPlaceholder', { engine: activeEngine.name });
 
-  const showTelemetryCard = widgets.showShieldStats || widgets.showEcoStats;
+  const stageBackdropClass = isPrivateMode
+    ? 'aether-private-ntp text-chrome'
+    : `bg-chrome-bg text-chrome ${
+        effectiveWallpaperUrl || activeBackdrop.backgroundImage
+          ? ''
+          : activeBackdrop.id === 'minimal'
+            ? 'backdrop-minimal'
+            : activeBackdrop.id === 'accent-sync'
+              ? 'aether-ntp-calm-vignette'
+              : activeBackdrop.className
+      }`;
 
   return (
     <div
       data-private-ntp={isPrivateMode ? 'true' : undefined}
-      className={`aether-ntp-stage relative h-full overflow-hidden ${
-        isPrivateMode
-          ? 'aether-private-ntp text-slate-100'
-          : `bg-chrome-bg ${
-              effectiveWallpaperUrl || activeBackdrop.backgroundImage
-                ? ''
-                : activeBackdrop.id === 'aurora' || activeBackdrop.id === 'accent-sync'
-                  ? 'aether-ntp-glass-bg'
-                  : activeBackdrop.className
-            } text-chrome`
-      }`}
+      className={`aether-ntp-stage relative h-full overflow-hidden ${stageBackdropClass}`}
       style={
-        isPrivateMode
+        !isPrivateMode && effectiveWallpaperUrl
           ? {
-              background:
-                'radial-gradient(ellipse 80% 55% at 50% 0%, rgba(124, 58, 237, 0.24), transparent 70%), radial-gradient(ellipse 60% 45% at 85% 95%, rgba(91, 33, 182, 0.16), transparent 65%), #0c0a14',
+              backgroundImage: toCssBackgroundImageUrl(effectiveWallpaperUrl),
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+              backgroundRepeat: 'no-repeat',
             }
-          : effectiveWallpaperUrl
-            ? {
-                backgroundImage: toCssBackgroundImageUrl(effectiveWallpaperUrl),
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-                backgroundRepeat: 'no-repeat',
-              }
-            : activeBackdrop.backgroundImage
-              ? { backgroundImage: activeBackdrop.backgroundImage }
-              : undefined
+          : !isPrivateMode && activeBackdrop.backgroundImage
+            ? { backgroundImage: activeBackdrop.backgroundImage }
+            : undefined
       }
     >
       {effectiveWallpaperUrl && (
@@ -791,84 +713,32 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-3 sm:py-4">
-        <div className="max-w-4xl w-full mx-auto space-y-3.5 sm:space-y-4 my-auto py-1">
-          {/* Top Floating Shell Switcher & Workspace Pill */}
-          <div className="flex flex-wrap items-center justify-center gap-2 select-none">
-            <button
-              type="button"
-              onClick={() => setActivePopover('workspace')}
-              className="aether-ntp-surface inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.98]"
-            >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: wsColorHex }}
-              />
-              <span>{getLocalizedWorkspaceName(activeWorkspace, t)}</span>
-              <span className="text-chrome-muted font-normal tabular-nums">
-                · {t('newtab.openTabsCount', { count: workspaceTabs.length })}
-              </span>
-            </button>
-
-            <div className="aether-ntp-surface hidden sm:inline-flex items-center p-0.5 gap-0.5 rounded-full border border-chrome text-[11px]">
-              {(
-                [
-                  { id: 'island', label: t('controlCenter.layoutTopGlass') },
-                  { id: 'classic', label: t('shell.classic') },
-                  { id: 'spatial', label: t('controlCenter.layoutVertical') },
-                ] as const
-              ).map((mode) => {
-                const active = currentShellMode === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => switchShellLayout(mode.id)}
-                    className={`px-3 py-1 rounded-full font-medium transition-[background-color,color,transform] active:scale-[0.97] ${
-                      active
-                        ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold shadow-sm'
-                        : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => setZenMode(true)}
-                className="px-3 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-[background-color,color,transform] active:scale-[0.97]"
-              >
-                {t('menu.zenShort')}
-              </button>
-            </div>
-          </div>
-
-          {/* Centered Incognito Hero or Liquid Glass Clock & Greeting Hero */}
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 sm:px-10 py-4 sm:py-5">
+        <div className="max-w-3xl w-full mx-auto space-y-7 my-auto py-4">
+          {/* Optical Clock & Greeting or Calm Private Shield Hero */}
           {isPrivateMode ? (
             <div className="text-center space-y-2.5 select-none">
-              <div className="w-14 h-14 mx-auto rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 flex items-center justify-center shadow-[0_0_40px_rgba(139,92,246,0.28)]">
-                <VenetianMask className="w-7 h-7 text-violet-200" />
+              <div className="w-12 h-12 mx-auto rounded-full bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] flex items-center justify-center">
+                <VenetianMask className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                <h1 className="text-[22px] sm:text-[26px] font-semibold tracking-tight text-chrome">
                   {t('private.ntpTitle')}
                 </h1>
-                <p className="text-[13.5px] text-violet-200/80 max-w-xl mx-auto leading-relaxed">
+                <p className="text-[13px] text-chrome-secondary max-w-lg mx-auto leading-relaxed">
                   {t('private.ntpSubtitle')}
                 </p>
               </div>
             </div>
           ) : (
             widgets.showClock && (
-              <div className="text-center space-y-1 select-none">
-                <div className="text-5xl sm:text-6xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
+              <div className="text-center space-y-1.5 select-none">
+                <div className="text-[52px] sm:text-[60px] font-light tracking-[-0.035em] tabular-nums leading-[1.05] text-chrome">
                   {timeStr}
                 </div>
-                <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-medium tracking-tight">
+                <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-normal tracking-tight">
                   <span>{greeting}</span>
-                  <span aria-hidden="true" className="opacity-45">
+                  <span aria-hidden="true" className="opacity-40">
                     ·
                   </span>
                   <span className="capitalize">{dateStr}</span>
@@ -877,106 +747,70 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
             )
           )}
 
-          {/* Centered Multi-Mode Command Nexus */}
-          <div className="max-w-2xl mx-auto space-y-2">
-            <div className="flex items-center justify-center gap-1.5 flex-wrap">
-              {(
-                [
-                  {
-                    id: 'search',
-                    label: t('newtab.modeSearch'),
-                    icon: <Search className="w-3.5 h-3.5" />,
-                  },
-                  {
-                    id: 'ai',
-                    label: t('newtab.modeAi'),
-                    icon: <Bot className="w-3.5 h-3.5" />,
-                  },
-                  {
-                    id: 'commands',
-                    label: t('newtab.modeCommands'),
-                    icon: <Command className="w-3.5 h-3.5" />,
-                  },
-                  {
-                    id: 'tabs',
-                    label: `${t('newtab.modeTabs')} (${tabs.length})`,
-                    icon: <Layers className="w-3.5 h-3.5" />,
-                  },
-                ] as const
-              ).map((m) => {
-                const active = m.id !== 'commands' && nexusMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    aria-pressed={m.id === 'commands' ? undefined : active}
-                    onClick={() => {
-                      if (m.id === 'commands') {
-                        setCommandPaletteOpen(true);
-                      } else {
-                        setNexusMode(m.id);
-                        if (m.id === 'tabs') {
-                          setSearchFocused(true);
-                          window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                        }
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
-                      active
-                        ? 'bg-accent-soft border-accent text-accent font-semibold'
-                        : 'aether-ntp-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-                    }`}
-                  >
-                    {m.icon}
-                    <span>{m.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
+          {/* Single Clean Search Capsule */}
+          <div className="max-w-xl mx-auto">
             <form onSubmit={handleSearch} className="relative">
               <div
-                className={`aether-glass-capsule flex items-center gap-2 h-[50px] px-4 rounded-2xl border transition-[border-color,box-shadow,background-color] ${
+                className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-3.5 rounded-[12px] border transition-[border-color,box-shadow,background-color] ${
                   isPrivateMode
-                    ? 'border-violet-400/35 bg-violet-950/35 focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-500/30'
+                    ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
                     : 'border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
                 }`}
               >
-                {nexusMode === 'search' ? (
-                  <>
-                    <select
+                <div ref={enginePickerRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
+                    aria-expanded={engineMenuOpen}
+                    title={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
+                    onClick={() => setEngineMenuOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded-[8px] text-[11.5px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                  >
+                    <Search className="w-3.5 h-3.5 shrink-0" />
+                    <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+                  </button>
+
+                  {engineMenuOpen && (
+                    <div
+                      role="menu"
                       aria-label={t('settings.defaultSearch')}
-                      value={activeEngine.id}
-                      onChange={(e) => setSelectedEngineId(e.target.value)}
-                      className="h-8 px-2.5 rounded-xl bg-chrome-surface/80 border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)] cursor-pointer max-w-[128px] truncate shrink-0 hover:bg-chrome-hover transition-colors"
+                      className="surface-popover aether-pop-in absolute left-0 top-9 z-40 w-44 rounded-[10px] bg-chrome-elevated border border-chrome-strong py-1 text-[12px]"
                     >
-                      {allSearchEngines.map((eng) => (
-                        <option key={eng.id} value={eng.id}>
-                          {eng.name}
-                        </option>
-                      ))}
-                    </select>
-                    <span
-                      aria-hidden="true"
-                      className="w-px h-5 bg-[var(--aether-border-strong)] shrink-0"
-                    />
-                    <Search className="w-4 h-4 text-chrome-muted shrink-0 ml-0.5" />
-                  </>
-                ) : nexusMode === 'ai' ? (
-                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-                    <Sparkles className="w-4 h-4" />
-                  </span>
-                ) : (
-                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-                    <Layers className="w-4 h-4" />
-                  </span>
-                )}
+                      {allSearchEngines.map((eng) => {
+                        const selected = eng.id === activeEngine.id;
+                        return (
+                          <button
+                            key={eng.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setSelectedEngineId(eng.id);
+                              setEngineMenuOpen(false);
+                              searchInputRef.current?.focus();
+                            }}
+                            className={`w-full flex items-center justify-between px-3 py-1.5 text-left transition-colors ${
+                              selected
+                                ? 'bg-accent-soft text-accent font-semibold'
+                                : 'text-chrome hover:bg-chrome-hover'
+                            }`}
+                          >
+                            <span className="truncate">{eng.name}</span>
+                            <span className="text-[10.5px] font-mono text-chrome-muted">
+                              !{eng.keyword}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={query}
-                  aria-label={nexusPlaceholder}
+                  aria-label={searchPlaceholder}
                   onChange={(e) => {
                     setQuery(e.target.value);
                     setSearchFocused(true);
@@ -998,8 +832,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                     }, 140);
                   }}
                   onKeyDown={(e) => {
-                    const count =
-                      nexusMode === 'tabs' ? matchingTabs.length : ntpSuggestions.length;
+                    const count = ntpSuggestions.length;
                     if (e.key === 'ArrowDown' && count > 0) {
                       e.preventDefault();
                       hasManualSelectionRef.current = true;
@@ -1012,8 +845,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                       setSearchFocused(false);
                     }
                   }}
-                  placeholder={nexusPlaceholder}
-                  className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
+                  placeholder={searchPlaceholder}
+                  className="flex-1 min-w-0 bg-transparent text-[13.5px] text-chrome outline-none placeholder:text-chrome-muted"
                 />
 
                 {query.length > 0 && (
@@ -1022,284 +855,164 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                     aria-label={t('common.clear')}
                     title={t('common.clear')}
                     onClick={() => setQuery('')}
-                    className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+                    className="btn-ghost w-7 h-7 shrink-0"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
 
-                {query.trim().length > 0 || nexusMode === 'ai' ? (
+                {query.trim().length > 0 ? (
                   <button
                     type="submit"
                     aria-label={t('common.go')}
                     title={t('common.go')}
-                    className={`inline-flex items-center justify-center w-8 h-8 rounded-xl hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0 ${
-                      isPrivateMode
-                        ? 'bg-violet-500 text-white'
-                        : 'bg-accent text-[var(--aether-accent-fg)]'
-                    }`}
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-[8px] bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
                   >
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setCommandPaletteOpen(true)}
                     title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
-                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-surface/80 border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent active:scale-95 transition-[background-color,border-color,color,transform] shrink-0"
+                    className="hidden sm:inline-flex items-center aether-kbd hover:text-chrome hover:border-chrome-strong transition-colors shrink-0"
                   >
                     {commandPaletteShortcut}
                   </button>
                 )}
               </div>
 
-              {nexusMode === 'search' &&
-                searchFocused &&
-                query.trim().length > 0 &&
-                ntpSuggestions.length > 0 && (
-                  <OmniboxSuggestions
-                    topClassName="top-[56px]"
-                    suggestions={ntpSuggestions}
-                    selectedIndex={safeSelectedIndex}
-                    inputValue={query}
-                    activeWorkspaceId={activeWorkspaceId}
-                    workspaceMap={workspaceMap}
-                    onSelect={(item) => void executeNtpSuggestion(item)}
-                    onHover={(idx) => {
-                      hasManualSelectionRef.current = true;
-                      setSelectedIndex(idx);
-                    }}
-                  />
-                )}
-
-              {nexusMode === 'tabs' && searchFocused && (
-                <div
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setSearchFocused(false);
-                    }
+              {searchFocused && query.trim().length > 0 && ntpSuggestions.length > 0 && (
+                <OmniboxSuggestions
+                  topClassName="top-[52px]"
+                  suggestions={ntpSuggestions}
+                  selectedIndex={safeSelectedIndex}
+                  inputValue={query}
+                  activeWorkspaceId={activeWorkspaceId}
+                  workspaceMap={workspaceMap}
+                  onSelect={(item) => void executeNtpSuggestion(item)}
+                  onHover={(idx) => {
+                    hasManualSelectionRef.current = true;
+                    setSelectedIndex(idx);
                   }}
-                  className="aether-glass-popover mt-2 rounded-2xl border border-chrome p-1.5 space-y-0.5"
-                >
-                  {matchingTabs.length === 0 ? (
-                    <div className="py-4 text-center text-[12px] text-chrome-muted">
-                      {t('switcher.noMatches')}
-                    </div>
-                  ) : (
-                    matchingTabs.map((tab, idx) => {
-                      const ws = workspaceMap.get(tab.workspaceId);
-                      const wsHex = ws ? getGroupColorHex(ws.color) : '#6366f1';
-                      const selected = idx === safeSelectedIndex;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={async () => {
-                            setSearchFocused(false);
-                            try {
-                              if (tab.workspaceId !== activeWorkspaceId) {
-                                await api.workspaces.switch(tab.workspaceId);
-                              }
-                              await api.tabs.activate(tab.id);
-                            } catch {
-                              showToast(t('common.actionFailed'), 'error');
-                            }
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
-                            selected ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover'
-                          }`}
-                        >
-                          {isSafeChromeImageSrc(tab.favicon) && !failedFavicons[`tab-${tab.id}`] ? (
-                            <img
-                              src={tab.favicon}
-                              alt=""
-                              onError={() =>
-                                setFailedFavicons((prev) => ({ ...prev, [`tab-${tab.id}`]: true }))
-                              }
-                              className="w-4 h-4 rounded-sm shrink-0 object-contain"
-                            />
-                          ) : (
-                            <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[12.5px] font-medium truncate">
-                              {tab.title || tab.url}
-                            </div>
-                            <div className="text-[10.5px] text-chrome-muted truncate">
-                              {getHostname(tab.url) || tab.url}
-                            </div>
-                          </div>
-                          {ws && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] text-chrome-muted shrink-0">
-                              <span
-                                className="w-1.5 h-1.5 rounded-full"
-                                style={{ backgroundColor: wsHex }}
-                              />
-                              {getLocalizedWorkspaceName(ws, t)}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+                />
               )}
             </form>
           </div>
 
           {isPrivateMode ? (
-            <div className="max-w-3xl mx-auto space-y-3">
-              {/* 2-Column Private Browsing Transparency Card */}
+            <div className="max-w-2xl mx-auto space-y-4">
+              {/* Calm 2-Column Shield Summary (Semantic --aether-private-* / --aether-surface tokens, AAA HC safe) */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
-                    <ShieldCheck className="w-4 h-4 text-violet-300 shrink-0" />
+                <section className="rounded-[12px] border border-chrome bg-chrome-surface p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
+                    <ShieldCheck className="w-4 h-4 text-[var(--aether-private-fg)] shrink-0" />
                     <span>{t('private.wontSaveTitle')}</span>
                   </div>
-                  <ul className="space-y-2.5 text-[12px] text-violet-100/85">
+                  <ul className="space-y-2 text-[12px] text-chrome-secondary">
                     <li className="flex items-start gap-2.5">
-                      <History className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <History className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
                       <span>{t('private.wontSaveHistory')}</span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <Cookie className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <Cookie className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
                       <span>{t('private.wontSaveCookies')}</span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <FileText className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <FileText className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
                       <span>{t('private.wontSaveForms')}</span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <Bot className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <Bot className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0 mt-0.5" />
                       <span>{t('private.wontSaveAi')}</span>
                     </li>
                   </ul>
                 </section>
 
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-4 flex flex-col justify-between gap-2.5">
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
-                      <Eye className="w-4 h-4 text-amber-300 shrink-0" />
-                      <span>{t('private.stillVisibleTitle')}</span>
-                    </div>
-                    <ul className="space-y-2.5 text-[12px] text-violet-100/85">
-                      <li className="flex items-start gap-2.5">
-                        <Globe className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
-                        <span>{t('private.visibleSites')}</span>
-                      </li>
-                      <li className="flex items-start gap-2.5">
-                        <Building2 className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
-                        <span>{t('private.visibleNetwork')}</span>
-                      </li>
-                      <li className="flex items-start gap-2.5">
-                        <Wifi className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
-                        <span>{t('private.visibleIsp')}</span>
-                      </li>
-                    </ul>
+                <section className="rounded-[12px] border border-chrome bg-chrome-surface p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
+                    <Eye className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+                    <span>{t('private.stillVisibleTitle')}</span>
                   </div>
-
-                  <div className="pt-3 border-t border-violet-400/20 space-y-2.5">
-                    <p className="text-[11.5px] text-violet-200/75 leading-relaxed">
-                      {t('private.torHint')}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setActivePopover('tunnel')}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-100 text-[12px] font-semibold transition-colors"
-                    >
-                      <GlobeLock className="w-3.5 h-3.5 text-violet-300" />
-                      <span>{t('private.openTunnel')}</span>
-                    </button>
-                  </div>
+                  <ul className="space-y-2 text-[12px] text-chrome-secondary">
+                    <li className="flex items-start gap-2.5">
+                      <Globe className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+                      <span>{t('private.visibleSites')}</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Building2 className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+                      <span>{t('private.visibleNetwork')}</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Wifi className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+                      <span>{t('private.visibleIsp')}</span>
+                    </li>
+                  </ul>
                 </section>
               </div>
 
-              {/* Integrated Ephemeral Session & Active Shield Bar */}
-              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-[13px] font-bold text-white">
-                      {t('newtab.privateBannerTitle')}
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/30 text-[11px] font-semibold">
-                      <Lock className="w-3 h-3" />
-                      {t('containers.ephemeralBadge')}
-                    </span>
-                  </div>
-                  <p className="text-[11.5px] text-violet-200/75 leading-relaxed">
-                    {t('newtab.privateBannerDesc')}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap shrink-0 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-950/50 border border-violet-400/25 font-medium text-violet-100">
-                    <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
-                    <span>{t('shield.active')}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-950/50 border border-violet-400/25 font-medium text-violet-100">
-                    <Lock className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                    <span>{t('shield.block3pCookies')}</span>
-                  </span>
-                </div>
+              {/* Single Clean Tor Tunnel Action */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 rounded-[12px] border border-chrome bg-chrome-surface">
+                <p className="text-[12px] text-chrome-secondary leading-snug">
+                  {t('private.torHint')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActivePopover('tunnel')}
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[8px] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-[12px] font-semibold transition-colors shrink-0"
+                >
+                  <GlobeLock className="w-3.5 h-3.5" />
+                  <span>{t('private.openTunnel')}</span>
+                </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-3">
-              {/* Centered Quick Dials */}
+            <div className="space-y-6">
+              {/* Frameless Quick Dials directly on canvas */}
               {widgets.showSpeedDial && (
-                <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4">
-                  <QuickDialGrid
-                    dials={dials}
-                    onChangeDials={handleChangeDials}
-                    onOpenUrl={openUrl}
-                  />
-                </section>
+                <QuickDialGrid
+                  dials={dials}
+                  onChangeDials={handleChangeDials}
+                  onOpenUrl={openUrl}
+                />
               )}
 
-              {/* 3-Column Jump Back In Cards */}
-              <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-tight text-chrome">
-                    <History className="w-3.5 h-3.5 text-accent" />
-                    {t('newtab.jumpBackIn')}
-                  </span>
-                  <div className="flex items-center gap-3">
-                    {closedTabs.length > 0 && (
+              {/* Optional Jump Back In Strip (only when ntpWidgets.showRecent === true; default hidden) */}
+              {showRecentStrip && (recentHistory.length > 0 || closedTabs.length > 0) && (
+                <section className="max-w-2xl mx-auto space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-chrome-muted px-1">
+                    <span className="font-medium">{t('newtab.jumpBackIn')}</span>
+                    <div className="flex items-center gap-3">
+                      {closedTabs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void api.tabs
+                              .reopenClosed()
+                              .catch(() => showToast(t('common.actionFailed'), 'error'))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {t('newtab.reopen')}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() =>
-                          void api.tabs
-                            .reopenClosed()
-                            .catch(() => showToast(t('common.actionFailed'), 'error'))
-                        }
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                        onClick={() => openInternalPage('history')}
+                        className="text-[11px] font-medium text-accent hover:underline"
                       >
-                        <RotateCcw className="w-3 h-3" />
-                        {t('newtab.reopen')}
+                        {t('menu.history')}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openInternalPage('history')}
-                      className="text-[11px] font-medium text-accent hover:underline"
-                    >
-                      {t('menu.history')}
-                    </button>
+                    </div>
                   </div>
-                </div>
-
-                {recentHistory.length === 0 ? (
-                  <p className="text-[11.5px] text-chrome-muted py-1">
-                    {t('newtab.noRecentHistory')}
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                    {recentHistory.slice(0, 6).map((entry) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {recentHistory.slice(0, 4).map((entry) => (
                       <button
                         key={entry.id}
                         type="button"
                         onClick={() => openUrl(entry.url)}
-                        className="surface-specular flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface/70 hover:bg-chrome-hover hover:border-chrome-strong border border-chrome text-left transition-[background-color,border-color,transform] active:scale-[0.985]"
+                        className="flex items-center gap-2 px-2.5 py-2 rounded-[8px] hover:bg-chrome-hover text-left transition-colors"
                       >
                         {isSafeChromeImageSrc(entry.favicon) && !failedFavicons[`hist-${entry.id}`] ? (
                           <img
@@ -1316,29 +1029,21 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                         ) : (
                           <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
                         )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[12px] font-medium text-chrome truncate">
-                            {entry.title || getHostname(entry.url) || entry.url}
-                          </div>
-                          <div className="text-[10.5px] text-chrome-muted truncate">
-                            {getHostname(entry.url)}
-                          </div>
-                        </div>
+                        <span className="text-[12px] text-chrome-secondary hover:text-chrome truncate">
+                          {entry.title || getHostname(entry.url) || entry.url}
+                        </span>
                       </button>
                     ))}
                   </div>
-                )}
-              </section>
+                </section>
+              )}
 
-              {/* Single-Row Studio Pulse Bar */}
-              {showTelemetryCard && <NtpQuickControls />}
-
-              {/* Scratchpad Quick Notes Card */}
+              {/* Optional Scratchpad Quick Notes */}
               {widgets.showNotes && activeNote && (
-                <section className="aether-ntp-surface rounded-2xl border border-chrome p-3.5 sm:p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                <section className="max-w-xl mx-auto rounded-[12px] border border-chrome bg-chrome-surface p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
                     <span className="font-semibold tracking-tight flex items-center gap-2 text-chrome">
-                      <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
+                      <StickyNote className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
                       {t('notes.title')}
                     </span>
                     <div className="flex items-center gap-2">
@@ -1347,7 +1052,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                           aria-label={t('notes.title')}
                           value={activeNote.id}
                           onChange={(e) => handleSelectNote(e.target.value)}
-                          className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] text-chrome max-w-[170px] truncate focus-visible:outline-none focus-visible:border-accent"
+                          className="px-2 py-1 rounded-[6px] bg-chrome-input border border-chrome text-[11px] text-chrome max-w-[160px] truncate focus-visible:outline-none focus-visible:border-accent"
                         >
                           {notesState.notes.map((note) => (
                             <option key={note.id} value={note.id}>
@@ -1375,7 +1080,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                       }
                     }}
                     placeholder={t('notes.placeholder')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent focus:bg-chrome-surface/85 focus:ring-2 focus:ring-[var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow] resize-y"
+                    className="aether-input w-full text-[12.5px] leading-relaxed resize-y"
                   />
                 </section>
               )}
@@ -1383,65 +1088,41 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
           )}
         </div>
 
-        {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
+        {/* Quiet Bottom Bar: Left Whisper Telemetry + Right Subtle Customize Trigger */}
         <div
           data-ntp-dock="true"
-          className="relative z-10 max-w-4xl w-full mx-auto pt-2.5 pb-0.5 flex flex-wrap items-center justify-center gap-2"
+          className="relative z-10 w-full pt-3 flex items-center justify-between gap-4"
         >
-          {!isPrivateMode && (
-            <div className="aether-ntp-surface inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
-              {(
-                [
-                  { id: 'bookmarks', label: t('menu.bookmarks'), icon: <Bookmark className="w-3.5 h-3.5" /> },
-                  { id: 'history', label: t('menu.history'), icon: <Clock className="w-3.5 h-3.5" /> },
-                  { id: 'downloads', label: t('menu.downloads'), icon: <Download className="w-3.5 h-3.5" /> },
-                  { id: 'vault', label: t('menu.vault'), icon: <KeyRound className="w-3.5 h-3.5" /> },
-                  { id: 'performance', label: t('menu.performance'), icon: <Activity className="w-3.5 h-3.5" /> },
-                  { id: 'settings', label: t('menu.settings'), icon: <Settings className="w-3.5 h-3.5" /> },
-                ] as const
-              ).map((nav) => (
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <NtpTelemetryBar
+              ecoLabel={ecoLabel}
+              showShieldStats={widgets.showShieldStats}
+              showEcoStats={widgets.showEcoStats}
+              onOpenInternalPage={openInternalPage}
+            />
+
+            {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
+              <div className="inline-flex items-center gap-1 text-[11px] text-chrome-muted">
                 <button
-                  key={nav.id}
                   type="button"
-                  title={nav.label}
-                  aria-label={nav.label}
-                  onClick={() => void openInternalPage(nav.id)}
-                  className="btn-ghost w-7 h-7 rounded-full"
+                  onClick={() => openInternalPage('settings?section=import')}
+                  className="inline-flex items-center gap-1 hover:text-chrome transition-colors"
                 >
-                  {nav.icon}
+                  <Download className="w-3 h-3 text-accent shrink-0" />
+                  <span>{t('importer.importBtn')}</span>
                 </button>
-              ))}
-            </div>
-          )}
-
-          {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
-            <div className="surface-specular inline-flex items-center gap-1.5 pl-3 pr-1.5 h-8 rounded-full bg-chrome-surface/90 border border-chrome text-[11.5px] text-chrome-muted">
-              <button
-                type="button"
-                onClick={() => openInternalPage('settings?section=import')}
-                className="inline-flex items-center gap-1.5 hover:text-chrome transition-colors font-medium"
-              >
-                <Download className="w-3.5 h-3.5 text-accent shrink-0" />
-                <span>{t('importer.importBtn')}</span>
-              </button>
-              <button
-                type="button"
-                aria-label={t('common.dismiss')}
-                title={t('common.dismiss')}
-                onClick={dismissImportCta}
-                className="p-1 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
-          <NtpTelemetryBar
-            ecoLabel={ecoLabel}
-            showShieldStats={widgets.showShieldStats}
-            showEcoStats={widgets.showEcoStats}
-            onOpenInternalPage={openInternalPage}
-          />
+                <button
+                  type="button"
+                  aria-label={t('common.dismiss')}
+                  title={t('common.dismiss')}
+                  onClick={dismissImportCta}
+                  className="p-0.5 rounded-[4px] hover:bg-chrome-hover hover:text-chrome"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
 
           {!isPrivateMode && (
             <button
@@ -1450,9 +1131,9 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               title={t('newtab.customize')}
               aria-expanded={customizeOpen}
               onClick={() => setCustomizeOpen((v) => !v)}
-              className="surface-specular inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-chrome-surface/90 border border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-[11.5px] font-medium text-chrome-secondary hover:text-chrome transition-colors shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[11.5px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors shrink-0"
             >
-              <Palette className="w-3.5 h-3.5 text-accent" />
+              <Palette className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{t('newtab.customize')}</span>
             </button>
           )}

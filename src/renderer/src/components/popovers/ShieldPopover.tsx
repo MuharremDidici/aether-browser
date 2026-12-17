@@ -286,17 +286,15 @@ export const ShieldPopover: React.FC = () => {
       }
       footer={footerContent}
     >
-      <div className="p-3.5 space-y-3">
-        {/* Brave Shields-Grade Current Site Hero Card */}
+      <div className="divide-y divide-[var(--aether-border)]">
+        {/* Brave Shields-Grade Current Site Section */}
         {!isInternal && host && (
           <div
-            className={`rounded-xl border overflow-hidden transition-opacity ${
-              siteActive
-                ? 'bg-chrome-bg border-chrome-strong'
-                : 'bg-chrome-bg border-chrome opacity-80'
+            className={`transition-opacity ${
+              siteActive ? '' : 'opacity-80'
             } ${!shield.enabled ? 'opacity-50' : ''}`}
           >
-            <div className="p-3 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
@@ -328,7 +326,7 @@ export const ShieldPopover: React.FC = () => {
             </div>
 
             {/* Per-site Blocked Hero Metric Strip */}
-            <div className="px-3 py-2 bg-chrome-surface border-t border-chrome flex items-center justify-between gap-2">
+            <div className="px-4 py-2.5 bg-chrome-surface/60 border-t border-chrome flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2 min-w-0">
                 <span className="text-[20px] font-bold leading-none tabular-nums text-chrome">
                   {formatNumber(blockedOnSite, lang)}
@@ -366,7 +364,7 @@ export const ShieldPopover: React.FC = () => {
                 disabled={!siteActive}
                 aria-expanded={showSiteControls}
                 onClick={() => setShowSiteControls((v) => !v)}
-                className="w-full flex items-center justify-between px-3 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-45 transition-colors"
+                className="w-full flex items-center justify-between px-4 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-45 transition-colors"
               >
                 <span>{t('shield.siteOverrideTitle')}</span>
                 {showSiteControls ? (
@@ -378,7 +376,7 @@ export const ShieldPopover: React.FC = () => {
 
               {showSiteControls && (
                 <div
-                  className={`px-3 pb-3 pt-2 space-y-2 border-t border-chrome bg-chrome-surface/60 ${
+                  className={`px-4 pb-3 pt-2 space-y-2 border-t border-chrome bg-chrome-surface/40 ${
                     !siteActive ? 'opacity-50 pointer-events-none' : ''
                   }`}
                 >
@@ -440,8 +438,8 @@ export const ShieldPopover: React.FC = () => {
           </div>
         )}
 
-        {/* Clean Total Protection Breakdown (Refined neutral hierarchy, zero harsh neon) */}
-        <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+        {/* Clean Total Protection Breakdown (1px grid without double borders) */}
+        <div>
           <div className="grid grid-cols-2 divide-x divide-y divide-[var(--aether-border)]">
             <StatTile
               icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
@@ -464,7 +462,7 @@ export const ShieldPopover: React.FC = () => {
               value={formatNumber(shieldStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between px-3 py-2 bg-chrome-surface/60 border-t border-chrome text-[11px] text-chrome-muted">
+          <div className="flex items-center justify-between px-4 py-2 bg-chrome-surface/60 border-t border-chrome text-[11px] text-chrome-muted">
             <span className="truncate">
               {t('shield.paramsStrippedLabel')}{' '}
               <strong className="text-chrome font-semibold tabular-nums">
@@ -481,12 +479,12 @@ export const ShieldPopover: React.FC = () => {
         </div>
 
         {/* Collapsible Global Protections, Blocked Log & Filter Lists */}
-        <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+        <div>
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
             aria-expanded={showAdvanced}
-            className="w-full flex items-center justify-between px-3 py-2.5 text-[12px] font-semibold text-chrome hover:bg-chrome-hover transition-colors"
+            className="w-full flex items-center justify-between px-4 py-2.5 text-[12px] font-semibold text-chrome hover:bg-chrome-hover transition-colors"
           >
             <span>{t('shield.globalProtections')}</span>
             {showAdvanced ? (
@@ -497,7 +495,7 @@ export const ShieldPopover: React.FC = () => {
           </button>
 
           {showAdvanced && (
-            <div className="px-3 pb-3 pt-2.5 border-t border-chrome space-y-3 bg-chrome-surface/40">
+            <div className="px-4 pb-3 pt-2.5 border-t border-chrome space-y-3 bg-chrome-surface/40">
               <div
                 className={`space-y-2 transition-opacity ${
                   !shield.enabled ? 'opacity-45 pointer-events-none' : ''
@@ -626,8 +624,8 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
   label,
   value,
 }) => (
-  <div className="px-3 py-2.5 flex items-center gap-2.5 min-w-0">
-    <span className="w-7 h-7 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+  <div className="px-4 py-2.5 flex items-center gap-2.5 min-w-0">
+    <span className="w-7 h-7 rounded-[8px] bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
       {icon}
     </span>
     <div className="min-w-0 flex-1">
