@@ -163,8 +163,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(html).toContain('data-cutout-interactive="true"');
     expect(html).toContain('aether-glass-popover');
     expect(html).toContain(TRANSLATIONS.tr['controlCenter.title']);
-    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutVertical']);
-    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutTopGlass']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutIsland']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutSpatial']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutClassic']);
     expect(html).toContain(TRANSLATIONS.tr['controlCenter.themeDark']);
     expect(html).toContain(TRANSLATIONS.tr['controlCenter.themeLight']);
   });
@@ -231,8 +232,8 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     );
     expect(withMediaHtml).toContain('Lo-Fi Radio Stream');
     expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.mediaPlaying']);
-    expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.quickSplit']);
-    expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.quickZen']);
+    expect(withMediaHtml).not.toContain(TRANSLATIONS.tr['controlCenter.quickSplit']);
+    expect(withMediaHtml).not.toContain(TRANSLATIONS.tr['controlCenter.quickZen']);
 
     const withoutMediaHtml = renderToStaticMarkup(
       React.createElement(
@@ -316,7 +317,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(captionHtml).toContain('data-no-drag="true"');
   });
 
-  it('hosts captionInline Omnibox in AuraCaptionBar with cutout ref, keeps Top Glass switch in VerticalTabBar, and renders Glass/Theme toggles', () => {
+  it('hosts captionInline Omnibox in AuraCaptionBar with cutout ref and declutters VerticalTabBar/UnifiedIslandBar', () => {
     const verticalHtml = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
@@ -325,7 +326,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       )
     );
     expect(verticalHtml).not.toContain('aether-omnibox');
-    expect(verticalHtml).toContain(TRANSLATIONS.tr['controlCenter.switchToTopGlass']);
+    expect(verticalHtml).not.toContain(TRANSLATIONS.tr['controlCenter.switchToTopGlass']);
 
     const appSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/src/App.tsx'),
@@ -345,8 +346,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
         React.createElement(I18nProvider, null, React.createElement(UnifiedIslandBar))
       )
     );
-    expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.glassDrawer']);
-    expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.toggleTheme']);
+    expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.title']);
+    expect(islandHtml).not.toContain(TRANSLATIONS.tr['controlCenter.glassDrawer']);
+    expect(islandHtml).not.toContain(TRANSLATIONS.tr['controlCenter.toggleTheme']);
 
     const ntpHtml = renderToStaticMarkup(
       React.createElement(
@@ -355,7 +357,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
         React.createElement(I18nProvider, null, React.createElement(NewTabPage))
       )
     );
-    expect(ntpHtml).toContain('aether-ntp-glass-bg');
+    expect(ntpHtml).toContain('backdrop-minimal');
     expect(ntpHtml).toContain('aether-glass-capsule');
   });
 
@@ -466,7 +468,7 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       'utf8'
     );
     expect(verticalSrc).toContain('isNarrowWidth');
-    expect(verticalSrc).toContain('isCompactQuickRow');
+    expect(verticalSrc).not.toContain('isCompactQuickRow');
     expect(verticalSrc).toContain('aria-valuenow={widthPx}');
   });
 
@@ -590,9 +592,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       )
     );
     expect(ntpHtml).toContain('aether-ntp-stage');
-    expect(ntpHtml).toContain('aether-ntp-glass-bg');
+    expect(ntpHtml).toContain('backdrop-minimal');
     expect(ntpHtml).toContain('aether-glass-capsule');
-    expect(ntpHtml).toContain('aether-ntp-surface');
+    expect(ntpHtml).not.toContain('aether-ntp-surface');
     expect(ntpHtml).not.toMatch(/class="[^"]*\baether-glass\b(?![-_])/);
 
     const css = fs.readFileSync(

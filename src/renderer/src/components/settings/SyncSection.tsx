@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
-  Sparkles,
   Unplug,
   Upload,
 } from 'lucide-react';
@@ -468,7 +467,7 @@ export const SyncSection: React.FC<{
               disabled={busyAction !== null}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium disabled:opacity-50"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <KeyRound className="w-3.5 h-3.5" />
               {t('sync.generateRecoveryBtn')}
             </button>
           </div>

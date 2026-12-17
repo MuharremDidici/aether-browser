@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cpu, GlobeLock, Moon, Sparkles } from 'lucide-react';
+import { Cpu, Eraser, GlobeLock, Moon } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import { useApi, useOverlayCore, useToast, useTunnel } from '../../../store/useBrowserStore';
 
@@ -53,7 +53,7 @@ export const NtpQuickControls: React.FC = React.memo(() => {
           }}
           className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
         >
-          <Sparkles className="w-3 h-3 text-[var(--aether-success-fg)]" />
+          <Eraser className="w-3 h-3 text-[var(--aether-success-fg)]" />
           <span>{t('limiter.trimMemory')}</span>
         </button>
         <button

@@ -145,7 +145,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     expect(container.firstElementChild?.getAttribute('data-no-drag')).toBeNull();
   });
 
-  it('gives AuraCaptionBar WindowControls a 32x28px hit target and Mica-compatible header class', () => {
+  it('gives AuraCaptionBar WindowControls uniform Win11 46px full-height hit targets and Mica-compatible header class', () => {
     const api = createPreviewFallbackAPI();
     const { container } = render(
       <ApiContext.Provider value={api}>
@@ -165,7 +165,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     const maxBtn = container.querySelector('[data-aether-max-button="true"]') as HTMLElement;
     const closeBtn = screen.getByRole('button', { name: en['common.close'] });
     for (const btn of [minBtn, maxBtn, closeBtn]) {
-      expect(btn.className).toContain('w-8 h-7');
+      expect(btn.className).toContain('w-[46px] h-full');
     }
   });
 
@@ -183,8 +183,8 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
 
     const stage = container.querySelector('.aether-ntp-stage');
     expect(stage).not.toBeNull();
-    expect(container.querySelector('.aether-glass-capsule')?.className).toContain('h-[50px]');
-    expect(container.innerHTML).toContain('space-y-3.5 sm:space-y-4');
+    expect(container.querySelector('.aether-glass-capsule')?.className).toContain('h-[46px]');
+    expect(container.innerHTML).toContain('space-y-7');
   });
 
   it('enforces index.css Mica header tokens + zero backdrop-filter: blur() and zero transition-all', () => {
@@ -297,6 +297,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     await waitFor(
       () => {
         expect(container.querySelector('[data-control-center-anchor="caption"]')).not.toBeNull();
+        expect(container.querySelector('[data-popover-trigger="workspace"]')).not.toBeNull();
         expect(setOverlayCutouts).toHaveBeenCalledWith([], false, false);
       },
       { timeout: 5000 }

@@ -687,12 +687,20 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
         expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
+      // Ensure lazy MouseGestureOverlay chunk has loaded and attached window listeners
+      await import('../src/renderer/src/components/shell/MouseGestureOverlay');
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
       // Right-drag left (> 48px threshold)
       act(() => {
         fireEvent.mouseDown(window, { button: 2, clientX: 300, clientY: 200 });
         fireEvent.mouseMove(window, { buttons: 2, clientX: 200, clientY: 200 });
       });
-      expect(screen.getByText(en['gestures.back']!)).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.getByText(en['gestures.back']!)).toBeTruthy();
+      });
 
       await act(async () => {
         fireEvent.mouseUp(window, { button: 2, clientX: 200, clientY: 200 });

@@ -472,7 +472,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     expect(html).toContain(TRANSLATIONS.tr['settings.title']);
     expect(html).not.toContain(`>${TRANSLATIONS.tr['tabs.newTab']}</span><span class="block text-[10px] text-chrome-muted truncate">aether://settings`);
-    expect(html).toContain('rounded-[14px]');
+    expect(html).toContain('rounded-[12px]');
     expect(html).toContain('var(--aether-danger-fg)');
 
     const drawerSrc = fs.readFileSync(
@@ -499,7 +499,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       resetSiteBoost: async () => {},
     };
 
-    const shieldOffHtml = renderToStaticMarkup(
+    const shieldOffDedupeHtml = renderToStaticMarkup(
       <BrowserProvider>
         <SettingsContext.Provider value={baseSettings}>
           <TunnelContext.Provider
@@ -523,6 +523,39 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
             <I18nProvider>
               <AuraCaptionBar />
             </I18nProvider>
+          </TunnelContext.Provider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+
+    expect(shieldOffDedupeHtml).not.toContain('data-popover-trigger="workspace"');
+
+    const shieldOffHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={baseSettings}>
+          <TunnelContext.Provider
+            value={{
+              tunnelStatus: DEFAULT_TUNNEL_STATUS,
+              tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+              tunnelTesting: false,
+              lastTestResult: null,
+              setTunnelMode: async () => null,
+              quickToggleTunnel: async () => null,
+              updateTunnelConfig: async () => null,
+              newTorCircuit: async () => false,
+              testTunnelConnection: async () => ({
+                ok: false,
+                mode: 'off',
+                dohOk: false,
+                message: '',
+              }),
+            }}
+          >
+            <OverlayContext.Provider value={makeOverlayValue({ verticalTabsCollapsed: true })}>
+              <I18nProvider>
+                <AuraCaptionBar />
+              </I18nProvider>
+            </OverlayContext.Provider>
           </TunnelContext.Provider>
         </SettingsContext.Provider>
       </BrowserProvider>
@@ -670,7 +703,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         ...DEFAULT_SETTINGS,
         eco: { ...DEFAULT_SETTINGS.eco, mode: 'eco' },
       },
-      accentId: 'indigo',
+      accentId: 'cobalt',
       setAccentId: () => {},
       customAccentHex: '',
       setCustomAccentHex: () => {},
@@ -679,6 +712,15 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       resetSiteBoost: async () => {},
     };
 
+    const ultraEcoSettings: SettingsContextValue = {
+      ...ecoSettings,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        eco: { ...DEFAULT_SETTINGS.eco, mode: 'ultra-eco' },
+      },
+    };
+
+    // Standard 'eco' mode preserves 120Hz glass surfaces; only 'ultra-eco' disables them.
     const ecoCaptionHtml = renderToStaticMarkup(
       <BrowserProvider>
         <SettingsContext.Provider value={ecoSettings}>
@@ -688,7 +730,18 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         </SettingsContext.Provider>
       </BrowserProvider>
     );
-    expect(ecoCaptionHtml).not.toContain('aether-glass');
+    expect(ecoCaptionHtml).toContain('aether-glass');
+
+    const ultraCaptionHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={ultraEcoSettings}>
+          <I18nProvider>
+            <AuraCaptionBar />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(ultraCaptionHtml).not.toContain('aether-glass');
 
     const ecoDrawerHtml = renderToStaticMarkup(
       <BrowserProvider>
@@ -699,8 +752,19 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         </SettingsContext.Provider>
       </BrowserProvider>
     );
-    expect(ecoDrawerHtml).not.toContain('aether-glass');
-    expect(ecoDrawerHtml).toContain('bg-chrome-surface');
+    expect(ecoDrawerHtml).toContain('aether-glass');
+
+    const ultraDrawerHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={ultraEcoSettings}>
+          <I18nProvider>
+            <GlassDrawer />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(ultraDrawerHtml).not.toContain('aether-glass');
+    expect(ultraDrawerHtml).toContain('bg-chrome-surface');
   });
 
   it('WCU-02/WCU-07: guards IME composition (isComposing / keyCode 229) across inputs and allows natural Tab focus out of Omnibox', () => {

@@ -114,7 +114,7 @@ describe('theme.ts utilities', () => {
       configurable: true,
     });
 
-    expect(getSavedAccentId()).toBe('indigo');
+    expect(getSavedAccentId()).toBe('cobalt');
     saveAccentId('emerald');
     expect(getSavedAccentId()).toBe('emerald');
   });

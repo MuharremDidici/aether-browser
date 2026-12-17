@@ -9,9 +9,9 @@ import {
   Lock,
   Shield,
   ShieldAlert,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
+import { AetherMonogram } from '../chrome/AetherMonogram';
 import type {
   PermissionDecision,
   PermissionType,
@@ -266,7 +266,7 @@ export const SiteInfoPopover: React.FC = () => {
           }`}
         >
           {isInternal ? (
-            <Sparkles className="w-4 h-4" />
+            <AetherMonogram size={16} />
           ) : info?.isHttps && certVerified ? (
             <Lock className="w-4 h-4" />
           ) : (

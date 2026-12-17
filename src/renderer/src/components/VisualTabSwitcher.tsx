@@ -7,11 +7,11 @@ import {
   Moon,
   Search,
   Shield,
-  Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { AetherMonogram } from './chrome/AetherMonogram';
 import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -77,7 +77,7 @@ const SwitcherCardIcon: React.FC<{
   if (isInternalUrl(url)) {
     return (
       <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-        <Sparkles className="w-4 h-4" />
+        <AetherMonogram size={16} />
       </div>
     );
   }

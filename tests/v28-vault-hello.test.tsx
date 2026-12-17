@@ -279,19 +279,26 @@ describe('v2.8 FR-1: Windows Hello Vault Unlock', () => {
     fireEvent.change(masterInput, { target: { value: 'MasterHello#2026' } });
     fireEvent.submit(masterInput.closest('form')!);
 
-    // Enable Windows Hello in unlocked VaultPage header
-    const enableBtn = await screen.findByRole('button', {
+    // Enable Windows Hello inside Vault Settings (···) menu
+    const settingsMenuBtn = await screen.findByRole('button', {
+      name: translateCached('en', 'vault.settingsMenu'),
+    });
+    fireEvent.click(settingsMenuBtn);
+    const enableBtn = await screen.findByRole('menuitem', {
       name: translateCached('en', 'vault.helloEnable'),
     });
     fireEvent.click(enableBtn);
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: translateCached('en', 'vault.helloDisable') })
-      ).toBeTruthy();
+        toasts.some((item) => item.msg === translateCached('en', 'vault.helloEnabledToast'))
+      ).toBe(true);
     });
-    expect(toasts.some((item) => item.msg === translateCached('en', 'vault.helloEnabledToast'))).toBe(
-      true
+    fireEvent.click(
+      screen.getByRole('button', { name: translateCached('en', 'vault.settingsMenu') })
     );
+    expect(
+      screen.getByRole('menuitem', { name: translateCached('en', 'vault.helloDisable') })
+    ).toBeTruthy();
 
     // Lock vault -> Unlock with Windows Hello button appears and fails gracefully on fallback
     fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'vault.lock') }));
@@ -307,15 +314,17 @@ describe('v2.8 FR-1: Windows Hello Vault Unlock', () => {
     // Retry Hello unlock succeeds
     failHelloNext = false;
     fireEvent.click(unlockHelloBtn);
-    await waitFor(() => {
-      expect(
-        screen.getByRole('button', { name: translateCached('en', 'vault.helloDisable') })
-      ).toBeTruthy();
+    const reopenedSettingsBtn = await screen.findByRole('button', {
+      name: translateCached('en', 'vault.settingsMenu'),
     });
+    fireEvent.click(reopenedSettingsBtn);
+    expect(
+      await screen.findByRole('menuitem', { name: translateCached('en', 'vault.helloDisable') })
+    ).toBeTruthy();
 
     // Rotate master password -> clears Windows Hello state
     fireEvent.click(
-      screen.getByRole('button', { name: translateCached('en', 'vault.changeMaster') })
+      screen.getByRole('menuitem', { name: translateCached('en', 'vault.changeMaster') })
     );
     fireEvent.change(
       await screen.findByLabelText(
@@ -335,9 +344,15 @@ describe('v2.8 FR-1: Windows Hello Vault Unlock', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: translateCached('en', 'vault.helloEnable') })
-      ).toBeTruthy();
+        screen.queryByLabelText(translateCached('en', 'vault.currentPassword'))
+      ).toBeNull();
     });
+    fireEvent.click(
+      screen.getByRole('button', { name: translateCached('en', 'vault.settingsMenu') })
+    );
+    expect(
+      await screen.findByRole('menuitem', { name: translateCached('en', 'vault.helloEnable') })
+    ).toBeTruthy();
     expect(VaultChangePasswordModal).toBeDefined();
   });
 

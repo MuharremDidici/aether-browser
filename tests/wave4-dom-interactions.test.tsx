@@ -661,6 +661,11 @@ describe('VER-01: Interactive DOM Behavior Tests (happy-dom)', () => {
       </TestBrowserWrapper>
     );
 
+    const settingsMenuBtn = await screen.findByRole('button', {
+      name: translateCached('en', 'vault.settingsMenu'),
+    });
+    fireEvent.click(settingsMenuBtn);
+
     const select = (await screen.findByLabelText(
       translateCached('en', 'vault.autoLock')
     )) as HTMLSelectElement;

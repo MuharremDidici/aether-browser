@@ -854,7 +854,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(capsuleRule).not.toContain('backdrop-filter: blur');
     expect(css).toMatch(/\.eco-reduced-motion\s+\.aether-pop-in[\s\S]*?\.animate-spin[\s\S]*?\.animate-pulse\s*\{\s*animation:\s*none\s*!important;/);
 
-    const { container: toolsContainer } = render(
+    const { container: ecoToolsContainer, unmount: unmountEcoTools } = render(
       <TestProviders
         opts={{
           settings: { eco: { ...DEFAULT_SETTINGS.eco, mode: 'eco' } },
@@ -897,10 +897,58 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
         </div>
       </TestProviders>
     );
-    expect(toolsContainer.querySelector('.animate-pulse')).toBeNull();
-    expect(toolsContainer.querySelector('.animate-spin')).toBeNull();
+    // Standard eco mode preserves 120Hz motion/animations (only ultra-eco suppresses them)
+    expect(ecoToolsContainer.querySelector('.animate-pulse')).not.toBeNull();
+    expect(ecoToolsContainer.querySelector('.animate-spin')).not.toBeNull();
     expect(screen.getByRole('button', { name: en['eco.title'] }).getAttribute('title')).toContain('456 MB RAM');
     expect(screen.getByText('456 MB')).toBeTruthy();
+    unmountEcoTools();
+
+    const { container: ultraToolsContainer } = render(
+      <TestProviders
+        opts={{
+          settings: { eco: { ...DEFAULT_SETTINGS.eco, mode: 'ultra-eco' } },
+          tunnel: { mode: 'tor', state: 'connecting', torBootstrapPercent: 40 },
+          downloads: [
+            {
+              id: 'd1',
+              url: 'https://example.com/file.zip',
+              filename: 'file.zip',
+              savePath: '/tmp/file.zip',
+              mimeType: 'application/zip',
+              state: 'progressing',
+              receivedBytes: 0,
+              totalBytes: 0,
+              speedBytesPerSec: 0,
+              startedAt: 1,
+              isDangerous: false,
+            },
+          ],
+          metrics: {
+            timestamp: 1,
+            totalCpuPercent: 12.3,
+            totalMemoryMB: 456,
+            gpuCpuPercent: 1,
+            gpuMemoryMB: 64,
+            activeTabCount: 1,
+            hibernatedTabCount: 0,
+            estimatedMemorySavedMB: 0,
+            estimatedCpuSavedPercent: 0,
+            ecoMode: 'ultra-eco',
+            processes: [],
+          },
+        }}
+      >
+        <div>
+          <TunnelStatusButton />
+          <DownloadsBadgeButton />
+          <EcoStatusButton />
+          <GlassDrawer />
+        </div>
+      </TestProviders>
+    );
+    expect(ultraToolsContainer.querySelector('.animate-pulse')).toBeNull();
+    expect(ultraToolsContainer.querySelector('.animate-spin')).toBeNull();
 
     const regionSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/RegionCaptureOverlay.tsx'),

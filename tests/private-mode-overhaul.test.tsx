@@ -656,10 +656,8 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
       expect(screen.getByText(translateCached('en', 'private.visibleIsp'))).toBeTruthy();
       expect(screen.getByText(translateCached('en', 'private.torHint'))).toBeTruthy();
 
-      // Preserved ephemeral/shield banners & suppressed normal customizer/jump-back-in
-      expect(screen.getByText(translateCached('en', 'newtab.privateBannerTitle'))).toBeTruthy();
-      expect(screen.getByText(translateCached('en', 'shield.active'))).toBeTruthy();
-      expect(screen.getByText(translateCached('en', 'shield.block3pCookies'))).toBeTruthy();
+      // Calm Private NTP: no loud banner card; suppressed normal customizer/jump-back-in
+      expect(screen.queryByText(translateCached('en', 'newtab.privateBannerTitle'))).toBeNull();
       expect(screen.queryByText(translateCached('en', 'newtab.jumpBackIn'))).toBeNull();
       expect(
         screen.queryByRole('button', { name: translateCached('en', 'newtab.customize') })
@@ -758,7 +756,12 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
     it('renders PrivateModeBadge across every chrome bar layout when activeTab is private', () => {
       const privateTab = makeTab({ id: 'priv-chrome-1', isPrivate: true });
 
-      const layouts: Array<{ name: string; ui: React.ReactElement; opts?: HarnessOptions }> = [
+      const layouts: Array<{
+        name: string;
+        ui: React.ReactElement;
+        opts?: HarnessOptions;
+        expectAbsent?: boolean;
+      }> = [
         { name: 'UnifiedIslandBar', ui: <UnifiedIslandBar /> },
         {
           name: 'Titlebar (classic horizontal)',
@@ -770,7 +773,17 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
           ui: <Toolbar />,
           opts: { settings: { tabLayout: 'vertical', chromeStyle: 'classic' } },
         },
-        { name: 'AuraCaptionBar', ui: <AuraCaptionBar /> },
+        {
+          name: 'AuraCaptionBar (deduped when VerticalTabBar expanded)',
+          ui: <AuraCaptionBar />,
+          opts: { verticalTabsCollapsed: false },
+          expectAbsent: true,
+        },
+        {
+          name: 'AuraCaptionBar (shown when VerticalTabBar collapsed)',
+          ui: <AuraCaptionBar />,
+          opts: { verticalTabsCollapsed: true },
+        },
         {
           name: 'VerticalTabBar (expanded)',
           ui: <VerticalTabBar />,
@@ -799,10 +812,12 @@ describe('Private Mode UI, App Shell & NewTabPage Overhaul', () => {
             {layout.ui}
           </PrivateTestWrapper>
         );
-        expect(
-          container.querySelector('[data-private-mode-badge="true"]'),
-          `${layout.name} should render PrivateModeBadge`
-        ).not.toBeNull();
+        const badge = container.querySelector('[data-private-mode-badge="true"]');
+        if (layout.expectAbsent) {
+          expect(badge, `${layout.name} should dedupe PrivateModeBadge`).toBeNull();
+        } else {
+          expect(badge, `${layout.name} should render PrivateModeBadge`).not.toBeNull();
+        }
         unmount();
       }
     });

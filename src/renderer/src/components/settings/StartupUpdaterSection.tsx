@@ -9,7 +9,6 @@ import {
   Loader2,
   MousePointerClick,
   RefreshCw,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { APP_VERSION, INTERNAL_NEW_TAB_URL } from '@shared/constants';
@@ -679,7 +678,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 {restartingBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                 )}
                 {t('updater.restartBtn')}
               </button>

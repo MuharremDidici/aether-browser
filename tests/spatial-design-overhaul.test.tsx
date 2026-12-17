@@ -100,10 +100,11 @@ describe('Aether Spatial Studio Design Overhaul', () => {
 
     expect(html).toContain('aether-island-bar');
     expect(html).toContain(TRANSLATIONS.tr['shell.quickSwitch']);
-    expect(html).toContain(TRANSLATIONS.tr['newtab.modeAi']);
-    expect(html).toContain(TRANSLATIONS.tr['newtab.modeTabs']);
-    expect(html).toContain(TRANSLATIONS.tr['newtab.jumpBackIn']);
-    expect(html).toContain(TRANSLATIONS.tr['newtab.quickControls']);
+    expect(html).toContain('aether-ntp-stage');
+    expect(html).toContain('backdrop-minimal');
+    expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeAi']);
+    expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeCommands']);
+    expect(html).not.toContain(TRANSLATIONS.tr['newtab.quickControls']);
   });
 
   it('renders ZenCommandIsland at rest with persistent cutout and without interactive focus-stealing lock', () => {
