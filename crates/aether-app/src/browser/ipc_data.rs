@@ -1062,6 +1062,9 @@ impl BrowserEngine {
                         }
                     }
                 }
+                if let Some(chrome_wv) = self.chrome_webview.clone() {
+                    self.refresh_chrome_process_pids(&*chrome_wv);
+                }
                 self.request_background_metrics(window);
                 let (roles, tab_map) = self.collect_webview_roles();
                 let pids = select_safe_trim_pids(
@@ -1661,6 +1664,9 @@ impl BrowserEngine {
             }
             "settings:update" => self.update_settings_from_patch(args.first(), window),
             "perf:get-metrics" => {
+                if let Some(chrome_wv) = self.chrome_webview.clone() {
+                    self.refresh_chrome_process_pids(&*chrome_wv);
+                }
                 self.request_background_metrics(window);
                 Ok(json!(self.latest_metrics))
             }
@@ -1744,6 +1750,9 @@ impl BrowserEngine {
                 self.renderer_telemetry_active = active;
                 self.sync_telemetry_active();
                 if active {
+                    if let Some(chrome_wv) = self.chrome_webview.clone() {
+                        self.refresh_chrome_process_pids(&*chrome_wv);
+                    }
                     self.request_background_metrics(window);
                 }
                 Ok(json!(true))

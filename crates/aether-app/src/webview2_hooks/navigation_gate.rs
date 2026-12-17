@@ -242,6 +242,46 @@ pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("file"))
 }
 
+/// Returns `true` when `uri` targets the privileged `aether-chrome` scheme or its rewritten
+/// `aether-chrome.localhost` origin (including nested `blob:` / `view-source:` wrappers).
+/// Untrusted web tabs must ALWAYS reject these URIs regardless of Shield configuration.
+pub fn is_chrome_scheme_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("aether-chrome:")
+        || lower.starts_with("blob:aether-chrome:")
+        || lower.starts_with("view-source:aether-chrome:")
+    {
+        return true;
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if parsed.scheme().eq_ignore_ascii_case("aether-chrome") {
+            return true;
+        }
+        if matches!(parsed.scheme(), "http" | "https")
+            && parsed
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("aether-chrome.localhost"))
+        {
+            return true;
+        }
+        if parsed.scheme() == "blob" {
+            if let Some(inner) = lower.strip_prefix("blob:") {
+                return is_chrome_scheme_uri(inner);
+            }
+        }
+        if parsed.scheme() == "view-source" {
+            if let Some(inner) = lower.strip_prefix("view-source:") {
+                return is_chrome_scheme_uri(inner);
+            }
+        }
+    }
+    false
+}
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn is_allowed_local_file_uri(uri: &str, expected_slot: Option<&str>) -> bool {
     let uri_base = uri.split('#').next().unwrap_or(uri);
@@ -394,6 +434,10 @@ pub(super) unsafe fn attach_navigation_handlers(
                 return Ok(());
             }
             let uri = take_pwstr(uri_raw);
+            if is_chrome_scheme_uri(&uri) {
+                let _ = args.SetCancel(true);
+                return Ok(());
+            }
             if uri.is_empty() || uri.eq_ignore_ascii_case("about:blank") {
                 return Ok(());
             }
@@ -802,6 +846,10 @@ pub(super) unsafe fn attach_navigation_handlers(
             let mut uri_raw = PWSTR::null();
             if args.Uri(&mut uri_raw).is_ok() {
                 let raw_url = take_pwstr(uri_raw);
+                if is_chrome_scheme_uri(&raw_url) {
+                    let _ = args.SetHandled(true);
+                    return Ok(());
+                }
                 if raw_url.is_empty() {
                     let _ = args.SetHandled(true);
                     return Ok(());
@@ -1095,5 +1143,31 @@ mod tests {
         // Zero/untracked navigation IDs never suppress real error pages
         assert!(!super::should_ignore_superseded_nav_failure(0, 4));
         assert!(!super::should_ignore_superseded_nav_failure(3, 0));
+    }
+
+    #[test]
+    fn is_chrome_scheme_uri_blocks_privileged_chrome_origins_and_wrappers() {
+        assert!(is_chrome_scheme_uri("aether-chrome://localhost/index.html"));
+        assert!(is_chrome_scheme_uri("AETHER-CHROME://localhost/settings"));
+        assert!(is_chrome_scheme_uri("  aether-chrome:index.html "));
+        assert!(is_chrome_scheme_uri(
+            "https://aether-chrome.localhost/index.html"
+        ));
+        assert!(is_chrome_scheme_uri("http://aether-chrome.localhost/"));
+        assert!(is_chrome_scheme_uri("blob:aether-chrome://localhost/123"));
+        assert!(is_chrome_scheme_uri(
+            "view-source:aether-chrome://localhost/index.html"
+        ));
+
+        assert!(!is_chrome_scheme_uri("https://example.com/"));
+        assert!(!is_chrome_scheme_uri(
+            "https://aether-chrome.localhost.evil.com/index.html"
+        ));
+        assert!(!is_chrome_scheme_uri(
+            "https://evil.com/?redirect=aether-chrome://localhost/index.html"
+        ));
+        assert!(!is_chrome_scheme_uri("aether://newtab"));
+        assert!(!is_chrome_scheme_uri("about:blank"));
+        assert!(!is_chrome_scheme_uri(""));
     }
 }

@@ -103,6 +103,7 @@ pub struct AppRuntime {
     /// Retained for WebView2 arg hardening tests; active tabs now configure args via `SharedTabEnvManager`.
     #[allow(dead_code)]
     pub external_webview2_args: bool,
+    #[allow(dead_code)]
     pub hardware_acceleration: bool,
     #[allow(dead_code)]
     pub tab_args: String,
@@ -157,7 +158,7 @@ impl AppRuntime {
                 external_args: std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok(),
                 enable_browser_extensions: settings.extensions_enabled,
                 fluent_overlay_scrollbars: false,
-                custom_schemes: Vec::new(),
+                custom_schemes: default_chrome_custom_schemes(),
             };
             return Arc::new(Self {
                 base_data_dir,
@@ -410,7 +411,7 @@ impl AppRuntime {
             external_args: ext_env_args,
             enable_browser_extensions: settings.extensions_enabled,
             fluent_overlay_scrollbars: false,
-            custom_schemes: Vec::new(),
+            custom_schemes: default_chrome_custom_schemes(),
         };
 
         let runtime = Arc::new(Self {
@@ -976,6 +977,17 @@ impl AppRuntime {
     }
 }
 
+/// Custom WebView2 scheme descriptor registered exclusively on the Direct environment
+/// so `aether-chrome://localhost/...` resolves inside the privileged Chrome UI controller only.
+pub fn default_chrome_custom_schemes() -> Vec<webview2_hooks::CustomSchemeConfig> {
+    vec![webview2_hooks::CustomSchemeConfig {
+        scheme_name: "aether-chrome".to_string(),
+        treat_as_secure: true,
+        has_authority_component: true,
+        allowed_origins: Vec::new(),
+    }]
+}
+
 /// Sanitizes a CLI or persisted profile identifier to `[a-zA-Z0-9_-]`, falling back to `"default"`.
 pub fn sanitize_profile_id(raw: &str) -> String {
     let cleaned: String = raw
@@ -1412,6 +1424,28 @@ mod tests {
         assert_eq!(args[0], "--profile=work-1");
         assert!(args[1].starts_with("--user-data-dir="));
 
+        if let Some(ref t) = runtime.tunnel {
+            t.shutdown();
+        }
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_runtime_registers_aether_chrome_scheme_config_strictly() {
+        let schemes = super::default_chrome_custom_schemes();
+        assert_eq!(schemes.len(), 1);
+        assert_eq!(schemes[0].scheme_name, "aether-chrome");
+        assert!(schemes[0].treat_as_secure);
+        assert!(schemes[0].has_authority_component);
+        assert!(schemes[0].allowed_origins.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("aether-rt-scheme-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let event_loop = make_test_event_loop();
+        let runtime = AppRuntime::initialize(dir.clone(), event_loop.create_proxy(), false);
+        let snap = runtime.tab_env_config_snapshot();
+        assert_eq!(snap.custom_schemes, schemes);
         if let Some(ref t) = runtime.tunnel {
             t.shutdown();
         }

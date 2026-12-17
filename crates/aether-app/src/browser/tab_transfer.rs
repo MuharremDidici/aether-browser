@@ -396,9 +396,7 @@ impl BrowserEngine {
         if let Some(wv) = webview {
             self.tab_visual_state.remove(tab_id);
             let _ = webview2_hooks::reparent_tab_webview(&wv, window);
-            if let TabWebView::Wry(ref wry_wv) = wv {
-                crate::window_subclass::subclass_tab_webview_child(wry_wv, window);
-            }
+            crate::window_subclass::subclass_tab_webview_child(&wv, window);
             webview2_hooks::register_tab_window_id(tab_id, window.id());
             if was_suspended {
                 webview2_hooks::resume_webview(&wv);

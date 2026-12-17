@@ -42,6 +42,37 @@ pub fn map_kind_to_role(kind: &str) -> ProcessRole {
     }
 }
 
+/// Returns `true` when `proc_info` is a WebView2 renderer hosting the privileged Chrome UI
+/// (`aether-chrome://localhost/...` or its rewritten `aether-chrome.localhost` origin).
+pub(crate) fn is_chrome_ui_renderer(proc_info: &ProcessExtendedInfo) -> bool {
+    map_kind_to_role(&proc_info.kind) == ProcessRole::Renderer
+        && proc_info
+            .frame_urls
+            .iter()
+            .any(|u| crate::assets::is_allowed_chrome_uri(u))
+}
+
+/// Filters extended process infos from `chrome_webview` under the unified `direct_env`:
+/// keeps non-`Renderer` shared processes (`browser`, `gpu`, `utility`, `sandbox`, `plugin`)
+/// plus renderers whose `frame_urls` belong to the Chrome UI, NEVER excluding web tab renderers
+/// from Eco trimming.
+pub(crate) fn filter_chrome_process_pids(infos: &[ProcessExtendedInfo]) -> Vec<(u32, String)> {
+    infos
+        .iter()
+        .filter(|info| {
+            if info.pid == 0 {
+                return false;
+            }
+            if map_kind_to_role(&info.kind) != ProcessRole::Renderer {
+                true
+            } else {
+                is_chrome_ui_renderer(info)
+            }
+        })
+        .map(|info| (info.pid, info.kind.clone()))
+        .collect()
+}
+
 fn normalize_url_for_exact_match(raw: &str) -> String {
     let no_frag = raw.split('#').next().unwrap_or(raw).trim();
     no_frag.trim_end_matches('/').to_ascii_lowercase()
@@ -153,6 +184,12 @@ pub fn attribute_renderers_to_tabs(
         roles.entry(*pid).or_insert_with(|| map_kind_to_role(kind));
     }
 
+    let chrome_renderer_pids: HashSet<u32> = chrome_process_pids
+        .iter()
+        .filter(|(pid, kind)| *pid != 0 && map_kind_to_role(kind) == ProcessRole::Renderer)
+        .map(|(pid, _)| *pid)
+        .collect();
+
     for batch in batches {
         let candidates: Vec<&TabAttributionCandidate> = tabs
             .iter()
@@ -172,6 +209,10 @@ pub fn attribute_renderers_to_tabs(
             let role = map_kind_to_role(&proc_info.kind);
             roles.entry(proc_info.pid).or_insert(role);
             if role == ProcessRole::Renderer {
+                if is_chrome_ui_renderer(proc_info) || chrome_renderer_pids.contains(&proc_info.pid)
+                {
+                    continue;
+                }
                 if let Some(matched) = match_renderer_to_candidate(
                     &candidates,
                     &proc_info.frame_urls,
@@ -243,6 +284,25 @@ impl super::BrowserEngine {
                 fallback_tab_id: tid.clone(),
                 processes,
             });
+        }
+
+        // Always query chrome_webview's extended infos even when 0 web tabs are open (or when
+        // all web tabs run in the Tunneled env) so direct_env roles stay populated.
+        if let Some(ref chrome_wv) = self.chrome_webview {
+            let should_query = match crate::webview2_hooks::get_webview_env_key(&**chrome_wv) {
+                Some(env_key) => seen_envs.insert(env_key),
+                None => batches.is_empty(),
+            };
+            if should_query {
+                let processes =
+                    crate::webview2_hooks::get_webview_process_extended_infos(&**chrome_wv);
+                batches.push(EnvProcessBatch {
+                    workspace_id: String::new(),
+                    is_private: false,
+                    fallback_tab_id: String::new(),
+                    processes,
+                });
+            }
         }
 
         crate::webview2_hooks::prune_extended_cache(&seen_envs);
@@ -399,5 +459,129 @@ mod tests {
             tab_map.get(&3002),
             Some(&("t-work-2".into(), "Work Other".into()))
         );
+    }
+
+    #[test]
+    fn unified_direct_env_filters_chrome_ui_from_eco_exclusion_and_tab_attribution() {
+        use super::filter_chrome_process_pids;
+
+        // Under unified direct_env, get_webview_process_extended_infos(&chrome_webview) returns
+        // shared processes (browser, gpu, utility), Chrome UI renderer, AND web tab renderers.
+        let extended = vec![
+            ProcessExtendedInfo {
+                pid: 100,
+                kind: "browser".into(),
+                frame_urls: vec![],
+            },
+            ProcessExtendedInfo {
+                pid: 101,
+                kind: "gpu".into(),
+                frame_urls: vec![],
+            },
+            ProcessExtendedInfo {
+                pid: 102,
+                kind: "utility".into(),
+                frame_urls: vec![],
+            },
+            ProcessExtendedInfo {
+                pid: 200,
+                kind: "renderer".into(),
+                frame_urls: vec!["aether-chrome://localhost/index.html".into()],
+            },
+            ProcessExtendedInfo {
+                pid: 201,
+                kind: "renderer".into(),
+                frame_urls: vec!["https://github.com/aether".into()],
+            },
+            ProcessExtendedInfo {
+                pid: 202,
+                kind: "renderer".into(),
+                frame_urls: vec![],
+            },
+        ];
+
+        // filter_chrome_process_pids keeps ONLY non-renderer shared processes + Chrome UI renderer,
+        // never excluding web tab renderers (pid 201 / 202) from Eco trimming!
+        let chrome_pids = filter_chrome_process_pids(&extended);
+        assert!(chrome_pids.contains(&(100, "browser".into())));
+        assert!(chrome_pids.contains(&(101, "gpu".into())));
+        assert!(chrome_pids.contains(&(102, "utility".into())));
+        assert!(chrome_pids.contains(&(200, "renderer".into())));
+        assert!(!chrome_pids
+            .iter()
+            .any(|(pid, _)| *pid == 201 || *pid == 202));
+
+        // attribute_renderers_to_tabs must NEVER misattribute the Chrome UI renderer (pid 200)
+        // to the active web tab even if it shares direct_env or if another chrome renderer has empty URLs.
+        let tabs = vec![
+            tab(
+                "t-active",
+                "Active",
+                "https://github.com/aether",
+                "ws-default",
+                false,
+                true,
+            ),
+            tab(
+                "t-bg",
+                "Background",
+                "https://example.org",
+                "ws-default",
+                false,
+                false,
+            ),
+        ];
+        let batches = vec![EnvProcessBatch {
+            workspace_id: "ws-default".into(),
+            is_private: false,
+            fallback_tab_id: "t-active".into(),
+            processes: vec![
+                ProcessExtendedInfo {
+                    pid: 100,
+                    kind: "browser".into(),
+                    frame_urls: vec![],
+                },
+                ProcessExtendedInfo {
+                    pid: 200,
+                    kind: "renderer".into(),
+                    frame_urls: vec!["aether-chrome://localhost/index.html".into()],
+                },
+                ProcessExtendedInfo {
+                    pid: 201,
+                    kind: "renderer".into(),
+                    frame_urls: vec!["https://github.com/aether".into()],
+                },
+                ProcessExtendedInfo {
+                    pid: 203,
+                    kind: "renderer".into(),
+                    frame_urls: vec!["https://example.org/".into()],
+                },
+            ],
+        }];
+
+        let (roles, tab_map) = attribute_renderers_to_tabs(&chrome_pids, &tabs, &batches);
+        assert_eq!(roles.get(&200), Some(&ProcessRole::Renderer));
+        assert_eq!(tab_map.get(&200), None);
+        assert_eq!(
+            tab_map.get(&201),
+            Some(&("t-active".into(), "Active".into()))
+        );
+        assert_eq!(
+            tab_map.get(&203),
+            Some(&("t-bg".into(), "Background".into()))
+        );
+
+        // Also works with 0 web tabs open (chrome_webview extended infos batch with empty workspace_id)
+        let zero_tab_batches = vec![EnvProcessBatch {
+            workspace_id: String::new(),
+            is_private: false,
+            fallback_tab_id: String::new(),
+            processes: extended[..4].to_vec(),
+        }];
+        let (roles_zero, tab_map_zero) =
+            attribute_renderers_to_tabs(&chrome_pids, &[], &zero_tab_batches);
+        assert_eq!(roles_zero.get(&101), Some(&ProcessRole::Gpu));
+        assert_eq!(roles_zero.get(&200), Some(&ProcessRole::Renderer));
+        assert!(tab_map_zero.is_empty());
     }
 }

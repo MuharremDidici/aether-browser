@@ -14,7 +14,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use tao::window::Window;
-use wry::WebView;
 
 /// Monitor bounds (`rcMonitor` in virtual screen physical pixels) recorded while a window is fullscreen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1046,11 +1045,16 @@ mod imp {
         }
     }
 
-    pub fn subclass_tab_webview_child(webview: &WebView, parent_window: &Window) {
-        use wry::WebViewExtWindows;
+    pub fn subclass_tab_webview_child<W: crate::webview2_hooks::AsWebViewRef + ?Sized>(
+        webview: &W,
+        parent_window: &Window,
+    ) {
         unsafe {
+            let Some(controller) = webview.wv_controller() else {
+                return;
+            };
             let mut child = HWND::default();
-            if webview.controller().ParentWindow(&mut child).is_ok()
+            if controller.ParentWindow(&mut child).is_ok()
                 && !child.is_invalid()
                 && child.0 as isize != parent_window.hwnd()
             {
@@ -1109,7 +1113,11 @@ mod imp {
 mod imp {
     use super::*;
     pub fn install_frameless_subclasses(_window: &Window) {}
-    pub fn subclass_tab_webview_child(_webview: &WebView, _parent_window: &Window) {}
+    pub fn subclass_tab_webview_child<W: crate::webview2_hooks::AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _parent_window: &Window,
+    ) {
+    }
     pub fn is_window_in_native_drag(_window: &Window) -> bool {
         false
     }

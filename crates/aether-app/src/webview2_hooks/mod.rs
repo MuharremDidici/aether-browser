@@ -17,8 +17,8 @@ pub mod security_cert;
 pub mod tab_hooks;
 pub mod theme_eco;
 
-/// Abstraction over both `wry::WebView` (used for the Chrome UI) and [`AetherWebView`]
-/// (used for shared-environment tab WebViews) so all `webview2_hooks` operate uniformly.
+/// Abstraction over [`AetherWebView`] (used for both the Chrome UI and shared-environment
+/// tab WebViews) so all `webview2_hooks` operate uniformly.
 #[cfg(target_os = "windows")]
 pub trait AsWebViewRef {
     fn wv_controller(
@@ -59,26 +59,6 @@ pub trait AsWebViewRef {
 pub trait AsWebViewRef {
     fn wv_eval(&self, js: &str) -> Result<(), String>;
     fn wv_close(&self) {}
-}
-
-#[cfg(target_os = "windows")]
-impl AsWebViewRef for wry::WebView {
-    fn wv_controller(
-        &self,
-    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
-        Some(wry::WebViewExtWindows::controller(self))
-    }
-
-    fn wv_eval(&self, js: &str) -> Result<(), String> {
-        self.evaluate_script(js).map_err(|e| e.to_string())
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-impl AsWebViewRef for wry::WebView {
-    fn wv_eval(&self, js: &str) -> Result<(), String> {
-        self.evaluate_script(js).map_err(|e| e.to_string())
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -273,8 +253,8 @@ pub use downloads::{
 };
 #[allow(unused_imports)]
 pub use env_manager::{
-    set_webview_transparent_background, AetherWebView, CustomSchemeConfig, SharedTabEnvManager,
-    TabEnvConfig, TabWebViewSpec,
+    set_webview_transparent_background, AetherWebView, ChromeWebViewSpec, CustomSchemeConfig,
+    SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
 };
 #[allow(unused_imports)]
 pub use extensions::{

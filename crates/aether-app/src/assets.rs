@@ -1,9 +1,9 @@
 use base64::Engine as _;
+use http::{header, Response, StatusCode};
 use rust_embed::RustEmbed;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
-use wry::http::{header, Response, StatusCode};
 
 #[derive(RustEmbed)]
 #[folder = "../../out/renderer"]
@@ -507,7 +507,7 @@ mod tests {
     use super::{
         handle_aether_protocol, is_allowed_chrome_uri, is_vite_hashed_asset, RendererAssets,
     };
-    use wry::http::{header, StatusCode};
+    use http::{header, StatusCode};
 
     #[test]
     fn allows_aether_and_wry_rewritten_chrome_origins() {
