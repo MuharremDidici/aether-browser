@@ -1,25 +1,27 @@
-# Aether Browser (v3.0.0 Dual-Mode Native D2D + WebView2)
+# Aether Browser (Single-Engine Aura Shell · Quiet Native Craft v3.1)
 
-**A next-generation, low-overhead, security-hardened native Windows web browser** built with **Rust (`tao` + `wry` + `webview2-com` + `aether-shell-native`)**, **System WebView2**, **Direct2D / DirectWrite / D3D11 / DirectComposition**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / Arti Tor with `.onion` v3 & bridges)**, **pure-Rust Vault Pro (Cards & Addresses + TPM-CNG Windows Hello + BYOS E2EE Sync)**, and an **Aura Glass + DWM Mica** **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
+**A next-generation, low-overhead, security-hardened native Windows web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / Arti Tor with `.onion` v3 & bridges)**, **pure-Rust Vault v2 (Passwords, Cards & Addresses + TPM-CNG Windows Hello + BYOS E2EE Sync)**, and a **Quiet Native Craft v3.1 + DWM Mica** **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **21.03 MB native release binary (`22,049,792` bytes) · Mode A (`aura-webview`): 1081.7 ms cold boot, 7 processes, 56.3 MB Host WS / 446.9 MB Total WS (396.6 MB Private) · Mode B (`--native-shell` / `native-d2d`): 457.6 ms cold boot (2.36x faster), 1 process, 82.0 MB Total WS (81.7% lower RAM) / 85.83 MB Private (78.4% lower) · 935 / 935 automated tests (578 Rust + 357 Vitest across 44 files) + 4 libFuzzer targets + 8/8 UI E2E Gate · 100% 5-locale parity · 0 high/critical prod vulnerabilities.**
+> **21.27 MB native release binary (`22,298,112` bytes, `tao` + `http = "1"` + `webview2-com`) · Idle NTP (UI E2E Gate 8/8 PASS): `618.3 ms` cold visible HWND (`5505180`), `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS (`S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private), clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) · Active `example.com`: `8` processes (`-38.5%`), `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`) · Active `wikipedia.org`: `8` processes (`-38.5%`), `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`) · 952 / 952 automated tests (591 Rust + 361 Vitest across 45 files) + 4 libFuzzer targets · 100% 5-locale parity (1,427 keys each) · 0 high/critical prod vulnerabilities.**
 
 ---
 
-## Why Aether Replaced Electron with Dual-Mode Native Rust + WebView2 / Direct2D
+## Why Aether Replaced Electron & Dual-Env WebView2 with the Single-Engine Aura Shell
 
-| Metric | Electron (v1, Purged) | Mode A — `aura-webview` (Verified) | Mode B — `--native-shell` / `native-d2d` (Verified) |
+| Metric | Electron (v1, Purged) | Legacy Dual-Env WebView2 Baseline | Single-Engine Aura Shell (Verified) |
 | :--- | :--- | :--- | :--- |
-| **Host & Shell Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) + React 19 Chrome WebView2 | Pure compiled Rust (`aether-browser.exe`) + Direct2D + DirectWrite + D3D11 + DirectComposition |
-| **Frontend Bundler** | `electron-vite` + `electron` (~300 MB dev bloat) | Pure Vite 6 (`out/renderer/` embedded via `rust-embed`, zero Electron deps) | Zero Chrome/NTP WebView2 processes on launch |
-| **Release Binary Size** | ~180–220 MB | **21.03 MB** (`22,049,792` bytes, `SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA`) | Same single `target/release/aether-browser.exe` binary |
-| **Cold Boot Latency (Win 11)** | Multi-second Electron/Chromium startup | **1081.7 ms** visible HWND (`8784986`, `<= 2500 ms` budget) | **457.6 ms** visible HWND (`5245546`, `1334x848`, **2.36x faster**) |
-| **Process & Memory Footprint** | ~180–300 MB host + private Chromium | **7 processes** (`<= 10`), **56.3 MB** Host WS (`<= 75 MB`), **446.9 MB** Total WS (`<= 475 MB`), **396.6 MB** Private | **1 process** (`aether-browser.exe` only), **82.0 MB** Host / Total WS (**81.7% lower RAM**), **85.83 MB** Private (**78.4% lower**) |
-| **WebView2 & Tab Governance** | JS/Chromium throttling only | `SharedTabEnvManager` (single shared Direct HTTP/3 QUIC env + lazy Tunneled env, per-workspace `SetProfileName`) + `TrySuspend()` (`30 s` / `10 s` / `5 s`) + EcoQoS + Tier 2 Hibernation (**0 MB** renderer RAM) | Native D2D chrome + OS WebView2 for web content + clean `WM_CLOSE` teardown (`exitCode=0`) |
-| **Ad & Tracker Blocking** | JS domain matcher | **4-Engine `adblock-rust`** + single-pass `evaluate_network_request_fast` + `$redirect` surrogates + built-in-only scriptlets | Shared `aether-shield` Rust engine |
-| **Vault, Privacy & Extensions** | Node `crypto` | Pure-Rust Vault v2 (`scrypt log_n=17`, AES-256-GCM + AAD, Cards/Addresses, closed Shadow-DOM autofill) + TPM-CNG Hello + BYOS E2EE Sync + Tor `.onion` v3 & bridges + zip-slip-safe MV3/Chrome extension extractor | Shared `aether-vault`, `aether-tunnel`, and `aether-core` Rust engines |
+| **Host & Shell Runtime** | Node.js + V8 + Bundled Chromium | Separate Chrome + Tab WebView2 environments | Pure compiled Rust (`aether-browser.exe`, `tao` + `http = "1"` + `webview2-com`) + unified `SharedTabEnvManager` (`direct_env` hosting `chrome_webview` + web tabs) |
+| **Frontend Bundler & UI** | `electron-vite` + `electron` (~300 MB dev bloat) | Pure Vite 6 (`out/renderer/`) | Pure Vite 6 (`out/renderer/` embedded via `rust-embed`, zero Vite warnings) · Quiet Native Craft v3.1 (`cobalt` default accent, `minimal` NTP backdrop, DWM Mica) |
+| **Release Binary Size** | ~180–220 MB | Separate runtime bloat | **21.27 MB** (`22,298,112` bytes, `target/release/aether-browser.exe`) |
+| **Cold Boot Latency (Win 11)** | Multi-second Electron/Chromium startup | Dual environment cold initialization | **618.3 ms** cold visible HWND (`5505180`, `<= 2500 ms` budget) |
+| **Idle NTP Footprint** | ~180–300 MB host + private Chromium | `7` processes / `432.99 MB` Total WS (`A1-cold`) | **7 processes** (`<= 10`), **55.54 MB** Host WS (`<= 75 MB`), **445.43 MB** Total WS (`<= 475 MB`) · `S1-warm`: **391.04 MB** Total WS / **243.13 MB** Private · clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) |
+| **Active `example.com` Footprint** | Multi-process Chromium baseline | `13` processes, `786.58 MB` Total WS, `532.02 MB` Private (`A2-example`) | **8 processes** (**-38.5%**), **483.78 MB** Total WS (**-302.80 MB / -38.5%**), **281.20 MB** Private (**-250.82 MB / -47.1%**), `exitCode=0` |
+| **Active `wikipedia.org` Footprint** | Multi-process Chromium baseline | `13` processes, `902.70 MB` Total WS, `631.53 MB` Private (`A3-wikipedia`) | **8 processes** (**-38.5%**), **575.21 MB** Total WS (**-327.49 MB / -36.3%**), **350.96 MB** Private (**-280.57 MB / -44.4%**), `exitCode=0` |
+| **WebView2 & Tab Governance** | JS/Chromium throttling only | Split Chrome/Tab UDFs | `SharedTabEnvManager` (unified `direct_env` + lazy `tunneled_env`, `SetProfileName("aether-chrome")` for Chrome UI, non-destructive in-place `WebView2Profile` continuity, `BrowserProcessExited` flush wait) + `TrySuspend()` (`30 s` / `10 s` / `5 s`) + EcoQoS + Tier 2 Hibernation (**0 MB** renderer RAM) |
+| **Ad & Tracker Blocking** | JS domain matcher | Shared `aether-shield` Rust engine | **4-Engine `adblock-rust`** + single-pass `evaluate_network_request_fast` + `$redirect` surrogates + built-in-only scriptlets |
+| **Vault, Privacy & Extensions** | Node `crypto` | Pure-Rust Vault v2 | Pure-Rust Vault v2 (`scrypt log_n=17`, AES-256-GCM + AAD, Cards/Addresses, legacy backwards-compat, closed Shadow-DOM autofill) + TPM-CNG Hello + BYOS E2EE Sync + Tor `.onion` v3 & bridges + zip-slip-safe MV3/Chrome extension extractor |
 
-> **Dual-Mode Shell Architecture:** Mode A (`aura-webview`) delivers the full Aura Glass + Windows 11 DWM Mica React 19 chrome shell and passes **8/8** checks in the automated Windows 11 UI E2E Gate (`out/ui-e2e-report.json`). Mode B (`--native-shell` or `shellEngine: "native-d2d"`) launches the Phase 3.x Direct2D + DirectWrite + D3D11 + DirectComposition native chrome shell in a single process at **457.6 ms** cold boot and **82.0 MB** working set.
+> **Single-Engine Aura Shell Architecture:** Aether runs one unified `SharedTabEnvManager` (`direct_env`) hosting both the privileged `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` scheme registered ONLY on `direct_env`) and user web tabs, paired with pure-Rust Win32 `WM_NCHITTEST` / Snap Layouts & DWM Mica / Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy` in `crates/aether-shell-native`) using `tao` + `http = "1"` + `webview2-com` directly (zero Direct2D/D3D11 chrome renderer). Passes **8/8** checks in the automated Windows 11 UI E2E Gate (`scripts/ui-e2e-gate.ps1`).
 
 ---
 
@@ -37,10 +39,10 @@
   - **RAM Limiter:** Progressive PID-filtered working-set trimming (`EmptyWorkingSet`), `SetMemoryUsageTargetLevel(LOW)`, and optional Hard Limit auto-hibernation of heaviest idle tabs.
   - **Network Limiter:** Real Chrome DevTools Protocol (`Network.emulateNetworkConditions`) download/upload KB/s throttling.
   - **One-Click Trim Memory & End Tab Process** directly from the Eco popover or Performance Task Manager.
-- **Shared WebView2 Environment Pooling (`SharedTabEnvManager`):** Uses `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`) over a single shared Direct HTTP/3 QUIC environment (`--enable-quic`) plus a lazy Tunneled environment with live migration and lazy spare pre-warming.
-- **Aura Glass + Hardware DWM Mica Chrome UI:**
+- **Unified Single-Engine WebView2 Environment (`SharedTabEnvManager`):** Hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` scheme registered ONLY on `direct_env`) alongside web content tabs (`WebView2Profile` non-destructively reused in-place for v2.6.8 continuity or `Profiles/shared-tabs/direct`, unified Direct/Tunneled UDF with `BrowserProcessExited` flush wait). Uses `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`) over a single shared Direct HTTP/3 QUIC environment (`--enable-quic`) plus a lazy Tunneled environment with live migration and lazy spare pre-warming.
+- **Quiet Native Craft v3.1 + Hardware DWM Mica Chrome UI:**
   - Split React contexts (`src/renderer/src/store/contexts.ts`, including `TabMetricsContext` and `BookmarksActionsContext`, plus `ApiContext`, `I18nContext`, and compatibility wrappers) decouple high-frequency telemetry (`event:tab-metrics-updated`) from chrome trees, eliminating re-render storms.
-  - **Hardware Windows 11 DWM Mica Backdrop (`html.aether-mica`):** Uses native DWM Mica composition with zero `backdrop-filter: blur` and zero `transition-all` / `transition-[width]` animations.
+  - **Hardware Windows 11 DWM Mica Backdrop (`html.aether-mica`):** Uses native DWM Mica & rounded-corner composition (`Win32DwmCompositor`, `DwmWindowPolicy` in `crates/aether-shell-native`) with zero `backdrop-filter: blur`, zero `transition-all` / `transition-[width]` animations, `'cobalt'` default accent, and `'minimal'` calm NTP backdrop.
   - **`aether-chrome://localhost/favicon/<hash>` & `/thumb/<tab_id>` LRU Protocol Caches:** Bounded 256-entry favicon LRU cache plus `CapturePreview` live PNG tab thumbnails (`aether-chrome://localhost/thumb/<tab_id>`, **24-entry / 6 MB LRU**) in `assets.rs` eliminate base64 IPC churn.
   - **Eco Motion Discipline:** Visual micro-transitions remain active in `Balanced` and `Eco`; full motion-kill (`.eco-reduced-motion`) is reserved strictly for **`Ultra-Eco`** and `@media (prefers-reduced-motion: reduce)`.
   - **Win32 Cutouts & Native Occlusion:** `OverlayCutoutSync` + `SetWindowRgn` cutout clipping (`window:set-overlay-cutouts`) keeps floating overlays crisp over 60 FPS video; native Chromium **`CalculateNativeWinOcclusion`** is restored (not disabled), and `StrictOriginIsolation` is opt-in (`false` by default).
@@ -49,7 +51,7 @@
 ### Real Security & Privacy by Default
 - **4-Engine Network Shield (`crates/aether-shield`):** Isolated `ad_engine`, `tracker_engine`, `malware_engine`, and `annoyance_engine` (`adblock-rust`) with single-pass **`ShieldEngine::evaluate_network_request_fast`**, fast warm binary snapshot metadata verification, off-thread filter recompilation, third-party iframe (`subdocument`) blocking, built-in `$redirect` surrogates (`noopjs`, `1x1.gif`, `adsbygoogle`, `ima3.js`, `gpt.js`, etc.) with `204 No Content` fallback, and per-site Shield overrides.
 - **Built-In-Only Scriptlets & Zero Page-Visible Globals (`scriptlets.rs`):** Remote and custom filter lists are stripped of **`TRUSTED_SCRIPTLET_PERMISSION`** (restricted exclusively to bundled built-in lists). All-frame cosmetic CSS, cookie banner dismissal, and anti-fingerprinting inject with **zero page-visible `window.__aether*` JS globals** (using `WeakSet`/`WeakMap` and non-registered `Symbol()`), normalized `WEBGL_debug_renderer_info` spoofing, deterministic Canvas/AudioContext jitter, and `Sec-GPC: 1`.
-- **Safe Browsing, SmartScreen Default-On, Tracking Prevention & IDN Guard:** Blocks malware/phishing domains, RFC 3492 punycode/mixed-script/brand homographs, dangerous URI schemes (`javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`), and non-user-initiated popups. Offline Chrome UI (`persist:chrome`) strips Edge SmartScreen/WebOOUI/Privacy Sandbox bloat, while web tabs keep **SmartScreen default-on (opt-out)** (`smartscreenEnabled: true`) and map real WebView2 Tracking Prevention (`STRICT` / `BALANCED` / `NONE`).
+- **Safe Browsing, SmartScreen Default-On, Tracking Prevention & IDN Guard:** Blocks malware/phishing domains, RFC 3492 punycode/mixed-script/brand homographs, dangerous URI schemes (`javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`), and non-user-initiated popups. The privileged `chrome_webview` (`SetProfileName("aether-chrome")` inside `direct_env`) disables SmartScreen reputation checks (`SetIsReputationCheckingRequired(false)`) and restricts `aether-chrome://` + JSON-RPC IPC strictly to `chrome_webview` (4-layer isolation across `env_manager.rs`, `navigation_gate.rs`, `resource_filter.rs`, and `NewWindowRequested`), while web tabs keep **SmartScreen default-on (opt-out)** (`smartscreenEnabled: true`) and map real WebView2 Tracking Prevention (`STRICT` / `BALANCED` / `NONE`).
 - **Multi-Account Containers, Profile Manifests & MV3/Chrome Extensions:** Dedicated workspace profiles via `SharedTabEnvManager` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`), multi-profile manifests with `--profile=<id>` switching (`aether://profiles`), persistent per-site permissions, selective Clear Browsing Data, one-click **Panic Burn**, and a **pure-Rust zip-slip-safe MV3/Chrome extension extractor** (**64 MB / 2,048 file caps**, `CRX2`/`CRX3`/`ZIP`) + WebView2 COM extension lifecycle (`aether://extensions`).
 - **Aether Tunnel (`crates/aether-tunnel`):** Lazy 0-thread `TunnelManager::start_lazy_off_with_preferred_port` startup, local HTTP/CONNECT proxy with `subtle::ConstantTimeEq` Basic `Proxy-Authorization` (`407` + failure rate limiting), **`BasicAuthenticationRequested` gated on BOTH `uri_matches_local_proxy` (`127.0.0.1:<port>`) AND `auth_realm`**, persistent HTTP/1.1 keep-alive TLS DoH pool (`DohConnPool`, max 4 idle streams/endpoint, 45 s TTL), 64 KiB proxy relay buffers (`flush_per_chunk` only on Tor `DataStream`), Fast Access DPI SNI splitting, embedded Arti/Tor (`arti-client` `onion-service-client` + `bridge-client`) supporting **`.onion` v3 hidden services** (`is_onion_supported() == true`, strictly gated to `TunnelMode::Tor`), **pluggable transport bridge lines (`tor_bridges`)**, **Ephemeral Private Tor (`tor_ephemeral_private`)**, first-party circuit isolation (`X-Aether-First-Party`), OS clearnet DNS skipped whenever any proxy is active (`X-Aether-No-Lan: 1`), and strict SSRF/Teredo/short-octal-hex IPv4/cloud-metadata defense.
 - **Hardened Pure-Rust Vault v2 (Passwords, Cards & Addresses), TPM-CNG Windows Hello & NTFS DACLs (`crates/aether-vault`, `vault_hello.rs`):**
@@ -61,7 +63,7 @@
 - **Transparency Note on Network Requests:** Aether collects **zero analytics or telemetry**. Background requests are limited to optional filter list updates (`15 MiB` cap, ETag/304) and optional GitHub Releases update checks (`autoCheckUpdates`), plus explicit user-triggered BYOS Sync, HIBP k-anonymity checks, AI requests, or Translation (with an explicit external-translation privacy notice before sending page text).
 
 ### Productivity, Onboarding & UX
-- **3-Step Onboarding Wizard & OS Locale Detection:** `OnboardingModal.tsx` guides first-run setup (Language & Welcome, Theme & Chrome Shell, Browser Import), initialized via Windows **`GetUserDefaultUILanguage`** across **5 locales (`EN`, `TR`, `DE`, `FR`, `ES`) at 100% key parity**.
+- **3-Step Onboarding Wizard & OS Locale Detection:** `OnboardingModal.tsx` guides first-run setup (Language & Welcome, Theme & Chrome Shell, Browser Import), initialized via Windows **`GetUserDefaultUILanguage`** across **5 locales (`EN`, `TR`, `DE`, `FR`, `ES`) at 100% key parity (`1,427` keys each)**.
 - **Streaming Privacy-First AI Assistant (`ai:chat-stream` & `ai:cancel`):** Real-time token streaming from Local Ollama (100% private) or BYOK (OpenAI / Anthropic / Custom) with one-click **Summarize Current Page** and instant cancellation.
 - **Multi-Profile Browser Data Importer (`crates/aether-core/src/importer.rs`):** Detects `Default` + `Profile 1..N` across Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, and Firefox (bookmarks, history, and **CSV import** for browser passwords).
 - **Cross-Frame & Shadow-DOM Find-in-Page:** CSS Custom Highlight API search supporting up to **5,000 matches** across open `shadowRoot` and same-origin `iframe` documents.
@@ -69,14 +71,14 @@
 
 ---
 
-## Honest Scope & Known Limitations (Wave 8 Verified)
+## Honest Scope & Known Limitations (Verified)
 
 - **Platform:** Windows 10 / 11 (`x64`, `stable-x86_64-pc-windows-msvc`) only.
 - **Code Signing:** Commercial Windows Authenticode code-signing certificate (`WINDOWS_SIGN_PFX`) is an external release-signing credential; Ed25519 manifest signing (`SHA256SUMS.txt.sig`) and PE signature check hooks exist, while unsigned builds report `authenticodeSigned: false` in `security:get-audit`.
 - **No Hosted Cloud Sync:** A hosted centralized cloud sync server does not exist; sync intentionally uses user-controlled Bring-Your-Own-Server (BYOS) HTTPS endpoints and local E2EE `.aethersync` bundles.
 - **MV3 / Chrome Extensions Scope:** Pure-Rust zip-slip-safe extractor (`64 MB` / `2,048` file caps, `CRX2`/`CRX3`/`ZIP`) + WebView2 COM extension lifecycle (`aether://extensions`) run within Microsoft Edge WebView2's supported extension model rather than full Chrome Web Store API parity.
 - **Tor Mode Scope:** Embedded Arti/Tor (`arti-client` `onion-service-client` + `bridge-client`) supports IP Tunneling with first-party circuit isolation (`X-Aether-First-Party`), **`.onion` v3 hidden services** (`is_onion_supported() == true`, strictly gated to `TunnelMode::Tor`), **pluggable transport bridge lines (`tor_bridges`)**, and **Ephemeral Private Tor (`tor_ephemeral_private`)**.
-- **Dual-Mode Shell Status:** Mode A (`aura-webview`, default React 19 Chrome UI) passes **8/8** checks in `scripts/ui-e2e-gate.ps1`; Mode B (`--native-shell` / `shellEngine: "native-d2d"`, Direct2D + DirectWrite + D3D11 + DirectComposition) runs as a verified **1-process** (`82.0 MB` WS, `457.6 ms` cold boot) native chrome shell.
+- **Single-Engine Shell Status:** The unified Aura WebView2 shell passes **8/8** checks in `scripts/ui-e2e-gate.ps1` (`618.3 ms` cold visible HWND, `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS, clean teardown with `leftovers=0`, `profileLockReleased=true`, `exitCode=0`), with pure-Rust Win32 `WM_NCHITTEST` / Snap Layouts & DWM Mica / Rounded Corners via `crates/aether-shell-native` (zero Direct2D/D3D11 chrome renderer).
 
 ---
 
@@ -87,7 +89,7 @@ aether-browser/
 ├── Cargo.toml                           # Rust Cargo workspace root (v3.0.0, 6 crates)
 ├── vite.config.ts                       # Pure Vite 6 build -> out/renderer/ (zero Electron deps)
 ├── crates/
-│   ├── aether-core/                     # Pure-Rust browser engine logic (103 tests)
+│   ├── aether-core/                     # Pure-Rust browser engine logic (104 tests)
 │   │   ├── tests/adversarial_regression.rs
 │   │   ├── tests/wave5_models_telemetry.rs
 │   │   └── src/
@@ -123,22 +125,23 @@ aether-browser/
 │   │       ├── tor.rs                   # Embedded Arti/Tor (.onion v3 + bridges + Ephemeral Private Tor + X-Aether-First-Party)
 │   │       ├── upstream.rs              # Custom upstream proxy & fail-closed DoH dialer
 │   │       └── security.rs              # Short/octal/hex IPv4, Teredo, self-loop & cloud metadata defense
-│   ├── aether-vault/                    # Hardened pure-Rust Password, Card & Address Vault v2 (32 tests)
+│   ├── aether-vault/                    # Hardened pure-Rust Password, Card & Address Vault v2 (37 tests)
 │   │   ├── tests/adversarial_envelope.rs
+│   │   ├── tests/legacy_backwards_compat.rs
 │   │   ├── tests/wave5_cards_addresses.rs
 │   │   └── src/
-│   │       ├── lib.rs                   # Vault API, VaultCard/VaultAddress (card:/address: AAD), DPAPI-pepper lockout MAC, v1->v2
+│   │       ├── lib.rs                   # Vault API, VaultCard/VaultAddress (card:/address: AAD), DPAPI-pepper lockout MAC, legacy->v2
 │   │       ├── crypto.rs                # AES-256-GCM + AAD + scrypt (log_n=17) + HMAC-SHA256 + zeroize
 │   │       └── totp.rs                  # RFC 6238 TOTP 2FA generator
-│   ├── aether-shell-native/             # Phase 3.x Native Rust D2D + DirectWrite + D3D11 + DirectComposition Chrome Shell (11 tests)
-│   │   ├── tests/d2d_shell_integration.rs
+│   ├── aether-shell-native/             # Pure-Rust Win32 WM_NCHITTEST / Snap Layouts & DWM Mica / Rounded Corners (8 tests; zero D2D/D3D11)
+│   │   ├── tests/dwm_compositor_integration.rs
 │   │   └── src/
 │   │       ├── lib.rs, layout.rs, hit_test.rs, compositor.rs, theme.rs, bench.rs
-│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.03 MB, 304 tests)
+│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 314 tests)
 │       ├── Cargo.toml                   # Features: `require-release-signing`
 │       ├── build.rs                     # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
 │       └── src/
-│           ├── main.rs                  # Entry point, CLI dispatch (--native-shell, --profile=<id>) & adaptive Condvar ticker
+│           ├── main.rs                  # Entry point, CLI dispatch (--profile=<id>) & adaptive Condvar ticker
 │           ├── app_runtime.rs           # tao event loop orchestration & Condvar wakeup
 │           ├── assets.rs                # rust-embed aether-chrome://localhost + strict CSP + 256-entry favicon & 24-entry/6 MB thumb LRU
 │           ├── browser/                 # SharedTabEnvManager, SidebarAppWebView, Extensions extractor/COM, Containers, Tab/Split, EcoQoS, Telemetry & IPC
@@ -154,9 +157,9 @@ aether-browser/
 │           ├── vault_hello.rs           # Windows Hello v2 TPM-CNG (MS_PLATFORM_CRYPTO_PROVIDER) + DPAPI fallback + EqualSid
 │           ├── user_event_dispatch.rs   # Typed UserEvent dispatcher
 │           ├── user_event_ops.rs        # Async UserEvent operation handlers
-│           ├── webview2_hooks/          # Modular WebView2 COM hooks (Shield, Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools toggle, Cutouts)
-│           ├── window_manager.rs        # Multi-window manager (Mode A aura-webview & Mode B native-d2d)
-│           └── window_subclass.rs       # Win32 HWND subclassing
+│           ├── webview2_hooks/          # Modular WebView2 COM hooks (SharedTabEnvManager, Shield, Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools toggle, Cutouts)
+│           ├── window_manager.rs        # Multi-window manager (unified chrome_webview + BrowserEngine)
+│           └── window_subclass.rs       # Win32 HWND subclassing & Snap Layouts
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets + corpora (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 (8/8 Windows UI E2E checks) & sign-release-ed25519.mjs
 ├── src/
@@ -168,7 +171,7 @@ aether-browser/
 │           ├── services/aetherClient.ts # Native WebView2 JSON-RPC bridge + standalone preview fallback
 │           ├── i18n/                    # 5-locale (EN/TR/DE/FR/ES) 100%-parity localization
 │           └── components/              # ExtensionsPage, ProfileSwitcherPopover, SidebarAppWebView, VaultPage (Cards/Addresses), OnboardingModal, etc.
-├── tests/                               # 44 Vitest test files (357 tests)
+├── tests/                               # 45 Vitest test files (361 tests)
 ├── docs/                                # PRD, PRD-01..03, Architecture, Security & Performance documentation
 └── package.json
 ```
@@ -205,20 +208,19 @@ Each GitHub Release ships both an end-user installer and a portable single-file 
 pnpm install
 pnpm build
 
-# 2. Run frontend TypeScript check, Vitest suite (44 files / 357 tests) & production dependency audit
+# 2. Run frontend TypeScript check, Vitest suite (45 files / 361 tests) & production dependency audit
 pnpm typecheck
 pnpm test
 pnpm audit --prod --audit-level=high
 
-# 3. Check formatting, strict Clippy & all Rust unit/integration tests (578 tests across 6 crates)
+# 3. Check formatting, strict Clippy & all Rust unit/integration tests (591 tests across 6 crates)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 
-# 4. Build & launch the native Windows release binary (21.03 MB)
+# 4. Build & launch the native Windows release binary (21.27 MB)
 cargo build --release
-.\target\release\aether-browser.exe                   # Mode A: aura-webview (default)
-.\target\release\aether-browser.exe --native-shell    # Mode B: Native Direct2D + DirectComposition shell
+.\target\release\aether-browser.exe
 
 # Optional: enforce mandatory Ed25519 release signature verification at compile time
 cargo build --release --features aether-app/require-release-signing
@@ -281,8 +283,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — Wave 8 verified specification (`v3.0.0` Dual-Mode Native D2D Shell + `aura-webview`), live Mode A vs. Mode B benchmarks, complete feature matrix, and honest scope boundaries.
-- [System Architecture](docs/ARCHITECTURE.md) — Dual-mode architecture (`aura-webview` via `SharedTabEnvManager` + `--native-shell` / `native-d2d` Direct2D/DirectComposition), 6-crate Cargo workspace (`578` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
-- [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, `SharedTabEnvManager` isolation, 4-engine `adblock-rust` + built-in-only scriptlets, `aether-tunnel` (`.onion` v3 + bridges + Ephemeral Private Tor), Vault v2 (Passwords, Cards & Addresses + closed Shadow-DOM autofill) + TPM-CNG Hello, zip-slip-safe MV3/Chrome extension extractor, Ed25519 updater verification, BYOS E2EE Sync, and `4` libFuzzer targets.
-- [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Live Windows 11 Dual-Mode benchmarks (`aura-webview` vs `native-d2d`), `SharedTabEnvManager` (single QUIC HTTP/3 env + lazy Tunneled env), single-pass `evaluate_network_request_fast`, lazy 0-thread `TunnelManager`, real DXGI VRAM + PDH GPU telemetry, `CapturePreview` thumbnail LRU (`24-entry / 6 MB`), and event-driven `Condvar` + EcoQoS governance.
-- [PRD-03: Native Rust Chrome Shell (v3.0)](docs/prd/PRD-03-v3.0-Native-Rust-Chrome-Shell.md) — Phase 3.x Direct2D + DirectWrite + D3D11 + DirectComposition shell architecture and live `--native-shell` measurements (`457.6 ms` cold boot, `1` process, `82.0 MB` WS).
+- [Product Requirements Document (PRD)](docs/PRD.md) — Verified product specification (`v3.0.0` / Quiet Native Craft v3.1), complete feature matrix, and honest scope boundaries.
+- [System Architecture](docs/ARCHITECTURE.md) — Single-Engine Aura Shell architecture (`SharedTabEnvManager` hosting `chrome_webview` + web tabs in `direct_env`, `aether-shell-native` Win32 `WM_NCHITTEST` & DWM Mica), 6-crate Cargo workspace (`591` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
+- [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, `SharedTabEnvManager` 4-layer isolation, 4-engine `adblock-rust` + built-in-only scriptlets, `aether-tunnel` (`.onion` v3 + bridges + Ephemeral Private Tor), Vault v2 (Passwords, Cards & Addresses + closed Shadow-DOM autofill) + TPM-CNG Hello, zip-slip-safe MV3/Chrome extension extractor, Ed25519 updater verification, BYOS E2EE Sync, and `4` libFuzzer targets.
+- [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Live Windows 11 Single-Engine benchmarks (Idle NTP, `example.com`, `wikipedia.org` vs. legacy dual-env baseline), `SharedTabEnvManager` (unified `direct_env` HTTP/3 QUIC + lazy `tunneled_env`), single-pass `evaluate_network_request_fast`, lazy 0-thread `TunnelManager`, real DXGI VRAM + PDH GPU telemetry, `CapturePreview` thumbnail LRU (`24-entry / 6 MB`), and event-driven `Condvar` + EcoQoS governance.

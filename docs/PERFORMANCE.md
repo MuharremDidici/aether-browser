@@ -1,36 +1,32 @@
 # Aether Browser — Performance & Resource Optimization Blueprint
 
-**Version:** 3.0.0 (Dual-Mode Native D2D Shell + Aura WebView2 · Waves 5–8 Verified)  
-**Verified Release Binary (`target/release/aether-browser.exe`):** **21.03 MB (`22,049,792` bytes)** · `SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA`  
-**Live Windows 11 Dual-Mode Measurements:**
-- **Mode A (`aura-webview`, 8/8 UI E2E Gate PASS, `out/ui-e2e-report.json`):** Visible HWND `8784986` · **1081.7 ms** Cold Boot (`<= 2500 ms` budget) · **7** Processes (`<= 10`) · **56.3 MB** Host WS (`<= 75 MB`) · **446.9 MB** Total WS (`<= 475 MB`) · **396.6 MB** Total Private
-- **Mode B (`--native-shell` / `shellEngine: "native-d2d"`):** Visible HWND `5245546` (`1334x848`) · **457.6 ms** Cold Boot (**2.36x faster**) · **1** Process (`aether-browser.exe` only) · **82.0 MB** Host / Total WS (**81.7% lower RAM**) · **85.83 MB** Total Private (**78.4% lower**)
+**Version:** 3.1.0 (Single-Engine Aura Shell · Quiet Native Craft v3.1 · Verified)  
+**Verified Release Binary (`target/release/aether-browser.exe`):** **21.27 MB (`22,298,112` bytes)** · `http = "1"` + `tao` + `webview2-com`  
+**Live Windows 11 Single-Engine Measurements (`protectedPathsUntouched: true`, `exitCode: 0`):**
+- **Idle NTP (UI E2E Gate 8/8 PASS, `out/ui-e2e-report.json`):** Visible HWND `5505180` in **618.3 ms** (`<= 2500 ms` budget) · **7** Processes (`<= 10`) · **55.54 MB** Host WS (`<= 75 MB`) · **445.43 MB** Total WS (`<= 475 MB`) · **448.44 MB** Total Private (`S1-warm`: **391.04 MB** Total WS / **243.13 MB** Private; `S1-cold`: **418.69 MB** Total WS / **303.69 MB** Private) · Clean teardown (`leftovers=0`, `profileLockReleased=true`, `sessionActiveRemoved=true`, `exitCode=0`)
+- **Active `example.com` (`S2-example`):** **8** Processes (down from `13`, **-38.5%**) · **483.78 MB** Total WS (**-302.80 MB / -38.5%** vs. dual-env `786.58 MB`) · **281.20 MB** Private (**-250.82 MB / -47.1%** vs. dual-env `532.02 MB`)
+- **Active `wikipedia.org` (`S3-wikipedia`):** **8** Processes (down from `13`, **-38.5%**) · **575.21 MB** Total WS (**-327.49 MB / -36.3%** vs. dual-env `902.70 MB`) · **350.96 MB** Private (**-280.57 MB / -44.4%** vs. dual-env `631.53 MB`)
 
 ---
 
-## 1. Measured Dual-Mode Footprint & Architecture Accounting
+## 1. Measured Single-Engine Footprint & Architecture Accounting
 
-Aether eliminates Electron completely (`electron`, `electron-vite`, `src/main/`, `src/preload/` purged) and compiles into a **21.03 MB (`22,049,792` bytes)** native Windows executable (`target/release/aether-browser.exe`) using:
+Aether eliminates Electron completely (`electron`, `electron-vite`, `src/main/`, `src/preload/` purged) and consolidates Chrome + Tab WebView2 environments onto `tao` + `http = "1"` + `webview2-com`, compiling into a **21.27 MB (`22,298,112` bytes)** native Windows executable (`target/release/aether-browser.exe`) using:
 - Workspace release profile (`Cargo.toml`): `opt-level = "z"`, `lto = "fat"`, `panic = "abort"`, `strip = "symbols"`, `codegen-units = 1`, paired with **`opt-level = 3`** for hot-path crates (`aether-shield`, `aether-tunnel`, `aether-core`, `adblock`, `serde_json`).
-- Pure Vite 6 embedded bundle (`out/renderer/` via `rust-embed`, zero Electron deps) for Mode A (`aura-webview`) and on-demand internal views.
+- Pure Vite 6 embedded bundle (`out/renderer/` via `rust-embed`, **0** Vite warnings; `index` JS `334.37 kB` / `94.55 kB` gzip, CSS `102.88 kB` / `17.58 kB` gzip).
 
-### 1.1 Live Windows 11 Dual-Mode Verification (`aura-webview` vs. `native-d2d`)
+### 1.1 Live Windows 11 Single-Engine Verification (vs. Legacy Dual-Env Baseline)
 
-| Metric | Mode A — `aura-webview` (`8/8` UI E2E Gate PASS) | Mode B — `--native-shell` / `native-d2d` (D2D + DWrite + D3D11 + DComp) | Delta / Notes |
+| Workload | Legacy Dual-Env Baseline | Single-Engine Aura Shell (Verified) | Delta / Notes |
 | :--- | :---: | :---: | :--- |
-| **Release Binary (`aether-browser.exe`)** | **21.03 MB** (`22,049,792` bytes) | **21.03 MB** (`22,049,792` bytes) | Single MSVC binary (`SHA-256: 5B06545A79E2891E2AE423A15D6C1FAFBB700A2E0CB2DAB71E208FD742A147CA`) |
-| **Visible HWND** | `8784986` | `5245546` (`1334x848`) | Verified on Windows 11 with zero host profile pollution |
-| **Cold Visible HWND Boot** | **1081.7 ms** (`<= 2500 ms` budget) | **457.6 ms** | **2.36x faster** cold boot in `--native-shell` |
-| **Process Count** | **7 processes** (`<= 10`) | **1 process** (`aether-browser.exe` only) | Zero Chrome/NTP WebView2 processes in Mode B |
-| **Host Working Set** | **56.3 MB** (`<= 75 MB`) | **82.0 MB** (entire app) | Mode B runs host + D2D + D3D11 + DComp in one process |
-| **Total Working Set** | **446.9 MB** (`<= 475 MB`) | **82.0 MB** | **81.7% lower RAM** vs. `446.9 MB` |
-| **Total Private Bytes** | **396.6 MB** | **85.83 MB** | **78.4% lower** vs. `396.6 MB` |
-| **Interactive & Lifecycle Checks** | Maximize/restore, resize (`1528x960`), sidebar (`360.8 px`), clean teardown (`exitCode=0`) — **8/8 PASS** (`out/ui-e2e-report.json`) | Clean graceful `WM_CLOSE` teardown (`exitCode=0`), zero host profile pollution | Both modes verified clean on exit |
+| **Idle NTP (`S1` / UI E2E Gate)** | `7` procs · `432.99 MB` Total WS (`A1-cold`) | **618.3 ms** cold visible HWND (`5505180`) · **7 procs** · **55.54 MB** Host WS · **445.43 MB** Total WS (`S1-warm`: **391.04 MB** WS / **243.13 MB** Private; `S1-cold`: **418.69 MB** WS / **303.69 MB** Private) | **8/8 UI E2E Gate PASS** (`1336x849` / `2576x1393` maximize-restore, `361px` sidebar, `leftovers=0`, `profileLockReleased=true`, `exitCode=0`) |
+| **Active `example.com` (`S2-example`)** | `13` procs · `786.58 MB` Total WS · `532.02 MB` Private (`A2-example`) | **8 procs** · **483.78 MB** Total WS · **281.20 MB** Private (`137.8 ms` boot) | **-38.5%** processes · **-302.80 MB (-38.5%)** Total WS · **-250.82 MB (-47.1%)** Private · `exitCode=0` |
+| **Active `wikipedia.org` (`S3-wikipedia`)** | `13` procs · `902.70 MB` Total WS · `631.53 MB` Private (`A3-wikipedia`) | **8 procs** · **575.21 MB** Total WS · **350.96 MB** Private (`137.9 ms` boot) | **-38.5%** processes · **-327.49 MB (-36.3%)** Total WS · **-280.57 MB (-44.4%)** Private · `exitCode=0` |
 
-### 1.2 Why Dual-Mode Exists & How `SharedTabEnvManager` Minimizes WebView2 Overhead
-1. **Mode A (`aura-webview`, Default):** Maintains `persist:chrome` for the Aura Glass React 19 Chrome UI alongside **`SharedTabEnvManager`** for web content tabs, keeping Total WS at **446.9 MB** across **7 processes** while delivering the full web-rendered Chrome experience (`ExtensionsPage`, `ProfileSwitcherPopover`, docked `SidebarAppWebView`, `aether-mica`).
-2. **Mode B (`--native-shell` / `shellEngine: "native-d2d"`):** Renders the Chrome shell via **Direct2D + DirectWrite + D3D11 + DirectComposition** (`crates/aether-shell-native`), eliminating Chrome/NTP WebView2 processes on startup to achieve **457.6 ms** cold boot, **1 process**, **82.0 MB** Total WS, and **85.83 MB** Total Private.
-3. **`SharedTabEnvManager` Environment Pooling:** Instead of spawning a separate WebView2 environment per workspace, `SharedTabEnvManager` uses `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`) over a **single shared Direct HTTP/3 QUIC environment (`--enable-quic`)** and a **lazy Tunneled environment** with live migration and lazy spare pre-warming.
+### 1.2 How `SharedTabEnvManager` Unifies Chrome & Web Tabs in One `direct_env`
+1. **Single-Engine `direct_env` Unification:** `SharedTabEnvManager` hosts `chrome_webview` (`SetProfileName("aether-chrome")`, with the `aether-chrome://` custom scheme registered **only** on `direct_env`) alongside user web tabs inside one shared WebView2 browser/GPU/network/storage process tree—eliminating the duplicate `browser`, `gpu`, `network`, `storage`, and `crashpad` processes previously spawned by a separate Chrome WebView2 environment (**13 → 8** processes on active pages, **-38.5%**).
+2. **Non-Destructive Profile Continuity & Unified UDF:** `resolve_shared_tab_storage_layout` reuses existing v2.6.8 `WebView2Profile` data in-place (mapping `ws-default` to WebView2's `Default` profile) or `Profiles/shared-tabs/direct` (`SetProfileName("ws-<id>")` + `SetIsInPrivateModeEnabled`), unifying Direct (`--enable-quic`) and lazy Tunneled modes over a shared UDF with `BrowserProcessExited` flush waits (`DEFAULT_ENV_SHUTDOWN_TIMEOUT`, `2500 ms`).
+3. **Pure-Rust Win32 Frame & DWM Compositor (`crates/aether-shell-native`):** Provides `WM_NCHITTEST` / Snap Layouts, deterministic shell geometry, and DWM Mica / Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy`) with zero Direct2D/D3D11 chrome renderer overhead.
 
 ---
 
@@ -57,7 +53,7 @@ Instead of waking on a fixed 250 ms (`4 Hz`) timer, the background governance ti
 
 ### 2.3 Tier 2 — Full Tab Hibernation (Complete WebView Destruction)
 - **Trigger:** When a background tab remains idle past `policy.hibernate_after_minutes`, when the **RAM Hard Limit** selects heaviest idle tabs (`select_tabs_for_ram_limit`), or on manual **Hibernate / Hibernate All Inactive (`Ctrl+Shift+E`)**.
-- **Mechanism:** Destroys the child `ICoreWebView2Controller` completely, terminating its OS renderer process and reclaiming **100%** of its renderer RAM (**0 MB renderer RAM**; only lightweight tab metadata remains in Rust). Clicking the tab recreates a fresh child WebView2 in its workspace container (`Profiles/<partition>/`).
+- **Mechanism:** Destroys the child `ICoreWebView2Controller` completely, terminating its OS renderer process and reclaiming **100%** of its renderer RAM (**0 MB renderer RAM**; only lightweight tab metadata remains in Rust). Clicking the tab recreates a fresh child WebView2 in its `SharedTabEnvManager` workspace profile (`WebView2Profile` or `Profiles/shared-tabs/direct`).
 
 ---
 
@@ -105,9 +101,9 @@ Configurable live in both `EcoPopover` and `PerformancePage` (`perf:update-limit
 - **`DohConnPool` (`crates/aether-tunnel/src/doh.rs`):** Maintains a persistent HTTP/1.1 keep-alive TLS connection pool (**max 4 idle streams per endpoint**, **45 s TTL**), eliminating repeated TCP+TLS handshakes on DoH lookups.
 - **64 KiB Proxy Relay Buffers (`crates/aether-tunnel/src/proxy.rs`):** HTTP/CONNECT relaying uses 64 KiB stream buffers with `flush_per_chunk` enabled strictly for Tor `DataStream` (avoiding unnecessary syscall flushes on raw `TcpStream` relays).
 
-### 5.3 `SharedTabEnvManager` HTTP/3 QUIC Pooling & Native Occlusion Tuning
-- **Shared Direct HTTP/3 QUIC Environment (`--enable-quic`) + Lazy Tunneled Env:** `SharedTabEnvManager` pools workspaces into a single Direct HTTP/3 QUIC WebView2 environment via `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`), initializing the Tunneled environment lazily only when needed (with live migration and lazy spare pre-warming).
-- **Offline Chrome UI Bloat Stripping (`window_manager.rs`):** In Mode A (`aura-webview`), the `persist:chrome` WebView2 strips unnecessary Edge cloud/SmartScreen/WebOOUI/Privacy Sandbox bloat since it loads only local embedded `aether-chrome://localhost` assets.
+### 5.3 `SharedTabEnvManager` HTTP/3 QUIC Pooling, Teardown Flush & Native Occlusion Tuning
+- **Shared Direct HTTP/3 QUIC Environment (`--enable-quic`) + Lazy Tunneled Env:** `SharedTabEnvManager` hosts `chrome_webview` (`SetProfileName("aether-chrome")`) and workspace tabs (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`) inside a single unified `direct_env`, initializing `tunneled_env` lazily only when needed (with live migration, lazy spare pre-warming, and `BrowserProcessExited` flush wait via `DEFAULT_ENV_SHUTDOWN_TIMEOUT` + bounded `MAX_PUMP_MSGS_PER_SLICE = 64` to avoid nested `WM_PAINT` teardown livelocks).
+- **Chrome UI Process & Reputation Exemption (`env_manager.rs`, `browser/mod.rs`, `process_attribution.rs`):** `chrome_webview` disables SmartScreen reputation checks (`ICoreWebView2Settings8::SetIsReputationCheckingRequired(false)`) since it serves only embedded `aether-chrome://localhost` assets. `filter_chrome_process_pids` protects shared non-renderer processes and `aether-chrome` renderers from Eco trimming without excluding web tab renderers, and `is_chrome_ui_renderer` excludes Chrome UI renderers from per-tab attribution.
 - **Native Occlusion & Opt-In Site Isolation (`theme_eco.rs`):** Native Chromium **`CalculateNativeWinOcclusion`** is restored (not disabled), allowing Windows/Chromium to occlude hidden windows automatically. **`StrictOriginIsolation`** is opt-in (`false` by default) to avoid multiplying renderer process counts for average multi-tab workloads.
 
 ---
@@ -128,10 +124,10 @@ Configurable live in both `EcoPopover` and `PerformancePage` (`perf:update-limit
 
 ---
 
-## 7. Aura Glass + Hardware DWM Mica UI & Protocol Caches (`src/renderer/`)
+## 7. Quiet Native Craft v3.1 + Hardware DWM Mica UI & Protocol Caches (`src/renderer/`)
 
 - **`aether-chrome://localhost/favicon/<hash>` & `/thumb/<tab_id>` LRU Protocol Caches (`assets.rs`):** Incoming `data:image/...;base64,...` favicons are decoded once into a bounded **256-entry LRU cache** keyed by SHA-256 hash (`/favicon/<sha256>`), while `CapturePreview` live PNG tab thumbnails stream via `aether-chrome://localhost/thumb/<tab_id>` from a bounded **24-entry / 6 MB LRU** cache—eliminating base64 IPC payload churn.
-- **Hardware Windows 11 DWM Mica Backdrop (`html.aether-mica`):** Uses native Windows 11 DWM Mica composition (`applyMicaBackdrop` / `index.css`) with **zero `backdrop-filter: blur`** and **0 `transition-all` / `transition-[width]` animations**, preventing layout-thrashing compositor stalls.
+- **Instant-Paint Boot Script & Hardware Windows 11 DWM Mica Backdrop (`env_manager.rs`, `html.aether-mica`):** `build_chrome_boot_script` injects `data-theme`, `html.aether-mica`, `.dark`/`.theme-*`, `.eco-reduced-motion`, `--aether-accent` (`'cobalt'` default), and `window.__AETHER_BOOT__` via `AddScriptToExecuteOnDocumentCreated` before first paint, paired with native Windows 11 DWM Mica composition (`Win32DwmCompositor`, `DwmWindowPolicy`), **zero `backdrop-filter: blur`**, and **0 `transition-all` / `transition-[width]` animations** (enforced by `tests/v31-quiet-native-craft.test.tsx`).
 - **`TabMetricsContext` Decoupling (`event:tab-metrics-updated`):** Per-tab CPU/RAM metrics stream over `event:tab-metrics-updated` directly into **`TabMetricsContext`** (`contexts.ts`), decoupling periodic telemetry ticks from `TabsCoreContext` and eliminating chrome re-render storms.
 - **Granular Split React Contexts + Conditional Lazy Mounting:** High-frequency slices (`MetricsContext`, `TabMetricsContext`, `ShieldStatsContext`, `StatusBarContext`, `FocusTimerContext`, `ToastListContext`, `OmniboxOverlayContext`, `CutoutVersionContext`) are isolated from `SettingsCoreContext`, `TabsCoreContext`, `TabsRefContext`, `OverlayCoreContext`, `TunnelContext`, and `AppUpdateContext`, and all floating popovers/modals mount lazily only when open.
 - **Eco Motion Discipline (`index.css`):** `Eco` keeps smooth micro-transitions active; **`.eco-reduced-motion`** and `backdrop-filter: none !important` are reserved strictly for **`Ultra-Eco`**, `.high-contrast`, and `@media (prefers-reduced-motion: reduce)`.
