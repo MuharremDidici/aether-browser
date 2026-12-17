@@ -819,12 +819,13 @@ impl BrowserEngine {
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
                     let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let (vault_path, auto_lock_min, start_gen) = {
+                    let (vault_path, auto_lock_min, start_gen, prev_salt) = {
                         let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
                         (
                             guard.vault_file_path().to_path_buf(),
                             guard.auto_lock_minutes(),
                             write_gen.load(Ordering::Acquire),
+                            guard.kdf_salt(),
                         )
                     };
                     let mut staged = aether_vault::PasswordVault::new(vault_path);
@@ -834,11 +835,17 @@ impl BrowserEngine {
                     let status = {
                         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
                         let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
+                        let profile_dir = vault_profile_dir(guard.vault_file_path());
                         if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
+                            if matches!(res, Ok(true))
+                                && prev_salt.is_some()
+                                && prev_salt != staged.kdf_salt()
+                            {
+                                wipe_vault_hello_state(&profile_dir);
+                            }
                             staged.set_auto_lock_minutes(guard.auto_lock_minutes());
                             *guard = staged;
                         }
-                        let profile_dir = vault_profile_dir(guard.vault_file_path());
                         enriched_vault_status(&profile_dir, &guard)
                     };
                     let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
@@ -993,7 +1000,7 @@ impl BrowserEngine {
                         start_gen,
                         initialized,
                         is_v2,
-                        salt,
+                        mut salt,
                         existing_key,
                     ) = {
                         let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
@@ -1040,10 +1047,15 @@ impl BrowserEngine {
                         let res = staged.unlock(&master_password);
                         aether_vault::zeroize_string(&mut master_password);
                         let derived = staged.derived_key_for_hello();
+                        let updated_salt = staged.kdf_salt();
                         let status = {
                             let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
                             let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
                             if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
+                                if matches!(res, Ok(true)) && salt.is_some() && salt != updated_salt
+                                {
+                                    wipe_vault_hello_state(&profile_dir);
+                                }
                                 staged.set_auto_lock_minutes(guard.auto_lock_minutes());
                                 *guard = staged;
                             }
@@ -1051,7 +1063,10 @@ impl BrowserEngine {
                         };
                         match res {
                             Ok(true) => match derived {
-                                Some(k) => k,
+                                Some(k) => {
+                                    salt = updated_salt;
+                                    k
+                                }
                                 None => {
                                     let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
                                     let _ = proxy.send_event(UserEvent::ResolveIpc {

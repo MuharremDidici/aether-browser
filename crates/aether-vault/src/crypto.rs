@@ -100,10 +100,40 @@ pub(crate) fn random_salt() -> [u8; SALT_LEN] {
     salt
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VaultMacMatch {
+    Current,
+    LegacyV2NoTimestamp,
+    LegacyV1NoMac,
+}
+
+pub(crate) fn verify_v2_vault_mac(
+    persisted: &PersistedVaultFile,
+    key: &[u8; KEY_LEN],
+) -> Option<VaultMacMatch> {
+    let stored_mac = persisted.integrity_mac.as_deref()?;
+    let expected_mac = compute_vault_mac(persisted, key);
+    if constant_time_eq(stored_mac.as_bytes(), expected_mac.as_bytes()) {
+        return Some(VaultMacMatch::Current);
+    }
+    // Backwards compatibility for v2.0.0–v2.6.4 vaults created before commit `07b3517` added
+    // `updated_at` to `compute_vault_mac` (without bumping `VAULT_VERSION`). Modern vaults
+    // still fail both checks if `updated_at`, entries, KDF, or verifier are tampered with.
+    if persisted.cards.is_empty() && persisted.addresses.is_empty() {
+        let legacy_mac = compute_vault_mac_legacy_v2_no_timestamp(persisted, key);
+        if constant_time_eq(stored_mac.as_bytes(), legacy_mac.as_bytes()) {
+            return Some(VaultMacMatch::LegacyV2NoTimestamp);
+        }
+    }
+    None
+}
+
+pub(crate) type VerifiedVaultKey = (Zeroizing<[u8; KEY_LEN]>, VaultMacMatch);
+
 pub(crate) fn verify_persisted_password(
     persisted: &PersistedVaultFile,
     password: &str,
-) -> Result<Option<Zeroizing<[u8; KEY_LEN]>>, String> {
+) -> Result<Option<VerifiedVaultKey>, String> {
     validate_kdf_meta(&persisted.kdf)?;
 
     let salt = B64
@@ -137,17 +167,16 @@ pub(crate) fn verify_persisted_password(
         return Ok(None);
     }
 
-    if is_v2 {
-        let Some(ref stored_mac) = persisted.integrity_mac else {
+    let mac_match = if is_v2 {
+        let Some(matched) = verify_v2_vault_mac(persisted, &candidate_key) else {
             return Ok(None);
         };
-        let expected_mac = compute_vault_mac(persisted, &candidate_key);
-        if !constant_time_eq(stored_mac.as_bytes(), expected_mac.as_bytes()) {
-            return Ok(None);
-        }
-    }
+        matched
+    } else {
+        VaultMacMatch::LegacyV1NoMac
+    };
 
-    Ok(Some(candidate_key))
+    Ok(Some((candidate_key, mac_match)))
 }
 
 fn decrypt_persisted_collection<T, FId, FAad, FZero>(
@@ -513,6 +542,23 @@ pub(crate) fn compute_vault_mac(
     persisted: &PersistedVaultFile,
     master_key: &[u8; KEY_LEN],
 ) -> String {
+    compute_vault_mac_inner(persisted, master_key, true)
+}
+
+/// Computes the legacy v2.0.0–v2.6.4 whole-vault HMAC-SHA256 format (pre-`07b3517`), which
+/// omitted `updated_at` and predated encrypted `cards`/`addresses`.
+pub(crate) fn compute_vault_mac_legacy_v2_no_timestamp(
+    persisted: &PersistedVaultFile,
+    master_key: &[u8; KEY_LEN],
+) -> String {
+    compute_vault_mac_inner(persisted, master_key, false)
+}
+
+fn compute_vault_mac_inner(
+    persisted: &PersistedVaultFile,
+    master_key: &[u8; KEY_LEN],
+    include_updated_at: bool,
+) -> String {
     let mut subkey_hasher = Sha256::new();
     subkey_hasher.update(b"aether-vault-integrity-mac-key-v2");
     subkey_hasher.update(master_key);
@@ -527,7 +573,9 @@ pub(crate) fn compute_vault_mac(
     msg.extend_from_slice(&persisted.kdf.r.to_le_bytes());
     msg.extend_from_slice(&persisted.kdf.p.to_le_bytes());
     msg.extend_from_slice(&(persisted.kdf.key_len as u64).to_le_bytes());
-    msg.extend_from_slice(&persisted.updated_at.to_le_bytes());
+    if include_updated_at {
+        msg.extend_from_slice(&persisted.updated_at.to_le_bytes());
+    }
     msg.extend_from_slice(persisted.verifier.iv.as_bytes());
     msg.push(0);
     msg.extend_from_slice(persisted.verifier.ciphertext.as_bytes());
@@ -545,7 +593,7 @@ pub(crate) fn compute_vault_mac(
         msg.push(0);
     }
 
-    if !persisted.cards.is_empty() || !persisted.addresses.is_empty() {
+    if include_updated_at && (!persisted.cards.is_empty() || !persisted.addresses.is_empty()) {
         msg.extend_from_slice(b"aether-vault:v2:cards-addresses");
         for collection in [&persisted.cards, &persisted.addresses] {
             let mut sorted: Vec<&PersistedVaultEntry> = collection.iter().collect();
@@ -565,6 +613,32 @@ pub(crate) fn compute_vault_mac(
     let mut tag = hmac_sha256(&mac_key, &msg);
     mac_key.zeroize();
     msg.zeroize();
+    let encoded = B64.encode(tag);
+    tag.zeroize();
+    encoded
+}
+
+/// Computes the legacy v2.6.8–v2.9.2 salt-keyed lockout MAC (`aether-vault:lockout:v1:`)
+/// for one-time migration when upgrading a profile that has not yet created `vault.lockout.key`.
+pub(crate) fn compute_lockout_mac_legacy_v1(
+    salt_context: &str,
+    failed_attempts: u32,
+    locked_until_ms: Option<u64>,
+    last_attempt_ms: Option<u64>,
+) -> String {
+    let mut msg = Zeroizing::new(Vec::with_capacity(64 + salt_context.len()));
+    msg.extend_from_slice(b"aether-vault:lockout:v1:");
+    msg.extend_from_slice(salt_context.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(&failed_attempts.to_le_bytes());
+    msg.extend_from_slice(&locked_until_ms.unwrap_or(0).to_le_bytes());
+    msg.push(u8::from(locked_until_ms.is_some()));
+    msg.extend_from_slice(&last_attempt_ms.unwrap_or(0).to_le_bytes());
+    msg.push(u8::from(last_attempt_ms.is_some()));
+
+    let mut mac_key: [u8; 32] = Sha256::digest(salt_context.as_bytes()).into();
+    let mut tag = hmac_sha256(&mac_key, &msg);
+    mac_key.zeroize();
     let encoded = B64.encode(tag);
     tag.zeroize();
     encoded
