@@ -12,6 +12,7 @@ import {
   GlobeLock,
   History,
   Palette,
+  Plus,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -63,7 +64,9 @@ import {
 } from '../omnibox/omniboxUtils';
 import { NtpCustomizer } from './newtab/NtpCustomizer';
 import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
+import { NtpBentoGrid } from './newtab/NtpBentoGrid';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
+import { setPrivatePendingAiPrompt } from '../panels/AiAssistantPanel';
 import {
   BACKDROP_KEY,
   BACKDROPS,
@@ -88,7 +91,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { setCommandPaletteOpen, setActivePopover } = useOverlayCore();
+  const { setCommandPaletteOpen, setActivePopover, setSidebarPanel } = useOverlayCore();
   const {
     tabs,
     activeTab,
@@ -164,6 +167,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const enginePickerRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => new Date());
+  const [bentoEditing, setBentoEditing] = useState(false);
   const [dials, setDials] = useState<QuickDial[]>(() => loadQuickDials());
   const [backdrop, setBackdrop] = useState<BackdropId>(() => loadBackdrop());
   const [importCtaDismissed, setImportCtaDismissed] = useState<boolean>(() => {
@@ -678,7 +682,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
   const stageBackdropClass = isPrivateMode
     ? 'aether-private-ntp text-chrome'
-    : `bg-chrome-bg text-chrome ${
+    : `bg-[var(--aether-tonal-surface-lowest)] text-chrome ${
         effectiveWallpaperUrl || activeBackdrop.backgroundImage
           ? ''
           : activeBackdrop.id === 'minimal'
@@ -714,8 +718,8 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       )}
 
       <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 sm:px-10 py-4 sm:py-5">
-        <div className="max-w-3xl w-full mx-auto space-y-7 my-auto py-4">
-          {/* Optical Clock & Greeting or Calm Private Shield Hero */}
+        <div className="max-w-5xl w-full mx-auto space-y-7 my-auto py-3">
+          {/* Editorial Greeting Header or Calm Private Shield Hero */}
           {isPrivateMode ? (
             <div className="text-center space-y-2.5 select-none">
               <div className="w-12 h-12 mx-auto rounded-full bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] flex items-center justify-center">
@@ -731,30 +735,52 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
               </div>
             </div>
           ) : (
-            widgets.showClock && (
-              <div className="text-center space-y-1.5 select-none">
-                <div className="text-[52px] sm:text-[60px] font-light tracking-[-0.035em] tabular-nums leading-[1.05] text-chrome">
-                  {timeStr}
+            <div className="flex flex-wrap items-end justify-between gap-4 select-none">
+              {widgets.showClock ? (
+                <div className="space-y-1">
+                  <div className="font-mono text-[11.5px] font-semibold tracking-wider text-[var(--aether-tonal-teal)] uppercase tabular-nums">
+                    {dateStr} · {timeStr}
+                  </div>
+                  <h1 className="font-display text-[28px] sm:text-[34px] font-bold tracking-[-0.03em] leading-tight text-chrome">
+                    {greeting}
+                  </h1>
                 </div>
-                <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-normal tracking-tight">
-                  <span>{greeting}</span>
-                  <span aria-hidden="true" className="opacity-40">
-                    ·
-                  </span>
-                  <span className="capitalize">{dateStr}</span>
-                </div>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setBentoEditing((v) => !v)}
+                  className={`h-9 px-3.5 rounded-[10px] text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    bentoEditing
+                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                      : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{bentoEditing ? t('bento.doneEditing') : t('bento.customize')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomizeOpen(true)}
+                  className="h-9 px-3.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-opacity"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t('bento.addWidget')}</span>
+                </button>
               </div>
-            )
+            </div>
           )}
 
           {/* Single Clean Search Capsule */}
-          <div className="max-w-xl mx-auto">
+          <div className={isPrivateMode ? 'max-w-xl mx-auto' : 'w-full'}>
             <form onSubmit={handleSearch} className="relative">
               <div
-                className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-3.5 rounded-[12px] border transition-[border-color,box-shadow,background-color] ${
+                className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-full border transition-[border-color,box-shadow,background-color] ${
                   isPrivateMode
                     ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
-                    : 'border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
+                    : '!bg-[var(--aether-tonal-surface-low)] !bg-none border-transparent focus-within:!bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
                 }`}
               >
                 <div ref={enginePickerRef} className="relative shrink-0">
@@ -976,6 +1002,29 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                   onOpenUrl={openUrl}
                 />
               )}
+
+              {/* Customizable Bento Widget Grid */}
+              <NtpBentoGrid
+                isPrivateMode={isPrivateMode}
+                recentHistory={recentHistory}
+                closedTabsCount={closedTabs.length}
+                editing={bentoEditing}
+                onToggleEditing={() => setBentoEditing((v) => !v)}
+                hideToolbar
+                onOpenUrl={openUrl}
+                onReopenClosed={() =>
+                  void api.tabs
+                    .reopenClosed()
+                    .catch(() => showToast(t('common.actionFailed'), 'error'))
+                }
+                onOpenTunnel={() => setActivePopover('tunnel')}
+                onOpenAi={(prompt) => {
+                  if (prompt) {
+                    setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
+                  }
+                  setSidebarPanel('ai');
+                }}
+              />
 
               {/* Optional Jump Back In Strip (only when ntpWidgets.showRecent === true; default hidden) */}
               {showRecentStrip && (recentHistory.length > 0 || closedTabs.length > 0) && (

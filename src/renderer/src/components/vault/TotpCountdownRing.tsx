@@ -58,7 +58,7 @@ export const TotpCountdownRing: React.FC<{
           cy={size / 2}
           r={r}
           fill="none"
-          stroke="var(--aether-border-strong)"
+          stroke="var(--aether-tonal-surface-highest, var(--aether-border-strong))"
           strokeWidth={stroke}
         />
         <circle
@@ -66,7 +66,7 @@ export const TotpCountdownRing: React.FC<{
           cy={size / 2}
           r={r}
           fill="none"
-          stroke={urgent ? 'var(--aether-danger-fg)' : 'var(--aether-success-fg)'}
+          stroke={urgent ? 'var(--aether-danger-fg)' : 'var(--aether-tonal-teal)'}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -76,7 +76,7 @@ export const TotpCountdownRing: React.FC<{
       </svg>
       <span
         className={`absolute text-[9px] font-mono font-bold tabular-nums ${
-          urgent ? 'text-[var(--aether-danger-fg)]' : 'text-chrome-muted'
+          urgent ? 'text-[var(--aether-danger-fg)]' : 'text-[var(--aether-tonal-teal)]'
         }`}
       >
         {liveRemaining}

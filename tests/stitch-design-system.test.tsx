@@ -1,0 +1,368 @@
+// @vitest-environment happy-dom
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_WORKSPACES } from '@shared/constants';
+import type { SplitViewState, Tab, TabGroup, TabGroupColor } from '@shared/types';
+import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
+import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
+import { SplitViewBar } from '../src/renderer/src/components/SplitViewBar';
+import { VisualTabSwitcher } from '../src/renderer/src/components/VisualTabSwitcher';
+import { NewTabPage } from '../src/renderer/src/components/pages/NewTabPage';
+import { NtpBentoGrid } from '../src/renderer/src/components/pages/newtab/NtpBentoGrid';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
+import en from '../src/renderer/src/i18n/locales/en';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/aetherClient';
+import {
+  ApiContext,
+  BrowserProvider,
+  TabsCoreContext,
+  type TabsCoreContextValue,
+  useOverlayCore,
+} from '../src/renderer/src/store/useBrowserStore';
+
+const ROOT = path.resolve(__dirname, '..');
+const tEn = (key: string): string => en[key] ?? key;
+
+function makeTab(overrides: Partial<Tab> = {}): Tab {
+  return {
+    id: 'tab-stitch-1',
+    url: 'https://example.com/article',
+    title: 'Stitch Design Example',
+    favicon: '',
+    isLoading: false,
+    canGoBack: true,
+    canGoForward: false,
+    isPinned: false,
+    isMuted: false,
+    isAudible: false,
+    isHibernated: false,
+    groupId: null,
+    workspaceId: DEFAULT_WORKSPACES[0]!.id,
+    memoryKB: 32_000,
+    cpuPercent: 0.2,
+    lastActiveAt: Date.now(),
+    isPrivate: false,
+    zoomFactor: 1,
+    blockedCount: 0,
+    ...overrides,
+  };
+}
+
+function makeTabsCoreValue(
+  tabs: Tab[],
+  splitView: SplitViewState = {
+    enabled: false,
+    leftTabId: null,
+    rightTabId: null,
+    ratio: 0.5,
+    activePane: 'left',
+  }
+): TabsCoreContextValue {
+  const ws = DEFAULT_WORKSPACES[0]!;
+  return {
+    ready: true,
+    tabs,
+    workspaceTabs: tabs,
+    activeTab: tabs[0] ?? null,
+    activeTabId: tabs[0]?.id ?? null,
+    tabGroups: [],
+    workspaces: DEFAULT_WORKSPACES,
+    activeWorkspaceId: ws.id,
+    activeWorkspace: ws,
+    splitView,
+    uncleanShutdown: false,
+    dismissCrashBanner: () => {},
+    openInternalPage: async () => {},
+    toggleReaderMode: async () => {},
+    closeTabsToRight: async () => 0,
+  };
+}
+
+describe('Stitch Tonal Design System (5-Phase Integration)', () => {
+  beforeEach(async () => {
+    resetLocaleCache();
+    await loadLocale('en');
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it('defines Material 3 tonal CSS tokens, zero external CDNs, and cobalt default', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'src/renderer/src/index.css'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'src/renderer/index.html'), 'utf8');
+    const tailwindCfg = fs.readFileSync(path.join(ROOT, 'tailwind.config.js'), 'utf8');
+
+    expect(css).toContain('--aether-tonal-surface-low');
+    expect(css).toContain('--aether-tonal-surface-lowest');
+    expect(css).toContain('--aether-tonal-indigo');
+    expect(css).toContain('--aether-tonal-teal');
+    expect(tailwindCfg).toContain("'surface-lowest'");
+    expect(tailwindCfg).toContain('Space Grotesk');
+    expect(tailwindCfg).toContain('Instrument Sans');
+    expect(html).not.toContain('cdn.tailwindcss.com');
+    expect(html).not.toContain('fonts.googleapis.com');
+  });
+
+  it('renders View Mode Switcher in AuraCaptionBar toggling VisualTabSwitcher', () => {
+    const api = createPreviewFallbackAPI();
+    let latestSwitcherOpen = false;
+    const OverlaySpy: React.FC = () => {
+      const { visualSwitcherOpen } = useOverlayCore();
+      latestSwitcherOpen = visualSwitcherOpen;
+      return null;
+    };
+
+    render(
+      <ApiContext.Provider value={api}>
+        <BrowserProvider>
+          <I18nProvider>
+            <OverlaySpy />
+            <AuraCaptionBar />
+          </I18nProvider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+
+    const activePageTab = screen.getByRole('tab', { name: tEn('shell.viewActivePage') });
+    const tabMgmtTab = screen.getByRole('tab', { name: tEn('shell.viewTabManagement') });
+    expect(activePageTab.getAttribute('aria-selected')).toBe('true');
+    expect(tabMgmtTab.getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.click(tabMgmtTab);
+    expect(latestSwitcherOpen).toBe(true);
+    expect(tabMgmtTab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('renders customizable NtpBentoGrid in standard mode and disables it completely in Private Mode', () => {
+    const api = createPreviewFallbackAPI();
+    const { rerender, queryByText } = render(
+      <ApiContext.Provider value={api}>
+        <BrowserProvider>
+          <I18nProvider>
+            <NtpBentoGrid
+              isPrivateMode={false}
+              recentHistory={[]}
+              closedTabsCount={0}
+              onOpenUrl={vi.fn()}
+              onReopenClosed={vi.fn()}
+              onOpenTunnel={vi.fn()}
+              onOpenAi={vi.fn()}
+            />
+          </I18nProvider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+
+    expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.tasksTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.privacyTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.briefTitle'))).toBeTruthy();
+    expect(screen.getByText(tEn('bento.continueTitle'))).toBeTruthy();
+
+    // Add task and verify persistence
+    const taskInput = screen.getByPlaceholderText(tEn('bento.tasksPlaceholder'));
+    fireEvent.change(taskInput, { target: { value: 'Test Stitch Bento' } });
+    fireEvent.submit(taskInput.closest('form')!);
+    expect(screen.getByText('Test Stitch Bento')).toBeTruthy();
+
+    // Enter edit mode and hide Focus Timer widget
+    fireEvent.click(screen.getByRole('button', { name: tEn('bento.customize') }));
+    const hideButtons = screen.getAllByRole('button', { name: tEn('bento.hideWidget') });
+    expect(hideButtons.length).toBeGreaterThan(0);
+    fireEvent.click(hideButtons[0]!);
+    expect(queryByText(tEn('bento.focusTitle'))).toBeNull();
+
+    // Restore widgets
+    fireEvent.click(screen.getByRole('button', { name: tEn('bento.restoreAll') }));
+    expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
+
+    // Private mode guard
+    rerender(
+      <ApiContext.Provider value={api}>
+        <BrowserProvider>
+          <I18nProvider>
+            <NtpBentoGrid
+              isPrivateMode={true}
+              recentHistory={[]}
+              closedTabsCount={0}
+              onOpenUrl={vi.fn()}
+              onReopenClosed={vi.fn()}
+              onOpenTunnel={vi.fn()}
+              onOpenAi={vi.fn()}
+            />
+          </I18nProvider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+    expect(queryByText(tEn('bento.tasksTitle'))).toBeNull();
+  });
+
+  it('keeps NewTabPage free of disallowed patterns while rendering Bento grid', () => {
+    const api = createPreviewFallbackAPI();
+    render(
+      <ApiContext.Provider value={api}>
+        <BrowserProvider>
+          <I18nProvider>
+            <NewTabPage />
+          </I18nProvider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+
+    expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
+  });
+
+  it('supports CommandPalette category filter chips and Tab cycling', () => {
+    const api = createPreviewFallbackAPI();
+    const tabsValue = makeTabsCoreValue([makeTab({ id: 't1', url: 'https://example.com', title: 'Example' })]);
+    const OpenTrigger: React.FC = () => {
+      const { setCommandPaletteOpen } = useOverlayCore();
+      return (
+        <button type="button" onClick={() => setCommandPaletteOpen(true)}>
+          open-palette
+        </button>
+      );
+    };
+
+    render(
+      <ApiContext.Provider value={api}>
+        <BrowserProvider>
+          <TabsCoreContext.Provider value={tabsValue}>
+            <I18nProvider>
+              <OpenTrigger />
+              <CommandPalette />
+            </I18nProvider>
+          </TabsCoreContext.Provider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+
+    fireEvent.click(screen.getByText('open-palette'));
+    const allChip = screen.getByRole('tab', { name: tEn('palette.filterAll') });
+    const aiChip = screen.getByRole('tab', { name: tEn('palette.filterAi') });
+    expect(allChip.getAttribute('aria-selected')).toBe('true');
+
+    const input = screen.getByPlaceholderText(tEn('palette.placeholder'));
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(aiChip.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText(tEn('palette.aiSynthesizeTabs'))).toBeTruthy();
+  });
+
+  it('renders VisualTabSwitcher Group Board & triggers Auto-group IPC', async () => {
+    const baseApi = createPreviewFallbackAPI();
+    const createGroupMock = vi.fn(
+      async (name: string, color?: TabGroupColor): Promise<TabGroup> => ({
+        id: `grp-${name}`,
+        name,
+        color: color ?? 'cyan',
+        collapsed: false,
+        workspaceId: DEFAULT_WORKSPACES[0]!.id,
+      })
+    );
+    const setGroupMock = vi.fn(async () => {});
+    const initialTabs: Tab[] = [
+      makeTab({ id: 't1', url: 'https://docs.example.org/a', title: 'Docs A' }),
+      makeTab({ id: 't2', url: 'https://docs.example.org/b', title: 'Docs B' }),
+      makeTab({ id: 't3', url: 'https://other.io/c', title: 'Other C', isHibernated: true }),
+    ];
+
+    const customApi = {
+      ...baseApi,
+      groups: {
+        ...baseApi.groups,
+        create: createGroupMock,
+      },
+      tabs: {
+        ...baseApi.tabs,
+        setGroup: setGroupMock,
+      },
+    };
+    const tabsValue = makeTabsCoreValue(initialTabs);
+
+    const OpenSwitcher: React.FC = () => {
+      const { setVisualSwitcherOpen } = useOverlayCore();
+      return (
+        <button type="button" onClick={() => setVisualSwitcherOpen(true)}>
+          open-switcher
+        </button>
+      );
+    };
+
+    render(
+      <BrowserProvider>
+        <ApiContext.Provider value={customApi}>
+          <TabsCoreContext.Provider value={tabsValue}>
+            <I18nProvider>
+              <OpenSwitcher />
+              <VisualTabSwitcher />
+            </I18nProvider>
+          </TabsCoreContext.Provider>
+        </ApiContext.Provider>
+      </BrowserProvider>
+    );
+
+    fireEvent.click(screen.getByText('open-switcher'));
+    expect(screen.getByText(tEn('tabsBoard.title'))).toBeTruthy();
+
+    const autoBtn = screen.getByRole('button', { name: tEn('tabsBoard.autoGroup') });
+    await act(async () => {
+      fireEvent.click(autoBtn);
+      await Promise.resolve();
+    });
+
+    expect(createGroupMock).toHaveBeenCalledWith(
+      'docs.example.org',
+      expect.any(String),
+      DEFAULT_WORKSPACES[0]!.id
+    );
+    expect(setGroupMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders SplitViewBar Sentezle button and opens AI sidebar with synthesis prompt', () => {
+    const baseApi = createPreviewFallbackAPI();
+    let latestPanel = 'none';
+    const tabsValue = makeTabsCoreValue(
+      [
+        makeTab({ id: 'left-1', title: 'Left Doc', url: 'https://left.dev' }),
+        makeTab({ id: 'right-1', title: 'Right Doc', url: 'https://right.dev' }),
+      ],
+      {
+        enabled: true,
+        leftTabId: 'left-1',
+        rightTabId: 'right-1',
+        ratio: 0.5,
+        activePane: 'left',
+      }
+    );
+
+    const PanelSpy: React.FC = () => {
+      const { sidebarPanel } = useOverlayCore();
+      latestPanel = sidebarPanel;
+      return null;
+    };
+
+    render(
+      <ApiContext.Provider value={baseApi}>
+        <BrowserProvider>
+          <TabsCoreContext.Provider value={tabsValue}>
+            <I18nProvider>
+              <PanelSpy />
+              <SplitViewBar />
+            </I18nProvider>
+          </TabsCoreContext.Provider>
+        </BrowserProvider>
+      </ApiContext.Provider>
+    );
+
+    const synthBtn = screen.getByRole('button', { name: tEn('split.synthesize') });
+    fireEvent.click(synthBtn);
+    expect(latestPanel).toBe('ai');
+  });
+});

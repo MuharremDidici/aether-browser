@@ -115,7 +115,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         // Keep focus on the Omnibox input when interacting with the suggestions scrollbar
         if (e.button === 0) e.preventDefault();
       }}
-      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-50 min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-[12px] border border-chrome-strong`}
+      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-50 min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)]`}
     >
       <div className="max-h-[50vh] overflow-y-auto p-1.5 space-y-0.5">
         {suggestions.map((item, idx) => {
@@ -144,10 +144,10 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
                 onSelect(item);
               }}
               onMouseEnter={() => onHover(idx)}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-left transition-colors ${
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors ${
                 idx === selectedIndex
-                  ? 'bg-accent-soft text-chrome'
-                  : 'hover:bg-chrome-hover text-chrome'
+                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/20 text-chrome'
+                  : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
               }`}
             >
               <span className="shrink-0 w-4 h-4 flex items-center justify-center">
@@ -159,14 +159,14 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
                   {renderHighlightedText(item.title, inputValue)}
                 </div>
                 {item.subtitle && (
-                  <div className="text-[11px] text-chrome-muted truncate">
+                  <div className="font-mono text-[11px] text-chrome-muted truncate">
                     {renderHighlightedText(formatDisplaySubtitle(item.subtitle), inputValue)}
                   </div>
                 )}
               </div>
 
               {ws && wsColor && (
-                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-chrome-muted shrink-0">
+                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted shrink-0">
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{ backgroundColor: wsColor }}
@@ -176,19 +176,19 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               )}
 
               {item.type === 'calculator' && (
-                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] font-medium shrink-0">
+                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
                   <Copy className="w-3 h-3" /> {t('omnibox.copy')}
                 </span>
               )}
 
               {item.type === 'tab' && (
-                <span className="text-[10px] px-2 py-0.5 rounded-md bg-accent-soft text-accent font-medium shrink-0">
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
                   {t('omnibox.switchTab')}
                 </span>
               )}
 
               {item.type === 'bang' && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
                   {item.subtitle}
                 </span>
               )}
@@ -197,7 +197,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-chrome bg-chrome-surface/60 text-[11px] text-chrome-muted select-none">
+      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]/75 text-[10.5px] font-mono text-chrome-muted select-none">
         <div className="flex items-center gap-3 min-w-0 truncate">
           <span className="inline-flex items-center gap-1">
             <kbd className="aether-kbd">↑↓</kbd>

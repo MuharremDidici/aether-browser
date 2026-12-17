@@ -541,13 +541,13 @@ export const FindBar: React.FC = () => {
           handleClose();
         }
       }}
-      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-chrome-surface border-t border-chrome shrink-0 select-none"
+      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-[var(--aether-tonal-surface-low)] border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
     >
       <div
-        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-lg bg-chrome-input border transition-[border-color,box-shadow] ${
+        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-[box-shadow] ${
           hasNoMatches
-            ? 'border-[var(--aether-danger-border)] focus-within:border-[var(--aether-danger-fg)]'
-            : 'border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)]'
+            ? 'ring-1 ring-[var(--aether-danger-border)] focus-within:ring-2 focus-within:ring-[var(--aether-danger-fg)]'
+            : 'focus-within:ring-2 focus-within:ring-[var(--aether-tonal-indigo)]'
         }`}
       >
         <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
@@ -591,7 +591,9 @@ export const FindBar: React.FC = () => {
         title={t('find.matchCase')}
         onClick={() => setMatchCase((v) => !v)}
         className={`h-7 px-2 rounded-lg text-[11px] font-mono font-bold transition-colors ${
-          matchCase ? 'bg-accent text-[var(--aether-accent-fg)]' : 'btn-ghost'
+          matchCase
+            ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+            : 'btn-ghost hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         Aa
@@ -603,7 +605,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.prevMatch')}
         title={t('find.prevMatch')}
         onClick={() => findNext(false)}
-        className="btn-ghost w-7 h-7"
+        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
@@ -614,7 +616,7 @@ export const FindBar: React.FC = () => {
         aria-label={t('find.nextMatch')}
         title={t('find.nextMatch')}
         onClick={() => findNext(true)}
-        className="btn-ghost w-7 h-7"
+        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -623,7 +625,7 @@ export const FindBar: React.FC = () => {
         type="button"
         aria-label={t('common.close')}
         onClick={handleClose}
-        className="btn-ghost w-7 h-7"
+        className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
       >
         <X className="w-3.5 h-3.5" />
       </button>

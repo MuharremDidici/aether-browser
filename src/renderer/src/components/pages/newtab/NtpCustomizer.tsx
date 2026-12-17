@@ -155,16 +155,16 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={t('newtab.customize')}
-        className="surface-popover aether-pop-in relative z-10 w-[340px] max-w-[92vw] h-full bg-chrome-surface border-l border-chrome flex flex-col overflow-hidden"
+        className="surface-popover aether-pop-in relative z-10 w-[340px] max-w-[92vw] h-full bg-[var(--aether-tonal-surface-low)] flex flex-col overflow-hidden"
       >
         {/* Drawer Header */}
-        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-chrome shrink-0">
+        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-[var(--aether-border)] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
               <Palette className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-[14px] font-bold text-chrome truncate">
+              <h2 className="font-display text-[15px] font-bold tracking-[-0.02em] text-chrome truncate">
                 {t('newtab.customize')}
               </h2>
               <p className="text-[11px] text-chrome-muted truncate">
@@ -177,7 +177,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
             aria-label={t('common.close')}
             title={t('common.close')}
             onClick={() => onOpenChange(false)}
-            className="btn-ghost w-8 h-8 rounded-xl shrink-0"
+            className="btn-ghost w-8 h-8 rounded-[12px] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -186,11 +186,11 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* Widget Toggles */}
-          <section className="space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <section className="space-y-2.5">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {t('settings.layout')}
             </div>
-            <div className="rounded-2xl bg-chrome-bg border border-chrome divide-y divide-[var(--aether-border)] overflow-hidden">
+            <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] divide-y divide-[var(--aether-border)] overflow-hidden">
               {(
                 [
                   { key: 'showClock', label: t('newtab.showClock') },
@@ -218,10 +218,10 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
 
           {/* Ambient & Mesh Backdrops */}
           <section className="space-y-2.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {t('settings.ntpBackdrop')}
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               {BACKDROPS.map((b) => {
                 const label = getBackdropLabel(b, t);
                 const isSelected = backdrop === b.id && !safeWallpaperUrl;
@@ -231,14 +231,14 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => onSelectBackdrop(b.id)}
-                    className={`group relative flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-[background-color,border-color] ${
+                    className={`group relative flex flex-col gap-1.5 p-2.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
                       isSelected
-                        ? 'border-accent bg-accent-soft'
-                        : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
+                        ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                        : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >
                     <div
-                      className={`w-full h-11 rounded-lg border border-chrome overflow-hidden bg-chrome-surface ${
+                      className={`w-full h-11 rounded-[8px] border border-[var(--aether-border)] overflow-hidden bg-[var(--aether-tonal-surface)] ${
                         b.backgroundImage ? '' : b.className
                       }`}
                       style={
@@ -254,12 +254,12 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                     <div className="flex items-center justify-between gap-1 px-0.5">
                       <span
                         className={`text-[11.5px] truncate ${
-                          isSelected ? 'text-accent font-semibold' : 'text-chrome font-medium'
+                          isSelected ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome font-medium'
                         }`}
                       >
                         {label}
                       </span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                      {isSelected && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />}
                     </div>
                   </button>
                 );
@@ -272,9 +272,9 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="ntp-custom-wallpaper-input"
-                className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted"
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]"
               >
-                <ImageIcon className="w-3.5 h-3.5 text-accent" />
+                <ImageIcon className="w-3.5 h-3.5" />
                 {t('ntp.customWallpaper')}
               </label>
               <input
@@ -288,9 +288,9 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px] text-chrome font-medium"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome font-medium"
               >
-                <Upload className="w-3 h-3 text-accent" />
+                <Upload className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
                 {t('newtab.uploadImage')}
               </button>
             </div>
@@ -305,7 +305,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                 setUploadError('');
               }}
               placeholder={t('ntp.customWallpaperPlaceholder')}
-              className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
+              className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome outline-none"
             />
 
             {(showInvalid || uploadError) && (
@@ -316,7 +316,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
 
             {previewValidUrl && (
               <div
-                className="relative h-24 rounded-xl border border-chrome overflow-hidden flex items-center justify-center"
+                className="relative h-24 rounded-[14px] shadow-[var(--aether-shadow-rest)] overflow-hidden flex items-center justify-center"
                 style={{
                   backgroundImage: toCssBackgroundImageUrl(previewValidUrl),
                   backgroundSize: 'cover',
@@ -324,7 +324,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                 }}
               >
                 <div aria-hidden="true" className="absolute inset-0 bg-chrome-bg opacity-55" />
-                <span className="relative z-10 px-2.5 py-1 rounded-full bg-chrome-surface/90 border border-chrome text-[11px] font-semibold text-chrome">
+                <span className="relative z-10 px-2.5 py-1 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-semibold text-chrome">
                   {t('ntp.customWallpaper')}
                 </span>
               </div>
@@ -334,7 +334,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
               <button
                 type="submit"
                 disabled={trimmedInput.length > 0 && !previewValidUrl}
-                className="flex-1 px-3 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+                className="flex-1 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-40"
               >
                 {t('ntp.customWallpaperApply')}
               </button>
@@ -349,7 +349,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                   }}
                   aria-label={t('ntp.customWallpaperClear')}
                   title={t('ntp.customWallpaperClear')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-medium hover:opacity-90"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-medium hover:opacity-90"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   {t('ntp.customWallpaperClear')}

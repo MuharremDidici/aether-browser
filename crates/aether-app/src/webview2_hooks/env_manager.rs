@@ -26,6 +26,23 @@ pub const DEFAULT_ENV_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
 /// re-arming cycle during `WindowEvent::CloseRequested`).
 pub(crate) const MAX_PUMP_MSGS_PER_SLICE: usize = 64;
 
+/// Maps an asynchronous WebView2 COM completion callback `(error_code, value)` into a single
+/// `Result` so callers never early-return before sending on their `mpsc::Sender` (which would
+/// deadlock `wait_with_pump`).
+pub(crate) fn resolve_com_completion<T, E>(
+    error_code: Result<(), E>,
+    value: Option<T>,
+    null_err: E,
+) -> Result<T, E> {
+    error_code.and_then(|()| value.ok_or(null_err))
+}
+
+/// Returns `true` only when a managed WebView2 environment handle exists and has zero live
+/// controllers remaining on it.
+pub(crate) fn should_release_managed_env(has_env: bool, live_controllers: usize) -> bool {
+    has_env && live_controllers == 0
+}
+
 /// Deterministic WebView2 UserDataFolder layout resolved for [`SharedTabEnvManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedTabStorageLayout {
@@ -475,8 +492,7 @@ mod imp {
     };
     use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-        WAIT_OBJECT_0, WPARAM,
+        CloseHandle, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
     };
     use windows::Win32::Globalization::{
         GetUserDefaultUILanguage, LCIDToLocaleName, LOCALE_ALLOW_NEUTRAL_NAMES, MAX_LOCALE_NAME,
@@ -950,9 +966,13 @@ mod imp {
             let env_opts: ICoreWebView2EnvironmentOptions = options.into();
             let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
                 move |error_code, environment| {
-                    error_code?;
-                    tx.send(environment.ok_or_else(|| windows::core::Error::from(E_POINTER)))
-                        .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+                    let res = resolve_com_completion(
+                        error_code,
+                        environment,
+                        windows::core::Error::from(E_POINTER),
+                    );
+                    let _ = tx.send(res);
+                    Ok(())
                 },
             ));
 
@@ -983,9 +1003,13 @@ mod imp {
         let (tx, rx) = mpsc::channel();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |error_code, controller| {
-                error_code?;
-                tx.send(controller.ok_or_else(|| windows::core::Error::from(E_POINTER)))
-                    .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+                let res = resolve_com_completion(
+                    error_code,
+                    controller,
+                    windows::core::Error::from(E_POINTER),
+                );
+                let _ = tx.send(res);
+                Ok(())
             },
         ));
 
@@ -1186,9 +1210,13 @@ mod imp {
         let (tx, rx) = mpsc::channel();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |error_code, controller| {
-                error_code?;
-                tx.send(controller.ok_or_else(|| windows::core::Error::from(E_POINTER)))
-                    .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
+                let res = resolve_com_completion(
+                    error_code,
+                    controller,
+                    windows::core::Error::from(E_POINTER),
+                );
+                let _ = tx.send(res);
+                Ok(())
             },
         ));
 
@@ -1794,11 +1822,17 @@ mod imp {
             if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
                 self.spare = None;
             }
+            if self.direct_env.is_none() {
+                return true;
+            }
+            let live = self.live_direct_controllers.load(Ordering::Acquire);
+            if !should_release_managed_env(true, live) {
+                return false;
+            }
             let Some(managed) = self.direct_env.take() else {
                 return true;
             };
-            let live = self.live_direct_controllers.load(Ordering::Acquire);
-            shutdown_managed_env_and_wait(managed, live, timeout)
+            shutdown_managed_env_and_wait(managed, 0, timeout)
         }
 
         /// Releases the Tunneled WebView2 environment and, when no controllers remain live on it,
@@ -1807,11 +1841,17 @@ mod imp {
             if self.spare.as_ref().is_some_and(|s| s.use_tunneled_env) {
                 self.spare = None;
             }
+            if self.tunneled_env.is_none() {
+                return true;
+            }
+            let live = self.live_tunneled_controllers.load(Ordering::Acquire);
+            if !should_release_managed_env(true, live) {
+                return false;
+            }
             let Some((_, managed)) = self.tunneled_env.take() else {
                 return true;
             };
-            let live = self.live_tunneled_controllers.load(Ordering::Acquire);
-            shutdown_managed_env_and_wait(managed, live, timeout)
+            shutdown_managed_env_and_wait(managed, 0, timeout)
         }
 
         /// Gracefully releases all managed WebView2 environments (spare, direct, tunneled) and
@@ -2417,9 +2457,10 @@ mod tests {
     use super::{
         build_direct_env_args, build_tunneled_env_args, controller_profile_name_for_options,
         env_custom_schemes, is_custom_protocol_request_uri, profile_name_for_tab,
-        resolve_shared_tab_storage_layout, rewrite_custom_protocol_url, sanitize_profile_name,
-        ChromeWebViewSpec, CustomSchemeConfig, SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
-        CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
+        resolve_com_completion, resolve_shared_tab_storage_layout, rewrite_custom_protocol_url,
+        sanitize_profile_name, should_release_managed_env, ChromeWebViewSpec, CustomSchemeConfig,
+        SharedTabEnvManager, TabEnvConfig, TabWebViewSpec, CHROME_PROFILE_NAME,
+        MAX_PUMP_MSGS_PER_SLICE,
     };
     use aether_core::models::ShieldConfig;
     use std::collections::HashSet;
@@ -3143,5 +3184,219 @@ mod tests {
             .is_dir());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn com_completion_errors_propagate_without_deadlock() {
+        assert_eq!(resolve_com_completion(Ok(()), Some(42), "null"), Ok(42));
+        assert_eq!(
+            resolve_com_completion::<i32, &str>(Ok(()), None, "null"),
+            Err("null")
+        );
+        assert_eq!(
+            resolve_com_completion(Err("com-err"), Some(42), "null"),
+            Err("com-err")
+        );
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::sync::mpsc;
+            use webview2_com::{
+                CreateCoreWebView2ControllerCompletedHandler,
+                CreateCoreWebView2EnvironmentCompletedHandler,
+            };
+            use windows::core::{Error as WinError, HRESULT};
+            use windows::Win32::Foundation::E_POINTER;
+
+            let err_hr = HRESULT(0x8007139Fu32 as i32);
+
+            let (env_tx, env_rx) = mpsc::channel();
+            let env_handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |error_code, environment| {
+                    let res =
+                        resolve_com_completion(error_code, environment, WinError::from(E_POINTER));
+                    let _ = env_tx.send(res);
+                    Ok(())
+                },
+            ));
+            let invoke_res = unsafe { env_handler.Invoke(err_hr, None) };
+            assert!(invoke_res.is_ok(), "handler Invoke must return Ok(())");
+            let received = env_rx
+                .try_recv()
+                .expect("environment handler must send error instead of leaving rx pending");
+            assert_eq!(received.unwrap_err().code(), err_hr);
+
+            let (ctrl_tx, ctrl_rx) = mpsc::channel();
+            let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                move |error_code, controller| {
+                    let res =
+                        resolve_com_completion(error_code, controller, WinError::from(E_POINTER));
+                    let _ = ctrl_tx.send(res);
+                    Ok(())
+                },
+            ));
+            let invoke_res = unsafe { ctrl_handler.Invoke(err_hr, None) };
+            assert!(
+                invoke_res.is_ok(),
+                "controller handler Invoke must return Ok(())"
+            );
+            let received = ctrl_rx
+                .try_recv()
+                .expect("controller handler must send error instead of leaving rx pending");
+            assert_eq!(received.unwrap_err().code(), err_hr);
+        }
+    }
+
+    #[test]
+    fn shutdown_env_retains_handle_while_controllers_are_live() {
+        assert!(!should_release_managed_env(true, 1));
+        assert!(!should_release_managed_env(true, 3));
+        assert!(should_release_managed_env(true, 0));
+        assert!(!should_release_managed_env(false, 0));
+        assert!(!should_release_managed_env(false, 1));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn live_tunnel_switch_with_chrome_webview_does_not_deadlock() {
+        use super::DEFAULT_ENV_SHUTDOWN_TIMEOUT;
+        use std::net::TcpListener;
+        use std::time::Duration;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::HBRUSH;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, HCURSOR, HICON,
+            WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        };
+
+        unsafe extern "system" fn host_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        let cls = w!("AETHER_TUNNEL_SWITCH_TEST_HOST");
+        let host = unsafe {
+            let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(host_wnd_proc),
+                hInstance: hinst,
+                hIcon: HICON::default(),
+                hCursor: HCURSOR::default(),
+                hbrBackground: HBRUSH::default(),
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc);
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                cls,
+                w!("tunnel-switch-test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .expect("CreateWindowExW")
+        };
+
+        struct Cleanup {
+            host: HWND,
+            root: std::path::PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.host);
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        let root =
+            std::env::temp_dir().join(format!("aether-tunnel-switch-e2e-{}", uuid::Uuid::new_v4()));
+        let data_root = root.join("Profiles").join("shared-tabs");
+        std::fs::create_dir_all(&data_root).unwrap();
+        let _cleanup = Cleanup {
+            host,
+            root: root.clone(),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind dummy proxy port");
+        let proxy_port = listener.local_addr().unwrap().port();
+
+        let mut mgr = SharedTabEnvManager::new(TabEnvConfig {
+            data_root,
+            enable_browser_extensions: true,
+            ..TabEnvConfig::default()
+        });
+
+        let chrome_spec = ChromeWebViewSpec {
+            initial_url: String::new(),
+            ..ChromeWebViewSpec::default()
+        };
+        let chrome_wv = mgr
+            .create_chrome_webview(host, chrome_spec)
+            .expect("create_chrome_webview");
+        assert!(mgr.has_direct_env());
+        assert_eq!(mgr.live_direct_controller_count(), 1);
+
+        let t_direct = mgr
+            .create_tab_webview(host, TabWebViewSpec::new("t-direct", "ws-default"))
+            .expect("create direct tab");
+        assert_eq!(mgr.live_direct_controller_count(), 2);
+
+        // Close the direct tab while chrome_webview stays open on direct_env
+        t_direct.close();
+        drop(t_direct);
+        assert_eq!(mgr.live_direct_controller_count(), 1);
+
+        // Reconciling Direct -> Tunneled must NOT drop direct_env while chrome_webview is live
+        assert!(!mgr.shutdown_direct_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
+        assert!(mgr.has_direct_env());
+
+        // Creating a tunneled tab must succeed without deadlocking
+        let mut tun_spec = TabWebViewSpec::new("t-tunneled", "ws-default");
+        tun_spec.use_tunneled_env = true;
+        tun_spec.proxy_port = proxy_port;
+        let t_tun = mgr
+            .create_tab_webview(host, tun_spec)
+            .expect("create tunneled tab while chrome_webview is live");
+        assert!(t_tun.is_tunneled());
+        assert!(mgr.has_tunneled_env());
+        assert!(mgr.has_direct_env());
+        assert_eq!(mgr.live_tunneled_controller_count(), 1);
+
+        // Switch back Tunneled -> Direct
+        t_tun.close();
+        drop(t_tun);
+        assert!(mgr.shutdown_tunneled_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
+        assert!(!mgr.has_tunneled_env());
+        assert!(mgr.has_direct_env());
+
+        let t_direct_2 = mgr
+            .create_tab_webview(host, TabWebViewSpec::new("t-direct-2", "ws-default"))
+            .expect("recreate direct tab on preserved direct_env");
+        assert!(!t_direct_2.is_tunneled());
+        t_direct_2.close();
+        drop(t_direct_2);
+
+        chrome_wv.close();
+        drop(chrome_wv);
+        assert_eq!(mgr.live_direct_controller_count(), 0);
+        mgr.shutdown_all_and_wait(Duration::from_millis(2500));
+        drop(listener);
     }
 }

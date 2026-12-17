@@ -79,12 +79,12 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
   const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
 
   return (
-    <div className="rounded-lg border border-chrome bg-chrome-surface/60 overflow-hidden">
+    <div className="rounded-[12px] bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           <Palette className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -431,7 +431,7 @@ export const WorkspacePopover: React.FC = () => {
       widthClassName="w-[388px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Layers className="w-3.5 h-3.5" />
         </div>
       }
@@ -481,7 +481,7 @@ export const WorkspacePopover: React.FC = () => {
             );
             targetBtn?.focus();
           }}
-          className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-chrome-bg border border-chrome"
+          className="grid grid-cols-2 gap-1 p-1 rounded-[12px] bg-[var(--aether-tonal-surface-high)]"
         >
           <button
             id="aether-ws-tab-workspaces"
@@ -491,9 +491,9 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'workspaces'}
             aria-controls="aether-ws-tabpanel-workspaces"
             onClick={() => setTabMode('workspaces')}
-            className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+            className={`py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
               tabMode === 'workspaces'
-                ? 'bg-chrome-surface text-chrome shadow-sm border border-chrome'
+                ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
@@ -507,9 +507,9 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'sessions'}
             aria-controls="aether-ws-tabpanel-sessions"
             onClick={() => setTabMode('sessions')}
-            className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+            className={`py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
               tabMode === 'sessions'
-                ? 'bg-chrome-surface text-chrome shadow-sm border border-chrome'
+                ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
@@ -537,9 +537,9 @@ export const WorkspacePopover: React.FC = () => {
                     <form
                       key={ws.id}
                       onSubmit={(e) => void handleSaveEdit(e)}
-                      className="p-3 rounded-xl bg-chrome-bg border border-accent space-y-2.5"
+                      className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
                     >
-                      <div className="aether-section-label text-accent">
+                      <div className="aether-section-label text-[var(--aether-tonal-indigo)]">
                         {t('containers.edit')}
                       </div>
                       <input
@@ -581,10 +581,10 @@ export const WorkspacePopover: React.FC = () => {
                             aria-label={ic}
                             aria-pressed={editIcon === ic}
                             onClick={() => setEditIcon(ic)}
-                            className={`h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                            className={`h-8 rounded-[10px] flex items-center justify-center transition-colors ${
                               editIcon === ic
-                                ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
-                                : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
+                                ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
+                                : 'bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
                             }`}
                           >
                             {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
@@ -606,14 +606,17 @@ export const WorkspacePopover: React.FC = () => {
                         onAccentOverrideChange={setEditAccentOverride}
                       />
                       <div className="flex gap-1.5 pt-0.5">
-                        <button type="submit" className="aether-btn-primary flex-1 py-1.5 text-[11.5px]">
+                        <button
+                          type="submit"
+                          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
+                        >
                           <Check className="w-3.5 h-3.5" />
                           {t('common.save')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="aether-btn-secondary px-3 py-1.5 text-[11.5px]"
+                          className="aether-btn-secondary px-3 py-1.5 text-[11.5px] rounded-[10px]"
                         >
                           {t('common.cancel')}
                         </button>
@@ -625,10 +628,10 @@ export const WorkspacePopover: React.FC = () => {
                 return (
                   <div
                     key={ws.id}
-                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-xl border transition-colors ${
+                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
                       active
-                        ? 'bg-accent-soft border-accent text-chrome'
-                        : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-chrome'
+                        ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
+                        : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >
                     <button
@@ -637,7 +640,7 @@ export const WorkspacePopover: React.FC = () => {
                       className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                     >
                       <span
-                        className="flex items-center justify-center w-8 h-8 rounded-xl shrink-0 shadow-sm"
+                        className="flex items-center justify-center w-8 h-8 rounded-[10px] shrink-0 shadow-[var(--aether-shadow-rest)]"
                         style={{
                           backgroundColor: wsHex,
                           color: getContrastTextColor(wsHex),
@@ -651,7 +654,7 @@ export const WorkspacePopover: React.FC = () => {
                           <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
                           {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
                             <span
-                              className="inline-flex items-center text-accent shrink-0"
+                              className="inline-flex items-center text-[var(--aether-tonal-teal)] shrink-0"
                               title={t('workspace.customThemeBadge')}
                             >
                               <Palette className="w-3 h-3" />
@@ -675,7 +678,13 @@ export const WorkspacePopover: React.FC = () => {
                         </div>
                       </div>
 
-                      <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary shrink-0">
+                      <span
+                        className={`aether-badge font-mono tabular-nums shrink-0 ${
+                          active
+                            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                            : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                        }`}
+                      >
                         {t('workspace.tabsCount', { count })}
                       </span>
                     </button>
@@ -696,14 +705,14 @@ export const WorkspacePopover: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => void handleDeleteWorkspace(ws.id)}
-                              className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
+                              className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
                             >
                               {t('common.delete')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteWsId(null)}
-                              className="px-1.5 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                              className="px-1.5 py-1 rounded-lg bg-[var(--aether-tonal-surface)] text-[11px]"
                             >
                               {t('common.cancel')}
                             </button>
@@ -728,9 +737,9 @@ export const WorkspacePopover: React.FC = () => {
             {creating && (
               <form
                 onSubmit={(e) => void handleCreate(e)}
-                className="p-3 rounded-xl bg-chrome-bg border border-accent space-y-2.5"
+                className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
               >
-                <div className="aether-section-label text-accent">{t('workspace.new')}</div>
+                <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{t('workspace.new')}</div>
                 <input
                   autoFocus
                   aria-label={t('workspace.namePlaceholder')}
@@ -770,10 +779,10 @@ export const WorkspacePopover: React.FC = () => {
                       aria-label={ic}
                       aria-pressed={icon === ic}
                       onClick={() => setIcon(ic)}
-                      className={`h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                      className={`h-8 rounded-[10px] flex items-center justify-center transition-colors ${
                         icon === ic
-                          ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
-                          : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
+                          ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
+                          : 'bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
                       }`}
                     >
                       {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
@@ -800,13 +809,16 @@ export const WorkspacePopover: React.FC = () => {
                   onAccentOverrideChange={setAccentOverride}
                 />
                 <div className="flex gap-1.5 pt-0.5">
-                  <button type="submit" className="aether-btn-primary flex-1 py-1.5 text-[12px]">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
+                  >
                     {t('workspace.create')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setCreating(false)}
-                    className="aether-btn-secondary px-3 py-1.5 text-[12px]"
+                    className="aether-btn-secondary px-3 py-1.5 text-[12px] rounded-[10px]"
                   >
                     {t('common.cancel')}
                   </button>
@@ -835,7 +847,7 @@ export const WorkspacePopover: React.FC = () => {
                 disabled={Boolean(activeWorkspace?.isPrivate)}
                 aria-label={t('sessions.saveCurrent')}
                 title={t('sessions.saveCurrent')}
-                className="aether-btn-primary px-3 py-1.5 shrink-0"
+                className="inline-flex items-center justify-center px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 disabled:opacity-45 shrink-0"
               >
                 <Save className="w-3.5 h-3.5" />
               </button>
@@ -850,11 +862,11 @@ export const WorkspacePopover: React.FC = () => {
                 {sessions.map((s) => (
                   <div
                     key={s.id}
-                    className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-[12px] transition-colors"
+                    className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] transition-colors"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold truncate text-chrome">{s.name}</div>
-                      <div className="text-[11px] text-chrome-muted truncate tabular-nums">
+                      <div className="text-[11px] text-chrome-muted truncate font-mono tabular-nums">
                         {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
                         {formatDate(s.createdAt, lang)}
                       </div>
@@ -864,7 +876,7 @@ export const WorkspacePopover: React.FC = () => {
                       aria-label={`${t('sessions.restore')}: ${s.name}`}
                       title={t('sessions.restore')}
                       onClick={() => void handleRestoreSession(s)}
-                      className="btn-ghost w-7 h-7 text-accent shrink-0"
+                      className="btn-ghost w-7 h-7 text-[var(--aether-tonal-teal)] shrink-0"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
@@ -873,14 +885,14 @@ export const WorkspacePopover: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleDeleteSession(s.id)}
-                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                         >
                           {t('common.delete')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteSessionId(null)}
-                          className="px-1.5 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                          className="px-1.5 py-1 rounded-lg bg-[var(--aether-tonal-surface)] text-[11px]"
                         >
                           {t('common.cancel')}
                         </button>

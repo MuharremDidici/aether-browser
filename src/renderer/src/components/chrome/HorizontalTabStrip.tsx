@@ -459,7 +459,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
                     {grp.name}
                   </span>
-                  <span className="px-1 rounded bg-chrome-surface/75 text-chrome-muted text-[10px] tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[10px] tabular-nums">
                     {count}
                   </span>
                 </button>
@@ -522,7 +522,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 {grp.name}
               </span>
               {isContinuation && (
-                <span className="px-1 rounded bg-chrome-surface/75 text-chrome-muted text-[10px] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[10px] tabular-nums">
                   {segmentTabs.length}
                 </span>
               )}
@@ -658,7 +658,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                     >
                       {shortLabel}
                     </span>
-                    <span className="text-chrome-muted tabular-nums">{islandTabs.length}</span>
+                    <span className="font-mono text-chrome-muted tabular-nums">{islandTabs.length}</span>
                   </button>
                   <button
                     type="button"
@@ -668,7 +668,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                       e.stopPropagation();
                       ungroupIslandDomain(islandKey);
                     }}
-                    className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                    className="p-0.5 rounded-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
@@ -902,7 +902,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   behavior: ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 shrink-0 ${
+              className={`app-no-drag btn-ghost w-6 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
@@ -993,11 +993,11 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 aria-label={t('islands.regroupAll')}
                 title={t('islands.regroupAll')}
                 onClick={regroupAllIslands}
-                className={`app-no-drag btn-ghost px-1.5 text-[10px] gap-1 shrink-0 ${
+                className={`app-no-drag btn-ghost px-1.5 rounded-lg text-[10px] gap-1 shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                   capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-7px)] mb-[3px]'
                 }`}
               >
-                <Layers className="w-3 h-3 text-accent" />
+                <Layers className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
                 {!capsule && <span className="hidden xl:inline">{t('islands.regroupAll')}</span>}
               </button>
             )}
@@ -1010,7 +1010,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 await api.tabs.create({ activate: true });
                 focusOmnibox();
               }}
-              className={`app-no-drag sticky right-0 z-20 btn-ghost w-7 h-7 bg-chrome-bg/95 text-chrome-secondary hover:text-chrome shrink-0 ${
+              className={`app-no-drag sticky right-0 z-20 btn-ghost w-7 h-7 rounded-lg bg-[var(--aether-tonal-surface-low)]/95 text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 ${
                 capsule ? 'ml-0.5' : 'mb-[3px] ml-1'
               }`}
             >
@@ -1026,9 +1026,9 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 onClick={() =>
                   setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
                 }
-                className={`app-no-drag btn-ghost w-7 h-7 shrink-0 ${
+                className={`app-no-drag btn-ghost w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                   activePopover === 'tab-search'
-                    ? 'bg-accent-soft text-accent'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -1047,7 +1047,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   behavior: ecoReducedMotion ? 'auto' : 'smooth',
                 })
               }
-              className={`app-no-drag btn-ghost w-6 shrink-0 ${
+              className={`app-no-drag btn-ghost w-6 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >

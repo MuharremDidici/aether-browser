@@ -115,8 +115,8 @@ export const Toolbar: React.FC = React.memo(() => {
       onMouseDown={handleUnifiedBarMouseDown}
       className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-hidden ${
         isVerticalLayout
-          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'} pl-2.5 pr-0`
-          : `h-[44px] ${isEcoSurface ? 'bg-chrome-surface' : 'aether-glass border-b border-chrome'} px-2 sm:px-3`
+          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] pl-2.5 pr-0`
+          : `h-[44px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -146,14 +146,14 @@ export const Toolbar: React.FC = React.memo(() => {
               onClick={() =>
                 setActivePopover(activePopover === 'media' ? 'none' : 'media')
               }
-              className={`btn-ghost relative w-8 h-8 shrink-0 ${
+              className={`btn-ghost relative w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 activePopover === 'media'
-                  ? 'bg-accent-soft text-accent'
-                  : 'text-[var(--aether-success-fg)]'
+                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  : 'text-[var(--aether-tonal-teal)]'
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-tonal-teal)] text-[9px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -179,8 +179,8 @@ export const Toolbar: React.FC = React.memo(() => {
             aria-expanded={overflowMenuOpen}
             title={moreToolsLabel}
             onClick={() => setOverflowMenuOpen((o) => !o)}
-            className={`btn-ghost w-8 h-8 shrink-0 ${
-              overflowMenuOpen ? 'bg-accent-soft text-accent' : ''
+            className={`btn-ghost w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
             }`}
           >
             <ChevronsRight className="w-4 h-4" />
@@ -198,16 +198,16 @@ export const Toolbar: React.FC = React.memo(() => {
             if (activePopover !== 'control-center') setControlCenterAnchorSource('toolbar');
             setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
           }}
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-colors ${
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 transition-colors ${
             activePopover === 'control-center'
-              ? 'bg-accent-soft border-accent text-accent'
-              : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <span
             aria-hidden="true"
             className={`w-1.5 h-1.5 rounded-full ${
-              settings.shield.enabled ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-warning-fg)]'
+              settings.shield.enabled ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-warning-fg)]'
             }`}
           />
           <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -281,9 +281,9 @@ export const Toolbar: React.FC = React.memo(() => {
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
         ariaLabel={moreToolsLabel}
       >
-        <div className="py-1.5 text-[12px] text-chrome">
+        <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
           <OverflowItem
-            icon={<SlidersHorizontal className="w-4 h-4 text-accent" />}
+            icon={<SlidersHorizontal className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('controlCenter.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -292,7 +292,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-accent" />}
+            icon={<GlobeLock className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('tunnel.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -300,7 +300,7 @@ export const Toolbar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+            icon={<Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
             label={t('eco.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -317,7 +317,7 @@ export const Toolbar: React.FC = React.memo(() => {
           />
           {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              icon={<Headphones className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
               label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
@@ -325,9 +325,9 @@ export const Toolbar: React.FC = React.memo(() => {
               }}
             />
           )}
-          <div className="my-1 border-t border-chrome" />
+          <div className="my-1 h-px bg-[var(--aether-tonal-surface-high)]" />
           <OverflowItem
-            icon={<Bot className="w-4 h-4 text-accent" />}
+            icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);

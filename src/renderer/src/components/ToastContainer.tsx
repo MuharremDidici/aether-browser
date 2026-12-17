@@ -12,10 +12,10 @@ export const ToastContainer: React.FC = React.memo(() => {
   if (toasts.length === 0) return null;
 
   const renderIcon = (tone: ToastTone) => {
-    if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />;
-    if (tone === 'shield') return <Shield className="w-3.5 h-3.5 text-accent shrink-0" />;
+    if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />;
+    if (tone === 'shield') return <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />;
     if (tone === 'error') return <AlertCircle className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />;
-    return <Info className="w-3.5 h-3.5 text-[var(--aether-info-fg)] shrink-0" />;
+    return <Info className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />;
   };
 
   return (
@@ -31,12 +31,12 @@ export const ToastContainer: React.FC = React.memo(() => {
           data-aether-cutout="true"
           data-aether-cutout-persistent="true"
           onClick={() => dismissToast(tItem.id)}
-          className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-chrome-surface border text-[12px] font-medium text-chrome cursor-pointer hover:border-accent transition-colors ${
+          className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[var(--aether-tonal-surface-low)] text-[12px] font-medium text-chrome cursor-pointer hover:bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] transition-colors ${
             tItem.tone === 'error'
-              ? 'border-[var(--aether-danger-border)]'
-              : tItem.tone === 'success'
-                ? 'border-[var(--aether-success-border)]'
-                : 'border-chrome-strong'
+              ? 'ring-1 ring-[var(--aether-danger-border)]'
+              : tItem.tone === 'success' || tItem.tone === 'shield'
+                ? 'ring-1 ring-[var(--aether-tonal-teal)]/30'
+                : ''
           }`}
         >
           {renderIcon(tItem.tone)}
@@ -48,7 +48,7 @@ export const ToastContainer: React.FC = React.memo(() => {
               e.stopPropagation();
               dismissToast(tItem.id);
             }}
-            className="p-0.5 rounded text-chrome-muted hover:text-chrome"
+            className="p-0.5 rounded-lg text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
           >
             <X className="w-3 h-3" />
           </button>

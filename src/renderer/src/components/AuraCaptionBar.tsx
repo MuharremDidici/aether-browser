@@ -1,5 +1,5 @@
 import React from 'react';
-import { SlidersHorizontal } from 'lucide-react';
+import { Globe, LayoutGrid, SlidersHorizontal } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
@@ -32,7 +32,13 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const { tunnelStatus } = useTunnel();
   const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const { activePopover, setActivePopover, verticalTabsCollapsed } = useOverlayCore();
+  const {
+    activePopover,
+    setActivePopover,
+    verticalTabsCollapsed,
+    visualSwitcherOpen,
+    setVisualSwitcherOpen,
+  } = useOverlayCore();
   const handleBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
     tabId: activeTabId ?? undefined,
@@ -101,6 +107,43 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           <TunnelStatusButton compactLabelBreakpoint="never" className="!h-6" />
         )}
         <DownloadsBadgeButton hideWhenIdle className="!h-6" />
+
+        <div
+          role="tablist"
+          aria-label={t('shell.viewModeAria')}
+          className="hidden sm:inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--aether-tonal-surface)] border border-chrome"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!visualSwitcherOpen}
+            onClick={() => setVisualSwitcherOpen(false)}
+            title={t('shell.viewActivePage')}
+            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
+              !visualSwitcherOpen
+                ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                : 'text-chrome-muted hover:text-chrome'
+            }`}
+          >
+            <Globe className="w-3 h-3 shrink-0" />
+            <span className="hidden lg:inline">{t('shell.viewActivePage')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={visualSwitcherOpen}
+            onClick={() => setVisualSwitcherOpen(true)}
+            title={t('shell.viewTabManagement')}
+            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
+              visualSwitcherOpen
+                ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                : 'text-chrome-muted hover:text-chrome'
+            }`}
+          >
+            <LayoutGrid className="w-3 h-3 shrink-0" />
+            <span className="hidden lg:inline">{t('shell.viewTabManagement')}</span>
+          </button>
+        </div>
 
         <button
           type="button"

@@ -6,9 +6,9 @@ export const SectionTitle: React.FC<{
   action?: React.ReactNode;
 }> = ({ title, desc, action }) => (
   <div className="flex flex-wrap items-start justify-between gap-3 pb-1">
-    <div className="space-y-0.5 min-w-0">
-      <h2 className="text-[20px] font-semibold tracking-[-0.02em] text-chrome">{title}</h2>
-      <p className="text-[12.5px] text-chrome-secondary leading-relaxed">{desc}</p>
+    <div className="space-y-1 min-w-0">
+      <h2 className="font-display text-[22px] font-bold tracking-[-0.025em] text-chrome">{title}</h2>
+      <p className="text-[13px] text-chrome-secondary leading-relaxed">{desc}</p>
     </div>
     {action && <div className="shrink-0">{action}</div>}
   </div>
@@ -21,11 +21,11 @@ export const SettingCard: React.FC<{
   headerAction?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ title, description, badge, headerAction, children }) => (
-  <section className="rounded-[12px] bg-chrome-surface border border-chrome p-4 sm:p-5 space-y-3">
+  <section className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="space-y-0.5 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <h3 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {title}
           </h3>
           {badge}

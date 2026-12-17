@@ -285,14 +285,14 @@ export const ThemeAppearanceSection: React.FC<{
       <SectionTitle title={t('settings.appearance')} desc={t('settings.appearanceDesc')} />
 
       {hasWsAppearanceOverride && activeWorkspace && (
-        <div className="rounded-[12px] bg-[var(--aether-info-bg)] border border-accent/40 px-3.5 py-2.5 text-[12px] text-[var(--aether-info-fg)] leading-snug">
+        <div className="rounded-[14px] bg-[var(--aether-tonal-teal-soft)] px-4 py-3 text-[12px] text-[var(--aether-tonal-on-teal-soft)] leading-snug">
           {t('settings.workspaceThemeOverrideNotice', { workspace: activeWsDisplayName })}
         </div>
       )}
 
       {/* Browser Language */}
       <SettingCard title={t('settings.languageTitle')}>
-        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'}`}>
+        <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'}`}>
           {languages.map((l) => (
             <button
               key={l.code}
@@ -303,13 +303,13 @@ export const ThemeAppearanceSection: React.FC<{
                 onSettingSaved?.();
                 showToast(`${t('common.language')}: ${l.nativeName}`, 'success');
               }}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-[8px] border text-[12px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium transition-colors ${
                 lang === l.code
-                  ? 'border-accent bg-accent-soft text-accent font-semibold'
-                  : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                  ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
+                  : 'text-chrome-secondary hover:bg-[var(--aether-tonal-surface)] hover:text-chrome'
               }`}
             >
-              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <Globe className={`w-3.5 h-3.5 shrink-0 ${lang === l.code ? 'text-[var(--aether-tonal-indigo)]' : ''}`} />
               <span className="truncate">{l.nativeName}</span>
             </button>
           ))}
@@ -322,12 +322,12 @@ export const ThemeAppearanceSection: React.FC<{
         headerAction={
           <div className="flex items-center gap-1.5 flex-wrap">
             {wsThemeOverride && activeWorkspace && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
                 {activeWsDisplayName} · {t('workspace.customThemeBadge')}
               </span>
             )}
             {!wsThemeOverride && settings.themeScheduleEnabled && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
                 <Clock className="w-3 h-3" />
                 {t('settings.themeSchedule')}
               </span>
@@ -345,14 +345,14 @@ export const ThemeAppearanceSection: React.FC<{
                 type="button"
                 aria-pressed={active}
                 onClick={() => updateSetting({ theme: th.id as ThemeMode })}
-                className={`group flex flex-col gap-2 p-2 rounded-[10px] border text-left transition-colors ${
+                className={`group flex flex-col gap-2 p-2.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
                   active
-                    ? 'border-accent bg-accent-soft'
-                    : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <div
-                  className="w-full h-11 rounded-[6px] overflow-hidden flex border"
+                  className="w-full h-11 rounded-[8px] overflow-hidden flex border"
                   style={{
                     background: isSystem
                       ? 'linear-gradient(135deg, #111216 50%, #f3f4f6 50%)'
@@ -380,7 +380,7 @@ export const ThemeAppearanceSection: React.FC<{
                   <div className="min-w-0 flex-1">
                     <div
                       className={`text-[12px] font-medium leading-tight truncate ${
-                        active ? 'text-accent font-semibold' : 'text-chrome'
+                        active ? 'text-[var(--aether-tonal-indigo)] font-semibold' : 'text-chrome'
                       }`}
                     >
                       {t(th.labelKey)}
@@ -389,7 +389,7 @@ export const ThemeAppearanceSection: React.FC<{
                       {getPolarityLabel(th.polarity)}
                     </div>
                   </div>
-                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                  {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />}
                 </div>
               </button>
             );
@@ -398,10 +398,10 @@ export const ThemeAppearanceSection: React.FC<{
       </SettingCard>
 
       {/* High-Contrast AAA Mode & Automatic Day/Night Schedule */}
-      <div className="rounded-[12px] bg-chrome-surface border border-chrome divide-y divide-[var(--aether-border)]">
-        <div className="p-4 flex items-start justify-between gap-4">
+      <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] divide-y divide-[var(--aether-border)]">
+        <div className="p-5 flex items-start justify-between gap-4">
           <div className="flex items-start gap-2.5 min-w-0">
-            <Contrast className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+            <Contrast className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
             <div className="min-w-0">
               <div className="text-[13px] font-semibold">{t('settings.highContrast')}</div>
               <p className="text-[11.5px] text-chrome-muted mt-0.5">
@@ -434,10 +434,10 @@ export const ThemeAppearanceSection: React.FC<{
           />
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="p-5 space-y-3">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-2.5 min-w-0">
-              <Clock className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+              <Clock className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
               <div className="min-w-0">
                 <div className="text-[13px] font-semibold">{t('settings.themeSchedule')}</div>
                 <p className="text-[11px] text-chrome-muted mt-0.5">
@@ -465,7 +465,7 @@ export const ThemeAppearanceSection: React.FC<{
                   aria-label={t('settings.themeScheduleLightStart')}
                   value={settings.themeScheduleLightStart || '07:00'}
                   onChange={(e) => updateSetting({ themeScheduleLightStart: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                 />
               </label>
 
@@ -478,7 +478,7 @@ export const ThemeAppearanceSection: React.FC<{
                   aria-label={t('settings.themeScheduleDarkStart')}
                   value={settings.themeScheduleDarkStart || '20:00'}
                   onChange={(e) => updateSetting({ themeScheduleDarkStart: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                 />
               </label>
 
@@ -492,7 +492,7 @@ export const ThemeAppearanceSection: React.FC<{
                   onChange={(e) =>
                     updateSetting({ themeScheduleLightTheme: e.target.value as ThemeMode })
                   }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                  className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
                 >
                   <option value="light">{t('settings.themeLight')}</option>
                   <option value="paper">{t('settings.themePaper')}</option>
@@ -509,7 +509,7 @@ export const ThemeAppearanceSection: React.FC<{
                   onChange={(e) =>
                     updateSetting({ themeScheduleDarkTheme: e.target.value as ThemeMode })
                   }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                  className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
                 >
                   <option value="dark">{t('settings.themeDark')}</option>
                   <option value="midnight">{t('settings.themeMidnight')}</option>
@@ -526,7 +526,11 @@ export const ThemeAppearanceSection: React.FC<{
       {/* Accent Color Presets + Custom Hex Picker */}
       <SettingCard
         title={t('settings.accentColor')}
-        headerAction={<span className="text-[11px] font-mono text-chrome-muted">{globalAccent.hex}</span>}
+        headerAction={
+          <span className="text-[11px] font-mono text-[var(--aether-tonal-teal)]">
+            {globalAccent.hex}
+          </span>
+        }
       >
         <div className="flex items-center gap-3 flex-wrap">
           {ACCENT_PRESETS.map((p) => {
@@ -570,13 +574,13 @@ export const ThemeAppearanceSection: React.FC<{
         </div>
 
         {/* Custom Color Picker + Hex Input */}
-        <div className="pt-3 border-t border-chrome flex flex-wrap items-center justify-between gap-3">
+        <div className="pt-3 border-t border-[var(--aether-border)] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Palette className="w-4 h-4 text-accent shrink-0" />
+            <Palette className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
             <span className="text-[12px] font-medium">{t('settings.customAccent')}</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <label className="relative flex items-center justify-center w-8 h-8 rounded-lg border border-chrome overflow-hidden cursor-pointer shrink-0">
+            <label className="relative flex items-center justify-center w-8 h-8 rounded-[10px] shadow-[var(--aether-shadow-rest)] overflow-hidden cursor-pointer shrink-0">
               <input
                 type="color"
                 aria-label={t('settings.customAccent')}
@@ -622,7 +626,7 @@ export const ThemeAppearanceSection: React.FC<{
               }}
               placeholder="#6366f1"
               maxLength={7}
-              className="w-24 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="w-24 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
             />
             <button
               type="button"
@@ -630,7 +634,7 @@ export const ThemeAppearanceSection: React.FC<{
               disabled={!normalizeHexColor(hexInput)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => handleApplyCustomHex(hexInput, true)}
-              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-40"
             >
               {t('common.save')}
             </button>
@@ -642,7 +646,7 @@ export const ThemeAppearanceSection: React.FC<{
                 title={t('settings.customAccentReset')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectPresetAccent('indigo')}
-                className="p-1.5 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -694,17 +698,17 @@ export const ThemeAppearanceSection: React.FC<{
                 type="button"
                 aria-pressed={active}
                 onClick={() => updateSetting({ chromeStyle: opt.id, tabLayout: opt.tabLayout })}
-                className={`flex flex-col gap-1.5 p-3 rounded-xl border text-left transition-colors ${
+                className={`flex flex-col gap-1.5 p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
                   active
-                    ? 'border-accent bg-accent-soft text-chrome'
-                    : 'border-chrome bg-chrome-bg hover:border-chrome-strong hover:bg-chrome-hover'
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`text-[12.5px] font-semibold ${active ? 'text-accent' : 'text-chrome'}`}>
+                  <span className={`text-[12.5px] font-semibold ${active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'}`}>
                     {opt.title}
                   </span>
-                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                  {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />}
                 </div>
                 <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
               </button>
@@ -712,7 +716,7 @@ export const ThemeAppearanceSection: React.FC<{
           })}
         </div>
 
-        <div className="pt-2 border-t border-chrome flex items-center justify-between gap-4">
+        <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold">{t('shell.framedCanvas')}</div>
             <p className="text-[11px] text-chrome-muted mt-0.5">{t('shell.framedCanvasDesc')}</p>
@@ -724,7 +728,7 @@ export const ThemeAppearanceSection: React.FC<{
           />
         </div>
 
-        <div className="pt-2 border-t border-chrome flex items-center justify-between gap-4">
+        <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold">{t('settings.micaBackdrop')}</div>
             <p className="text-[11px] text-chrome-muted mt-0.5">{t('settings.micaBackdropDesc')}</p>
@@ -765,7 +769,7 @@ export const ThemeAppearanceSection: React.FC<{
               aria-label={t('settings.defaultZoom')}
               value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
               onChange={(e) => updateSetting({ defaultZoomFactor: Number(e.target.value) })}
-              className="px-2.5 py-1 rounded-[8px] bg-chrome-bg border border-chrome text-[12px] tabular-nums"
+              className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono tabular-nums"
             >
               {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
                 <option key={zf} value={zf}>
@@ -779,11 +783,11 @@ export const ThemeAppearanceSection: React.FC<{
 
       {/* New Tab Page & Ambient Backdrop */}
       <SettingCard title={t('tabs.newTab')}>
-        <div className="space-y-2 pb-3 border-b border-chrome">
+        <div className="space-y-2.5 pb-3 border-b border-[var(--aether-border)]">
           <div className="text-[12px] font-medium text-chrome-muted">
             {t('settings.ntpBackdrop')}
           </div>
-          <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+          <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {BACKDROPS.map((opt) => {
               const label = getBackdropLabel(opt, t);
               const safeCustomWallpaperUrl = validateCustomWallpaperUrl(
@@ -796,10 +800,10 @@ export const ThemeAppearanceSection: React.FC<{
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSelectBackdrop(opt.id)}
-                  className={`flex flex-col items-center gap-1.5 p-2 rounded-[8px] border text-[11px] transition-colors ${
+                  className={`flex flex-col items-center gap-1.5 p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] transition-colors ${
                     active
-                      ? 'border-accent bg-accent-soft text-accent font-semibold'
-                      : 'border-chrome bg-chrome-bg hover:bg-chrome-hover text-chrome-muted'
+                      ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-indigo)] font-semibold'
+                      : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-muted'
                   }`}
                 >
                   <span
@@ -926,13 +930,13 @@ export const ThemeAppearanceSection: React.FC<{
           };
 
           return (
-            <form onSubmit={handleApplyWallpaper} className="pt-3 border-t border-chrome space-y-2.5">
+            <form onSubmit={handleApplyWallpaper} className="pt-3 border-t border-[var(--aether-border)] space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label
                   htmlFor="settings-ntp-wallpaper-input"
                   className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-accent" />
+                  <ImageIcon className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                   {t('ntp.customWallpaper')}
                 </label>
                 <div className="flex items-center gap-1.5">
@@ -947,9 +951,9 @@ export const ThemeAppearanceSection: React.FC<{
                   <button
                     type="button"
                     onClick={() => wallpaperFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px] font-medium text-chrome"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-medium text-chrome"
                   >
-                    <Upload className="w-3 h-3 text-accent" />
+                    <Upload className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
                     {t('newtab.uploadImage')}
                   </button>
                   {(savedWallpaper || trimmed.length > 0) && (
@@ -965,7 +969,7 @@ export const ThemeAppearanceSection: React.FC<{
                           ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
                         });
                       }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
                     >
                       <Trash2 className="w-3 h-3" />
                       {t('ntp.customWallpaperClear')}
@@ -985,12 +989,12 @@ export const ThemeAppearanceSection: React.FC<{
                     setWallpaperUploadError('');
                   }}
                   placeholder={t('ntp.customWallpaperPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome outline-none"
                 />
                 <button
                   type="submit"
                   disabled={trimmed.length > 0 && !validPreview}
-                  className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
+                  className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-40 shrink-0"
                 >
                   {t('ntp.customWallpaperApply')}
                 </button>
@@ -1004,7 +1008,7 @@ export const ThemeAppearanceSection: React.FC<{
 
               {validPreview && (
                 <div
-                  className="relative h-20 rounded-xl border border-chrome overflow-hidden flex items-center justify-center"
+                  className="relative h-20 rounded-[14px] shadow-[var(--aether-shadow-rest)] overflow-hidden flex items-center justify-center"
                   style={{
                     backgroundImage: toCssBackgroundImageUrl(validPreview),
                     backgroundSize: 'cover',

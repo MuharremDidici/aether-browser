@@ -115,7 +115,7 @@ const TotpCodeDisplay: React.FC<{
   const period = totp.period || 30;
 
   return (
-    <div className="rounded-xl bg-chrome-bg border border-chrome p-3.5 flex items-center justify-between gap-3">
+    <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <TotpCountdownRing
           remainingSecs={totp.remainingSecs}
@@ -124,10 +124,10 @@ const TotpCodeDisplay: React.FC<{
           size={36}
         />
         <div className="min-w-0">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('vault.totpCode')}
           </div>
-          <div className="font-mono text-xl font-bold tracking-[0.2em] text-accent tabular-nums mt-0.5">
+          <div className="font-mono text-xl font-bold tracking-[0.2em] text-[var(--aether-tonal-indigo)] tabular-nums mt-0.5">
             {formatTotpDisplay(totp.code)}
           </div>
         </div>
@@ -135,7 +135,7 @@ const TotpCodeDisplay: React.FC<{
       <button
         type="button"
         onClick={() => onCopy(totp.code)}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] hover:opacity-90 text-[11.5px] font-semibold shrink-0"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11.5px] font-semibold shrink-0"
       >
         {copied ? (
           <Check className="w-3.5 h-3.5" />
@@ -1422,8 +1422,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
   if (!status) {
     return (
-      <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome-muted text-[13px] gap-2.5">
-        <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
+      <div className="h-full flex items-center justify-center bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[13px] gap-2.5">
+        <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
         <span>{t('vault.loading')}</span>
       </div>
     );
@@ -1452,13 +1452,13 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const vaultSettingsLabel = trFallback('vault.settingsMenu', 'Vault Settings');
   const scoreColor =
     (health?.score ?? 100) >= 85
-      ? 'text-[var(--aether-success-fg)]'
+      ? 'text-[var(--aether-tonal-teal)]'
       : (health?.score ?? 100) >= 60
         ? 'text-[var(--aether-warning-fg)]'
         : 'text-[var(--aether-danger-fg)]';
 
   return (
-    <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
+    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
       <div
         className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
@@ -1466,12 +1466,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="space-y-0.5 min-w-0">
             <h1 className="text-[20px] font-semibold tracking-[-0.02em] flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-[8px] bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4" />
+              <div className="w-9 h-9 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-[18px] h-[18px]" />
               </div>
               <span className="truncate">{t('vault.title')}</span>
             </h1>
-            <div className="text-[11.5px] text-chrome-muted tabular-nums pl-0.5">
+            <div className="text-[11.5px] font-mono text-chrome-muted tabular-nums pl-0.5">
               AES-256-GCM · {entries.length} {t('vault.entriesUnit')}
             </div>
           </div>
@@ -1488,7 +1488,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                   openNewForm();
                 }
               }}
-              className="aether-btn-primary"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('common.add')}</span>
@@ -1497,7 +1497,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             <button
               type="button"
               onClick={() => void handleLock()}
-              className="aether-btn-secondary"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>{t('vault.lock')}</span>
@@ -1511,8 +1511,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 aria-expanded={vaultMenuOpen}
                 title={vaultSettingsLabel}
                 onClick={() => setVaultMenuOpen((v) => !v)}
-                className={`aether-btn-secondary px-2.5 ${
-                  vaultMenuOpen ? 'border-accent bg-accent-soft text-accent' : ''
+                className={`inline-flex items-center justify-center px-2.5 py-2 rounded-[12px] text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors ${
+                  vaultMenuOpen
+                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                    : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome'
                 }`}
               >
                 <MoreHorizontal className="w-4 h-4" />
@@ -1522,7 +1524,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 <div
                   role="menu"
                   aria-label={vaultSettingsLabel}
-                  className="surface-popover aether-pop-in absolute right-0 top-10 z-40 w-64 rounded-[12px] bg-chrome-elevated border border-chrome-strong divide-y divide-[var(--aether-border)] text-[12px] overflow-hidden"
+                  className="surface-popover aether-pop-in absolute right-0 top-11 z-40 w-64 rounded-[16px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-flyout)] divide-y divide-[var(--aether-border)] text-[12px] overflow-hidden"
                 >
                   <div className="p-1.5 space-y-0.5">
                     <button
@@ -1538,9 +1540,9 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                           setGeneratedPreview('');
                         }
                       }}
-                      className="aether-menu-item"
+                      className="aether-menu-item rounded-[10px]"
                     >
-                      <Sliders className="w-4 h-4 text-accent shrink-0" />
+                      <Sliders className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                       <span className="flex-1 truncate">{t('vault.generate')}</span>
                     </button>
 
@@ -1551,7 +1553,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         setVaultMenuOpen(false);
                         setChangeMasterOpen(true);
                       }}
-                      className="aether-menu-item"
+                      className="aether-menu-item rounded-[10px]"
                     >
                       <KeyRound className="w-4 h-4 text-chrome-muted shrink-0" />
                       <span className="flex-1 truncate">{t('vault.changeMaster')}</span>
@@ -1573,12 +1575,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                           setVaultMenuOpen(false);
                           void handleToggleHello();
                         }}
-                        className="aether-menu-item"
+                        className="aether-menu-item rounded-[10px]"
                       >
                         <Fingerprint
                           className={`w-4 h-4 shrink-0 ${
                             helloStatus.available && helloStatus.enabled
-                              ? 'text-[var(--aether-success-fg)]'
+                              ? 'text-[var(--aether-tonal-teal)]'
                               : 'text-chrome-muted'
                           }`}
                         />
@@ -1620,7 +1622,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                           showToast(t('common.actionFailed'), 'error');
                         }
                       }}
-                      className="px-2 py-1 rounded-[6px] bg-chrome-input border border-chrome text-[11.5px] text-chrome"
+                      className="px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-[var(--aether-border)] text-[11.5px] text-chrome shadow-[var(--aether-shadow-rest)]"
                     >
                       {AUTO_LOCK_OPTIONS.map((m) => (
                         <option key={m} value={m}>
@@ -1637,7 +1639,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
         {/* Error banner */}
         {actionError && (
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] shrink-0">
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
               <span>{actionError}</span>
@@ -1654,49 +1656,49 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         )}
 
         {/* View Switcher + Search Bar Row */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2 border-b border-chrome shrink-0">
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-chrome-surface border border-chrome">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-[14px] bg-[var(--aether-tonal-surface-low)]">
             <button
               type="button"
               aria-pressed={view === 'entries'}
               onClick={() => setView('entries')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] transition-colors ${
                 view === 'entries'
-                  ? 'bg-accent-soft text-accent font-semibold'
-                  : 'text-chrome-muted hover:text-chrome'
+                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
               {t('vault.tabLogins')}
-              <span className="tabular-nums opacity-75">({entries.length})</span>
+              <span className="font-mono tabular-nums opacity-75">({entries.length})</span>
             </button>
             <button
               type="button"
               aria-pressed={view === 'cards'}
               onClick={() => setView('cards')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] transition-colors ${
                 view === 'cards'
-                  ? 'bg-accent-soft text-accent font-semibold'
-                  : 'text-chrome-muted hover:text-chrome'
+                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
               <CreditCard className="w-3.5 h-3.5" />
               {t('vault.tabCards')}
-              <span className="tabular-nums opacity-75">({vaultCards.length})</span>
+              <span className="font-mono tabular-nums opacity-75">({vaultCards.length})</span>
             </button>
             <button
               type="button"
               aria-pressed={view === 'addresses'}
               onClick={() => setView('addresses')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] transition-colors ${
                 view === 'addresses'
-                  ? 'bg-accent-soft text-accent font-semibold'
-                  : 'text-chrome-muted hover:text-chrome'
+                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
               <MapPin className="w-3.5 h-3.5" />
               {t('vault.tabAddresses')}
-              <span className="tabular-nums opacity-75">({vaultAddresses.length})</span>
+              <span className="font-mono tabular-nums opacity-75">({vaultAddresses.length})</span>
             </button>
             <button
               type="button"
@@ -1705,10 +1707,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 setView('health');
                 void loadHealth();
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-[12px] transition-colors ${
                 view === 'health'
-                  ? 'bg-accent-soft text-accent font-semibold'
-                  : 'text-chrome-muted hover:text-chrome'
+                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                  : 'text-chrome-muted hover:text-chrome font-medium'
               }`}
             >
               <Shield className="w-3.5 h-3.5" />
@@ -1722,7 +1724,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           </div>
 
           {(view === 'entries' || view === 'cards' || view === 'addresses') && (
-            <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent flex-1 min-w-[200px] max-w-sm">
+            <div className="flex items-center gap-2 h-9 px-3 rounded-[14px] bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:border-[var(--aether-tonal-indigo)] flex-1 min-w-[200px] max-w-sm">
               <Search className="w-4 h-4 text-chrome-muted shrink-0" />
               <input
                 aria-label={t('vault.searchPlaceholder')}
@@ -1737,7 +1739,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                   aria-label={t('common.clear')}
                   title={t('common.clear')}
                   onClick={() => setSearch('')}
-                  className="p-0.5 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                  className="p-0.5 rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1776,13 +1778,13 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-accent" />
+                <CreditCard className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
                 {t('vault.cardsTitle')}
               </h2>
               <button
                 type="button"
                 onClick={openNewCardForm}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {t('vault.newCard')}
@@ -1792,7 +1794,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             {showCardForm && (
               <form
                 onSubmit={(e) => void handleSaveCard(e)}
-                className="aether-card rounded-2xl p-4 space-y-3"
+                className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-[13.5px] font-semibold text-chrome">
@@ -1802,7 +1804,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                     type="button"
                     aria-label={t('common.cancel')}
                     onClick={closeCardForm}
-                    className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                    className="p-1 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1818,7 +1820,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       value={cardLabel}
                       onChange={(e) => setCardLabel(e.target.value)}
                       placeholder={t('vault.cardLabelPlaceholder')}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -1829,7 +1831,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.cardholderName')}
                       value={cardholderName}
                       onChange={(e) => setCardholderName(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <div className="space-y-1 sm:col-span-2">
@@ -1847,7 +1849,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         value={cardNumber}
                         onChange={(e) => setCardNumber(e.target.value)}
                         autoComplete="off"
-                        className="aether-input font-mono flex-1"
+                        className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] flex-1"
                       />
                       <button
                         type="button"
@@ -1855,7 +1857,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                           showCardNumberInput ? t('vault.hidePassword') : t('vault.showPassword')
                         }
                         onClick={() => setShowCardNumberInput((v) => !v)}
-                        className="p-2 rounded-xl bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome"
+                        className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome"
                       >
                         {showCardNumberInput ? (
                           <EyeOff className="w-4 h-4" />
@@ -1876,7 +1878,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         onChange={(e) => setCardExpMonth(e.target.value)}
                         placeholder="MM"
                         maxLength={2}
-                        className="aether-input font-mono"
+                        className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                       />
                       <input
                         aria-label="YYYY"
@@ -1884,7 +1886,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         onChange={(e) => setCardExpYear(e.target.value)}
                         placeholder="YYYY"
                         maxLength={4}
-                        className="aether-input font-mono"
+                        className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                       />
                     </div>
                   </div>
@@ -1899,20 +1901,23 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       onChange={(e) => setCardCvc(e.target.value)}
                       maxLength={4}
                       autoComplete="off"
-                      className="aether-input font-mono"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-chrome">
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--aether-border)]">
                   <button
                     type="button"
                     onClick={closeCardForm}
-                    className="aether-btn-secondary"
+                    className="px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
                   >
                     {t('common.cancel')}
                   </button>
-                  <button type="submit" className="aether-btn-primary">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
+                  >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     {t('vault.saveEncrypted')}
                   </button>
@@ -1921,15 +1926,15 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             )}
 
             {vaultCards.length === 0 ? (
-              <div className="aether-card rounded-2xl py-14 px-6 text-center space-y-3">
-                <div className="w-12 h-12 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+              <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] py-14 px-6 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
                   <CreditCard className="w-6 h-6" />
                 </div>
                 <div className="text-[14px] font-semibold text-chrome">{t('vault.cardsEmpty')}</div>
                 <button
                   type="button"
                   onClick={openNewCardForm}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12.5px] font-semibold hover:opacity-90"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
                 >
                   <Plus className="w-4 h-4" />
                   {t('vault.newCard')}
@@ -1941,7 +1946,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 <button
                   type="button"
                   onClick={() => setSearch('')}
-                  className="px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome"
+                  className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
                 >
                   {t('common.clear')}
                 </button>
@@ -1954,7 +1959,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                   return (
                     <div
                       key={card.id}
-                      className="aether-card rounded-2xl p-4 space-y-3"
+                      className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-0.5">
@@ -1963,7 +1968,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                               {card.label || card.brand || t('vault.tabCards')}
                             </span>
                             {card.brand && (
-                              <span className="px-2 py-0.5 rounded-md bg-accent-soft text-accent text-[10.5px] font-semibold uppercase">
+                              <span className="px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-semibold uppercase">
                                 {card.brand}
                               </span>
                             )}
@@ -1982,7 +1987,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                             aria-label={`${isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}: ${card.label || card.last4}`}
                             title={isRevealed ? t('vault.hidePassword') : t('vault.showPassword')}
                             onClick={() => void toggleRevealPaymentCard(card.id)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
                           >
                             {isRevealed ? (
                               <EyeOff className="w-3.5 h-3.5" />
@@ -2001,7 +2006,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                 }
                               });
                             }}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
@@ -2010,7 +2015,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                             aria-label={`${t('common.edit')} ${card.label || card.last4}`}
                             title={t('common.edit')}
                             onClick={() => void openEditCardForm(card.id)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -2022,14 +2027,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                   setConfirmDeleteCardId(null);
                                   await handleDeletePaymentCard(card.id);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                                className="px-2 py-1 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                               >
                                 {t('vault.confirmDelete')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteCardId(null)}
-                                className="px-2 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                                className="px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]"
                               >
                                 {t('common.cancel')}
                               </button>
@@ -2040,7 +2045,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                               aria-label={`${t('common.delete')} ${card.label || card.last4}`}
                               title={t('common.delete')}
                               onClick={() => setConfirmDeleteCardId(card.id)}
-                              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                              className="p-1.5 rounded-[10px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2048,11 +2053,11 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 flex items-center justify-between gap-3">
+                      <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-2.5 flex items-center justify-between gap-3">
                         <div className="space-y-0.5 min-w-0">
                           <div className="font-mono text-[13px] font-semibold text-chrome tabular-nums break-all select-text">
                             {full ? (
-                              <span className="text-[var(--aether-success-fg)]">
+                              <span className="text-[var(--aether-tonal-teal)]">
                                 {formatCardNumberDisplay(full.cardNumber)}
                               </span>
                             ) : (
@@ -2068,7 +2073,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                             {formatExpiry(card.expMonth, card.expYear)}
                           </div>
                           {full?.cvc && (
-                            <div className="text-[10.5px] font-mono text-[var(--aether-success-fg)] tabular-nums">
+                            <div className="text-[10.5px] font-mono text-[var(--aether-tonal-teal)] tabular-nums">
                               CVC: {full.cvc}
                             </div>
                           )}
@@ -2086,13 +2091,13 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-[14px] font-semibold text-chrome flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-accent" />
+                <MapPin className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
                 {t('vault.addressesTitle')}
               </h2>
               <button
                 type="button"
                 onClick={openNewAddressForm}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {t('vault.newAddress')}
@@ -2102,7 +2107,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             {showAddressForm && (
               <form
                 onSubmit={(e) => void handleSaveAddress(e)}
-                className="aether-card rounded-2xl p-4 space-y-3"
+                className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-[13.5px] font-semibold text-chrome">
@@ -2112,7 +2117,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                     type="button"
                     aria-label={t('common.cancel')}
                     onClick={closeAddressForm}
-                    className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                    className="p-1 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -2128,7 +2133,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       value={addrLabel}
                       onChange={(e) => setAddrLabel(e.target.value)}
                       placeholder={t('vault.addressLabelPlaceholder')}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2139,7 +2144,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressFullName')}
                       value={addrFullName}
                       onChange={(e) => setAddrFullName(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2151,7 +2156,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressEmail')}
                       value={addrEmail}
                       onChange={(e) => setAddrEmail(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2162,7 +2167,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressPhone')}
                       value={addrPhone}
                       onChange={(e) => setAddrPhone(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1 sm:col-span-2">
@@ -2173,7 +2178,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressLine1')}
                       value={addrLine1}
                       onChange={(e) => setAddrLine1(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1 sm:col-span-2">
@@ -2184,7 +2189,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressLine2')}
                       value={addrLine2}
                       onChange={(e) => setAddrLine2(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2195,7 +2200,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressCity')}
                       value={addrCity}
                       onChange={(e) => setAddrCity(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2206,7 +2211,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressState')}
                       value={addrState}
                       onChange={(e) => setAddrState(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2217,7 +2222,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressPostal')}
                       value={addrPostal}
                       onChange={(e) => setAddrPostal(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                   <label className="space-y-1">
@@ -2228,20 +2233,23 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       aria-label={t('vault.addressCountry')}
                       value={addrCountry}
                       onChange={(e) => setAddrCountry(e.target.value)}
-                      className="aether-input"
+                      className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                     />
                   </label>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-chrome">
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--aether-border)]">
                   <button
                     type="button"
                     onClick={closeAddressForm}
-                    className="aether-btn-secondary"
+                    className="px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
                   >
                     {t('common.cancel')}
                   </button>
-                  <button type="submit" className="aether-btn-primary">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
+                  >
                     <ShieldCheck className="w-3.5 h-3.5" />
                     {t('vault.saveEncrypted')}
                   </button>
@@ -2250,8 +2258,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
             )}
 
             {vaultAddresses.length === 0 ? (
-              <div className="aether-card rounded-2xl py-14 px-6 text-center space-y-3">
-                <div className="w-12 h-12 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+              <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] py-14 px-6 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
                   <MapPin className="w-6 h-6" />
                 </div>
                 <div className="text-[14px] font-semibold text-chrome">
@@ -2260,7 +2268,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 <button
                   type="button"
                   onClick={openNewAddressForm}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12.5px] font-semibold hover:opacity-90"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
                 >
                   <Plus className="w-4 h-4" />
                   {t('vault.newAddress')}
@@ -2272,7 +2280,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 <button
                   type="button"
                   onClick={() => setSearch('')}
-                  className="px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome"
+                  className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
                 >
                   {t('common.clear')}
                 </button>
@@ -2294,7 +2302,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                   return (
                     <div
                       key={addr.id}
-                      className="aether-card rounded-2xl p-4 space-y-2.5"
+                      className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -2315,7 +2323,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                             onClick={() =>
                               void copySecret(formattedSummary, t('vault.tabAddresses'))
                             }
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
@@ -2324,7 +2332,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                             aria-label={`${t('common.edit')} ${addr.label || addr.fullName}`}
                             title={t('common.edit')}
                             onClick={() => openEditAddressForm(addr)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
@@ -2336,14 +2344,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                   setConfirmDeleteAddressId(null);
                                   await handleDeleteAddress(addr.id);
                                 }}
-                                className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                                className="px-2 py-1 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                               >
                                 {t('vault.confirmDelete')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteAddressId(null)}
-                                className="px-2 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                                className="px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]"
                               >
                                 {t('common.cancel')}
                               </button>
@@ -2354,7 +2362,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                               aria-label={`${t('common.delete')} ${addr.label || addr.fullName}`}
                               title={t('common.delete')}
                               onClick={() => setConfirmDeleteAddressId(addr.id)}
-                              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                              className="p-1.5 rounded-[10px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2362,7 +2370,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 text-[11.5px] text-chrome-secondary space-y-0.5 leading-snug">
+                      <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-2.5 text-[11.5px] text-chrome-secondary space-y-0.5 leading-snug">
                         {addr.line1 && <div>{addr.line1}</div>}
                         {addr.line2 && <div>{addr.line2}</div>}
                         {(addr.city || addr.state || addr.postalCode) && (
@@ -2401,7 +2409,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 onEditEntry={handleEditCard}
               />
               {neverSaveOrigins.length > 0 && (
-                <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2.5">
+                <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="space-y-0.5">
                       <div className="text-[12.5px] font-semibold text-chrome">
@@ -2424,7 +2432,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                     {neverSaveOrigins.map((item) => (
                       <span
                         key={item}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
                       >
                         <span className="truncate max-w-[240px]" title={item}>
                           {item}
@@ -2478,8 +2486,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 )}
 
                 {entries.length === 0 ? (
-                  <div className="aether-card rounded-2xl py-16 px-6 text-center space-y-3">
-                    <div className="w-12 h-12 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+                  <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] py-16 px-6 text-center space-y-3">
+                    <div className="w-12 h-12 mx-auto rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
                       <KeyRound className="w-6 h-6" />
                     </div>
                     <div className="text-[14px] font-semibold text-chrome">{t('vault.empty')}</div>
@@ -2489,7 +2497,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                     <button
                       type="button"
                       onClick={openNewForm}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12.5px] font-semibold hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
                     >
                       <Plus className="w-4 h-4" />
                       {t('vault.newEntry')}
@@ -2502,7 +2510,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                     <button
                       type="button"
                       onClick={() => setSearch('')}
-                      className="px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] text-chrome"
+                      className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
                     >
                       {t('common.clear')}
                     </button>
@@ -2517,7 +2525,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       <div style={{ height: compactVirtual.totalHeight, position: 'relative' }}>
                         <div
                           style={{ transform: `translateY(${compactVirtual.offsetY}px)` }}
-                          className="space-y-2"
+                          className="space-y-2.5"
                         >
                           {compactVirtual.visibleItems.map(({ item: entry }) => {
                             const entryTotp = totpMap[entry.id];
@@ -2555,16 +2563,16 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                 <div
                   ref={masterVirtual.containerRef}
                   onScroll={masterVirtual.onScroll}
-                  className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 pr-0.5"
+                  className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-2.5"
                 >
                   {filtered.length === 0 ? (
-                    <div className="aether-card rounded-2xl text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
+                    <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
                       <Search className="w-7 h-7 mx-auto opacity-45" />
                       <div>{t('vault.noSearchMatches')}</div>
                       <button
                         type="button"
                         onClick={() => setSearch('')}
-                        className="px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] text-chrome"
+                        className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
                       >
                         {t('common.clear')}
                       </button>
@@ -2634,22 +2642,22 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       />
                     </Suspense>
                   ) : selectedEntry ? (
-                    <div className="rounded-[12px] bg-chrome-surface border border-chrome p-5 space-y-5">
-                      <div className="flex items-start justify-between gap-3 pb-4 border-b border-chrome">
+                    <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-5">
+                      <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--aether-border)]">
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h2 className="text-[17px] font-bold text-chrome truncate">
                               {selectedEntry.title}
                             </h2>
                             {selectedEntry.hasTotp && (
-                              <span className="px-2 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-semibold">
+                              <span className="px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold">
                                 {t('vault.totpBadge')}
                               </span>
                             )}
                           </div>
                           {selectedEntry.origin && (
-                            <div className="inline-flex items-center gap-1.5 text-[12px] font-mono text-chrome-muted break-all">
-                              <Globe className="w-3.5 h-3.5 shrink-0 text-accent" />
+                            <div className="inline-flex items-center gap-1.5 text-[12px] font-mono text-[var(--aether-tonal-teal)] break-all">
+                              <Globe className="w-3.5 h-3.5 shrink-0" />
                               <span>{selectedEntry.origin}</span>
                             </div>
                           )}
@@ -2658,7 +2666,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                           <button
                             type="button"
                             onClick={() => void openEditForm(selectedEntry.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                             {t('common.edit')}
@@ -2671,14 +2679,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                   setConfirmDeleteId(null);
                                   await handleDeleteEntry(selectedEntry.id);
                                 }}
-                                className="px-2.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold"
+                                className="px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold"
                               >
                                 {t('vault.confirmDelete')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
-                                className="px-2.5 py-1.5 rounded-xl bg-chrome-elevated text-[12px]"
+                                className="px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px]"
                               >
                                 {t('common.cancel')}
                               </button>
@@ -2689,7 +2697,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                               aria-label={t('common.delete')}
                               title={t('common.delete')}
                               onClick={() => setConfirmDeleteId(selectedEntry.id)}
-                              className="p-2 rounded-xl bg-chrome-bg border border-chrome hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                              className="p-2 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -2700,9 +2708,9 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                       {/* Credential Fields */}
                       <div className="space-y-3">
                         {/* Username */}
-                        <div className="rounded-xl bg-chrome-bg border border-chrome p-3.5 flex items-center justify-between gap-3">
+                        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+                            <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
                               {t('vault.username')}
                             </div>
                             <div className="text-[13.5px] font-medium text-chrome truncate mt-0.5 select-text">
@@ -2715,10 +2723,10 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                               const ok = await copySecret(selectedEntry.username, t('vault.userBtn'));
                               if (ok) flashDetailCopy('user');
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11.5px] font-medium shrink-0"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11.5px] font-medium shrink-0"
                           >
                             {detailCopied === 'user' ? (
-                              <Check className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                              <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
@@ -2727,14 +2735,14 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                         </div>
 
                         {/* Password */}
-                        <div className="rounded-xl bg-chrome-bg border border-chrome p-3.5 flex items-center justify-between gap-3">
+                        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+                            <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
                               {t('vault.password')}
                             </div>
                             <div className="font-mono text-[13.5px] text-chrome break-all mt-0.5 select-text">
                               {revealed[selectedEntry.id] ? (
-                                <span className="text-[var(--aether-success-fg)]">
+                                <span className="text-[var(--aether-tonal-teal)]">
                                   {revealed[selectedEntry.id]}
                                 </span>
                               ) : (
@@ -2759,7 +2767,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                   ? t('vault.hidePassword')
                                   : t('vault.showPassword')
                               }
-                              className="p-2 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                              className="p-2 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome"
                             >
                               {revealed[selectedEntry.id] ? (
                                 <EyeOff className="w-3.5 h-3.5" />
@@ -2773,7 +2781,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
                                 const ok = await copyEntryPassword(selectedEntry.id);
                                 if (ok) flashDetailCopy('pass');
                               }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 text-[11.5px] font-semibold"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold"
                             >
                               {detailCopied === 'pass' ? (
                                 <Check className="w-3.5 h-3.5" />
@@ -2797,8 +2805,8 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
 
                         {/* Notes */}
                         {selectedEntry.notes && (
-                          <div className="rounded-xl bg-chrome-bg border border-chrome p-3.5 space-y-1">
-                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
+                          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1">
+                            <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
                               <FileText className="w-3 h-3" />
                               {t('notes.title')}
                             </div>

@@ -169,33 +169,33 @@ const LiveMetricsSummary: React.FC<{
       </div>
 
       {/* Windows DXGI VRAM, PDH GPU Engine & Chromium GPU Process Telemetry */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+      <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-          <span className="font-semibold flex items-center gap-1.5">
-            <Gauge className="w-3.5 h-3.5 text-accent" />
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] flex items-center gap-1.5">
+            <Gauge className="w-3.5 h-3.5 shrink-0" />
             {t('perf.gpuAdapter')}
           </span>
-          <span className="px-2.5 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[11px] font-medium text-chrome-secondary truncate max-w-full">
+          <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-chrome-secondary truncate max-w-full">
             {gpuAdapterDisplay}
           </span>
         </div>
         <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
-          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-3 space-y-0.5">
             <div className="text-[11px] text-chrome-muted">{t('perf.gpuVram')}</div>
-            <div className="text-[15px] font-bold tabular-nums text-chrome">{gpuVramDisplay}</div>
+            <div className="font-display text-[17px] font-bold tabular-nums text-[var(--aether-tonal-indigo)]">{gpuVramDisplay}</div>
             {metrics && gpuVramMB !== null && metrics.gpuMemoryMB > 0 && (
-              <div className="text-[10.5px] text-chrome-muted tabular-nums">
+              <div className="text-[10.5px] font-mono text-chrome-muted tabular-nums">
                 GPU: {formatMB(metrics.gpuMemoryMB)}
               </div>
             )}
           </div>
-          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-3 space-y-0.5">
             <div className="text-[11px] text-chrome-muted">{t('perf.gpuUsage')}</div>
-            <div className="text-[15px] font-bold tabular-nums text-chrome">{gpuUsageDisplay}</div>
+            <div className="font-display text-[17px] font-bold tabular-nums text-[var(--aether-tonal-teal)]">{gpuUsageDisplay}</div>
           </div>
-          <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2.5 space-y-0.5">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-3 space-y-0.5">
             <div className="text-[11px] text-chrome-muted">{t('perf.gpuProcessCpu')}</div>
-            <div className="text-[15px] font-bold tabular-nums text-chrome">
+            <div className="font-display text-[17px] font-bold tabular-nums text-chrome">
               {gpuProcessCpu !== null ? `${gpuProcessCpu.toFixed(1)}%` : '—'}
             </div>
           </div>
@@ -203,28 +203,28 @@ const LiveMetricsSummary: React.FC<{
       </div>
 
       {/* Zero-Overhead Live SVG CPU / RAM Sparkline History (fixed-height placeholder when warming up) */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2.5">
+      <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3">
         <div className="flex items-center justify-between gap-2 text-[12px]">
-          <span className="font-semibold flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-accent" />
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 shrink-0" />
             {t('perf.liveTelemetry')}
           </span>
           <div className="flex items-center gap-3 text-[11px] tabular-nums">
-            <span className="inline-flex items-center gap-1 text-accent">
-              <span className="w-2 h-2 rounded-full bg-accent" />
+            <span className="inline-flex items-center gap-1 text-[var(--aether-tonal-indigo)]">
+              <span className="w-2 h-2 rounded-full bg-[var(--aether-tonal-indigo)]" />
               {t('perf.colCpu')}
             </span>
-            <span className="inline-flex items-center gap-1 text-[var(--aether-info-fg)]">
-              <span className="w-2 h-2 rounded-full bg-[var(--aether-info-fg)]" />
+            <span className="inline-flex items-center gap-1 text-[var(--aether-tonal-teal)]">
+              <span className="w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)]" />
               {t('perf.colMemory')}
             </span>
           </div>
         </div>
         <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] tabular-nums">
               <span className="text-chrome-muted font-medium">{t('perf.totalCpu')}</span>
-              <span className="font-mono font-semibold text-accent">
+              <span className="font-mono font-semibold text-[var(--aether-tonal-indigo)]">
                 {metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
               </span>
             </div>
@@ -235,13 +235,13 @@ const LiveMetricsSummary: React.FC<{
                 aria-label={t('perf.totalCpu')}
               >
                 <polygon
-                  fill="var(--aether-accent)"
+                  fill="var(--aether-tonal-indigo)"
                   fillOpacity="0.14"
                   points={buildSparklineArea(cpuSparkPoints, 180, 36)}
                 />
                 <polyline
                   fill="none"
-                  stroke="var(--aether-accent)"
+                  stroke="var(--aether-tonal-indigo)"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -254,10 +254,10 @@ const LiveMetricsSummary: React.FC<{
               </div>
             )}
           </div>
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] tabular-nums">
               <span className="text-chrome-muted font-medium">{t('perf.totalRam')}</span>
-              <span className="font-mono font-semibold text-[var(--aether-info-fg)]">
+              <span className="font-mono font-semibold text-[var(--aether-tonal-teal)]">
                 {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
               </span>
             </div>
@@ -268,13 +268,13 @@ const LiveMetricsSummary: React.FC<{
                 aria-label={t('perf.totalRam')}
               >
                 <polygon
-                  fill="var(--aether-info-fg)"
+                  fill="var(--aether-tonal-teal)"
                   fillOpacity="0.14"
                   points={buildSparklineArea(ramSparkPoints, 180, 36)}
                 />
                 <polyline
                   fill="none"
-                  stroke="var(--aether-info-fg)"
+                  stroke="var(--aether-tonal-teal)"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -637,19 +637,21 @@ const LiveTaskManager: React.FC<{
   );
 
   return (
-    <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
-      <div className="px-4 py-3 border-b border-chrome space-y-2.5">
+    <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] overflow-hidden">
+      <div className="px-5 py-4 border-b border-[var(--aether-border)] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
+          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+            {t('perf.tasksTitle')}
+          </h2>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome focus-within:border-accent">
+            <div className="flex items-center gap-1.5 h-8 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus-within:border-accent shadow-[var(--aether-shadow-rest)]">
               <Search className="w-3 h-3 text-chrome-muted shrink-0" />
               <input
                 value={taskSearch}
                 onChange={(e) => setTaskSearch(e.target.value)}
                 placeholder={t('perf.filterTasks')}
                 aria-label={t('perf.filterTasks')}
-                className="w-36 sm:w-44 bg-transparent text-[11px] outline-none placeholder:text-chrome-muted"
+                className="w-36 sm:w-44 bg-transparent text-[11.5px] outline-none placeholder:text-chrome-muted"
               />
               {taskSearch && (
                 <button
@@ -662,7 +664,7 @@ const LiveTaskManager: React.FC<{
                 </button>
               )}
             </div>
-            <span className="text-[11px] text-chrome-muted tabular-nums">
+            <span className="font-mono text-[11px] text-chrome-muted tabular-nums">
               {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
               {t('workspace.tabsCount', { count: tabs.length })}
             </span>
@@ -682,10 +684,10 @@ const LiveTaskManager: React.FC<{
               type="button"
               aria-pressed={taskFilter === pill.id}
               onClick={() => setTaskFilter(pill.id)}
-              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
+              className={`h-7 px-3 rounded-full text-[11px] font-medium transition-colors ${
                 taskFilter === pill.id
-                  ? 'bg-accent-soft border-accent text-accent font-semibold'
-                  : 'bg-chrome-bg border-chrome text-chrome-muted hover:text-chrome'
+                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
+                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome'
               }`}
             >
               {pill.label}
@@ -699,7 +701,7 @@ const LiveTaskManager: React.FC<{
         className="overflow-x-auto overflow-y-auto max-h-[420px]"
       >
         <table className="w-full text-left text-[12px]">
-          <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase sticky top-0 z-10">
+          <thead className="bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] uppercase sticky top-0 z-10">
             <tr>
               <th aria-sort={getAriaSort('name')} className="px-4 py-2">
                 <button
@@ -975,31 +977,33 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
     limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled;
 
   return (
-    <div className={`h-full overflow-y-auto bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
+    <div className={`h-full overflow-y-auto bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-8'}`}>
       <div className={`${compact ? '' : 'max-w-5xl mx-auto'} space-y-6`}>
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold flex items-center gap-2">
-              <Activity className="w-5 h-5 text-[var(--aether-success-fg)]" />
+            <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] flex items-center gap-2.5">
+              <span className="w-9 h-9 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+                <Activity className="w-4 h-4" />
+              </span>
               {t('perf.title')}
             </h1>
-            <p className="text-[12px] text-chrome-muted">{t('perf.subtitle')}</p>
+            <p className="text-[12.5px] text-chrome-muted mt-1">{t('perf.subtitle')}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={trimming}
               onClick={() => void handleTrimMemory()}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-semibold disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-semibold disabled:opacity-50 transition-colors"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-accent ${trimming ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 text-[var(--aether-tonal-teal)] ${trimming ? 'animate-spin' : ''}`} />
               {t('limiter.trimMemory')}
             </button>
             <button
               type="button"
               onClick={() => void handleHibernateAll()}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
             >
               <Moon className="w-3.5 h-3.5" />
               {t('eco.hibernateNow')}
@@ -1015,34 +1019,32 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         />
 
         {/* GX+ Resource Limiter */}
-        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
+        <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-[13px] font-semibold flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-accent" />
+              <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)] flex items-center gap-2">
+                <Sliders className="w-3.5 h-3.5" />
                 {t('limiter.title')}
                 {anyLimiterActive && (
-                  <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-semibold normal-case">
                     {t('limiter.activeBadge')}
                   </span>
                 )}
               </h2>
-              <p className="text-[11px] text-chrome-muted">{t('limiter.subtitle')}</p>
+              <p className="text-[11.5px] text-chrome-muted mt-0.5">{t('limiter.subtitle')}</p>
             </div>
           </div>
 
           <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'}`}>
             {/* CPU Limiter */}
             <div
-              className={`rounded-xl border p-3.5 space-y-3 ${
-                limiter.cpuLimitEnabled
-                  ? 'border-accent bg-accent-soft/40'
-                  : 'border-chrome bg-chrome-bg'
+              className={`rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-3 ${
+                limiter.cpuLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold flex items-center gap-1.5">
-                  <Cpu className="w-3.5 h-3.5 text-accent" />
+                  <Cpu className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
                   {t('limiter.cpuLimit')}
                 </span>
                 <ToggleSwitch
@@ -1054,7 +1056,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-chrome-muted">
                   <span>{t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })}</span>
-                  <span className="font-mono tabular-nums text-chrome">
+                  <span className="font-mono tabular-nums text-[var(--aether-tonal-teal)] font-semibold">
                     {limiter.cpuLimitPercent}%
                   </span>
                 </div>
@@ -1071,7 +1073,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   }
                   className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
                 />
-                <div className="flex justify-between text-[11px] text-chrome-muted tabular-nums">
+                <div className="flex justify-between font-mono text-[10.5px] text-chrome-muted tabular-nums">
                   <span>10%</span>
                   <span>50%</span>
                   <span>100%</span>
@@ -1081,15 +1083,13 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
 
             {/* RAM Limiter */}
             <div
-              className={`rounded-xl border p-3.5 space-y-3 ${
-                limiter.ramLimitEnabled
-                  ? 'border-accent bg-[var(--aether-info-bg)]'
-                  : 'border-chrome bg-chrome-bg'
+              className={`rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-3 ${
+                limiter.ramLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold flex items-center gap-1.5">
-                  <MemoryStick className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
+                  <MemoryStick className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                   {t('limiter.ramLimit')}
                 </span>
                 <ToggleSwitch
@@ -1101,7 +1101,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-chrome-muted">
                   <span>{t('limiter.ramCap', { mb: limiter.ramLimitMb })}</span>
-                  <span className="font-mono tabular-nums text-chrome">
+                  <span className="font-mono tabular-nums text-[var(--aether-tonal-teal)] font-semibold">
                     {formatMB(limiter.ramLimitMb)}
                   </span>
                 </div>
@@ -1130,15 +1130,13 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
 
             {/* Network Limiter */}
             <div
-              className={`rounded-xl border p-3.5 space-y-3 ${
-                limiter.networkLimitEnabled
-                  ? 'border-accent bg-[var(--aether-success-bg)]'
-                  : 'border-chrome bg-chrome-bg'
+              className={`rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-3 ${
+                limiter.networkLimitEnabled ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold flex items-center gap-1.5">
-                  <Network className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                  <Network className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                   {t('limiter.networkLimit')}
                 </span>
                 <ToggleSwitch
@@ -1167,7 +1165,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                             raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0)),
                         });
                       }}
-                      className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                      className="w-full min-w-0 px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-surface)] border border-transparent focus:border-accent text-[12px] font-mono outline-none disabled:opacity-40"
                     />
                     <span className="text-[11px] text-chrome-muted shrink-0">
                       {t('perf.kbpsUnit')}
@@ -1191,7 +1189,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                             raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0)),
                         });
                       }}
-                      className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                      className="w-full min-w-0 px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-surface)] border border-transparent focus:border-accent text-[12px] font-mono outline-none disabled:opacity-40"
                     />
                     <span className="text-[11px] text-chrome-muted shrink-0">
                       {t('perf.kbpsUnit')}
@@ -1216,7 +1214,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                         networkUploadKbps: preset.up,
                       })
                     }
-                    className="px-2 py-0.5 rounded bg-chrome-surface border border-chrome hover:border-accent text-[11px] text-chrome-muted hover:text-chrome disabled:opacity-40"
+                    className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-mono text-chrome-muted hover:text-chrome disabled:opacity-40"
                   >
                     {preset.label}
                   </button>
@@ -1227,19 +1225,21 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         </div>
 
         {/* Eco Profile Switcher */}
-        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
-          <h2 className="text-[13px] font-semibold">{t('perf.policyTitle')}</h2>
-          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-4">
+          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+            {t('perf.policyTitle')}
+          </h2>
+          <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {ecoModes.map((m) => (
               <button
                 key={m.mode}
                 type="button"
                 aria-pressed={settings.eco.mode === m.mode}
                 onClick={() => void runPerfIpc(() => api.performance.setEcoMode(m.mode))}
-                className={`p-3 rounded-xl border text-left transition-colors ${
+                className={`p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
                   settings.eco.mode === m.mode
-                    ? 'border-accent bg-accent-soft'
-                    : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <div className="flex items-center gap-2 font-semibold text-[12px]">
@@ -1252,7 +1252,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           </div>
 
           <div
-            className={`grid gap-3 pt-2 border-t border-chrome text-[12px] ${
+            className={`grid gap-3 pt-2 border-t border-[var(--aether-border)] text-[12px] ${
               compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
             }`}
           >
@@ -1268,7 +1268,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                     })
                   )
                 }
-                className="px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
               >
                 <option value={0}>{t('common.disabled')}</option>
                 <option value={2}>2 {t('common.min')}</option>
@@ -1343,15 +1343,17 @@ const MetricCard: React.FC<{
   sub: string;
   badge?: string;
 }> = ({ icon, label, value, sub, badge }) => (
-  <div className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-chrome space-y-1">
-    <div className="flex items-center justify-between text-[11px] text-chrome-muted">
+  <div className="p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-1.5">
+    <div className="flex items-center justify-between font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
       <span className="truncate">{label}</span>
       {icon}
     </div>
     <div className="flex items-baseline gap-2">
-      <div className="text-xl font-bold tabular-nums truncate">{value}</div>
+      <div className="font-display text-[24px] font-bold tabular-nums text-[var(--aether-tonal-indigo)] leading-none truncate">
+        {value}
+      </div>
       {badge && (
-        <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[11px] font-semibold shrink-0">
+        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold shrink-0">
           {badge}
         </span>
       )}

@@ -109,21 +109,21 @@ export const PermissionPromptBanner: React.FC = () => {
       data-aether-permission-banner="true"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-[calc(var(--aether-left-offset,0px)+16px)] z-40 w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-[calc(var(--aether-left-offset,0px)+16px)] z-40 w-[340px] max-w-[calc(100vw-var(--aether-left-offset,0px)-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
-        <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+        <div className="w-8 h-8 rounded-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
           {icon}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span id={titleId} className="text-[13px] font-semibold truncate">
+            <span id={titleId} className="font-display text-[13px] font-semibold truncate">
               {t('permissions.promptTitle')}
             </span>
             {pendingCount > 1 && (
               <span
                 title={t('permissions.pendingCount', { count: pendingCount })}
-                className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold tabular-nums shrink-0"
+                className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10px] font-semibold tabular-nums shrink-0"
               >
                 1 / {pendingCount}
               </span>
@@ -138,13 +138,13 @@ export const PermissionPromptBanner: React.FC = () => {
           disabled={busy}
           aria-label={t('permissions.deny')}
           onClick={() => void handleRespond('deny', false)}
-          className="btn-ghost p-1 shrink-0 disabled:opacity-45"
+          className="btn-ghost p-1 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0 disabled:opacity-45"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px] font-medium">
+      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium">
         <span className="truncate">{label}</span>
       </div>
 
@@ -160,7 +160,7 @@ export const PermissionPromptBanner: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={() => void handleRespond('deny', remember)}
-          className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome disabled:opacity-45 disabled:cursor-not-allowed"
+          className="px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
         >
           {t('permissions.deny')}
         </button>
@@ -168,7 +168,7 @@ export const PermissionPromptBanner: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={() => void handleRespond('allow', remember)}
-          className="px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+          className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
         >
           {t('permissions.allow')}
         </button>

@@ -451,31 +451,31 @@ export const SettingsPage: React.FC<{
 
   return (
     <div
-      className={`h-full flex bg-chrome-bg text-chrome overflow-hidden ${
+      className={`h-full flex bg-[var(--aether-tonal-surface-lowest)] text-chrome overflow-hidden ${
         compact ? 'flex-col' : 'flex-col md:flex-row'
       }`}
     >
-      {/* Left Settings Nav (WinUI 3 fixed 240px rail) */}
+      {/* Left Settings Nav (Stitch tonal rail) */}
       <nav
         aria-label={t('settings.title')}
         className={`${
           compact
-            ? 'p-2.5 border-b border-chrome bg-[var(--aether-surface-2,var(--aether-surface))] space-y-2 shrink-0'
-            : 'w-full md:w-[240px] p-3 border-b md:border-b-0 md:border-r border-chrome bg-[var(--aether-surface-2,var(--aether-surface))] space-y-2.5 shrink-0 overflow-y-auto'
+            ? 'p-3 bg-[var(--aether-tonal-surface-low)] space-y-2.5 shrink-0'
+            : 'w-full md:w-[244px] p-3.5 bg-[var(--aether-tonal-surface-low)] space-y-3 shrink-0 overflow-y-auto'
         }`}
       >
         {!compact && (
-          <div className="hidden md:flex items-center justify-between gap-2 px-2 pb-3 border-b border-chrome">
+          <div className="hidden md:flex items-center justify-between gap-2 px-2 pb-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
                 <Settings className="w-4 h-4" />
               </div>
-              <span className="text-[15px] font-bold tracking-tight truncate">
+              <span className="font-display text-[15px] font-bold tracking-[-0.02em] truncate">
                 {t('settings.title')}
               </span>
             </div>
             {justSaved && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold shrink-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold shrink-0">
                 <Check className="w-3 h-3" />
                 {t('notes.saved')}
               </span>
@@ -484,7 +484,7 @@ export const SettingsPage: React.FC<{
         )}
 
         {/* Settings Fuzzy Search Bar */}
-        <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent">
+        <div className="flex items-center gap-2 h-9 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus-within:border-accent shadow-[var(--aether-shadow-rest)]">
           <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
           <input
             type="text"
@@ -500,7 +500,7 @@ export const SettingsPage: React.FC<{
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onClick={() => setSettingsSearch('')}
-              className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+              className="p-0.5 rounded-full hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
             >
               <X className="w-3 h-3" />
             </button>
@@ -530,23 +530,25 @@ export const SettingsPage: React.FC<{
                     lastHandledUrlRef.current = null;
                     setSection(item.id);
                   }}
-                  className={`relative flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-[12.5px] font-medium shrink-0 transition-colors ${
+                  className={`relative flex items-center gap-2.5 px-3 py-2 rounded-[12px] text-[12.5px] font-medium shrink-0 transition-colors ${
                     compact
                       ? 'whitespace-nowrap'
                       : 'whitespace-nowrap md:whitespace-normal md:w-full md:text-left'
                   } ${
                     active
-                      ? 'bg-chrome-hover text-chrome font-semibold'
-                      : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover/70'
+                      ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome font-semibold shadow-[var(--aether-shadow-rest)]'
+                      : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
                   }`}
                 >
                   {active && !compact && (
                     <span
                       aria-hidden="true"
-                      className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-accent"
+                      className="hidden md:block absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-[var(--aether-tonal-indigo)]"
                     />
                   )}
-                  <span className="shrink-0">{item.icon}</span>
+                  <span className={`shrink-0 ${active ? 'text-[var(--aether-tonal-indigo)]' : ''}`}>
+                    {item.icon}
+                  </span>
                   <span
                     className={
                       compact
@@ -557,7 +559,7 @@ export const SettingsPage: React.FC<{
                     {item.label}
                   </span>
                   {item.id === 'about' && hasPendingUpdate && (
-                    <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+                    <span className="w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] shrink-0" />
                   )}
                 </button>
               );
@@ -591,7 +593,7 @@ export const SettingsPage: React.FC<{
                   <button
                     type="button"
                     onClick={() => void openInternalPage('performance')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
                   >
                     <Activity className="w-3.5 h-3.5" />
                     {t('eco.openTaskManager')}
@@ -600,17 +602,17 @@ export const SettingsPage: React.FC<{
               </SettingCard>
 
               <SettingCard title={t('settings.activeEcoProfile')}>
-                <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+                <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
                   {(['performance', 'balanced', 'eco', 'ultra-eco'] as EcoMode[]).map((m) => (
                     <button
                       key={m}
                       type="button"
                       aria-pressed={settings.eco.mode === m}
                       onClick={() => void runSettingUpdate(() => api.performance.setEcoMode(m))}
-                      className={`py-2 px-3 rounded-xl border text-[12px] font-medium ${
+                      className={`py-2.5 px-3 rounded-[12px] text-[12px] font-medium shadow-[var(--aether-shadow-rest)] transition-colors ${
                         settings.eco.mode === m
-                          ? 'border-accent bg-accent-soft text-accent'
-                          : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                          ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
+                          : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
                       }`}
                     >
                       {ecoModeLabels[m]}
@@ -632,7 +634,7 @@ export const SettingsPage: React.FC<{
                           })
                         )
                       }
-                      className="px-2.5 py-1 rounded-[8px] bg-chrome-bg border border-chrome text-[12px]"
+                      className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
                     >
                       <option value={0}>{t('common.never')}</option>
                       <option value={2}>2 {t('common.min')}</option>
@@ -727,10 +729,10 @@ export const SettingsPage: React.FC<{
                     return (
                       <div
                         key={engine.id}
-                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border ${
+                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-colors ${
                           settings.defaultSearchEngineId === engine.id
-                            ? 'border-accent bg-accent-soft'
-                            : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                            ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                            : 'hover:bg-[var(--aether-tonal-surface)]'
                         }`}
                       >
                         <button
@@ -749,7 +751,7 @@ export const SettingsPage: React.FC<{
                               {engine.searchUrl}
                             </div>
                           </div>
-                          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-chrome-surface border border-chrome shrink-0">
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] shrink-0">
                             !{engine.keyword}
                           </span>
                         </button>
@@ -759,14 +761,14 @@ export const SettingsPage: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteCustomEngine(engine.id)}
-                                className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                                className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                               >
                                 {t('common.confirm')}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteEngineId(null)}
-                                className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[11px]"
+                                className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px]"
                               >
                                 {t('common.cancel')}
                               </button>
@@ -776,7 +778,7 @@ export const SettingsPage: React.FC<{
                               type="button"
                               aria-label={`${t('common.delete')} ${engine.name}`}
                               onClick={() => setConfirmDeleteEngineId(engine.id)}
-                              className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                              className="p-1 rounded-[8px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -802,7 +804,7 @@ export const SettingsPage: React.FC<{
                         value={engName}
                         onChange={(e) => setEngName(e.target.value)}
                         placeholder="Perplexity"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                        className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] outline-none"
                       />
                     </label>
                     <label className="block space-y-1">
@@ -815,7 +817,7 @@ export const SettingsPage: React.FC<{
                         value={engKeyword}
                         onChange={(e) => setEngKeyword(e.target.value)}
                         placeholder="px"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                        className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                       />
                     </label>
                     <label className="block space-y-1">
@@ -828,13 +830,13 @@ export const SettingsPage: React.FC<{
                         value={engUrl}
                         onChange={(e) => setEngUrl(e.target.value)}
                         placeholder="https://...?q={query}"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                        className="w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                       />
                     </label>
                   </div>
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     {t('settings.addSearchEngine')}

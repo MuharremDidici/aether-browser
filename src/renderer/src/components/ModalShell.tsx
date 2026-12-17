@@ -93,10 +93,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         data-aether-cutout="true"
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
-        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${className}`}
+        className={`aether-pop-in surface-popover w-full ${maxWidthClassName} max-h-[calc(100vh-32px)] flex flex-col overflow-hidden rounded-[18px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)] ${className}`}
       >
         {hasHeader && (
-          <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-chrome shrink-0">
+          <div className="flex items-center justify-between gap-2.5 px-5 pt-4 pb-3 border-b border-[var(--aether-border)] shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               {icon && <span className="shrink-0 flex items-center justify-center">{icon}</span>}
               <div className="min-w-0">
@@ -110,14 +110,14 @@ export const ModalShell: React.FC<ModalShellProps> = ({
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {headerExtra}
               <button
                 type="button"
                 aria-label={resolvedCloseLabel}
                 disabled={closeDisabled}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7 disabled:opacity-40 disabled:pointer-events-none"
+                className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -126,7 +126,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         )}
         <div className="overflow-y-auto flex-1 min-h-0">{children}</div>
         {footer && (
-          <div className="px-5 py-3 border-t border-chrome bg-chrome-bg/50 shrink-0">
+          <div className="px-5 py-3 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface)]/65 shrink-0">
             {footer}
           </div>
         )}

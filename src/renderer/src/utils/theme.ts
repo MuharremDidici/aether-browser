@@ -42,11 +42,11 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'dark',
     labelKey: 'settings.themeDark',
     swatches: {
-      bg: '#111216',
-      surface: '#181a20',
-      elevated: '#232630',
-      border: 'rgba(255,255,255,0.075)',
-      text: '#f2f4f8',
+      bg: '#111416',
+      surface: '#191c1f',
+      elevated: '#272a2d',
+      border: 'rgba(255,255,255,0.08)',
+      text: '#e1e2e6',
     },
   },
   {
@@ -54,11 +54,11 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'light',
     labelKey: 'settings.themeLight',
     swatches: {
-      bg: '#f3f4f6',
+      bg: '#f2f3f7',
       surface: '#ffffff',
-      elevated: '#e5e7eb',
-      border: 'rgba(15,23,42,0.10)',
-      text: '#111827',
+      elevated: '#edeef2',
+      border: 'rgba(24,28,80,0.09)',
+      text: '#191c1f',
     },
   },
   {
@@ -144,14 +144,14 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     hover: '#7ca5f5',
     soft: 'rgba(91, 141, 239, 0.16)',
   },
-  { id: 'indigo', label: 'Indigo', hex: '#6366f1', hover: '#818cf8', soft: 'rgba(99, 102, 241, 0.18)' },
+  { id: 'indigo', label: 'Indigo', hex: '#6366f1', lightHex: '#181c50', hover: '#818cf8', soft: 'rgba(99, 102, 241, 0.18)' },
   { id: 'emerald', label: 'Emerald', hex: '#10b981', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.18)' },
   { id: 'cyan', label: 'Cyan', hex: '#06b6d4', hover: '#22d3ee', soft: 'rgba(6, 182, 212, 0.18)' },
   { id: 'violet', label: 'Violet', hex: '#8b5cf6', hover: '#a78bfa', soft: 'rgba(139, 92, 246, 0.18)' },
   { id: 'rose', label: 'Rose', hex: '#f43f5e', hover: '#fb7185', soft: 'rgba(244, 63, 94, 0.18)' },
   { id: 'amber', label: 'Amber', hex: '#f59e0b', hover: '#fbbf24', soft: 'rgba(245, 158, 11, 0.18)' },
   { id: 'sky', label: 'Sky', hex: '#0ea5e9', hover: '#38bdf8', soft: 'rgba(14, 165, 233, 0.18)' },
-  { id: 'teal', label: 'Teal', hex: '#14b8a6', hover: '#2dd4bf', soft: 'rgba(20, 184, 166, 0.18)' },
+  { id: 'teal', label: 'Teal', hex: '#14b8a6', lightHex: '#0d9488', hover: '#2dd4bf', soft: 'rgba(20, 184, 166, 0.18)' },
 ];
 
 const ACCENT_STORAGE_KEY = 'aether.accent';
@@ -169,7 +169,7 @@ const THEME_CLASS_LIST = [
 const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = {
   light: '#ffffff',
   paper: '#fdfaf3',
-  dark: '#161a24',
+  dark: '#191c1f',
   midnight: '#0b0d13',
   nord: '#2e3440',
   'rose-pine': '#1f1d2e',

@@ -435,7 +435,7 @@ export const PasswordPopover: React.FC = () => {
           type="button"
           disabled={busy || helloBusy}
           onClick={() => void handleUnlockWithHello()}
-          className="aether-btn-primary w-full py-2 text-[12px] shadow-sm"
+          className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45 shadow-[var(--aether-shadow-rest)]"
         >
           {helloBusy ? (
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -446,8 +446,8 @@ export const PasswordPopover: React.FC = () => {
         </button>
         {helloBadgeText && (
           <div className="flex justify-center">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] font-medium text-chrome-muted">
-              <ShieldCheck className="w-3 h-3 text-accent shrink-0" />
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10px] font-medium">
+              <ShieldCheck className="w-3 h-3 shrink-0" />
               <span>{helloBadgeText}</span>
             </span>
           </div>
@@ -474,7 +474,7 @@ export const PasswordPopover: React.FC = () => {
       closeLabel={t('common.close')}
       initialFocusRef={needsMasterFocus ? masterInputRef : undefined}
       icon={
-        <span className="flex items-center justify-center w-7 h-7 rounded-lg bg-accent-soft text-accent">
+        <span className="flex items-center justify-center w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
           <KeyRound className="w-3.5 h-3.5" />
         </span>
       }
@@ -518,9 +518,9 @@ export const PasswordPopover: React.FC = () => {
                 <label className="aether-section-label block mb-1">
                   {t('vault.password')}
                 </label>
-                <div className="flex items-center justify-between h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] font-mono text-chrome-muted">
+                <div className="flex items-center justify-between h-8 px-2.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-mono text-chrome-muted">
                   <span className="tracking-widest">{maskedDots}</span>
-                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                 </div>
               </div>
 
@@ -587,7 +587,7 @@ export const PasswordPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={busy || helloBusy}
-                  className="aether-btn-primary flex-1 py-1.5 text-[12px]"
+                  className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
                 >
                   <Check className="w-3.5 h-3.5" />
                   {passwordPrompt.mode === 'update' ? t('vault.updateBtn') : t('vault.saveBtn')}
@@ -595,7 +595,7 @@ export const PasswordPopover: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleDismissPrompt(false)}
-                  className="aether-btn-secondary px-3 py-1.5 text-[12px]"
+                  className="aether-btn-secondary px-3 py-1.5 text-[12px] rounded-[10px]"
                 >
                   {t('vault.notNow')}
                 </button>
@@ -663,7 +663,7 @@ export const PasswordPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={busy || helloBusy}
-                  className="aether-btn-primary w-full py-1.5 text-[12px]"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   {t('vault.unlockAndFill')}
@@ -679,10 +679,10 @@ export const PasswordPopover: React.FC = () => {
                   return (
                     <div
                       key={entry.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong transition-colors"
+                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] transition-colors"
                     >
                       <div className="flex-1 min-w-0 flex items-center gap-2.5">
-                        <span className="w-7 h-7 rounded-lg bg-accent-soft text-accent text-[11.5px] font-bold flex items-center justify-center shrink-0">
+                        <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-bold flex items-center justify-center shrink-0">
                           {initial}
                         </span>
                         <div className="min-w-0">
@@ -703,10 +703,10 @@ export const PasswordPopover: React.FC = () => {
                             aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
                             title={t('vault.copy2fa')}
                             onClick={() => void handleCopyTotp(entry.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome hover:border-accent text-[11px] font-semibold text-accent transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono font-semibold hover:opacity-90 transition-opacity"
                           >
                             {copiedTotpId === entry.id ? (
-                              <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                              <Check className="w-3 h-3" />
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
@@ -716,7 +716,7 @@ export const PasswordPopover: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleFillEntry(entry.id)}
-                          className="aether-btn-primary px-2.5 py-1 text-[11px]"
+                          className="inline-flex items-center justify-center px-2.5 py-1 rounded-[9px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95"
                         >
                           {t('vault.fillBtn')}
                         </button>
@@ -732,7 +732,7 @@ export const PasswordPopover: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void openInternalPage('aether://vault?action=new')}
-                    className="aether-btn-primary py-1.5 px-2.5 text-[11.5px]"
+                    className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{t('vault.newEntry')}</span>
@@ -741,9 +741,9 @@ export const PasswordPopover: React.FC = () => {
                     type="button"
                     disabled={generating}
                     onClick={() => void handleQuickGenerate()}
-                    className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
+                    className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px] rounded-[10px]"
                   >
-                    <Dices className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <Dices className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
                     <span className="truncate">{t('vault.generate')}</span>
                   </button>
                 </div>
@@ -751,8 +751,8 @@ export const PasswordPopover: React.FC = () => {
             )}
 
             {generatedPreview && (
-              <div className="p-2.5 rounded-xl bg-chrome-bg border border-[var(--aether-success-border)] space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[var(--aether-success-fg)]">
+              <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-teal)]/45 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[var(--aether-tonal-teal)]">
                   <span>{t('vault.generatedPreview')}</span>
                   <button
                     type="button"
@@ -765,19 +765,19 @@ export const PasswordPopover: React.FC = () => {
                     <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
                   </button>
                 </div>
-                <div className="font-mono text-[11.5px] text-chrome break-all select-all bg-chrome-surface border border-chrome rounded-lg px-2 py-1.5">
+                <div className="font-mono text-[11.5px] text-chrome break-all select-all bg-[var(--aether-tonal-surface)] rounded-[9px] px-2.5 py-1.5">
                   {generatedPreview}
                 </div>
               </div>
             )}
 
             {neverSaveOrigins.length > 0 && (
-              <div className="pt-1 border-t border-chrome space-y-1.5">
+              <div className="pt-1 border-t border-[var(--aether-border)]/60 space-y-1.5">
                 <button
                   type="button"
                   aria-expanded={showNeverSaveList}
                   onClick={() => setShowNeverSaveList((v) => !v)}
-                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <Ban className="w-3 h-3" />
@@ -794,7 +794,7 @@ export const PasswordPopover: React.FC = () => {
                     {neverSaveOrigins.map((origin) => (
                       <div
                         key={origin}
-                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] font-mono"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
                       >
                         <span className="truncate">{origin}</span>
                         <button

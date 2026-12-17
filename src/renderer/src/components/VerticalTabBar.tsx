@@ -16,6 +16,8 @@ import {
   RotateCw,
   Search,
   Settings,
+  Shield,
+  SplitSquareHorizontal,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +28,7 @@ import {
   useOmniboxOverlay,
   useOverlayCore,
   useSettingsCore,
+  useShieldStats,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
@@ -76,6 +79,24 @@ function loadSavedVerticalWidth(): number {
   }
   return DEFAULT_VERTICAL_WIDTH;
 }
+
+const VerticalRailShieldStrip: React.FC = React.memo(() => {
+  const { shieldStats } = useShieldStats();
+  const { t } = useI18n();
+  const totalBlocked = shieldStats?.totalBlocked ?? 0;
+  return (
+    <div className="mx-2 mb-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--aether-tonal-surface)] flex items-center justify-between gap-2 text-[11px] shrink-0">
+      <div className="flex items-center gap-1.5 min-w-0">
+        <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+        <span className="truncate font-medium text-chrome">{t('shell.shieldActive')}</span>
+      </div>
+      <span className="font-mono text-[10.5px] tabular-nums text-[var(--aether-tonal-teal)] shrink-0">
+        {t('shell.blockedCount', { count: String(totalBlocked) })}
+      </span>
+    </div>
+  );
+});
+VerticalRailShieldStrip.displayName = 'VerticalRailShieldStrip';
 
 export const VerticalTabBar: React.FC = React.memo(() => {
   const api = useApi();
@@ -752,6 +773,37 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             </button>
             {isPrivateMode && <PrivateModeBadge align="start" />}
           </div>
+          {!isNarrowWidth && workspaces.length > 1 && (
+            <div
+              role="group"
+              aria-label={t('workspace.title')}
+              className="grid gap-1 p-1 rounded-lg bg-[var(--aether-tonal-surface)]"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(3, workspaces.length)}, minmax(0, 1fr))`,
+              }}
+            >
+              {workspaces.slice(0, 3).map((ws) => {
+                const isSelectedWs = ws.id === activeWorkspaceId;
+                return (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    onClick={() => {
+                      if (!isSelectedWs) void api.workspaces.switch(ws.id);
+                    }}
+                    title={getLocalizedWorkspaceName(ws, t)}
+                    className={`px-1.5 py-1 rounded-md text-[10.5px] font-semibold truncate text-center transition-[background-color,color] ${
+                      isSelectedWs
+                        ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                        : 'text-chrome-muted hover:text-chrome'
+                    }`}
+                  >
+                    {getLocalizedWorkspaceName(ws, t)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {(filterOpen || filter.trim().length > 0) && (
             <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input/80 border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
               <Search className="w-3 h-3 text-chrome-muted shrink-0" />
@@ -822,6 +874,56 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               <Layers className="w-3 h-3" />
               <span>{t('islands.regroupAll')}</span>
             </button>
+          </div>
+        )}
+
+        {!verticalTabsCollapsed && splitView.enabled && (() => {
+          const leftTab = tabs.find((x) => x.id === splitView.leftTabId);
+          const rightTab = tabs.find((x) => x.id === splitView.rightTabId);
+          if (!leftTab || !rightTab) return null;
+          return (
+            <div className="mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-chrome truncate">
+                  <SplitSquareHorizontal className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
+                  <span className="truncate">{t('shell.pairedSplitTitle')}</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold shrink-0">
+                  {t('shell.pairedSplitActive')}
+                </span>
+              </div>
+              <div className="space-y-1">
+                {[leftTab, rightTab].map((paneTab) => (
+                  <button
+                    key={paneTab.id}
+                    type="button"
+                    onClick={() => void api.tabs.activate(paneTab.id)}
+                    className={`w-full flex items-center gap-1.5 px-1.5 py-1 rounded-md text-[11px] text-left transition-colors ${
+                      paneTab.id === activeTabId
+                        ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome font-medium shadow-sm'
+                        : 'text-chrome-secondary hover:bg-chrome-hover/60'
+                    }`}
+                  >
+                    <SiteFavicon
+                      src={paneTab.favicon}
+                      className="w-3 h-3 rounded-sm object-contain shrink-0"
+                    />
+                    <span className="truncate flex-1">{paneTab.title || paneTab.url}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
+        {!verticalTabsCollapsed && (
+          <div className="flex items-center justify-between px-1.5 pb-1">
+            <span className="text-[10px] font-semibold tracking-wider text-chrome-muted">
+              {t('shell.openTabsHeading')}
+            </span>
+            <span className="font-mono text-[10.5px] tabular-nums text-chrome-muted">
+              {workspaceTabs.length}
+            </span>
           </div>
         )}
 
@@ -1218,7 +1320,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           title={`${t('tabs.newTab')} (Ctrl+T)`}
         >
           <Plus className="w-4 h-4 shrink-0" />
-          {!verticalTabsCollapsed && <span>{t('tabs.newTab')}</span>}
+          {!verticalTabsCollapsed && (
+            <>
+              <span className="truncate">{t('tabs.newTab')}</span>
+              <span className="ml-auto font-mono text-[10px] text-chrome-muted bg-[var(--aether-tonal-surface)] px-1.5 py-0.5 rounded shrink-0">
+                Ctrl+T
+              </span>
+            </>
+          )}
         </button>
       </div>
 
@@ -1302,6 +1411,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           )}
         </div>
       )}
+
+      {/* Isolated Shield Telemetry Strip */}
+      {!verticalTabsCollapsed && <VerticalRailShieldStrip />}
 
       {/* Clean Unified Bottom Footer (36px) */}
       <div className="h-[36px] px-2 border-t border-chrome flex items-center justify-between gap-1 shrink-0">

@@ -121,10 +121,10 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto space-y-4">
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4">
+      <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-chrome-muted">
+            <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {t('vault.healthScore')}
             </div>
             <div className={`text-4xl font-bold tabular-nums ${entries.length === 0 ? 'text-chrome-muted' : scoreColor}`}>
@@ -132,13 +132,13 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             </div>
           </div>
           <div className="flex-1 min-w-[200px] max-w-md space-y-1.5">
-            <div className="h-2.5 rounded-full bg-chrome-bg overflow-hidden border border-chrome">
+            <div className="h-2.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden">
               <div
                 className={`h-full w-full origin-left transition-transform duration-150 ${
                   entries.length === 0
-                    ? 'bg-chrome-elevated'
+                    ? 'bg-[var(--aether-tonal-surface-highest)]'
                     : (health?.score ?? 100) >= 85
-                      ? 'bg-emerald-400'
+                      ? 'bg-[var(--aether-tonal-teal)]'
                       : (health?.score ?? 100) >= 60
                         ? 'bg-amber-400'
                         : 'bg-rose-500'
@@ -198,11 +198,11 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
       </div>
 
       {/* Opt-In K-Anonymity Breach Check */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+      <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 min-w-0 flex-1">
-            <div className="text-[13px] font-semibold flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 text-accent shrink-0" />
+            <div className="text-[13px] font-semibold flex items-center gap-1.5 text-chrome">
+              <ShieldAlert className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
               <span>{t('vault.breachCheck')}</span>
             </div>
             <p className="text-[11px] text-chrome-muted">{t('vault.breachPrivacyNote')}</p>
@@ -211,7 +211,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             type="button"
             disabled={checkingBreaches || entries.length === 0 || !onCheckBreaches}
             onClick={onCheckBreaches}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingBreaches ? 'animate-spin' : ''}`} />
             {checkingBreaches ? t('vault.breachChecking') : t('vault.breachCheck')}
@@ -219,17 +219,17 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
         </div>
 
         {breachError ? (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>{t('vault.breachError')}</span>
           </div>
         ) : (
           breachReport && (
             <div
-              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-medium ${
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-[12px] text-[12px] font-medium ${
                 breachReport.breachedEntries.length > 0
                   ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
-                  : 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                  : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -252,10 +252,10 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
                   type="button"
                   aria-pressed={activeFilter === 'breached'}
                   onClick={() => toggleFilter('breached')}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold shrink-0 transition-colors ${
+                  className={`px-2.5 py-1 rounded-[10px] text-[11px] font-semibold shrink-0 transition-colors ${
                     activeFilter === 'breached'
-                      ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
-                      : 'bg-chrome-surface/80 text-chrome border-chrome hover:border-accent'
+                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)]'
                   }`}
                 >
                   {activeFilter === 'breached' ? t('common.all') : t('vault.healthBreached')}
@@ -267,14 +267,14 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
       </div>
 
       {entries.length === 0 ? (
-        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-6 flex items-center gap-3 text-chrome-muted">
+        <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-6 flex items-center gap-3 text-chrome-muted">
           <KeyRound className="w-5 h-5 shrink-0 opacity-70" />
           <div className="text-[13px] font-medium">{t('vault.empty')}</div>
         </div>
       ) : filteredIssues.length === 0 ? (
-        <div className="surface-specular rounded-2xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] p-6 flex items-center justify-between gap-3 text-[var(--aether-success-fg)]">
+        <div className="rounded-[18px] bg-[var(--aether-tonal-teal-soft)] p-6 flex items-center justify-between gap-3 text-[var(--aether-tonal-on-teal-soft)]">
           <div className="flex items-center gap-3">
-            <CheckCircle2 className="w-6 h-6 text-[var(--aether-success-fg)] shrink-0" />
+            <CheckCircle2 className="w-6 h-6 shrink-0" />
             <div className="text-[13px] font-medium">
               {activeFilter === 'all' ? t('vault.healthClean') : t('vault.noSearchMatches')}
             </div>
@@ -283,21 +283,21 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             <button
               type="button"
               onClick={() => setActiveFilter('all')}
-              className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px]"
+              className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome text-[11px] font-medium shadow-[var(--aether-shadow-rest)]"
             >
               {t('common.all')}
             </button>
           )}
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-3.5">
           {activeFilter !== 'all' && (
             <div className="flex items-center justify-between px-1 text-[11px] text-chrome-muted">
               <span>{filteredIssues.length} {t('vault.entriesUnit')}</span>
               <button
                 type="button"
                 onClick={() => setActiveFilter('all')}
-                className="text-accent hover:underline"
+                className="text-[var(--aether-tonal-teal)] font-medium hover:underline"
               >
                 {t('common.all')}
               </button>
@@ -306,10 +306,10 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
           {filteredIssues.map(({ entry, tags }) => (
             <div
               key={entry.id}
-              className="p-3.5 rounded-xl bg-chrome-surface border border-chrome flex flex-wrap items-center justify-between gap-3"
+              className="p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex flex-wrap items-center justify-between gap-3"
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-semibold truncate">{entry.title}</div>
+                <div className="text-[13px] font-semibold text-chrome truncate">{entry.title}</div>
                 <div className="text-[11px] text-chrome-muted truncate">
                   {entry.username}
                   {entry.origin ? ` • ${entry.origin}` : ''}
@@ -318,11 +318,11 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
                   {tags.map((tag, idx) => (
                     <span
                       key={`${tag.label}-${idx}`}
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                      className={`px-2 py-0.5 rounded-[6px] text-[11px] font-semibold ${
                         tag.tone === 'rose'
                           ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                           : tag.tone === 'cyan'
-                            ? 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]'
+                            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                             : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
                       }`}
                     >
@@ -334,7 +334,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onEditEntry(entry.id)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[12px] font-medium shrink-0"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-medium shrink-0"
               >
                 <Edit2 className="w-3.5 h-3.5" />
                 {t('common.edit')}
@@ -356,11 +356,11 @@ const HealthStat: React.FC<{
 }> = ({ label, count, tone, active, onClick }) => {
   const toneClass =
     count === 0
-      ? 'text-[var(--aether-success-fg)]'
+      ? 'text-[var(--aether-tonal-teal)]'
       : tone === 'rose'
         ? 'text-[var(--aether-danger-fg)]'
         : tone === 'cyan'
-          ? 'text-[var(--aether-info-fg)]'
+          ? 'text-[var(--aether-tonal-teal)]'
           : 'text-[var(--aether-warning-fg)]';
 
   return (
@@ -368,10 +368,10 @@ const HealthStat: React.FC<{
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`p-3 rounded-xl border text-left transition-colors space-y-1 ${
+      className={`p-3 rounded-[14px] text-left transition-colors space-y-1 shadow-[var(--aether-shadow-rest)] ${
         active
-          ? 'bg-accent-soft border-accent'
-          : 'bg-chrome-bg border-chrome hover:border-[var(--aether-border-strong)]'
+          ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-2 ring-[var(--aether-tonal-indigo)]'
+          : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
       }`}
     >
       <div className={`text-lg font-bold tabular-nums ${toneClass}`}>{count}</div>

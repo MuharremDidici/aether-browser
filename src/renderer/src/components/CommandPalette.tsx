@@ -59,12 +59,16 @@ import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
+import { setPrivatePendingAiPrompt } from './panels/AiAssistantPanel';
+
+type PaletteFilterKind = 'all' | 'ai' | 'tabs' | 'actions';
 
 interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
   category: string;
+  kind?: Exclude<PaletteFilterKind, 'all'>;
   shortcut?: string;
   icon: React.ReactNode;
   run: () => unknown;
@@ -112,6 +116,7 @@ export const CommandPalette: React.FC = () => {
   const { t, lang } = useI18n();
 
   const [query, setQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<PaletteFilterKind>('all');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [historyItems, setHistoryItems] = useState<HistoryEntry[]>([]);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -129,6 +134,7 @@ export const CommandPalette: React.FC = () => {
   useEffect(() => {
     if (!commandPaletteOpen) {
       setQuery('');
+      setActiveFilter('all');
       setSelectedIdx(0);
       return;
     }
@@ -151,12 +157,105 @@ export const CommandPalette: React.FC = () => {
 
   const allActions = useMemo<PaletteAction[]>(() => {
     const cmdCat = t('menu.commandPalette');
+    const aiCat = t('palette.sectionAi');
+    const workspaceMap = new Map(workspaces.map((w) => [w.id, w]));
+    const visibleTabs = tabs.filter((tab) => {
+      if (tab.isPrivate && !isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      if (isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
+      const tabWs = workspaceMap.get(tab.workspaceId);
+      if ((tabWs?.strictIsolation || tabWs?.isPrivate) && tab.workspaceId !== activeWorkspaceId) {
+        return false;
+      }
+      return true;
+    });
+
+    const splitLeftTab = splitView.enabled
+      ? tabs.find((x) => x.id === splitView.leftTabId)
+      : undefined;
+    const splitRightTab = splitView.enabled
+      ? tabs.find((x) => x.id === splitView.rightTabId)
+      : undefined;
+
+    const aiContextualActions: PaletteAction[] = [
+      ...(activeTab && !isInternalUrl(activeTab.url)
+        ? [
+            {
+              id: 'cmd-ai-summarize-3',
+              label: t('palette.aiSummarize3'),
+              subtitle: t('palette.aiSummarize3Subtitle'),
+              category: aiCat,
+              kind: 'ai' as const,
+              icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+              run: () => {
+                setPrivatePendingAiPrompt(t('palette.aiSummarize3'), activeTab.id);
+                setSidebarPanel('ai');
+              },
+            },
+          ]
+        : []),
+      ...(splitLeftTab && splitRightTab
+        ? [
+            {
+              id: 'cmd-ai-synthesize-split',
+              label: t('palette.aiSynthesizeSplit'),
+              subtitle: t('palette.aiSynthesizeSplitSubtitle'),
+              category: aiCat,
+              kind: 'ai' as const,
+              icon: <Columns2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+              run: () => {
+                const prompt = t('split.synthesizePrompt', {
+                  leftTitle: splitLeftTab.title || splitLeftTab.url,
+                  leftUrl: splitLeftTab.url,
+                  rightTitle: splitRightTab.title || splitRightTab.url,
+                  rightUrl: splitRightTab.url,
+                });
+                setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
+                setSidebarPanel('ai');
+              },
+            },
+          ]
+        : []),
+      ...(visibleTabs.length > 0
+        ? [
+            {
+              id: 'cmd-ai-synthesize-tabs',
+              label: t('palette.aiSynthesizeTabs'),
+              subtitle: t('palette.aiSynthesizeTabsSubtitle'),
+              category: aiCat,
+              kind: 'ai' as const,
+              icon: <Bot className="w-4 h-4 text-accent" />,
+              run: () => {
+                const tabList = visibleTabs
+                  .slice(0, 6)
+                  .map((item) => `- ${item.title || item.url}`)
+                  .join('\n');
+                setPrivatePendingAiPrompt(
+                  `${t('palette.aiSynthesizeTabs')}:\n${tabList}`,
+                  activeTab?.id ?? null
+                );
+                setSidebarPanel('ai');
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'cmd-ai-assistant',
+        label: t('ai.title'),
+        subtitle: t('ai.summarizePage'),
+        category: aiCat,
+        kind: 'ai',
+        icon: <Bot className="w-4 h-4 text-accent" />,
+        run: () => setSidebarPanel('ai'),
+      },
+    ];
+
     const cmds: PaletteAction[] = [
       {
         id: 'cmd-control-center',
         label: t('controlCenter.title'),
         subtitle: t('controlCenter.subtitle'),
         category: cmdCat,
+        kind: 'actions',
         icon: <SlidersHorizontal className="w-4 h-4 text-accent" />,
         run: () => {
           setControlCenterAnchorSource(null);
@@ -216,14 +315,6 @@ export const CommandPalette: React.FC = () => {
           await api.tabs.create({ isPrivate: true, activate: true });
           focusOmnibox();
         },
-      },
-      {
-        id: 'cmd-ai-assistant',
-        label: t('ai.title'),
-        subtitle: t('ai.summarizePage'),
-        category: cmdCat,
-        icon: <Bot className="w-4 h-4 text-accent" />,
-        run: () => setSidebarPanel('ai'),
       },
       {
         id: 'cmd-media-hub',
@@ -589,22 +680,12 @@ export const CommandPalette: React.FC = () => {
       })),
     ];
 
-    const workspaceMap = new Map(workspaces.map((w) => [w.id, w]));
-    const visibleTabs = tabs.filter((tab) => {
-      if (tab.isPrivate && !isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
-      if (isStrictContext && tab.workspaceId !== activeWorkspaceId) return false;
-      const tabWs = workspaceMap.get(tab.workspaceId);
-      if ((tabWs?.strictIsolation || tabWs?.isPrivate) && tab.workspaceId !== activeWorkspaceId) {
-        return false;
-      }
-      return true;
-    });
-
     const tabActions: PaletteAction[] = visibleTabs.map((tab) => ({
       id: `tab-${tab.id}`,
       label: tab.title || tab.url,
       subtitle: tab.isHibernated ? `${t('tabs.hibernated')} • ${tab.url}` : tab.url,
       category: t('tabs.openTabs'),
+      kind: 'tabs',
       icon: tab.isHibernated ? (
         <Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />
       ) : (
@@ -631,7 +712,7 @@ export const CommandPalette: React.FC = () => {
       },
     }));
 
-    return [...cmds, ...tabActions];
+    return [...aiContextualActions, ...cmds, ...tabActions];
   }, [
     api,
     tabs,
@@ -649,6 +730,8 @@ export const CommandPalette: React.FC = () => {
     settings.themeScheduleEnabled,
     isDarkPolarity,
     splitView.enabled,
+    splitView.leftTabId,
+    splitView.rightTabId,
     zenMode,
     lang,
     t,
@@ -701,15 +784,21 @@ export const CommandPalette: React.FC = () => {
           : api.tabs.create({ url: h.url, activate: true }),
     });
 
+    const filteredBase =
+      activeFilter === 'all'
+        ? allActions
+        : allActions.filter((item) => (item.kind ?? 'actions') === activeFilter);
+    const includeBookmarksHistory = activeFilter === 'all' || activeFilter === 'actions';
+
     if (!trimmed) {
       return [
-        ...allActions,
-        ...bookmarks.slice(0, 30).map(toBookmarkAction),
-        ...historyItems.slice(0, 20).map(toHistoryAction),
+        ...filteredBase,
+        ...(includeBookmarksHistory ? bookmarks.slice(0, 30).map(toBookmarkAction) : []),
+        ...(includeBookmarksHistory ? historyItems.slice(0, 20).map(toHistoryAction) : []),
       ].slice(0, 14);
     }
 
-    const scoredBase = allActions
+    const scoredBase = filteredBase
       .map((item) => ({
         item,
         score: Math.max(
@@ -719,38 +808,42 @@ export const CommandPalette: React.FC = () => {
       }))
       .filter((x) => x.score > 0);
 
-    const scoredBookmarks = bookmarks
-      .map((b) => ({
-        b,
-        score: Math.max(fuzzyMatch(trimmed, b.title), fuzzyMatch(trimmed, b.url) * 0.8),
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 30)
-      .map((x) => ({ item: toBookmarkAction(x.b), score: x.score }));
+    const scoredBookmarks = includeBookmarksHistory
+      ? bookmarks
+          .map((b) => ({
+            b,
+            score: Math.max(fuzzyMatch(trimmed, b.title), fuzzyMatch(trimmed, b.url) * 0.8),
+          }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 30)
+          .map((x) => ({ item: toBookmarkAction(x.b), score: x.score }))
+      : [];
 
-    const scoredHistory = historyItems
-      .map((h) => ({
-        h,
-        score: Math.max(
-          fuzzyMatch(trimmed, h.title || h.url),
-          fuzzyMatch(trimmed, h.url) * 0.8
-        ),
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 20)
-      .map((x) => ({ item: toHistoryAction(x.h), score: x.score }));
+    const scoredHistory = includeBookmarksHistory
+      ? historyItems
+          .map((h) => ({
+            h,
+            score: Math.max(
+              fuzzyMatch(trimmed, h.title || h.url),
+              fuzzyMatch(trimmed, h.url) * 0.8
+            ),
+          }))
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 20)
+          .map((x) => ({ item: toHistoryAction(x.h), score: x.score }))
+      : [];
 
     return [...scoredBase, ...scoredBookmarks, ...scoredHistory]
       .sort((a, b) => b.score - a.score)
       .slice(0, 14)
       .map((x) => x.item);
-  }, [allActions, bookmarks, historyItems, query, activeTabId, api, t]);
+  }, [allActions, bookmarks, historyItems, query, activeFilter, activeTabId, api, t]);
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [query, actions.length]);
+  }, [query, activeFilter, actions.length]);
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
@@ -808,6 +901,11 @@ export const CommandPalette: React.FC = () => {
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setSelectedIdx((i) => Math.max(i - 1, 0));
+              } else if (e.key === 'Tab') {
+                e.preventDefault();
+                const order: PaletteFilterKind[] = ['all', 'ai', 'tabs', 'actions'];
+                const next = order[(order.indexOf(activeFilter) + 1) % order.length] ?? 'all';
+                setActiveFilter(next);
               } else if (e.key === 'Enter') {
                 const selectedAction = actions[selectedIdx];
                 if (selectedAction) {
@@ -824,6 +922,43 @@ export const CommandPalette: React.FC = () => {
           </kbd>
         </div>
 
+        {/* Category Filter Chips */}
+        <div
+          role="tablist"
+          aria-label={t('menu.commandPalette')}
+          className="flex items-center gap-1.5 px-3.5 py-2 border-b border-chrome bg-[var(--aether-tonal-surface)]/55 overflow-x-auto"
+        >
+          {(
+            [
+              { id: 'all', label: t('palette.filterAll') },
+              { id: 'ai', label: t('palette.filterAi') },
+              { id: 'tabs', label: t('palette.filterTabs') },
+              { id: 'actions', label: t('palette.filterActions') },
+            ] as const
+          ).map((chip) => {
+            const isChipActive = activeFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={isChipActive}
+                onClick={() => {
+                  setActiveFilter(chip.id);
+                  inputRef.current?.focus();
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors shrink-0 ${
+                  isChipActive
+                    ? 'bg-accent text-[var(--aether-accent-fg)]'
+                    : 'bg-[var(--aether-tonal-surface-lowest)] text-chrome-secondary hover:text-chrome border border-chrome'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div
           id="aether-palette-listbox"
           role="listbox"
@@ -834,52 +969,78 @@ export const CommandPalette: React.FC = () => {
               {t('palette.empty')}
             </div>
           ) : (
-            actions.map((action, idx) => (
-              <button
-                id={`aether-palette-opt-${idx}`}
-                key={action.id}
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
-                type="button"
-                role="option"
-                aria-selected={idx === selectedIdx}
-                onClick={() => execute(action)}
-                onMouseEnter={() => setSelectedIdx(idx)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors ${
-                  idx === selectedIdx
-                    ? 'bg-accent-soft text-chrome'
-                    : 'hover:bg-chrome-hover text-chrome'
-                }`}
-              >
-                <span
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 ${
-                    idx === selectedIdx
-                      ? 'bg-chrome-surface border-accent/40 text-accent'
-                      : 'bg-chrome-bg border-chrome text-chrome-secondary'
-                  }`}
-                >
-                  {action.icon}
-                </span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium truncate">{action.label}</div>
-                  {action.subtitle && (
-                    <div className="text-[11px] text-chrome-muted truncate">{action.subtitle}</div>
+            actions.map((action, idx) => {
+              const prevCategory = idx > 0 ? actions[idx - 1]?.category : undefined;
+              const showSectionHeader = action.category && action.category !== prevCategory;
+              return (
+                <React.Fragment key={action.id}>
+                  {showSectionHeader && (
+                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-chrome-muted uppercase">
+                      {action.category}
+                    </div>
                   )}
-                </div>
-                {action.category && action.category !== t('menu.commandPalette') && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
-                    {action.category}
-                  </span>
-                )}
-                {action.shortcut && (
-                  <kbd className="aether-kbd shrink-0">
-                    {action.shortcut}
-                  </kbd>
-                )}
-              </button>
-            ))
+                  <button
+                    id={`aether-palette-opt-${idx}`}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === selectedIdx}
+                    onClick={() => execute(action)}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors ${
+                      idx === selectedIdx
+                        ? 'bg-accent-soft text-chrome'
+                        : 'hover:bg-chrome-hover text-chrome'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 ${
+                        idx === selectedIdx
+                          ? 'bg-chrome-surface border-accent/40 text-accent'
+                          : 'bg-chrome-bg border-chrome text-chrome-secondary'
+                      }`}
+                    >
+                      {action.icon}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[13px] font-medium truncate">{action.label}</div>
+                      {action.subtitle && (
+                        <div className="text-[11px] text-chrome-muted truncate">{action.subtitle}</div>
+                      )}
+                    </div>
+                    {action.category && action.category !== t('menu.commandPalette') && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
+                        {action.category}
+                      </span>
+                    )}
+                    {action.shortcut && (
+                      <kbd className="aether-kbd shrink-0">
+                        {action.shortcut}
+                      </kbd>
+                    )}
+                  </button>
+                </React.Fragment>
+              );
+            })
           )}
+        </div>
+
+        {/* Keyboard Hint Footer */}
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-[10.5px] text-chrome-muted">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="aether-kbd">↑↓</kbd>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="aether-kbd">Tab</kbd>
+              <span>{t('palette.footerCycleFilter')}</span>
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="aether-kbd">Esc</kbd>
+          </span>
         </div>
       </div>
     </div>

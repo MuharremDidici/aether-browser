@@ -57,19 +57,19 @@ const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPag
         blockedOnPage > 0 ? 'px-2 gap-1' : 'w-6'
       } ${
         activePopover === 'shield'
-          ? 'bg-accent-soft text-accent'
+          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
           : blockedOnPage > 0 && settings.shield.enabled
-            ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90'
-            : 'hover:bg-chrome-hover text-chrome-secondary hover:text-chrome'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
+            : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome-secondary hover:text-chrome'
       }`}
     >
       {settings.shield.enabled ? (
-        <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+        <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
       ) : (
         <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
       )}
       {blockedOnPage > 0 && (
-        <span className="text-[10px] font-semibold tabular-nums text-[var(--aether-success-fg)]">
+        <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
           {blockedOnPage}
         </span>
       )}
@@ -200,12 +200,12 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }}
             title={`${t('menu.zoom')} 100%`}
-            className="inline-flex items-center h-6 px-1.5 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+            className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
           >
             {Math.round(activeTab.zoomFactor * 100)}%
           </button>
         ) : (
-          <div className="inline-flex items-center h-6 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
+          <div className="inline-flex items-center h-6 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
             <button
               type="button"
               aria-label={`${t('menu.zoom')} -`}
@@ -217,7 +217,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 );
                 await api.tabs.setZoom(activeTab.id, next);
               }}
-              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
               <Minus className="w-2.5 h-2.5" />
             </button>
@@ -229,7 +229,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 showToast(`${t('menu.zoom')} 100%`, 'info');
               }}
               title={`${t('menu.zoom')} 100%`}
-              className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
+              className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] border-x border-[var(--aether-tonal-surface-high)] transition-colors"
             >
               {Math.round(activeTab.zoomFactor * 100)}%
             </button>
@@ -244,7 +244,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 );
                 await api.tabs.setZoom(activeTab.id, next);
               }}
-              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
             >
               <Plus className="w-2.5 h-2.5" />
             </button>
@@ -259,7 +259,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-expanded={activePopover === 'boost'}
           title={t('boost.title')}
           onClick={() => setActivePopover(activePopover === 'boost' ? 'none' : 'boost')}
-          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
           <Wand2 className="w-3.5 h-3.5" />
         </button>
@@ -272,7 +272,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-expanded={activePopover === 'translate'}
           title={t('toolbar.translate')}
           onClick={() => setActivePopover(activePopover === 'translate' ? 'none' : 'translate')}
-          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
           <Languages className="w-3.5 h-3.5" />
         </button>
@@ -284,7 +284,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={t('toolbar.readerMode')}
           title={t('toolbar.readerMode')}
           onClick={onToggleReaderMode}
-          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
           <BookOpen className="w-3.5 h-3.5" />
         </button>
@@ -299,12 +299,12 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           onClick={() => setActivePopover(activePopover === 'password' ? 'none' : 'password')}
           className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             activePopover === 'password'
-              ? 'bg-accent-soft text-accent'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : passwordPrompt
-                ? 'text-[var(--aether-warning-fg)] hover:bg-chrome-hover'
+                ? 'text-[var(--aether-warning-fg)] hover:bg-[var(--aether-tonal-surface-high)]'
                 : (autofillState?.entries.length ?? 0) > 0
-                  ? 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
-                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                  ? 'text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-surface-high)]'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <KeyRound className="w-3.5 h-3.5" />
@@ -324,8 +324,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           onClick={() => setPageActionsOpen((o) => !o)}
           className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             pageActionsOpen
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+              : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <Settings2 className="w-3.5 h-3.5" />
@@ -342,8 +342,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           onClick={onOpenBookmarkPopover}
           className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             isBookmarked
-              ? 'text-[var(--aether-warning-fg)] hover:bg-chrome-hover'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              ? 'text-[var(--aether-warning-fg)] hover:bg-[var(--aether-tonal-surface-high)]'
+              : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <Star className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} />
@@ -351,7 +351,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       )}
 
       {isWebPage && !compact && (
-        <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)] mx-0.5 opacity-60 shrink-0" />
+        <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-tonal-surface-high)] mx-0.5 shrink-0" />
       )}
       <ShieldOmniboxButton blockedOnPage={blockedOnPage} />
 
@@ -364,7 +364,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           widthClassName="w-56 max-w-[calc(100vw-16px)]"
           ariaLabel={t('boost.title')}
         >
-          <div className="py-1.5 text-[12px] text-chrome">
+          <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
             <PageActionItem
               icon={<BookOpen className="w-3.5 h-3.5" />}
               label={t('toolbar.readerMode')}
@@ -400,7 +400,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 setQrModalOpen(true);
               }}
             />
-            <div className="my-1 border-t border-chrome" />
+            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
             <PageActionItem
               icon={<BookMarked className="w-3.5 h-3.5" />}
               label={t('toolbar.saveReadingList')}
@@ -450,8 +450,10 @@ const PageActionItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
-      active ? 'bg-accent-soft text-accent font-medium' : 'hover:bg-chrome-hover text-chrome'
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+      active
+        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium'
+        : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
     }`}
   >
     <span className="shrink-0">{icon}</span>
@@ -551,7 +553,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
 
@@ -570,7 +572,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     window.requestAnimationFrame(() => newFolderInputRef.current?.focus());
                   }
                 }}
-                className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--aether-tonal-teal)] hover:underline"
               >
                 <FolderPlus className="w-3 h-3" />
                 {t('bookmarks.folderPlaceholder')}
@@ -581,7 +583,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -609,14 +611,14 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     }
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-chrome-bg border border-accent text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
                 />
                 <button
                   type="button"
                   aria-label={t('common.save')}
                   onClick={commitInlineFolder}
                   disabled={!newFolderName.trim()}
-                  className="p-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] disabled:opacity-40"
+                  className="p-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] disabled:opacity-40"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
@@ -627,7 +629,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     setCreatingFolder(false);
                     setNewFolderName('');
                   }}
-                  className="p-1.5 rounded-xl border border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                  className="p-1.5 rounded-xl bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -647,7 +649,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
           </button>
           <button
             type="submit"
-            className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+            className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
           >
             {t('common.save')}
           </button>

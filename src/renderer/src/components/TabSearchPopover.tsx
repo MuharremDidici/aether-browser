@@ -191,8 +191,8 @@ export const TabSearchPopover: React.FC = () => {
     >
       <div className="flex flex-col flex-1 min-h-0">
         {/* Search Input */}
-        <div className="flex items-center gap-2 px-3 h-10 border-b border-chrome shrink-0">
-          <Search className="w-4 h-4 text-accent shrink-0" />
+        <div className="flex items-center gap-2 px-3 h-11 bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border-b border-[var(--aether-border)]/60 shrink-0">
+          <Search className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
           <input
             ref={inputRef}
             role="combobox"
@@ -256,12 +256,12 @@ export const TabSearchPopover: React.FC = () => {
                   <div
                     key={tab.id}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-xl transition-colors ${
+                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-[12px] transition-colors ${
                       isSelected
-                        ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]'
+                        ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
                         : isActive
-                          ? 'bg-accent-soft/60'
-                          : 'hover:bg-chrome-hover'
+                          ? 'bg-[var(--aether-tonal-surface)]/80'
+                          : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >
                     <button
@@ -374,7 +374,7 @@ export const TabSearchPopover: React.FC = () => {
           </div>
 
           {/* Recently Closed Tabs */}
-          <div role="group" aria-label={t('tabs.recentlyClosed')} className="space-y-1 pt-2 border-t border-chrome">
+          <div role="group" aria-label={t('tabs.recentlyClosed')} className="space-y-1 pt-2 border-t border-[var(--aether-border)]/60">
             <div role="presentation" className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.recentlyClosed')} ({filteredClosed.length})
             </div>
@@ -401,8 +401,10 @@ export const TabSearchPopover: React.FC = () => {
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
                     onClick={() => void activateSelected(flatIdx)}
                     onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
-                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                      isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-[12px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isSelected
+                        ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
+                        : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >
                     <TabSearchFavicon

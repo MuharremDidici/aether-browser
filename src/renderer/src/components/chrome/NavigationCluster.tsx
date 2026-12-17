@@ -175,9 +175,9 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
           widthClassName="w-72 max-w-[calc(100vw-16px)]"
           ariaLabel={t('history.title')}
           title={t('history.title')}
-          icon={<Clock className="w-3.5 h-3.5 text-accent" />}
+          icon={<Clock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
         >
-          <div className="py-1.5 text-[12px] text-chrome">
+          <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
             {navHistoryItems.length === 0 ? (
               <div className="px-3 py-3 text-chrome-muted text-[11px]">{t('history.empty')}</div>
             ) : (
@@ -205,12 +205,12 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                       void api.tabs.create({ url: entry.url, activate: false });
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
                 >
                   <SiteFavicon src={entry.favicon} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{entry.title || entry.url}</div>
-                    <div className="truncate text-[10px] text-chrome-muted">{entry.url}</div>
+                    <div className="truncate font-mono text-[10px] text-chrome-muted">{entry.url}</div>
                   </div>
                 </button>
               ))

@@ -3,14 +3,18 @@ import { FloatingLayerPortal } from './FloatingLayerPortal';
 import {
   Columns2,
   Globe,
+  Kanban,
   Layers,
+  LayoutGrid,
   Moon,
   Search,
   Shield,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
+import type { Tab, TabGroupColor } from '@shared/types';
 import { AetherMonogram } from './chrome/AetherMonogram';
 import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -105,15 +109,27 @@ const SwitcherCardIcon: React.FC<{
   );
 };
 
+const AUTO_GROUP_PALETTE: TabGroupColor[] = [
+  'cyan',
+  'indigo',
+  'amber',
+  'emerald',
+  'rose',
+  'violet',
+  'orange',
+];
+
 export const VisualTabSwitcher: React.FC = () => {
   const api = useApi();
-  const { tabs, activeTabId, activeWorkspaceId, workspaces } = useTabsCore();
+  const { tabs, tabGroups, activeTabId, activeWorkspaceId, workspaces } = useTabsCore();
   const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [filterQuery, setFilterQuery] = useState('');
   const [scopeFilter, setScopeFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'board' | 'grid'>('board');
+  const [groupingBusy, setGroupingBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -247,6 +263,117 @@ export const VisualTabSwitcher: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [visualSwitcherOpen, selectedIdx, activateTabById, getGridCols]);
 
+  const sleepingCount = useMemo(
+    () => filteredTabs.filter((tab) => tab.isHibernated || tab.isSuspended).length,
+    [filteredTabs]
+  );
+
+  const boardColumns = useMemo(() => {
+    const groupMap = new Map(tabGroups.map((g) => [g.id, g]));
+    const cols: Array<{
+      id: string;
+      title: string;
+      colorHex: string;
+      tabs: Tab[];
+    }> = [];
+    const groupedBuckets = new Map<string, Tab[]>();
+    const ungrouped: Tab[] = [];
+
+    for (const tab of filteredTabs) {
+      if (tab.groupId && groupMap.has(tab.groupId)) {
+        const list = groupedBuckets.get(tab.groupId) ?? [];
+        list.push(tab);
+        groupedBuckets.set(tab.groupId, list);
+      } else {
+        ungrouped.push(tab);
+      }
+    }
+
+    for (const [groupId, list] of groupedBuckets.entries()) {
+      const grp = groupMap.get(groupId);
+      if (!grp || list.length === 0) continue;
+      cols.push({
+        id: `grp-${grp.id}`,
+        title: grp.name,
+        colorHex: getGroupColorHex(grp.color),
+        tabs: list,
+      });
+    }
+
+    if (ungrouped.length > 0) {
+      const byWorkspace = new Map<string, Tab[]>();
+      for (const tab of ungrouped) {
+        const key = tab.workspaceId || 'default';
+        const list = byWorkspace.get(key) ?? [];
+        list.push(tab);
+        byWorkspace.set(key, list);
+      }
+      if (byWorkspace.size > 1) {
+        for (const [wsId, list] of byWorkspace.entries()) {
+          const ws = workspaces.find((w) => w.id === wsId);
+          cols.push({
+            id: `ws-${wsId}`,
+            title: ws ? getLocalizedWorkspaceName(ws, t) : t('tabsBoard.ungrouped'),
+            colorHex: ws ? getGroupColorHex(ws.color) : '#6366f1',
+            tabs: list,
+          });
+        }
+      } else {
+        cols.push({
+          id: 'ungrouped',
+          title: t('tabsBoard.ungrouped'),
+          colorHex: '#0d9488',
+          tabs: ungrouped,
+        });
+      }
+    }
+    return cols;
+  }, [filteredTabs, tabGroups, workspaces, t]);
+
+  const handleAutoGroup = useCallback(async () => {
+    if (groupingBusy) return;
+    setGroupingBusy(true);
+    try {
+      const candidateTabs = tabs.filter(
+        (tab) =>
+          tab.workspaceId === activeWorkspaceId &&
+          !tab.isPinned &&
+          !tab.groupId &&
+          !isInternalUrl(tab.url)
+      );
+      const byDomain = new Map<string, Tab[]>();
+      for (const tab of candidateTabs) {
+        const host = getHostname(tab.url).replace(/^www\./, '');
+        if (!host) continue;
+        const list = byDomain.get(host) ?? [];
+        list.push(tab);
+        byDomain.set(host, list);
+      }
+      let created = 0;
+      let colorIdx = 0;
+      for (const [host, domainTabs] of byDomain.entries()) {
+        if (domainTabs.length < 2) continue;
+        const color = AUTO_GROUP_PALETTE[colorIdx % AUTO_GROUP_PALETTE.length] ?? 'cyan';
+        colorIdx++;
+        const grp = await api.groups.create(host, color, activeWorkspaceId);
+        for (const tab of domainTabs) {
+          await api.tabs.setGroup(tab.id, grp.id);
+        }
+        created++;
+      }
+      showToast(
+        created > 0
+          ? `${t('tabsBoard.autoGroup')}: ${created}`
+          : t('switcher.allWorkspaces'),
+        created > 0 ? 'success' : 'info'
+      );
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setGroupingBusy(false);
+    }
+  }, [groupingBusy, tabs, activeWorkspaceId, api, showToast, t]);
+
   if (!visualSwitcherOpen) return null;
 
   const modalNode = (
@@ -266,13 +393,19 @@ export const VisualTabSwitcher: React.FC = () => {
         className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 h-12 border-b border-chrome shrink-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <Layers className="w-4 h-4 text-accent" />
-            <span className="text-[14px] font-semibold">{t('switcher.title')}</span>
-            <span className="text-[11px] text-chrome-muted tabular-nums">
-              ({filteredTabs.length}/{tabs.length})
-            </span>
+        <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-b border-chrome shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Layers className="w-4 h-4 text-accent shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold truncate">{t('tabsBoard.title')}</div>
+              <div className="text-[11px] text-chrome-muted tabular-nums truncate">
+                {t('tabsBoard.summary', {
+                  total: String(filteredTabs.length),
+                  groups: String(boardColumns.length),
+                  sleeping: String(sleepingCount),
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="flex-1 max-w-xs flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome focus-within:border-accent">
@@ -297,7 +430,44 @@ export const VisualTabSwitcher: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              role="tablist"
+              aria-label={t('tabsBoard.title')}
+              className="inline-flex items-center p-0.5 rounded-lg bg-[var(--aether-tonal-surface)] border border-chrome"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'board'}
+                onClick={() => setViewMode('board')}
+                title={t('tabsBoard.viewBoard')}
+                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                  viewMode === 'board'
+                    ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                    : 'text-chrome-muted hover:text-chrome'
+                }`}
+              >
+                <Kanban className="w-3 h-3" />
+                <span className="hidden lg:inline">{t('tabsBoard.viewBoard')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'grid'}
+                onClick={() => setViewMode('grid')}
+                title={t('tabsBoard.viewGrid')}
+                className={`h-6 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                  viewMode === 'grid'
+                    ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
+                    : 'text-chrome-muted hover:text-chrome'
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3" />
+                <span className="hidden lg:inline">{t('tabsBoard.viewGrid')}</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={async () => {
@@ -311,11 +481,22 @@ export const VisualTabSwitcher: React.FC = () => {
                   showToast(t('common.actionFailed'), 'error');
                 }
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-medium text-chrome-secondary hover:text-chrome transition-colors"
+              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold transition-opacity"
             >
-              <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
-              <span>{t('tabs.sleepIdle')}</span>
+              <Moon className="w-3 h-3" />
+              <span>{t('tabsBoard.sleepIdle')}</span>
             </button>
+
+            <button
+              type="button"
+              disabled={groupingBusy}
+              onClick={() => void handleAutoGroup()}
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] hover:opacity-95 disabled:opacity-60 text-[11px] font-semibold transition-opacity"
+            >
+              <Wand2 className="w-3 h-3" />
+              <span>{t('tabsBoard.autoGroup')}</span>
+            </button>
+
             <button
               type="button"
               aria-label={t('common.close')}
@@ -395,6 +576,236 @@ export const VisualTabSwitcher: React.FC = () => {
           </button>
         </div>
 
+        {viewMode === 'board' ? (
+          <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+            {boardColumns.length === 0 ? (
+              <div className="col-span-full py-12 text-center text-[13px] text-chrome-muted">
+                {t('switcher.noMatches')}
+              </div>
+            ) : (
+              boardColumns.map((col) => {
+                const featuredTab =
+                  col.tabs.find((item) => item.id === activeTabId) ?? col.tabs[0];
+                const compactTabs = col.tabs.filter((item) => item.id !== featuredTab?.id);
+                if (!featuredTab) return null;
+                const featuredHost = getHostname(featuredTab.url);
+                const selectedBoardTabId =
+                  filteredTabs[selectedIdx]?.id ?? activeTabId ?? filteredTabs[0]?.id ?? null;
+                const featuredSelected = featuredTab.id === selectedBoardTabId;
+                return (
+                  <article
+                    key={col.id}
+                    className="rounded-2xl bg-[var(--aether-tonal-surface)] p-4 flex flex-col gap-3 border border-chrome"
+                  >
+                    <header className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: col.colorHex }}
+                        />
+                        <h3 className="text-[13.5px] font-semibold text-chrome truncate">
+                          {col.title}
+                        </h3>
+                      </div>
+                      <span className="font-mono text-[10.5px] tabular-nums px-2 py-0.5 rounded bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
+                        {t('tabsBoard.tabCount', { count: String(col.tabs.length) })}
+                      </span>
+                    </header>
+
+                    {/* Featured Live Preview Card */}
+                    <div
+                      className={`rounded-xl bg-[var(--aether-tonal-surface-lowest)] p-3 border shadow-[var(--aether-shadow-bento)] transition-colors space-y-2 ${
+                        featuredSelected
+                          ? 'border-accent'
+                          : 'border-chrome hover:border-chrome-strong'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        tabIndex={featuredSelected ? 0 : -1}
+                        onClick={() =>
+                          void activateTabById(featuredTab.id, featuredTab.workspaceId)
+                        }
+                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg space-y-2"
+                      >
+                        <SwitcherCardThumbnail
+                          thumbnailUrl={featuredTab.thumbnailUrl}
+                          title={featuredTab.title || featuredTab.url}
+                        />
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <SwitcherCardIcon
+                              url={featuredTab.url}
+                              title={featuredTab.title}
+                              favicon={featuredTab.favicon}
+                              wsColor={col.colorHex}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-semibold text-chrome truncate">
+                                {featuredTab.title || featuredTab.url}
+                              </div>
+                              <div className="font-mono text-[10.5px] text-chrome-muted truncate">
+                                {featuredHost || featuredTab.url}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                              featuredTab.id === activeTabId
+                                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                                : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                            }`}
+                          >
+                            {featuredTab.isHibernated
+                              ? t('tabsBoard.sleepingLabel')
+                              : featuredTab.isPinned
+                                ? t('tabsBoard.pinnedLabel')
+                                : t('tabsBoard.activeLabel')}
+                          </span>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-[10px] text-chrome-muted">
+                        <span className="font-mono tabular-nums">
+                          {featuredTab.isHibernated
+                            ? t('tabs.hibernated')
+                            : formatKB(featuredTab.memoryKB)}
+                        </span>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={
+                              featuredTab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')
+                            }
+                            title={featuredTab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                            onClick={() =>
+                              void api.tabs
+                                .toggleMute(featuredTab.id)
+                                .catch(() => showToast(t('common.actionFailed'), 'error'))
+                            }
+                            className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                          >
+                            {featuredTab.isMuted ? (
+                              <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                            ) : (
+                              <Volume2 className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={
+                              featuredTab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')
+                            }
+                            title={featuredTab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                            onClick={() => {
+                              const op = featuredTab.isHibernated
+                                ? api.tabs.wake(featuredTab.id)
+                                : api.tabs.hibernate(featuredTab.id);
+                              void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                            }}
+                            className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                          >
+                            <Moon className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t('tabs.openSplit')}
+                            title={t('tabs.openSplit')}
+                            onClick={async () => {
+                              try {
+                                await api.splitView.enable(undefined, featuredTab.id);
+                                setVisualSwitcherOpen(false);
+                              } catch {
+                                showToast(t('common.actionFailed'), 'error');
+                              }
+                            }}
+                            className="p-1 rounded hover:bg-chrome-surface text-accent"
+                          >
+                            <Columns2 className="w-3 h-3" />
+                          </button>
+                          {!featuredTab.isPinned && (
+                            <button
+                              type="button"
+                              aria-label={t('tabs.closeTab')}
+                              title={t('tabs.closeTab')}
+                              onClick={() =>
+                                void api.tabs
+                                  .close(featuredTab.id)
+                                  .catch(() => showToast(t('common.actionFailed'), 'error'))
+                              }
+                              className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Compact Tab Rows */}
+                    {compactTabs.length > 0 && (
+                      <div className="flex flex-col gap-1.5">
+                        {compactTabs.map((tab) => {
+                          const host = getHostname(tab.url);
+                          const rowSelected = tab.id === selectedBoardTabId;
+                          return (
+                            <div
+                              key={tab.id}
+                              className={`flex items-center justify-between gap-2 rounded-xl bg-[var(--aether-tonal-surface-lowest)] px-2.5 py-2 border transition-colors ${
+                                rowSelected
+                                  ? 'border-accent'
+                                  : 'border-chrome hover:border-chrome-strong'
+                              } ${tab.isHibernated ? 'opacity-75' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                tabIndex={rowSelected ? 0 : -1}
+                                onClick={() => void activateTabById(tab.id, tab.workspaceId)}
+                                className="flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
+                              >
+                                <SwitcherCardIcon
+                                  url={tab.url}
+                                  title={tab.title}
+                                  favicon={tab.favicon}
+                                  wsColor={col.colorHex}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-[12px] font-medium text-chrome truncate">
+                                    {tab.title || tab.url}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-chrome-muted truncate">
+                                    {host || tab.url} ·{' '}
+                                    {tab.isHibernated
+                                      ? t('tabsBoard.sleepingLabel')
+                                      : formatKB(tab.memoryKB)}
+                                  </div>
+                                </div>
+                              </button>
+                              {!tab.isPinned && (
+                                <button
+                                  type="button"
+                                  aria-label={t('tabs.closeTab')}
+                                  onClick={() =>
+                                    void api.tabs
+                                      .close(tab.id)
+                                      .catch(() => showToast(t('common.actionFailed'), 'error'))
+                                  }
+                                  className="w-6 h-6 rounded-md inline-flex items-center justify-center text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        ) : (
         <div
           ref={gridRef}
           className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
@@ -578,6 +989,7 @@ export const VisualTabSwitcher: React.FC = () => {
             })
           )}
         </div>
+        )}
       </div>
     </div>
   );

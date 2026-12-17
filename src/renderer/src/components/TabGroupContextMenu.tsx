@@ -125,10 +125,10 @@ export const TabGroupContextMenu: React.FC<{
         data-cutout-interactive="true"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
-        className="surface-popover fixed w-56 rounded-xl bg-chrome-surface border border-chrome p-2.5 text-[12px] text-chrome space-y-2.5"
+        className="surface-popover fixed w-56 rounded-2xl bg-[var(--aether-tonal-surface-low)] p-3 text-[12px] text-chrome space-y-2.5"
       >
         <form onSubmit={(e) => void handleRename(e)} className="space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('tabs.tabGroup')}
           </div>
           <div className="flex items-center gap-1.5">
@@ -144,11 +144,11 @@ export const TabGroupContextMenu: React.FC<{
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <button
               type="submit"
-              className="px-2 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-medium hover:opacity-90 shrink-0"
+              className="px-2.5 py-1 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 shrink-0 transition-opacity"
             >
               {t('common.save')}
             </button>
@@ -176,11 +176,11 @@ export const TabGroupContextMenu: React.FC<{
           })}
         </div>
 
-        <div className="pt-1 border-t border-chrome space-y-0.5">
+        <div className="pt-1.5 border-t border-[var(--aether-tonal-surface-high)] space-y-0.5">
           <button
             type="button"
             onClick={() => void handleUngroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-chrome-hover text-left"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
           >
             <Ungroup className="w-3.5 h-3.5 text-chrome-muted" />
             <span>{t('islands.ungroup')}</span>
@@ -188,11 +188,11 @@ export const TabGroupContextMenu: React.FC<{
           <button
             type="button"
             onClick={() => void handleCloseGroup()}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-left"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-left transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>
-              {t('common.close')} ({groupTabs.length})
+              {t('common.close')} (<span className="font-mono tabular-nums">{groupTabs.length}</span>)
             </span>
           </button>
         </div>

@@ -907,7 +907,7 @@ export const Omnibox: React.FC<{
             ? isCaptionActive
               ? isPrivateMode
                 ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface shadow-[0_0_0_2px_var(--aether-private-border)]'
-                : 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
+                : 'h-[28px] px-2.5 gap-1.5 border-accent bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[0_0_0_2px_var(--aether-accent-ring)]'
               : isPrivateMode
                 ? 'group h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
                 : 'group h-[28px] px-2.5 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
@@ -915,10 +915,10 @@ export const Omnibox: React.FC<{
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
                     ? 'border-[var(--aether-private-border)] shadow-[0_0_0_2px_var(--aether-private-border)] bg-chrome-surface'
-                    : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
+                    : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring),var(--aether-shadow-rest)] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]'
                   : isPrivateMode
                     ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
-                    : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                    : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-tonal-surface-highest)] shadow-[var(--aether-shadow-rest)]'
               }`
         }`}
       >
@@ -947,17 +947,17 @@ export const Omnibox: React.FC<{
             captionInline ? 'w-5 h-5' : 'w-6 h-6'
           } ${
             activePopover === 'site-info'
-              ? 'bg-accent-soft'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : secState === 'insecure' || secState === 'warning'
                 ? 'bg-[var(--aether-warning-bg)] hover:opacity-90'
-                : 'hover:bg-chrome-hover'
+                : 'hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           {renderSecurityIcon()}
         </button>
 
         {isEditing && activeCustomEngine && (
-          <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold shrink-0">
+          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
             {activeCustomEngine.name}
           </span>
         )}
@@ -1105,7 +1105,7 @@ export const Omnibox: React.FC<{
                 inputRef.current?.focus();
               }}
               onBlur={scheduleBlurCheck}
-              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>

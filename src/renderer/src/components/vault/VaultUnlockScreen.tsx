@@ -92,14 +92,14 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
   };
 
   return (
-    <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome p-6 overflow-y-auto">
-      <div className="surface-popover w-full max-w-[390px] rounded-2xl bg-chrome-surface border border-chrome p-7 space-y-5">
+    <div className="h-full flex items-center justify-center bg-[var(--aether-tonal-surface-lowest)] text-chrome p-6 overflow-y-auto">
+      <div className="w-full max-w-[400px] rounded-[18px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] p-7 space-y-5">
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-14 h-14 rounded-2xl bg-accent-soft border border-chrome flex items-center justify-center shadow-sm">
+          <div className="w-14 h-14 rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
             {isSetup ? (
-              <ShieldCheck className="w-7 h-7 text-accent" />
+              <ShieldCheck className="w-7 h-7" />
             ) : (
-              <KeyRound className="w-7 h-7 text-accent" />
+              <KeyRound className="w-7 h-7" />
             )}
           </div>
           <div className="space-y-1">
@@ -110,14 +110,14 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               {t('vault.desc')}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-[10.5px] font-mono text-chrome-muted">
-            <Lock className="w-3 h-3 text-[var(--aether-success-fg)]" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-mono text-chrome-muted">
+            <Lock className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
             AES-256-GCM · scrypt
           </span>
         </div>
 
         {lockoutSecs > 0 && (
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px]">
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px]">
             <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
             <span className="tabular-nums font-medium">
               {t('vault.lockedOut', { secs: lockoutSecs })}
@@ -137,7 +137,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               onChange={(e) => setMasterPassword(e.target.value)}
               placeholder={t('vault.masterPlaceholder')}
               aria-label={t('vault.masterPlaceholder')}
-              className="w-full h-10 px-3.5 pr-10 rounded-xl bg-chrome-input border border-chrome text-[13px] text-chrome outline-none focus:border-accent disabled:opacity-50"
+              className="w-full h-10 px-3.5 pr-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[13px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
             />
             <button
               type="button"
@@ -145,7 +145,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
               aria-pressed={showMaster}
               onClick={() => setShowMaster((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover disabled:opacity-40 disabled:cursor-not-allowed"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-[8px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {showMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -167,13 +167,13 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder={t('vault.confirmPlaceholder')}
                 aria-label={t('vault.confirmPlaceholder')}
-                className="w-full h-10 px-3.5 rounded-xl bg-chrome-input border border-chrome text-[13px] text-chrome outline-none focus:border-accent"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[13px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
               />
             </>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
+            <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
               <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
               <span>{error}</span>
             </div>
@@ -182,7 +182,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           <button
             type="submit"
             disabled={busy || lockoutSecs > 0}
-            className="w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 shadow-sm"
+            className="w-full flex items-center justify-center gap-2 h-10 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[13px] font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <Unlock className="w-4 h-4" />
             {isSetup ? t('vault.initBtn') : t('vault.unlockBtn')}
@@ -193,9 +193,9 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               type="button"
               disabled={busy || lockoutSecs > 0}
               onClick={() => void handleHelloUnlock()}
-              className="w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-chrome-elevated border border-chrome text-chrome text-[13px] font-semibold hover:bg-chrome-hover disabled:opacity-50 transition-colors"
+              className="w-full flex items-center justify-center gap-2 h-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[13px] font-semibold shadow-[var(--aether-shadow-rest)] disabled:opacity-50 transition-colors"
             >
-              <Fingerprint className="w-4 h-4 text-accent" />
+              <Fingerprint className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
               {t('vault.unlockHelloBtn')}
             </button>
           )}

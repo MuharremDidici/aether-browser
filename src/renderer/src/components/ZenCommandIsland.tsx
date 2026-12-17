@@ -167,7 +167,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       onMouseDown={handleIslandMouseDown}
       role="region"
       aria-label={t('newtab.onboardingZen')}
-      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-[opacity,transform,background-color] duration-150 ${
+      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)] select-none transition-[opacity,transform,background-color] duration-150 ${
         isExpanded
           ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar'
           : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'
@@ -192,7 +192,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             />
             <span className="truncate">{displayLabel}</span>
             {blockedCount > 0 && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[9.5px] font-semibold tabular-nums shrink-0">
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[9.5px] font-semibold tabular-nums shrink-0">
                 <Shield className="w-2.5 h-2.5" />
                 {blockedCount}
               </span>
@@ -266,7 +266,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] text-chrome max-w-[220px] min-w-[72px] sm:min-w-[110px] transition-colors"
+            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[11.5px] text-chrome max-w-[220px] min-w-[72px] sm:min-w-[110px] transition-colors"
           >
             <span
               className="w-2 h-2 rounded-full shrink-0"
@@ -277,7 +277,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           </button>
 
           {workspaceTabs.length > 1 && (
-            <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-chrome-bg border border-chrome h-7 shrink-0">
+            <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] h-7 shrink-0">
               <button
                 type="button"
                 aria-label={t('tabs.scrollLeft')}
@@ -311,7 +311,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                     .control(nowPlayingTab.id, nowPlayingTab.mediaPaused ? 'play' : 'pause')
                     .catch(() => showToast(t('common.actionFailed'), 'error'))
                 }
-                className="btn-ghost w-7 h-7 bg-accent-soft text-accent"
+                className="btn-ghost w-7 h-7 rounded-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]"
               >
                 {nowPlayingTab.mediaPaused ? (
                   <Play className="w-3.5 h-3.5" />
@@ -331,7 +331,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                   : api.splitView.enable();
                 void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
-              className={`btn-ghost w-7 h-7 ${splitView.enabled ? 'bg-accent-soft text-accent' : ''}`}
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitView.enabled ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
             >
               <Columns2 className="w-3.5 h-3.5" />
             </button>
@@ -341,7 +341,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               aria-pressed={sidebarPanel === 'ai'}
               title={t('ai.title')}
               onClick={() => setSidebarPanel(sidebarPanel === 'ai' ? 'none' : 'ai')}
-              className={`btn-ghost w-7 h-7 ${sidebarPanel === 'ai' ? 'bg-accent-soft text-accent' : ''}`}
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${sidebarPanel === 'ai' ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
             >
               <Bot className="w-3.5 h-3.5" />
             </button>
@@ -355,8 +355,8 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 if (activePopover !== 'control-center') setControlCenterAnchorSource('zen');
                 setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
               }}
-              className={`btn-ghost w-7 h-7 ${
-                activePopover === 'control-center' ? 'bg-accent-soft text-accent' : ''
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${
+                activePopover === 'control-center' ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -381,7 +381,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                   })
                   .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
-              className="btn-ghost w-7 h-7"
+              className="btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)]"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
             </button>
@@ -391,14 +391,14 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               title={pinned ? t('zen.unpinIsland') : t('zen.pinIsland')}
               aria-pressed={pinned}
               onClick={() => setPinned((p) => !p)}
-              className={`btn-ghost w-7 h-7 ${pinned ? 'bg-accent-soft text-accent' : ''}`}
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${pinned ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
             >
               {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
             </button>
             <button
               type="button"
               onClick={() => setZenMode(false)}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90 shrink-0"
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 shrink-0 transition-opacity"
             >
               <Maximize2 className="w-3 h-3" />
               <span>{t('zen.exit')}</span>

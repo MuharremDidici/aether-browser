@@ -145,7 +145,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     <header
       onMouseDown={handleBarMouseDown}
       className={`aether-island-bar relative app-drag flex items-center min-w-0 pl-2 pr-0 select-none shrink-0 gap-1.5 overflow-hidden ${
-        isEcoSurface ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'
+        isEcoSurface
+          ? 'bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)]'
+          : 'aether-glass border-b border-[var(--aether-tonal-surface-high)]'
       } ${settings.compactMode ? 'h-[38px]' : 'h-[44px]'}`}
     >
       <NavigationCluster />
@@ -160,10 +162,10 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2 rounded-lg border text-[12px] font-medium shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
           activePopover === 'workspace'
-            ? 'bg-accent-soft border-accent text-accent surface-specular'
-            : 'bg-chrome-surface/80 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+            : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
@@ -202,14 +204,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               onClick={() =>
                 setActivePopover(activePopover === 'media' ? 'none' : 'media')
               }
-              className={`btn-ghost relative w-8 h-8 shrink-0 ${
+              className={`btn-ghost relative w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                 activePopover === 'media'
-                  ? 'bg-accent-soft text-accent'
-                  : 'text-[var(--aether-success-fg)]'
+                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  : 'text-[var(--aether-tonal-teal)]'
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-tonal-teal)] text-[9px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -230,8 +232,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             aria-expanded={overflowMenuOpen}
             title={moreToolsLabel}
             onClick={() => setOverflowMenuOpen((o) => !o)}
-            className={`btn-ghost w-8 h-8 shrink-0 ${
-              overflowMenuOpen ? 'bg-accent-soft text-accent' : ''
+            className={`btn-ghost w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+              overflowMenuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
             }`}
           >
             <ChevronsRight className="w-4 h-4" />
@@ -248,16 +250,16 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             if (activePopover !== 'control-center') setControlCenterAnchorSource('island');
             setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
           }}
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
             activePopover === 'control-center'
-              ? 'bg-accent-soft border-accent text-accent surface-specular'
-              : 'bg-chrome-surface/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong hover:bg-chrome-elevated'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <span
             aria-hidden="true"
             className={`w-1.5 h-1.5 rounded-full ${
-              settings.shield.enabled ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-warning-fg)]'
+              settings.shield.enabled ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-warning-fg)]'
             }`}
           />
           <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -326,9 +328,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
         ariaLabel={moreToolsLabel}
       >
-        <div className="py-1.5 text-[12px] text-chrome">
+        <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
           <OverflowItem
-            icon={<Search className="w-4 h-4 text-accent" />}
+            icon={<Search className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('tabs.searchTabs')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -337,7 +339,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              icon={<Headphones className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
               label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
@@ -346,7 +348,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             />
           )}
           <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-accent" />}
+            icon={<GlobeLock className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={`${t('tunnel.title')}${tunnelStatus.mode !== 'off' ? ` (${tunnelStatus.mode})` : ''}`}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -354,7 +356,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             }}
           />
           <OverflowItem
-            icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+            icon={<Leaf className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
             label={t('eco.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -369,9 +371,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('downloads');
             }}
           />
-          <div className="my-1 border-t border-chrome" />
+          <div className="my-1 h-px bg-[var(--aether-tonal-surface-high)]" />
           <OverflowItem
-            icon={<Bot className="w-4 h-4 text-accent" />}
+            icon={<Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);

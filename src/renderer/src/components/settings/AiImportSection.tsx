@@ -328,7 +328,7 @@ export const AiAssistantSection: React.FC<{
 
       <SettingCard title={t('ai.provider')}>
         <form onSubmit={handleSaveAiConfig} className="space-y-3">
-          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+          <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             {[
               { id: 'ollama', label: t('ai.providerOllama') },
               { id: 'openai', label: t('ai.providerOpenAi') },
@@ -340,10 +340,10 @@ export const AiAssistantSection: React.FC<{
                 type="button"
                 aria-pressed={aiProvider === prov.id}
                 onClick={() => handleProviderChange(prov.id)}
-                className={`px-3 py-2 rounded-xl border text-[12px] font-medium text-left transition-colors ${
+                className={`px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-left transition-colors ${
                   aiProvider === prov.id
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
+                    : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
                 }`}
               >
                 {prov.label}
@@ -367,8 +367,8 @@ export const AiAssistantSection: React.FC<{
                   }
                 }}
                 placeholder="http://127.0.0.1:11434"
-                className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
-                  aiEndpointError ? 'border-[var(--aether-danger-border)]' : 'border-chrome'
+                className={`w-full px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[12px] font-mono outline-none focus:border-accent shadow-[var(--aether-shadow-rest)] ${
+                  aiEndpointError ? 'border-[var(--aether-danger-border)]' : 'border-transparent'
                 }`}
               />
               {aiEndpointError && (
@@ -386,7 +386,7 @@ export const AiAssistantSection: React.FC<{
                     value={aiModel}
                     onChange={(e) => setAiModel(e.target.value)}
                     placeholder="llama3.2"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                   />
                   {aiProvider === 'ollama' && (
                     <button
@@ -395,7 +395,7 @@ export const AiAssistantSection: React.FC<{
                       aria-label={t('ai.refreshModels')}
                       title={t('ai.refreshModels')}
                       onClick={() => void fetchOllamaModels()}
-                      className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
+                      className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
                     </button>
@@ -417,10 +417,10 @@ export const AiAssistantSection: React.FC<{
                               key={modelName}
                               type="button"
                               onClick={() => setAiModel(modelName)}
-                              className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                              className={`px-2.5 py-0.5 rounded-[8px] text-[11px] font-mono transition-colors ${
                                 isSelected
-                                  ? 'border-accent bg-accent-soft text-accent'
-                                  : 'border-chrome bg-chrome-bg text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
+                                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
                               }`}
                             >
                               {modelName}
@@ -463,7 +463,7 @@ export const AiAssistantSection: React.FC<{
                         ? '••••••••••••'
                         : 'sk-...'
                   }
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                 />
                 <button
                   type="button"
@@ -472,7 +472,7 @@ export const AiAssistantSection: React.FC<{
                   aria-pressed={showApiKey && aiApiKey.length > 0}
                   title={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
                   onClick={() => setShowApiKey((v) => !v)}
-                  className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome-muted hover:text-chrome disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                 >
                   {showApiKey ? (
                     <EyeOff className="w-3.5 h-3.5" />
@@ -486,7 +486,7 @@ export const AiAssistantSection: React.FC<{
                     onClick={() => void handleClearApiKey()}
                     aria-label={t('ai.clearKey')}
                     title={t('ai.clearKey')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>{t('ai.clearKey')}</span>
@@ -505,7 +505,7 @@ export const AiAssistantSection: React.FC<{
                 <span
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
                     connectionResult.ok
-                      ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                       : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                   }`}
                 >
@@ -519,18 +519,18 @@ export const AiAssistantSection: React.FC<{
                 type="button"
                 disabled={testingConnection}
                 onClick={() => void handleTestConnection()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium disabled:opacity-50"
               >
                 {testingConnection ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
                 ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-accent" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                 )}
                 {t('ai.testConnection')}
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
               >
                 <Save className="w-3.5 h-3.5" />
                 {t('common.save')}
@@ -547,11 +547,11 @@ export const AiAssistantSection: React.FC<{
           {sidebarApps.map((app) => (
             <div
               key={app.id}
-              className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
             >
               <div className="min-w-0 flex-1">
                 <div className="text-[12px] font-semibold truncate flex items-center gap-1.5">
-                  <PanelLeft className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <PanelLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
                   {app.name}
                 </div>
                 <div className="text-[11px] text-chrome-muted truncate">{app.url}</div>
@@ -577,7 +577,7 @@ export const AiAssistantSection: React.FC<{
           ))}
         </div>
 
-        <form onSubmit={handleAddSidebarApp} className="pt-2 border-t border-chrome space-y-2">
+        <form onSubmit={handleAddSidebarApp} className="pt-2 border-t border-[var(--aether-border)] space-y-2">
           <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <input
               required
@@ -588,7 +588,7 @@ export const AiAssistantSection: React.FC<{
               }}
               placeholder={t('newtab.siteNamePlaceholder')}
               aria-label={t('newtab.siteNamePlaceholder')}
-              className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] outline-none"
             />
             <input
               required
@@ -599,7 +599,7 @@ export const AiAssistantSection: React.FC<{
               }}
               placeholder="https://..."
               aria-label="URL"
-              className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] outline-none"
             />
           </div>
           {appError && (
@@ -607,7 +607,7 @@ export const AiAssistantSection: React.FC<{
           )}
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('sidebarApps.addCustom')}
@@ -790,11 +790,11 @@ export const BrowserImporterSection: React.FC = () => {
             </div>
 
             {importPasswordsCsv && (
-              <div className="p-3 rounded-xl bg-chrome-bg border border-chrome space-y-2">
+              <div className="p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2">
                 <p className="text-[11px] text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
 
                 {showVaultLockedHint && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
                     <div className="flex items-center gap-2 min-w-0">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
                       <span>{t('importer.vaultLockedHint')}</span>
@@ -802,7 +802,7 @@ export const BrowserImporterSection: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void openInternalPage('vault')}
-                      className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-semibold hover:bg-chrome-hover shrink-0"
+                      className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-semibold shrink-0"
                     >
                       {t('vault.unlockBtn')}
                     </button>
@@ -823,9 +823,9 @@ export const BrowserImporterSection: React.FC = () => {
                     type="button"
                     disabled={vaultLockedForCsv || importingBrowserId !== null}
                     onClick={() => csvInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-medium disabled:opacity-50"
                   >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-accent" />
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
                     {t('importer.importCsvFile')}
                   </button>
                   {passwordsCsvName && (
@@ -845,7 +845,7 @@ export const BrowserImporterSection: React.FC = () => {
                         }
                       }}
                       aria-label={t('common.clear')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>{t('common.clear')}</span>
@@ -856,7 +856,7 @@ export const BrowserImporterSection: React.FC = () => {
                       type="button"
                       disabled={importingBrowserId !== null || vaultLockedForCsv}
                       onClick={() => void handleRunImport('csv', true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-50"
                     >
                       {importingBrowserId === 'csv' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -877,7 +877,7 @@ export const BrowserImporterSection: React.FC = () => {
             type="button"
             disabled={detectingBrowsers}
             onClick={() => void detectBrowsers()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50 shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin' : ''}`} />
             {t('importer.detectBtn')}
@@ -886,10 +886,10 @@ export const BrowserImporterSection: React.FC = () => {
 
         {lastImportResult && (
           <div
-            className={`p-3 rounded-xl border text-[12px] space-y-1 ${
+            className={`p-3 rounded-[14px] text-[12px] space-y-1 ${
               lastImportResult.errors && lastImportResult.errors.length > 0
-                ? 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
-                : 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+                ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
+                : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             }`}
           >
             <div>
@@ -901,7 +901,7 @@ export const BrowserImporterSection: React.FC = () => {
             </div>
             {(lastImportResult as ImportResult & { passwordsRequireCsv?: boolean })
               .passwordsRequireCsv && (
-              <div className="text-[11px] text-chrome-secondary">
+              <div className="text-[11px] opacity-90">
                 {t('importer.passwordsNeedCsv')}
               </div>
             )}
@@ -924,11 +924,11 @@ export const BrowserImporterSection: React.FC = () => {
               return (
                 <div
                   key={`${b.id}-${b.profilePath}`}
-                  className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-chrome-bg border border-chrome"
+                  className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-semibold flex items-center gap-2">
-                      <Globe className="w-4 h-4 text-accent shrink-0" />
+                      <Globe className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                       <span className="truncate">{b.name}</span>
                     </div>
                     <div className="text-[11px] text-chrome-muted truncate">
@@ -941,7 +941,7 @@ export const BrowserImporterSection: React.FC = () => {
                     type="button"
                     disabled={busy || importingBrowserId !== null || !canImportBrowser}
                     onClick={() => void handleRunImport(b.id, false)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
                   >
                     {busy ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

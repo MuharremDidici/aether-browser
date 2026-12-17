@@ -116,16 +116,16 @@ const SidebarFallback: React.FC = () => (
 function renderAppIcon(icon: string): React.ReactNode {
   switch (icon) {
     case 'message-circle':
-      return <MessageCircle className="w-4 h-4 text-[var(--aether-success-fg)]" />;
+      return <MessageCircle className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
     case 'send':
       return <Send className="w-4 h-4 text-[var(--aether-info-fg)]" />;
     case 'headphones':
-      return <Headphones className="w-4 h-4 text-accent" />;
+      return <Headphones className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
     case 'gamepad':
     case 'gamepad-2':
-      return <Gamepad2 className="w-4 h-4 text-accent" />;
+      return <Gamepad2 className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />;
     case 'sparkles':
-      return <Wand2 className="w-4 h-4 text-[var(--aether-success-fg)]" />;
+      return <Wand2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />;
     case 'bot':
       return <Bot className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     default:
@@ -429,8 +429,8 @@ export const Sidebar: React.FC = React.memo(() => {
             }
           }}
           style={{ width: `min(${panelWidth}px, 85vw)` }}
-          className={`relative flex flex-col bg-chrome-surface shrink-0 overflow-hidden ${
-            framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
+          className={`relative flex flex-col bg-[var(--aether-tonal-surface-lowest)] shrink-0 overflow-hidden ${
+            framedCanvas ? 'aether-rail-card rounded-[16px]' : 'border-t border-l border-[var(--aether-border)]'
           }`}
         >
           <div
@@ -468,7 +468,7 @@ export const Sidebar: React.FC = React.memo(() => {
             className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
-          <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
+          <div className="flex items-center justify-between px-2.5 h-11 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] shrink-0">
             <div
               ref={tablistRef}
               role="tablist"
@@ -497,7 +497,7 @@ export const Sidebar: React.FC = React.memo(() => {
                 else if (e.key === 'End') nextIdx = tabEls.length - 1;
                 tabEls[nextIdx]?.focus();
               }}
-              className="flex items-center gap-0.5 overflow-x-auto no-scrollbar"
+              className="flex items-center gap-1 overflow-x-auto no-scrollbar"
             >
               {panelTabs.map((pt, idx) => (
                 <button
@@ -511,27 +511,27 @@ export const Sidebar: React.FC = React.memo(() => {
                   title={pt.label}
                   aria-label={pt.label}
                   onClick={() => setSidebarPanel(pt.id)}
-                  className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                  className={`p-1.5 rounded-[10px] transition-colors shrink-0 ${
                     sidebarPanel === pt.id
-                      ? 'bg-accent-soft text-accent'
-                      : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
+                      : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
                   }`}
                 >
                   {pt.icon}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-0.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 aria-label={t('sidebarApps.title')}
                 title={t('sidebarApps.title')}
                 aria-pressed={showRail}
                 onClick={toggleRailPin}
-                className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                className={`p-1.5 rounded-[10px] transition-colors shrink-0 ${
                   showRail
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 {showRail ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
@@ -540,7 +540,7 @@ export const Sidebar: React.FC = React.memo(() => {
                 type="button"
                 aria-label={t('common.close')}
                 onClick={() => setSidebarPanel('none')}
-                className="p-1.5 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                className="p-1.5 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -581,8 +581,8 @@ export const Sidebar: React.FC = React.memo(() => {
             }
           }}
           style={{ width: `${effectiveDockedWidth}px`, maxWidth: '85vw' }}
-          className={`relative flex flex-col bg-chrome-surface shrink-0 overflow-hidden ${
-            framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
+          className={`relative flex flex-col bg-[var(--aether-tonal-surface-lowest)] shrink-0 overflow-hidden ${
+            framedCanvas ? 'aether-rail-card rounded-[16px]' : 'border-t border-l border-[var(--aether-border)]'
           }`}
         >
           <div
@@ -614,8 +614,8 @@ export const Sidebar: React.FC = React.memo(() => {
             className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
-          <div className="flex items-center gap-1.5 px-2 h-10 border-b border-chrome shrink-0 bg-chrome-surface">
-            <span className="w-6 h-6 rounded-lg bg-chrome-bg border border-chrome flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-1.5 px-2.5 h-11 border-b border-[var(--aether-border)] shrink-0 bg-[var(--aether-tonal-surface-low)]">
+            <span className="w-6 h-6 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
               {renderAppIcon(activeDockedApp?.icon ?? 'globe')}
             </span>
 
@@ -626,7 +626,7 @@ export const Sidebar: React.FC = React.memo(() => {
                 value={dockedUrlInput}
                 onChange={(e) => setDockedUrlInput(e.target.value)}
                 placeholder={t('sidebarPanel.urlPlaceholder')}
-                className="aether-input h-7 px-2 py-0.5 text-[11.5px] font-mono"
+                className="w-full h-7 px-2.5 py-0.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[11.5px] font-mono text-chrome outline-none shadow-[var(--aether-shadow-rest)]"
               />
             </form>
 
@@ -685,8 +685,8 @@ export const Sidebar: React.FC = React.memo(() => {
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface shrink-0 select-none overflow-y-auto no-scrollbar ${
-            framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
+          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
+            framedCanvas ? 'aether-rail-card rounded-[16px]' : 'border-t border-l border-[var(--aether-border)]'
           }`}
         >
           {/* Aether AI Quick Launch */}
@@ -817,21 +817,21 @@ const SidebarRailButton: React.FC<{
     aria-label={title}
     aria-pressed={active}
     onClick={onClick}
-    className={`relative w-8 h-8 rounded-xl flex items-center justify-center transition-[background-color,color,opacity] ${
+    className={`relative w-8 h-8 rounded-[10px] flex items-center justify-center transition-[background-color,color,opacity] ${
       active
         ? accentTone === 'emerald'
-          ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-[var(--aether-success-border)]'
-          : 'bg-accent-soft text-accent'
+          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+          : 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
         : accentTone === 'emerald'
-          ? 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
-          : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+          ? 'text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-surface)]'
+          : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)]'
     }`}
   >
     {active && (
       <span
         aria-hidden="true"
         className={`absolute -right-[6px] top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-l-full ${
-          accentTone === 'emerald' ? 'bg-[var(--aether-success-fg)]' : 'bg-accent'
+          accentTone === 'emerald' ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-tonal-indigo)]'
         }`}
       />
     )}

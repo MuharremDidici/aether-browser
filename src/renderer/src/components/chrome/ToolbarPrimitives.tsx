@@ -58,7 +58,7 @@ export const FocusTimerPill: React.FC = () => {
       onClick={() =>
         setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
       }
-      className="app-no-drag flex items-center gap-1 h-7 px-2 rounded-full bg-accent-soft text-accent text-[11px] font-mono font-semibold tabular-nums shrink-0"
+      className="app-no-drag flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono font-semibold tabular-nums shrink-0 transition-colors"
     >
       <Timer className="w-3 h-3" />
       {formatCountdown(focusTimer.secondsLeft)}
@@ -115,9 +115,9 @@ export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ c
         aria-expanded={activePopover === 'eco'}
         title={baseTooltip}
         onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
-        className={`app-no-drag btn-ghost relative w-8 h-8 shrink-0 ${
+        className={`app-no-drag btn-ghost relative w-8 h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
           activePopover === 'eco'
-            ? 'bg-accent-soft text-accent'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'
         } ${className}`}
       >
@@ -219,8 +219,8 @@ export const TunnelStatusButton: React.FC<{
           : isDoh
             ? 'border-[var(--aether-info-border)] bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
             : isOpen
-              ? 'border-accent bg-accent-soft text-accent px-2'
-              : 'border-chrome bg-chrome-bg/90 text-chrome-secondary hover:text-chrome hover:bg-chrome-hover hover:border-chrome-strong px-2';
+              ? 'border-transparent bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] px-2.5'
+              : 'border-transparent bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
 
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
@@ -253,7 +253,7 @@ export const TunnelStatusButton: React.FC<{
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
       <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`} />
       {isActive ? (
-        <span className={showLabelClass}>{label}</span>
+        <span className={`font-mono ${showLabelClass}`}>{label}</span>
       ) : (
         <span className="sr-only">{label}</span>
       )}
@@ -298,8 +298,8 @@ export const DownloadsBadgeButton: React.FC<{
         clearUnreadDownload();
         setActivePopover(isOpen ? 'none' : 'downloads');
       }}
-      className={`app-no-drag btn-ghost relative h-8 shrink-0 ${hasActive ? 'px-1.5 gap-1' : 'w-8'} ${
-        isOpen ? 'bg-accent-soft text-accent' : 'text-chrome-secondary hover:text-chrome'
+      className={`app-no-drag btn-ghost relative h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${hasActive ? 'px-1.5 gap-1' : 'w-8'} ${
+        isOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-secondary hover:text-chrome'
       } ${className}`}
     >
       <span className="relative flex items-center justify-center w-6 h-6 shrink-0">
@@ -356,7 +356,7 @@ export const DownloadsBadgeButton: React.FC<{
       {!hasActive && hasUnreadDownload && (
         <span
           aria-hidden="true"
-          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--aether-success-fg)] ring-2 ring-[var(--aether-surface)]"
+          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]"
         />
       )}
     </button>
@@ -372,7 +372,7 @@ export const OverflowItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors ${className}`}
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors ${className}`}
   >
     <span className="shrink-0">{icon}</span>
     <span className="truncate">{label}</span>
@@ -430,12 +430,12 @@ export const NavButton: React.FC<{
     onPointerLeave={onPointerLeave}
     onPointerCancel={onPointerCancel}
     onContextMenu={onContextMenu}
-    className={`btn-ghost w-8 h-8 ${className} ${
+    className={`btn-ghost w-8 h-8 rounded-lg ${className} ${
       disabled
         ? 'opacity-30 cursor-not-allowed'
         : active
-          ? 'bg-accent-soft text-accent'
-          : 'text-chrome-secondary hover:text-chrome'
+          ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+          : 'text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
     }`}
   >
     {children}

@@ -260,10 +260,10 @@ export const ShieldPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div
-          className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+          className={`w-8 h-8 rounded-[10px] flex items-center justify-center ${
             shield.enabled
-              ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
-              : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+              : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
           }`}
         >
           {shield.enabled ? (
@@ -286,20 +286,20 @@ export const ShieldPopover: React.FC = () => {
       }
       footer={footerContent}
     >
-      <div className="divide-y divide-[var(--aether-border)]">
+      <div className="p-3.5 space-y-2.5">
         {/* Brave Shields-Grade Current Site Section */}
         {!isInternal && host && (
           <div
-            className={`transition-opacity ${
+            className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden transition-opacity ${
               siteActive ? '' : 'opacity-80'
             } ${!shield.enabled ? 'opacity-50' : ''}`}
           >
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="px-3.5 py-3 flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      siteActive ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-danger-fg)]'
+                      siteActive ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-danger-fg)]'
                     }`}
                   />
                   <span className="text-[12.5px] font-semibold text-chrome truncate font-mono">
@@ -311,7 +311,7 @@ export const ShieldPopover: React.FC = () => {
                     {siteActive ? t('shield.siteActive') : t('shield.sitePaused')}
                   </span>
                   {siteOverride && (
-                    <span className="aether-badge bg-accent-soft text-accent">
+                    <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
                       {t('shield.siteOverrideCustom')}
                     </span>
                   )}
@@ -326,9 +326,9 @@ export const ShieldPopover: React.FC = () => {
             </div>
 
             {/* Per-site Blocked Hero Metric Strip */}
-            <div className="px-4 py-2.5 bg-chrome-surface/60 border-t border-chrome flex items-center justify-between gap-2">
+            <div className="px-3.5 py-2.5 bg-[var(--aether-tonal-surface)]/55 flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2 min-w-0">
-                <span className="text-[20px] font-bold leading-none tabular-nums text-chrome">
+                <span className="text-[20px] font-mono font-bold leading-none tabular-nums text-[var(--aether-tonal-indigo)]">
                   {formatNumber(blockedOnSite, lang)}
                 </span>
                 <span className="text-[11px] text-chrome-muted truncate">
@@ -348,7 +348,7 @@ export const ShieldPopover: React.FC = () => {
                 {shield.dohEnabled && (
                   <span
                     title={`${t('doh.title')}: ${shield.dohProvider}`}
-                    className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
+                    className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0"
                   >
                     <GlobeLock className="w-3 h-3" />
                     DoH
@@ -358,13 +358,13 @@ export const ShieldPopover: React.FC = () => {
             </div>
 
             {/* Expandable Per-Site Granular Controls */}
-            <div className="border-t border-chrome">
+            <div className="border-t border-[var(--aether-border)]/60">
               <button
                 type="button"
                 disabled={!siteActive}
                 aria-expanded={showSiteControls}
                 onClick={() => setShowSiteControls((v) => !v)}
-                className="w-full flex items-center justify-between px-4 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-45 transition-colors"
+                className="w-full flex items-center justify-between px-3.5 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-45 transition-colors"
               >
                 <span>{t('shield.siteOverrideTitle')}</span>
                 {showSiteControls ? (
@@ -376,7 +376,7 @@ export const ShieldPopover: React.FC = () => {
 
               {showSiteControls && (
                 <div
-                  className={`px-4 pb-3 pt-2 space-y-2 border-t border-chrome bg-chrome-surface/40 ${
+                  className={`px-3.5 pb-3 pt-2 space-y-2 border-t border-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/40 ${
                     !siteActive ? 'opacity-50 pointer-events-none' : ''
                   }`}
                 >
@@ -438,16 +438,16 @@ export const ShieldPopover: React.FC = () => {
           </div>
         )}
 
-        {/* Clean Total Protection Breakdown (1px grid without double borders) */}
-        <div>
-          <div className="grid grid-cols-2 divide-x divide-y divide-[var(--aether-border)]">
+        {/* Clean Total Protection Breakdown (Material 3 tonal stat tiles) */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
             <StatTile
-              icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+              icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               label={t('shield.adsBlocked')}
               value={formatNumber(shieldStats.adBlockCount, lang)}
             />
             <StatTile
-              icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+              icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />}
               label={t('shield.trackers')}
               value={formatNumber(shieldStats.trackerBlockCount, lang)}
             />
@@ -457,21 +457,21 @@ export const ShieldPopover: React.FC = () => {
               value={formatNumber(shieldStats.cookieBannersBlocked, lang)}
             />
             <StatTile
-              icon={<Lock className="w-3.5 h-3.5 text-accent" />}
+              icon={<Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               label={t('shield.httpsUpgrades')}
               value={formatNumber(shieldStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between px-4 py-2 bg-chrome-surface/60 border-t border-chrome text-[11px] text-chrome-muted">
+          <div className="flex items-center justify-between px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted">
             <span className="truncate">
               {t('shield.paramsStrippedLabel')}{' '}
-              <strong className="text-chrome font-semibold tabular-nums">
+              <strong className="text-chrome font-mono font-semibold tabular-nums">
                 {formatNumber(shieldStats.trackingParamsStripped, lang)}
               </strong>
             </span>
             <span className="shrink-0">
               {t('shield.savedLabel')}{' '}
-              <strong className="text-[var(--aether-success-fg)] font-semibold tabular-nums">
+              <strong className="text-[var(--aether-tonal-teal)] font-mono font-semibold tabular-nums">
                 {formatBytes(shieldStats.estimatedBytesSaved)}
               </strong>
             </span>
@@ -479,12 +479,12 @@ export const ShieldPopover: React.FC = () => {
         </div>
 
         {/* Collapsible Global Protections, Blocked Log & Filter Lists */}
-        <div>
+        <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
             aria-expanded={showAdvanced}
-            className="w-full flex items-center justify-between px-4 py-2.5 text-[12px] font-semibold text-chrome hover:bg-chrome-hover transition-colors"
+            className="w-full flex items-center justify-between px-3.5 py-2.5 text-[12px] font-semibold text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
           >
             <span>{t('shield.globalProtections')}</span>
             {showAdvanced ? (
@@ -495,35 +495,35 @@ export const ShieldPopover: React.FC = () => {
           </button>
 
           {showAdvanced && (
-            <div className="px-4 pb-3 pt-2.5 border-t border-chrome space-y-3 bg-chrome-surface/40">
+            <div className="px-3.5 pb-3 pt-2.5 border-t border-[var(--aether-border)]/60 space-y-3 bg-[var(--aether-tonal-surface)]/35">
               <div
                 className={`space-y-2 transition-opacity ${
                   !shield.enabled ? 'opacity-45 pointer-events-none' : ''
                 }`}
               >
                 <ShieldToggleRow
-                  icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+                  icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
                   label={t('settings.blockAds')}
                   checked={shield.blockAds}
                   disabled={!shield.enabled}
                   onChange={(v) => void updateShield({ blockAds: v })}
                 />
                 <ShieldToggleRow
-                  icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+                  icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />}
                   label={t('settings.blockTrackers')}
                   checked={shield.blockTrackers}
                   disabled={!shield.enabled}
                   onChange={(v) => void updateShield({ blockTrackers: v })}
                 />
                 <ShieldToggleRow
-                  icon={<Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+                  icon={<Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
                   label={t('shield.httpsOnly')}
                   checked={shield.httpsOnly}
                   disabled={!shield.enabled}
                   onChange={(v) => void updateShield({ httpsOnly: v })}
                 />
                 <ShieldToggleRow
-                  icon={<Fingerprint className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+                  icon={<Fingerprint className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />}
                   label={t('shield.antiFingerprint')}
                   checked={shield.antiFingerprint}
                   disabled={!shield.enabled}
@@ -553,11 +553,11 @@ export const ShieldPopover: React.FC = () => {
               </div>
 
               {/* Live Recently Blocked Feed */}
-              <div className="pt-2.5 border-t border-chrome space-y-1.5">
+              <div className="pt-2.5 border-t border-[var(--aether-border)]/60 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="aether-section-label">{t('shield.recentlyBlocked')}</span>
                   {tabBlocked.length > 0 && (
-                    <span className="aether-badge bg-chrome-elevated text-chrome-secondary">
+                    <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums">
                       {formatNumber(tabBlocked.length, lang)}
                     </span>
                   )}
@@ -572,7 +572,7 @@ export const ShieldPopover: React.FC = () => {
                       <div
                         key={`${ev.timestamp}-${i}`}
                         title={ev.url}
-                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[11px]"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]"
                       >
                         <span className="truncate text-chrome font-mono">
                           {getHostname(ev.url)}
@@ -580,7 +580,7 @@ export const ShieldPopover: React.FC = () => {
                         <span
                           className={`aether-badge shrink-0 ${
                             ev.category === 'ad'
-                              ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                               : ev.category === 'tracker'
                                 ? 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]'
                                 : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
@@ -595,8 +595,8 @@ export const ShieldPopover: React.FC = () => {
               </div>
 
               {/* Filter Lists Summary + Refresh */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-chrome-surface border border-chrome text-[11px]">
-                <span className="text-chrome-secondary truncate">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]">
+                <span className="text-chrome-secondary truncate font-mono tabular-nums">
                   {filterStatus
                     ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
                     : t('filters.title')}
@@ -605,7 +605,7 @@ export const ShieldPopover: React.FC = () => {
                   type="button"
                   disabled={updatingLists}
                   onClick={() => void handleUpdateLists()}
-                  className="inline-flex items-center gap-1 text-accent hover:opacity-85 font-semibold disabled:opacity-50 shrink-0"
+                  className="inline-flex items-center gap-1 text-[var(--aether-tonal-indigo)] hover:opacity-85 font-semibold disabled:opacity-50 shrink-0"
                 >
                   <RefreshCw className={`w-3 h-3 ${updatingLists ? 'animate-spin' : ''}`} />
                   {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
@@ -624,12 +624,12 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
   label,
   value,
 }) => (
-  <div className="px-4 py-2.5 flex items-center gap-2.5 min-w-0">
-    <span className="w-7 h-7 rounded-[8px] bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+  <div className="px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center gap-2.5 min-w-0">
+    <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
       {icon}
     </span>
     <div className="min-w-0 flex-1">
-      <div className="text-[14px] font-bold leading-tight tabular-nums text-chrome">{value}</div>
+      <div className="text-[14px] font-mono font-bold leading-tight tabular-nums text-chrome">{value}</div>
       <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{label}</div>
     </div>
   </div>

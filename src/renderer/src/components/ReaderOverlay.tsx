@@ -740,9 +740,9 @@ export const ReaderOverlay: React.FC = () => {
       className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-[var(--reader-bg)] text-[var(--reader-fg)]"
     >
       {/* Reader Controls Bar */}
-      <div className="flex items-center justify-between gap-2 px-4 min-h-[48px] py-1.5 border-b border-[var(--reader-border)] shrink-0 flex-wrap">
+      <div className="flex items-center justify-between gap-2 px-4 min-h-[52px] py-2 border-b border-[var(--reader-border)] shrink-0 flex-wrap">
         <div className="flex items-center gap-2 text-[12px] opacity-85">
-          <BookOpen className="w-4 h-4 text-accent shrink-0" />
+          <BookOpen className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
           <span className="font-semibold">{t('reader.title')}</span>
           {readerContent.readingTimeMinutes > 0 && (
             <span>
@@ -754,7 +754,7 @@ export const ReaderOverlay: React.FC = () => {
               • {readerContent.wordCount} {t('reader.words')}
             </span>
           )}
-          <span className="text-[11px] opacity-75 tabular-nums">
+          <span className="font-mono text-[11px] opacity-75 tabular-nums">
             • {t('reader.progress', { percent: readProgress })}
           </span>
         </div>
@@ -762,13 +762,13 @@ export const ReaderOverlay: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           {/* Web Speech Read Aloud (TTS) */}
           {ttsSupported && (
-            <div className="flex items-center gap-0.5 border border-[var(--reader-border)] rounded-lg px-1 py-0.5 text-[11px]">
+            <div className="flex items-center gap-0.5 rounded-[12px] bg-[var(--reader-pill)] px-1.5 py-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={startOrToggleTts}
                 aria-label={ttsState === 'playing' ? t('media.pause') : t('media.play')}
                 title={ttsState === 'playing' ? t('media.pause') : t('media.play')}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--reader-hover)]"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded-[8px] hover:bg-[var(--reader-hover)]"
               >
                 {ttsState === 'playing' ? (
                   <Pause className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
@@ -783,7 +783,7 @@ export const ReaderOverlay: React.FC = () => {
                   onClick={stopTts}
                   aria-label={t('toolbar.stop')}
                   title={t('toolbar.stop')}
-                  className="p-1 rounded hover:bg-[var(--reader-hover)]"
+                  className="p-1 rounded-[8px] hover:bg-[var(--reader-hover)]"
                 >
                   <Square className="w-3 h-3" />
                 </button>
@@ -793,7 +793,7 @@ export const ReaderOverlay: React.FC = () => {
                 onClick={cycleTtsRate}
                 aria-label={t('reader.ttsSpeed', { rate: ttsRate })}
                 title={t('reader.ttsSpeed', { rate: ttsRate })}
-                className="px-1.5 py-0.5 rounded hover:bg-[var(--reader-hover)] font-mono text-[11px]"
+                className="px-1.5 py-0.5 rounded-[8px] hover:bg-[var(--reader-hover)] font-mono text-[11px]"
               >
                 {ttsRate}x
               </button>
@@ -801,11 +801,11 @@ export const ReaderOverlay: React.FC = () => {
           )}
 
           {/* Font size */}
-          <div className="flex items-center gap-1 border border-[var(--reader-border)] rounded-lg px-1 py-0.5">
+          <div className="flex items-center gap-1 rounded-[12px] bg-[var(--reader-pill)] px-1.5 py-0.5">
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(14, s - 2))}
-              className="p-1 rounded hover:bg-[var(--reader-hover)]"
+              className="p-1 rounded-[8px] hover:bg-[var(--reader-hover)]"
               aria-label={t('reader.decreaseFont')}
               title={t('reader.decreaseFont')}
             >
@@ -815,7 +815,7 @@ export const ReaderOverlay: React.FC = () => {
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.min(28, s + 2))}
-              className="p-1 rounded hover:bg-[var(--reader-hover)]"
+              className="p-1 rounded-[8px] hover:bg-[var(--reader-hover)]"
               aria-label={t('reader.increaseFont')}
               title={t('reader.increaseFont')}
             >
@@ -831,14 +831,14 @@ export const ReaderOverlay: React.FC = () => {
             }
             aria-label={t('reader.lineHeight')}
             title={t('reader.lineHeight')}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--reader-border)] text-[11px] font-mono hover:bg-[var(--reader-hover)]"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-[12px] bg-[var(--reader-pill)] text-[11px] font-mono hover:bg-[var(--reader-hover)]"
           >
             <AlignJustify className="w-3 h-3" />
             {lineHeight.toFixed(1)}
           </button>
 
           {/* Column Width */}
-          <div className="flex items-center rounded-lg border border-[var(--reader-border)] overflow-hidden text-[11px] font-semibold">
+          <div className="flex items-center rounded-[12px] bg-[var(--reader-pill)] p-0.5 text-[11px] font-semibold">
             {(
               [
                 { id: 'narrow', label: t('reader.widthNarrow'), short: t('reader.widthNarrowShort') },
@@ -853,7 +853,7 @@ export const ReaderOverlay: React.FC = () => {
                 title={w.label}
                 aria-pressed={columnWidth === w.id}
                 onClick={() => setColumnWidth(w.id)}
-                className={`px-2 py-1 uppercase ${
+                className={`px-2 py-0.5 rounded-[9px] uppercase ${
                   columnWidth === w.id
                     ? 'bg-accent text-[var(--aether-accent-fg)]'
                     : 'opacity-75 hover:opacity-100 hover:bg-[var(--reader-hover)]'
@@ -865,7 +865,7 @@ export const ReaderOverlay: React.FC = () => {
           </div>
 
           {/* Font Family (Serif / Sans / Mono / Dyslexic) */}
-          <div className="flex items-center rounded-lg border border-[var(--reader-border)] overflow-hidden text-[11px]">
+          <div className="flex items-center rounded-[12px] bg-[var(--reader-pill)] p-0.5 text-[11px]">
             {(
               [
                 { id: 'serif', label: t('reader.serif') },
@@ -879,9 +879,9 @@ export const ReaderOverlay: React.FC = () => {
                 type="button"
                 aria-pressed={fontFamily === f.id}
                 onClick={() => setFontFamily(f.id)}
-                className={`px-2 py-1 ${
+                className={`px-2 py-0.5 rounded-[9px] ${
                   fontFamily === f.id
-                    ? 'bg-accent text-[var(--aether-accent-fg)]'
+                    ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold'
                     : 'opacity-80 hover:opacity-100 hover:bg-[var(--reader-hover)]'
                 }`}
               >
@@ -891,7 +891,7 @@ export const ReaderOverlay: React.FC = () => {
           </div>
 
           {/* Theme */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5 px-1">
             {(
               [
                 { id: 'light', bg: '#fafafa', label: t('settings.themeLight') },
@@ -925,7 +925,7 @@ export const ReaderOverlay: React.FC = () => {
               stopTts();
               setReaderContent(null);
             }}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--reader-pill)] hover:bg-[var(--reader-hover)] border border-[var(--reader-border)] text-[12px]"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-[12px] bg-[var(--reader-pill)] hover:bg-[var(--reader-hover)] text-[12px] font-medium"
           >
             <X className="w-3.5 h-3.5" />
             {t('common.exit')}
@@ -1005,7 +1005,7 @@ export const ReaderOverlay: React.FC = () => {
                   return (
                     <pre
                       key={idx}
-                      className="p-3.5 rounded-xl border border-[var(--reader-border)] bg-[var(--reader-pill)] overflow-x-auto text-[0.85em] font-mono leading-snug"
+                      className="p-4 rounded-[14px] bg-[var(--reader-pill)] overflow-x-auto text-[0.85em] font-mono leading-snug"
                     >
                       <code>{block.plainText}</code>
                     </pre>
@@ -1040,7 +1040,7 @@ export const ReaderOverlay: React.FC = () => {
                         src={block.src}
                         alt={block.alt}
                         loading="lazy"
-                        className="max-w-full max-h-[520px] rounded-xl border border-[var(--reader-border)] mx-auto object-contain"
+                        className="max-w-full max-h-[520px] rounded-[14px] mx-auto object-contain"
                       />
                       {block.alt && (
                         <figcaption className="text-center text-[12px] opacity-70">

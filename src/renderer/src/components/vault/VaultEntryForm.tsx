@@ -133,17 +133,17 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         setFormError('');
         onSubmit(e);
       }}
-      className="p-4 rounded-[12px] bg-chrome-surface border border-chrome-strong space-y-3"
+      className="p-4 rounded-[16px] bg-[var(--aether-tonal-surface-low)] space-y-3.5"
     >
       <div className="flex items-center justify-between">
-        <div className="text-[13px] font-semibold">
+        <div className="text-[13.5px] font-semibold text-chrome">
           {editId ? t('vault.editEntry') : t('vault.newEntry')}
         </div>
         <button
           type="button"
           aria-label={t('common.close')}
           onClick={onCancel}
-          className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
+          className="p-1 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
         >
           <X className="w-4 h-4" />
         </button>
@@ -151,7 +151,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
 
       <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
         <label className="block space-y-1">
-          <span className="text-[11px] text-chrome-muted">{t('vault.siteTitle')}</span>
+          <span className="text-[11px] font-medium text-chrome-muted">{t('vault.siteTitle')}</span>
           <input
             required
             value={title}
@@ -160,11 +160,11 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder={t('vault.siteTitle')}
-            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
         <label className="block space-y-1">
-          <span className="text-[11px] text-chrome-muted">{t('vault.origin')}</span>
+          <span className="text-[11px] font-medium text-chrome-muted">{t('vault.origin')}</span>
           <input
             value={origin}
             onChange={(e) => {
@@ -172,8 +172,8 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder="https://github.com"
-            className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
-              originValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
+            className={`w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
+              originValid ? 'border-transparent' : 'border-[var(--aether-danger-border)]'
             }`}
           />
           {!originValid && (
@@ -183,7 +183,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           )}
         </label>
         <label className="block space-y-1">
-          <span className="text-[11px] text-chrome-muted">{t('vault.username')}</span>
+          <span className="text-[11px] font-medium text-chrome-muted">{t('vault.username')}</span>
           <input
             required
             value={username}
@@ -192,12 +192,12 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder={t('vault.username')}
-            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
         <div className="space-y-1.5">
           <label className="block space-y-1">
-            <span className="text-[11px] text-chrome-muted">{t('vault.password')}</span>
+            <span className="text-[11px] font-medium text-chrome-muted">{t('vault.password')}</span>
             <div className="flex gap-1.5">
               <div className="relative flex-1 min-w-0">
                 <input
@@ -209,7 +209,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                     if (formError) setFormError('');
                   }}
                   placeholder={t('vault.password')}
-                  className="w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  className="w-full px-3 py-2 pr-8 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                 />
                 <button
                   type="button"
@@ -229,7 +229,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 type="button"
                 onClick={onGeneratePassword}
                 title={t('vault.generate')}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
+                className="flex items-center gap-1 px-2.5 py-2 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 {t('vault.generate')}
@@ -250,7 +250,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
       {/* Optional TOTP 2FA Secret & Notes */}
       <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
         <label className="block space-y-1">
-          <span className="text-[11px] text-chrome-muted">{t('vault.totpSecret')}</span>
+          <span className="text-[11px] font-medium text-chrome-muted">{t('vault.totpSecret')}</span>
           <div className="relative">
             <input
               type={showTotpSecret ? 'text' : 'password'}
@@ -260,8 +260,8 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 if (formError) setFormError('');
               }}
               placeholder="JBSWY3DPEHPK3PXP / otpauth://totp/..."
-              className={`w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
-                totpValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
+              className={`w-full px-3 py-2 pr-8 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
+                totpValid ? 'border-transparent' : 'border-[var(--aether-danger-border)]'
               }`}
             />
             <button
@@ -285,12 +285,12 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           )}
         </label>
         <label className="block space-y-1">
-          <span className="text-[11px] text-chrome-muted">{t('notes.title')}</span>
+          <span className="text-[11px] font-medium text-chrome-muted">{t('notes.title')}</span>
           <input
             value={notes}
             onChange={(e) => onChangeNotes(e.target.value)}
             placeholder={t('notes.title')}
-            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
       </div>
@@ -299,18 +299,18 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         <p className="text-[11px] text-[var(--aether-danger-fg)]">{formError}</p>
       )}
 
-      <div className="flex justify-end gap-2">
+      <div className="flex justify-end gap-2 pt-1">
         <button
           type="button"
           onClick={onCancel}
-          className="px-3 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
+          className="px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
         >
           {t('common.cancel')}
         </button>
         <button
           type="submit"
           disabled={!totpValid}
-          className="px-3.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+          className="px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
         >
           {t('vault.saveEncrypted')}
         </button>

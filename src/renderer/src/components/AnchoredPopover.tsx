@@ -323,10 +323,10 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-[12px] bg-chrome-elevated border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
       >
         {hasHeader && (
-          <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
+          <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-[var(--aether-border)]/70 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               {icon && (
                 <span className="shrink-0 flex items-center justify-center">{icon}</span>
@@ -348,7 +348,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 type="button"
                 aria-label={resolvedCloseLabel}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7"
+                className="btn-ghost w-7 h-7 rounded-[10px]"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -357,7 +357,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         )}
         <div className={bodyClassName}>{children}</div>
         {footer && (
-          <div className="px-4 py-3 border-t border-chrome bg-chrome-surface/60 shrink-0">
+          <div className="px-4 py-3 border-t border-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/75 shrink-0">
             {footer}
           </div>
         )}

@@ -28,7 +28,7 @@ function renderColorizedPassword(pwd: string): React.ReactNode {
   return Array.from(pwd).map((ch, idx) => {
     if (/[0-9]/.test(ch)) {
       return (
-        <span key={idx} className="text-accent font-semibold">
+        <span key={idx} className="text-[var(--aether-tonal-teal)] font-semibold">
           {ch}
         </span>
       );
@@ -118,15 +118,15 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   };
 
   return (
-    <div className="surface-popover rounded-2xl bg-chrome-surface border border-accent p-4 space-y-3.5 shrink-0">
+    <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-3.5 shrink-0">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
-          <Sliders className="w-4 h-4 text-accent" />
+          <Sliders className="w-4 h-4 text-[var(--aether-tonal-teal)]" />
           <span>{t('vault.generate')}</span>
           <span
             className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums ${
               genEntropyBits >= 80
-                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                 : genEntropyBits >= 55
                   ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
                   : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
@@ -139,21 +139,21 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           type="button"
           aria-label={t('common.close')}
           onClick={onClose}
-          className="btn-ghost p-1 rounded-lg"
+          className="w-7 h-7 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome flex items-center justify-center"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       <div className={`flex ${compact ? 'flex-col' : 'flex-wrap items-center'} gap-2`}>
-        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-chrome-input border border-chrome font-mono text-[13.5px] tracking-wide select-all break-all">
+        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-[13.5px] tracking-wide select-all break-all">
           {generatedPreview ? renderColorizedPassword(generatedPreview) : '—'}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onGenerate(showForm)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] hover:opacity-90 text-[12px] font-semibold shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[12px] font-semibold shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t('vault.generate')}
@@ -162,7 +162,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {t('common.copy')}
@@ -191,7 +191,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             max={64}
             value={genLength}
             onChange={(e) => onChangeLength(Number(e.target.value))}
-            className="accent-[var(--aether-accent)] w-28"
+            className="accent-[var(--aether-tonal-indigo)] w-28"
           />
         </label>
         <Checkbox

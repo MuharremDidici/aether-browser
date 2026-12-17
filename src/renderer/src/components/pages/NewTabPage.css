@@ -1,6 +1,6 @@
 /* Calm Studio New Tab Page styles (zero-blur, zero neon mesh, 120Hz composited only) */
 .aether-ntp-stage {
-  background-color: var(--aether-bg);
+  background-color: var(--aether-tonal-surface-lowest, var(--aether-surface));
 }
 
 .aether-ntp-calm-vignette {

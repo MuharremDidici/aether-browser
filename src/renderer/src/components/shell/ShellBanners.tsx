@@ -67,7 +67,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={() => retryBootstrap?.()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
               >
                 <RotateCcw className="w-3 h-3" />
                 {t('bootstrap.retry')}
@@ -94,7 +94,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onDismissHungTab(activeTab.id)}
-                className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-medium hover:bg-chrome-hover"
+                className="px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-medium hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 {t('tabs.unresponsiveWait')}
               </button>
@@ -122,7 +122,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={handleRestoreCrash}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
               >
                 <RotateCcw className="w-3 h-3" />
                 {t('crash.restoreBtn')}
@@ -131,7 +131,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
                 type="button"
                 onClick={dismissCrashBanner}
                 aria-label={t('crash.dismissBtn')}
-                className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

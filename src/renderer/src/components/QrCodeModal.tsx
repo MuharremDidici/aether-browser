@@ -415,32 +415,32 @@ export const QrCodeModal: React.FC = () => {
       maxWidthClassName="max-w-xs"
       scrim
       closeLabel={t('common.close')}
-      icon={<QrCode className="w-4 h-4 text-accent" />}
+      icon={<QrCode className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
       title={t('qr.title')}
     >
       <div className="p-5 space-y-4 text-center">
         {isInternal || !url ? (
-          <div className="py-6 px-3 rounded-xl bg-chrome-bg border border-chrome space-y-2 text-center">
-            <Info className="w-6 h-6 text-accent mx-auto" />
+          <div className="py-6 px-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2 text-center">
+            <Info className="w-6 h-6 text-[var(--aether-tonal-teal)] mx-auto" />
             <div className="text-[12.5px] font-semibold text-chrome">{t('siteInfo.internal')}</div>
             <p className="text-[11.5px] text-chrome-muted">{t('reader.webOnly')}</p>
           </div>
         ) : exceeded ? (
           <div className="space-y-3">
-            <div className="py-4 px-3 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-left text-[var(--aether-warning-fg)]">
+            <div className="py-4 px-3 rounded-[14px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-left text-[var(--aether-warning-fg)]">
               <div className="flex items-start gap-2 text-[12px] font-semibold">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{t('qr.capacityExceeded', { max: MAX_QR_PAYLOAD_BYTES })}</span>
               </div>
               <p className="text-[11px] opacity-90 pl-6">{t('qr.capacityWarning')}</p>
             </div>
-            <div className="text-[11px] font-mono text-chrome truncate px-2 py-1 rounded-lg bg-chrome-bg border border-chrome">
+            <div className="text-[11px] font-mono text-chrome truncate px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
               {url}
             </div>
             <button
               type="button"
               onClick={() => void handleCopyCleanUrl()}
-              className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
             >
               <Copy className="w-3.5 h-3.5" />
               {t('qr.copyClean')}
@@ -448,7 +448,7 @@ export const QrCodeModal: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="inline-block p-3 rounded-2xl bg-white border border-chrome shadow-sm">
+            <div className="inline-block p-3 rounded-[16px] bg-white shadow-[var(--aether-shadow-rest)]">
               <svg
                 ref={svgRef}
                 role="img"
@@ -464,9 +464,9 @@ export const QrCodeModal: React.FC = () => {
               </svg>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="text-[12px] text-chrome-muted">{t('qr.subtitle')}</div>
-              <div className="text-[11px] font-mono text-chrome truncate px-2 py-1 rounded-lg bg-chrome-bg border border-chrome">
+              <div className="text-[11px] font-mono text-chrome truncate px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
                 {url}
               </div>
             </div>
@@ -475,7 +475,7 @@ export const QrCodeModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleCopyCleanUrl()}
-                className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 transition-opacity"
               >
                 <Copy className="w-3.5 h-3.5" />
                 {t('qr.copyClean')}
@@ -485,7 +485,7 @@ export const QrCodeModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleDownloadPng}
-                  className="flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] font-medium text-chrome"
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-medium text-chrome transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
                   PNG
@@ -493,7 +493,7 @@ export const QrCodeModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleDownloadSvg}
-                  className="flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] font-medium text-chrome"
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-medium text-chrome transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
                   SVG

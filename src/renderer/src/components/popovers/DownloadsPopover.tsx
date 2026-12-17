@@ -200,7 +200,7 @@ export const DownloadsPopover: React.FC = () => {
       widthClassName="w-[376px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Download className="w-3.5 h-3.5" />
         </div>
       }
@@ -208,7 +208,7 @@ export const DownloadsPopover: React.FC = () => {
         <span className="flex items-center gap-1.5 min-w-0">
           <span className="truncate">{t('downloads.title')}</span>
           {activeCount > 0 && (
-            <span className="aether-badge bg-accent-soft text-accent shrink-0">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums shrink-0">
               {t('downloads.activeCount', { count: activeCount })}
             </span>
           )}
@@ -244,7 +244,7 @@ export const DownloadsPopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-2">
         {hasClearable && confirmClearCompleted && (
-          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-[11px]">
+          <div className="p-2.5 rounded-[12px] bg-[var(--aether-danger-bg)] space-y-2 text-[11px] shadow-[var(--aether-shadow-rest)]">
             <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
               {t('downloads.confirmClearCompleted')}
             </div>
@@ -271,7 +271,7 @@ export const DownloadsPopover: React.FC = () => {
         )}
         {recentDownloads.length === 0 ? (
           <div className="text-center py-9 px-3 text-chrome-muted text-[12px] space-y-2">
-            <div className="w-10 h-10 rounded-2xl bg-chrome-bg border border-chrome flex items-center justify-center mx-auto text-chrome-muted">
+            <div className="w-10 h-10 rounded-2xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
               <Download className="w-5 h-5" />
             </div>
             <div className="font-semibold text-chrome">{t('downloads.empty')}</div>
@@ -289,17 +289,17 @@ export const DownloadsPopover: React.FC = () => {
             return (
               <div
                 key={dl.id}
-                className={`p-2.5 rounded-xl bg-chrome-bg border space-y-2 transition-[border-color,background-color] duration-150 ${
+                className={`p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2 transition-colors duration-150 ${
                   dl.isDangerous
-                    ? 'border-[var(--aether-warning-border)]'
+                    ? 'ring-1 ring-[var(--aether-warning-border)]'
                     : isFailed
-                      ? 'border-[var(--aether-danger-border)]'
-                      : 'border-chrome hover:border-chrome-strong'
+                      ? 'ring-1 ring-[var(--aether-danger-border)]'
+                      : 'hover:bg-[var(--aether-tonal-surface)]/75'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
                       {renderDownloadFileIcon(dl.filename, dl.mimeType, 'icon')}
                     </span>
                     <div className="min-w-0 flex-1">
@@ -317,7 +317,7 @@ export const DownloadsPopover: React.FC = () => {
                           </span>
                         )}
                         {dl.state === 'progressing' && (
-                          <span className="aether-badge bg-accent-soft text-accent shrink-0">
+                          <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0">
                             {t('downloads.filterInProgress')}
                           </span>
                         )}
@@ -327,7 +327,7 @@ export const DownloadsPopover: React.FC = () => {
                           </span>
                         )}
                         {dl.state === 'completed' && !dl.isDangerous && (
-                          <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+                          <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shrink-0">
                             <CheckCircle2 className="w-3 h-3" />
                             {t('downloads.filterCompleted')}
                           </span>
@@ -339,7 +339,7 @@ export const DownloadsPopover: React.FC = () => {
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted tabular-nums mt-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-chrome-muted tabular-nums mt-0.5">
                         {isActiveOrPaused ? (
                           <>
                             <span className="truncate">
@@ -546,17 +546,17 @@ export const DownloadsPopover: React.FC = () => {
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={hasKnownTotal ? percent : undefined}
-                    className="h-1.5 rounded-full bg-chrome-elevated overflow-hidden"
+                    className="h-1.5 rounded-full bg-[var(--aether-tonal-surface-high)] overflow-hidden"
                   >
                     {hasKnownTotal ? (
                       <div
                         className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
-                          dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-accent'
+                          dl.state === 'paused' ? 'bg-[var(--aether-warning-fg)]' : 'bg-[var(--aether-tonal-indigo)]'
                         }`}
                         style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }}
                       />
                     ) : dl.state === 'progressing' ? (
-                      <div className="h-full rounded-full aether-loading-bar bg-accent" />
+                      <div className="h-full rounded-full aether-loading-bar bg-[var(--aether-tonal-indigo)]" />
                     ) : (
                       <div className="h-full w-1/3 rounded-full bg-[var(--aether-warning-fg)] opacity-75" />
                     )}

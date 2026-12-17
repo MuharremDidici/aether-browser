@@ -990,12 +990,12 @@ export const AiAssistantPanel: React.FC = () => {
   ];
 
   return (
-    <div className="h-full flex flex-col bg-chrome-bg text-chrome">
+    <div className="h-full flex flex-col bg-[var(--aether-tonal-surface-low)] text-chrome">
       {/* Header */}
-      <div className="p-3 border-b border-chrome bg-chrome-surface/60 space-y-2.5 shrink-0">
+      <div className="p-3 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-lowest)]/75 space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
               <Bot className="w-3.5 h-3.5" />
             </div>
             <span className="text-[13px] font-bold truncate">{t('ai.title')}</span>
@@ -1007,7 +1007,7 @@ export const AiAssistantPanel: React.FC = () => {
                 aria-label={t('ai.clear')}
                 title={t('ai.clear')}
                 onClick={() => setConfirmClear(true)}
-                className="btn-ghost w-7 h-7 hover:text-[var(--aether-danger-fg)]"
+                className="w-7 h-7 rounded-[10px] text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -1017,7 +1017,7 @@ export const AiAssistantPanel: React.FC = () => {
               aria-label={t('settings.title')}
               title={t('settings.title')}
               onClick={() => void openInternalPage('settings?section=ai')}
-              className="btn-ghost w-7 h-7"
+              className="w-7 h-7 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
@@ -1025,7 +1025,7 @@ export const AiAssistantPanel: React.FC = () => {
         </div>
 
         {confirmClear && (
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11px]">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11px]">
             <span className="text-[var(--aether-danger-fg)] font-semibold truncate">
               {t('common.confirm')}
             </span>
@@ -1062,7 +1062,7 @@ export const AiAssistantPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setConfirmClear(false)}
-                className="aether-btn-secondary py-0.5 px-2 text-[11px]"
+                className="px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome text-[11px] font-medium shadow-[var(--aether-shadow-rest)]"
               >
                 {t('common.cancel')}
               </button>
@@ -1079,7 +1079,7 @@ export const AiAssistantPanel: React.FC = () => {
               aria-label={`${tl('ai.switchModel', 'Switch model')}: ${providerLabel} · ${model}`}
               title={`${providerLabel} · ${model}`}
               onClick={() => setSwitcherOpen((prev) => !prev)}
-              className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 transition-opacity inline-flex items-center gap-1 max-w-[185px] cursor-pointer"
+              className="px-2.5 py-1 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold hover:opacity-90 transition-opacity inline-flex items-center gap-1 max-w-[185px] cursor-pointer"
             >
               <span className="truncate">
                 {providerLabel} · {model}
@@ -1093,10 +1093,10 @@ export const AiAssistantPanel: React.FC = () => {
               <div
                 role="menu"
                 aria-label={tl('ai.switchModel', 'Switch model')}
-                className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-xl bg-chrome-surface border border-chrome-strong shadow-lg p-2 space-y-2 text-[11px]"
+                className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-[16px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-flyout)] p-2.5 space-y-2 text-[11px]"
               >
                 <div className="space-y-1">
-                  <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                  <div className="px-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                     {t('ai.provider')}
                   </div>
                   <div className="grid grid-cols-2 gap-1">
@@ -1117,10 +1117,10 @@ export const AiAssistantPanel: React.FC = () => {
                           aria-checked={active}
                           disabled={updatingModel}
                           onClick={() => void handleSelectProvider(opt.id)}
-                          className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg border text-left transition-colors ${
+                          className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-[10px] text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
                             active
-                              ? 'bg-accent-soft border-accent text-accent font-semibold'
-                              : 'bg-chrome-bg border-chrome hover:bg-chrome-hover text-chrome'
+                              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome'
                           }`}
                         >
                           <span className="truncate">{opt.label}</span>
@@ -1132,9 +1132,9 @@ export const AiAssistantPanel: React.FC = () => {
                 </div>
 
                 {provider === 'ollama' && (
-                  <div className="space-y-1 pt-1 border-t border-chrome">
+                  <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
                     <div className="flex items-center justify-between gap-2 px-1.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                         {t('ai.localModels')}
                       </span>
                       <button
@@ -1143,13 +1143,13 @@ export const AiAssistantPanel: React.FC = () => {
                         aria-label={tl('ai.refreshModels', 'Refresh models')}
                         title={tl('ai.refreshModels', 'Refresh models')}
                         onClick={() => void fetchOllamaModels()}
-                        className="p-1 rounded-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome disabled:opacity-45"
+                        className="p-1 rounded-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome disabled:opacity-45"
                       >
                         <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
                       </button>
                     </div>
                     {ollamaModels.length > 0 ? (
-                      <div className="max-h-32 overflow-y-auto space-y-0.5">
+                      <div className="max-h-32 overflow-y-auto space-y-1">
                         {ollamaModels.map((mName) => {
                           const active = mName === model;
                           return (
@@ -1160,10 +1160,10 @@ export const AiAssistantPanel: React.FC = () => {
                               aria-checked={active}
                               disabled={updatingModel}
                               onClick={() => void handleSelectModel(mName, 'ollama')}
-                              className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left font-mono transition-colors ${
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[10px] text-left font-mono transition-colors ${
                                 active
-                                  ? 'bg-accent-soft text-accent font-semibold'
-                                  : 'hover:bg-chrome-hover text-chrome'
+                                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome'
                               }`}
                             >
                               <span className="truncate">{mName}</span>
@@ -1183,11 +1183,11 @@ export const AiAssistantPanel: React.FC = () => {
                 )}
 
                 {QUICK_PROVIDER_MODELS[provider] && (
-                  <div className="space-y-1 pt-1 border-t border-chrome">
-                    <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+                  <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
+                    <div className="px-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                       {t('ai.model')}
                     </div>
-                    <div className="space-y-0.5">
+                    <div className="space-y-1">
                       {QUICK_PROVIDER_MODELS[provider]!.map((mName) => {
                         const active = mName === model;
                         return (
@@ -1198,10 +1198,10 @@ export const AiAssistantPanel: React.FC = () => {
                             aria-checked={active}
                             disabled={updatingModel}
                             onClick={() => void handleSelectModel(mName)}
-                            className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left font-mono transition-colors ${
+                            className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[10px] text-left font-mono transition-colors ${
                               active
-                                ? 'bg-accent-soft text-accent font-semibold'
-                                : 'hover:bg-chrome-hover text-chrome'
+                                ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome'
                             }`}
                           >
                             <span className="truncate">{mName}</span>
@@ -1213,7 +1213,7 @@ export const AiAssistantPanel: React.FC = () => {
                   </div>
                 )}
 
-                <div className="pt-1 border-t border-chrome">
+                <div className="pt-1.5 border-t border-[var(--aether-border)]">
                   <button
                     type="button"
                     role="menuitem"
@@ -1221,7 +1221,7 @@ export const AiAssistantPanel: React.FC = () => {
                       setSwitcherOpen(false);
                       void openInternalPage('settings?section=ai');
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] font-medium text-accent hover:bg-chrome-hover transition-colors"
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[10px] text-[11px] font-medium text-[var(--aether-tonal-indigo)] hover:bg-[var(--aether-tonal-surface)] transition-colors"
                   >
                     <span>{t('settings.title')}</span>
                     <Settings className="w-3 h-3 shrink-0" />
@@ -1235,7 +1235,7 @@ export const AiAssistantPanel: React.FC = () => {
             disabled={!canUsePageContext || loading || configIncomplete}
             title={canUsePageContext ? t('ai.summarizePage') : t('ai.placeholder')}
             onClick={() => void handleSummarize()}
-            className="aether-btn-primary py-1 px-2.5 text-[11px] shrink-0"
+            className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11px] font-semibold transition-opacity shrink-0 disabled:opacity-45"
           >
             <Sparkles className="w-3 h-3" />
             {t('ai.summarizePage')}
@@ -1245,16 +1245,16 @@ export const AiAssistantPanel: React.FC = () => {
         <div className="flex items-center">
           <span
             data-testid="ai-persistence-indicator"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-medium ${
               isPrivateMode
                 ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]'
-                : 'bg-chrome-bg text-chrome-muted border border-chrome'
+                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
             }`}
           >
             {isPrivateMode ? (
               <EyeOff className="w-3 h-3 shrink-0" />
             ) : (
-              <Database className="w-3 h-3 shrink-0" />
+              <Database className="w-3 h-3 shrink-0 text-[var(--aether-tonal-teal)]" />
             )}
             <span>
               {isPrivateMode
@@ -1268,7 +1268,7 @@ export const AiAssistantPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => void openInternalPage('settings?section=ai')}
-            className="w-full text-left px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
+            className="w-full text-left px-2.5 py-2 rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
           >
             {t('ai.apiKey')} → {t('settings.title')}
           </button>
@@ -1278,14 +1278,14 @@ export const AiAssistantPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => void openInternalPage('settings?section=ai')}
-            className="w-full text-left px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
+            className="w-full text-left px-2.5 py-2 rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
           >
             {t('ai.endpoint')} → {t('settings.title')}
           </button>
         )}
 
         {errorBanner && (
-          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11px] text-[var(--aether-danger-fg)]">
+          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11px] text-[var(--aether-danger-fg)]">
             <span className="flex items-start gap-1.5 min-w-0">
               <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span className="break-words">{errorBanner}</span>
@@ -1294,7 +1294,7 @@ export const AiAssistantPanel: React.FC = () => {
               type="button"
               aria-label={t('common.dismiss')}
               onClick={() => setErrorBanner(null)}
-              className="shrink-0 p-0.5 rounded hover:bg-chrome-hover"
+              className="shrink-0 p-0.5 rounded hover:bg-[var(--aether-tonal-surface)]"
             >
               <X className="w-3 h-3" />
             </button>
@@ -1302,13 +1302,13 @@ export const AiAssistantPanel: React.FC = () => {
         )}
 
         {stoppedNotice && (
-          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] text-[var(--aether-warning-fg)]">
+          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] text-[var(--aether-warning-fg)]">
             <span className="break-words">{t('ai.stoppedClientNotice')}</span>
             <button
               type="button"
               aria-label={t('common.dismiss')}
               onClick={() => setStoppedNotice(false)}
-              className="shrink-0 p-0.5 rounded hover:bg-chrome-hover"
+              className="shrink-0 p-0.5 rounded hover:bg-[var(--aether-tonal-surface)]"
             >
               <X className="w-3 h-3" />
             </button>
@@ -1324,7 +1324,7 @@ export const AiAssistantPanel: React.FC = () => {
       >
         {messages.length === 0 ? (
           <div className="py-8 px-3 text-center space-y-3">
-            <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] mx-auto">
+            <div className="inline-flex items-center justify-center w-11 h-11 rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] mx-auto">
               <Bot className="w-5 h-5" />
             </div>
             <div className="space-y-1">
@@ -1340,7 +1340,7 @@ export const AiAssistantPanel: React.FC = () => {
                   type="button"
                   disabled={chip.disabled || loading}
                   onClick={chip.onClick}
-                  className="px-3 py-1.5 rounded-full bg-chrome-surface border border-chrome hover:border-accent hover:text-accent text-[11px] font-medium text-chrome-secondary transition-colors disabled:opacity-40"
+                  className="px-3 py-1.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-[11px] font-medium text-chrome-secondary hover:text-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] transition-colors disabled:opacity-40"
                 >
                   {chip.label}
                 </button>
@@ -1357,10 +1357,10 @@ export const AiAssistantPanel: React.FC = () => {
             return (
               <div
                 key={m.requestId ? `${m.requestId}-${idx}` : `${m.timestamp ?? idx}-${idx}`}
-                className={`group rounded-2xl px-3 py-2.5 text-[12px] leading-relaxed break-words ${
+                className={`group rounded-[14px] px-3.5 py-2.5 text-[12px] leading-relaxed break-words ${
                   isUser
-                    ? 'bg-accent text-[var(--aether-accent-fg)] ml-6 whitespace-pre-wrap'
-                    : 'bg-chrome-surface border border-chrome text-chrome mr-2 space-y-2'
+                    ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] ml-6 whitespace-pre-wrap shadow-[var(--aether-shadow-rest)]'
+                    : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome mr-2 space-y-2 shadow-[var(--aether-shadow-rest)]'
                 }`}
               >
                 {isUser ? (
@@ -1382,20 +1382,20 @@ export const AiAssistantPanel: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <span
                           aria-hidden="true"
-                          className="inline-block w-1.5 h-3.5 rounded-sm bg-accent animate-pulse motion-reduce:animate-none"
+                          className="inline-block w-1.5 h-3.5 rounded-sm bg-[var(--aether-tonal-teal)] animate-pulse motion-reduce:animate-none"
                         />
                       </div>
                     ) : (
-                      <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
+                      <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-[var(--aether-border)]">
                         <button
                           type="button"
                           aria-label={t('ai.copy')}
                           title={t('ai.copy')}
                           onClick={() => void handleCopyMessage(idx, m.content)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
                         >
                           {copiedIdx === idx ? (
-                            <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                            <Check className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
@@ -1408,7 +1408,7 @@ export const AiAssistantPanel: React.FC = () => {
                             aria-label={t('ai.regenerate')}
                             title={t('ai.regenerate')}
                             onClick={() => void handleRegenerate(idx)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover disabled:opacity-40 transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-40 transition-colors"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>{t('ai.regenerate')}</span>
@@ -1424,16 +1424,16 @@ export const AiAssistantPanel: React.FC = () => {
         )}
 
         {loading && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome-muted mr-2">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome-muted mr-2">
             <span className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-teal)] shrink-0" />
               <span className="truncate font-mono text-[11.5px]">{model}...</span>
             </span>
             <button
               type="button"
               onClick={() => handleStop()}
               aria-label={t('ai.stop')}
-              className="aether-btn-secondary py-0.5 px-2 text-[11px] shrink-0"
+              className="inline-flex items-center gap-1 py-1 px-2 rounded-[8px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11px] font-medium shrink-0"
             >
               <Square className="w-3 h-3 fill-current" />
               {t('ai.stop')}
@@ -1446,7 +1446,7 @@ export const AiAssistantPanel: React.FC = () => {
       {/* Composer */}
       <form
         onSubmit={(e) => void handleSend(e)}
-        className="p-3 border-t border-chrome bg-chrome-surface space-y-2 shrink-0"
+        className="p-3 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] space-y-2 shrink-0"
       >
         {canUsePageContext && (
           <div className="flex items-center justify-between gap-2">
@@ -1455,13 +1455,13 @@ export const AiAssistantPanel: React.FC = () => {
               onChange={setIncludeContext}
               label={
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-chrome-secondary">
-                  <FileText className="w-3 h-3 text-accent shrink-0" />
+                  <FileText className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
                   <span className="truncate">{t('ai.includeContext')}</span>
                 </span>
               }
             />
             {includeContext && activeHost && (
-              <span className="aether-badge bg-chrome-bg border border-chrome text-chrome-muted font-mono truncate max-w-[130px] shrink-0">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] text-[var(--aether-tonal-teal)] font-mono truncate max-w-[130px] shrink-0">
                 {t('ai.contextAttached', { host: activeHost })}
               </span>
             )}
@@ -1482,7 +1482,7 @@ export const AiAssistantPanel: React.FC = () => {
               }
             }}
             placeholder={t('ai.placeholder')}
-            className="aether-input flex-1 resize-none px-3 py-2 text-[12px] disabled:opacity-50"
+            className="flex-1 resize-none px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12px] text-chrome placeholder:text-chrome-muted outline-none shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
           />
           {loading ? (
             <button
@@ -1490,7 +1490,7 @@ export const AiAssistantPanel: React.FC = () => {
               onClick={() => handleStop()}
               aria-label={t('ai.stop')}
               title={t('ai.stop')}
-              className="aether-btn-danger p-2.5 shrink-0"
+              className="aether-btn-danger p-2.5 rounded-[12px] shrink-0"
             >
               <Square className="w-4 h-4 fill-current" />
             </button>
@@ -1500,7 +1500,7 @@ export const AiAssistantPanel: React.FC = () => {
               disabled={!input.trim() || configIncomplete}
               aria-label={t('ai.send')}
               title={t('ai.send')}
-              className="aether-btn-primary p-2.5 shrink-0"
+              className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"
             >
               <Send className="w-4 h-4" />
             </button>

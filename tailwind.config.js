@@ -22,6 +22,18 @@ export default {
           fg: 'var(--aether-accent-fg)',
           text: 'var(--aether-accent-text)',
         },
+        tonal: {
+          'surface-low': 'var(--aether-tonal-surface-low)',
+          surface: 'var(--aether-tonal-surface)',
+          'surface-high': 'var(--aether-tonal-surface-high)',
+          'surface-highest': 'var(--aether-tonal-surface-highest)',
+          'surface-lowest': 'var(--aether-tonal-surface-lowest)',
+          indigo: 'var(--aether-tonal-indigo)',
+          'on-indigo': 'var(--aether-tonal-on-indigo)',
+          teal: 'var(--aether-tonal-teal)',
+          'teal-soft': 'var(--aether-tonal-teal-soft)',
+          'on-teal-soft': 'var(--aether-tonal-on-teal-soft)',
+        },
       },
       textColor: {
         accent: {
@@ -35,9 +47,9 @@ export default {
         },
       },
       fontFamily: {
-        display: ['Segoe UI Variable Display', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
-        sans: ['Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
+        display: ['"Space Grotesk"', 'Segoe UI Variable Display', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Instrument Sans"', 'Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"Space Mono"', 'Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
         'r-xs': 'var(--r-xs, 4px)',

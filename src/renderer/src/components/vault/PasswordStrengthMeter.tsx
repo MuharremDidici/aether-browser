@@ -3,11 +3,11 @@ import { useI18n } from '../../i18n';
 import { MIN_MASTER_PASSWORD_LENGTH } from './vaultUtils';
 
 const STRENGTH_COLORS = [
-  'bg-chrome-elevated',
+  'bg-[var(--aether-tonal-surface-high)]',
   'bg-rose-500',
   'bg-amber-400',
-  'bg-cyan-400',
-  'bg-emerald-400',
+  'bg-[var(--aether-tonal-teal)]',
+  'bg-[var(--aether-tonal-teal)]',
 ] as const;
 
 const STRENGTH_LABEL_KEYS: Record<0 | 1 | 2 | 3 | 4, string> = {
@@ -22,8 +22,8 @@ const STRENGTH_TEXT_COLORS = [
   'text-chrome-muted',
   'text-[var(--aether-danger-fg)]',
   'text-[var(--aether-warning-fg)]',
-  'text-[var(--aether-info-fg)]',
-  'text-[var(--aether-success-fg)]',
+  'text-[var(--aether-tonal-teal)]',
+  'text-[var(--aether-tonal-teal)]',
 ] as const;
 
 export const PasswordStrengthMeter: React.FC<{
@@ -40,7 +40,7 @@ export const PasswordStrengthMeter: React.FC<{
           <div
             key={seg}
             className={`h-1.5 rounded-full transition-colors ${
-              level >= seg ? STRENGTH_COLORS[level] : 'bg-chrome-elevated'
+              level >= seg ? STRENGTH_COLORS[level] : 'bg-[var(--aether-tonal-surface-high)]'
             }`}
           />
         ))}
@@ -54,7 +54,7 @@ export const PasswordStrengthMeter: React.FC<{
             <span
               className={
                 length >= MIN_MASTER_PASSWORD_LENGTH
-                  ? 'text-[var(--aether-success-fg)]'
+                  ? 'text-[var(--aether-tonal-teal)]'
                   : 'text-[var(--aether-warning-fg)]'
               }
             >

@@ -345,7 +345,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
             aria-label={ctxMenu.bm.title || t('bookmarks.title')}
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-2xl bg-[var(--aether-tonal-surface-low)] p-1.5 space-y-0.5 text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             style={{
               left: menuLeft,
               top: menuTop,
@@ -361,7 +361,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 void api.tabs.create({ url: ctxMenu.bm.url, activate: true });
                 setCtxMenu(null);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5 text-chrome-muted" />
               {t('bookmarks.openNewTab')}
@@ -371,7 +371,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               role="menuitem"
               tabIndex={-1}
               onClick={() => openEditModal(ctxMenu.bm)}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left transition-colors"
             >
               <Pencil className="w-3.5 h-3.5 text-chrome-muted" />
               {t('common.edit')}
@@ -394,12 +394,12 @@ export const BookmarksBar: React.FC = React.memo(() => {
                   ctxActionBusyRef.current = false;
                 }
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] focus-visible:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left transition-colors"
             >
               <Copy className="w-3.5 h-3.5 text-chrome-muted" />
               {t('bookmarks.copyUrl')}
             </button>
-            <div className="my-1 border-t border-chrome" />
+            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
             <button
               type="button"
               role="menuitem"
@@ -419,7 +419,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                   ctxActionBusyRef.current = false;
                 }
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--aether-danger-bg)] focus-visible:bg-[var(--aether-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[var(--aether-danger-fg)] text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] focus-visible:bg-[var(--aether-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[var(--aether-danger-fg)] text-left transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {t('bookmarks.deleteBookmark')}
@@ -433,7 +433,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   return (
     <div
       ref={barRef}
-      className="relative flex items-center h-8 px-2.5 gap-1 bg-chrome-surface overflow-hidden shrink-0"
+      className="relative flex items-center h-8 px-2.5 gap-1 bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)] overflow-hidden shrink-0"
     >
       {/* Hidden measurement strip so dynamic ResizeObserver overflow never flickers */}
       {(allBarBookmarks.length > 0 || folderNames.length > 0) && (
@@ -491,7 +491,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setCtxMenu({ bm, x: e.clientX, y: e.clientY });
               }}
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-              className="flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 max-w-[160px]"
+              className="flex items-center gap-1.5 h-6 px-2 rounded-lg text-[12px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 max-w-[160px] transition-colors"
             >
               <BookmarkFavicon src={bm.favicon} />
               <span className="truncate">{bm.title}</span>
@@ -512,13 +512,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
                   openFolderRef.current = e.currentTarget;
                   setOpenFolder((prev) => (prev === folderName ? null : folderName));
                 }}
-                className={`flex items-center gap-1 h-6 px-2 rounded-md text-[12px] shrink-0 max-w-[140px] transition-colors ${
+                className={`flex items-center gap-1 h-6 px-2 rounded-lg text-[12px] shrink-0 max-w-[140px] transition-colors ${
                   isOpen
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
                 }`}
               >
-                <Folder className="w-3.5 h-3.5 text-accent shrink-0" />
+                <Folder className={`w-3.5 h-3.5 shrink-0 ${isOpen ? 'text-[var(--aether-tonal-on-teal-soft)]' : 'text-[var(--aether-tonal-teal)]'}`} />
                 <span className="truncate">{folderName}</span>
                 <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
               </button>
@@ -535,14 +535,14 @@ export const BookmarksBar: React.FC = React.memo(() => {
           title={`${t('bookmarks.more')} (${totalOverflowCount})`}
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((v) => !v)}
-          className={`flex items-center gap-0.5 h-6 px-1.5 rounded-md text-[11px] shrink-0 transition-colors ${
+          className={`flex items-center gap-0.5 h-6 px-1.5 rounded-lg text-[11px] shrink-0 transition-colors ${
             overflowOpen
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+              : 'text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
           }`}
         >
           <ChevronsRight className="w-3.5 h-3.5" />
-          <span className="tabular-nums font-medium">{totalOverflowCount}</span>
+          <span className="font-mono tabular-nums font-medium">{totalOverflowCount}</span>
         </button>
       )}
 
@@ -552,7 +552,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
           aria-label={t('bookmarks.allBookmarks')}
           title={t('bookmarks.allBookmarks')}
           onClick={() => openInternalPage('bookmarks')}
-          className="flex items-center gap-1 h-6 px-2 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+          className="flex items-center gap-1 h-6 px-2 rounded-lg text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
         >
           <FolderOpen className="w-3 h-3 shrink-0" />
           <span className="hidden sm:inline">{t('bookmarks.allBookmarks')}</span>
@@ -568,8 +568,8 @@ export const BookmarksBar: React.FC = React.memo(() => {
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
         ariaLabel={openFolder ?? t('bookmarks.folder')}
       >
-        <div className="py-1.5 text-[12px] text-chrome">
-          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+        <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
+          <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {openFolder} ({folderBookmarks.length})
           </div>
           {folderBookmarks.length === 0 ? (
@@ -599,7 +599,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
                   setCtxMenu({ bm, x: e.clientX, y: e.clientY });
                 }}
                 title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-                className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
               >
                 <BookmarkFavicon src={bm.favicon} />
                 <span className="truncate">{bm.title}</span>
@@ -618,8 +618,8 @@ export const BookmarksBar: React.FC = React.memo(() => {
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
         ariaLabel={t('bookmarks.more')}
       >
-        <div className="py-1.5 text-[12px] text-chrome">
-          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+        <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
+          <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('bookmarks.more')} ({totalOverflowCount})
           </div>
           {overflowBookmarks.map((bm) => (
@@ -646,14 +646,14 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setCtxMenu({ bm, x: e.clientX, y: e.clientY });
               }}
               title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
             >
               <BookmarkFavicon src={bm.favicon} />
               <span className="truncate">{bm.title}</span>
             </button>
           ))}
           {overflowFolders.length > 0 && overflowBookmarks.length > 0 && (
-            <div className="my-1 border-t border-chrome" />
+            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
           )}
           {overflowFolders.map((folderName) => (
             <button
@@ -664,9 +664,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setOverflowOpen(false);
                 setOpenFolder(folderName);
               }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
             >
-              <Folder className="w-3.5 h-3.5 text-accent shrink-0" />
+              <Folder className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
               <span className="truncate flex-1">{folderName}</span>
               <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
             </button>
@@ -695,7 +695,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               autoFocus
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
           <label className="block space-y-1">
@@ -706,8 +706,10 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setEditUrl(e.target.value);
                 if (editUrlError) setEditUrlError('');
               }}
-              className={`w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border text-chrome font-mono focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                editUrlError ? 'border-[var(--aether-danger-border)]' : 'border-chrome'
+              className={`w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome font-mono focus:outline-none focus-visible:ring-2 ${
+                editUrlError
+                  ? 'ring-1 ring-[var(--aether-danger-border)] focus-visible:ring-[var(--aether-danger-fg)]'
+                  : 'focus-visible:ring-[var(--aether-tonal-indigo)]'
               }`}
             />
             {editUrlError && (
@@ -719,7 +721,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
             <input
               value={editFolder}
               onChange={(e) => setEditFolder(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -729,13 +731,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
                 setEditingBm(null);
                 setEditUrlError('');
               }}
-              className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-chrome font-medium"
+              className="px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome font-medium transition-colors"
             >
               {t('common.cancel')}
             </button>
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90"
+              className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95 transition-opacity"
             >
               {t('common.save')}
             </button>

@@ -266,13 +266,13 @@ export const TabContextMenu: React.FC = () => {
         aria-label={getDisplayTabTitle(tab, t)}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome-strong py-1.5 text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-2xl bg-[var(--aether-tonal-surface-low)] p-1.5 text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleMenuKeyDown}
       >
         {isMultiSelect && (
-          <div className="px-3 py-1 mb-1 border-b border-chrome flex items-center justify-between text-[11px] font-semibold text-accent">
+          <div className="px-2.5 py-1.5 mb-1 border-b border-[var(--aether-tonal-surface-high)] flex items-center justify-between text-[11px] font-mono tabular-nums font-semibold text-[var(--aether-tonal-teal)]">
             <span>{targetTabs.length} {t('tabs.openTabs')}</span>
             <button
               type="button"
@@ -281,7 +281,7 @@ export const TabContextMenu: React.FC = () => {
                 clearTabSelection();
                 close();
               }}
-              className="text-[10px] text-chrome-muted hover:text-chrome"
+              className="text-[10px] font-sans text-chrome-muted hover:text-chrome"
             >
               {t('common.clear')}
             </button>
@@ -427,16 +427,16 @@ export const TabContextMenu: React.FC = () => {
         {/* Reopen / Move Tab in Container / Workspace */}
         {otherWorkspaces.length > 0 && (
           <>
-            <div className="my-1 border-t border-chrome" />
+            <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
             <button
               type="button"
               role={itemRole}
               aria-expanded={showContainers}
               onClick={() => setShowContainers((s) => !s)}
-              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
             >
               <span className="flex items-center gap-2.5">
-                <Layers className="w-3.5 h-3.5 text-accent" />
+                <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                 <span>{t('containers.title')}</span>
               </span>
               <span className="text-[10px] text-chrome-muted">
@@ -444,13 +444,13 @@ export const TabContextMenu: React.FC = () => {
               </span>
             </button>
             {showContainers && (
-              <div className="px-1.5 pb-1 space-y-0.5">
+              <div className="px-1 pb-1 space-y-0.5">
                 {otherWorkspaces.map((ws) => {
                   const wsLabel = getLocalizedWorkspaceName(ws, t);
                   return (
                   <div
                     key={ws.id}
-                    className="flex items-center gap-1 rounded-lg hover:bg-chrome-hover px-2 py-1"
+                    className="flex items-center gap-1 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] px-2 py-1 transition-colors"
                   >
                     <button
                       type="button"
@@ -508,10 +508,10 @@ export const TabContextMenu: React.FC = () => {
           </>
         )}
 
-        <div className="my-1 border-t border-chrome" />
+        <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
 
         {/* Tab Group section */}
-        <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-chrome-muted font-semibold">
+        <div className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--aether-tonal-teal)] font-semibold">
           {t('tabs.tabGroup')}
         </div>
         {workspaceGroups.map((g) => (
@@ -527,7 +527,7 @@ export const TabContextMenu: React.FC = () => {
               clearTabSelection();
               close();
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
           >
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -535,7 +535,9 @@ export const TabContextMenu: React.FC = () => {
             />
             <span className="truncate flex-1">{g.name}</span>
             {tab.groupId === g.id && (
-              <span className="text-[10px] text-accent">{t('common.active')}</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+                {t('common.active')}
+              </span>
             )}
           </button>
         ))}
@@ -577,7 +579,7 @@ export const TabContextMenu: React.FC = () => {
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="w-full px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px] focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
               {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
@@ -601,14 +603,14 @@ export const TabContextMenu: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="w-full py-1 rounded bg-accent text-[var(--aether-accent-fg)] text-[11px] font-medium hover:opacity-90"
+              className="w-full py-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 transition-opacity"
             >
               {t('tabs.createAssign')}
             </button>
           </form>
         )}
 
-        <div className="my-1 border-t border-chrome" />
+        <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
 
         <MenuItem
           icon={<RotateCcw className="w-3.5 h-3.5" />}
@@ -698,8 +700,8 @@ const MenuItem: React.FC<{
     role={role}
     disabled={disabled}
     onClick={onClick}
-    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
-      disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-chrome-hover'
+    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+      disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-[var(--aether-tonal-surface-high)]'
     }`}
   >
     <span className="text-chrome-muted shrink-0">{icon}</span>

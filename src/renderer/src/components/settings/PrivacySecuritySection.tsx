@@ -483,15 +483,15 @@ export const PrivacySecuritySection: React.FC<{
   const tunnelStatusBadge = (() => {
     if (tunnelStatus.state === 'connected') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-success-fg)]" />
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)]" />
           {t('tunnel.statusConnected')}
         </span>
       );
     }
     if (tunnelStatus.state === 'connecting') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10.5px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] font-mono text-[10.5px] font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)] animate-pulse" />
           {t('tunnel.statusConnecting')}
         </span>
@@ -499,14 +499,14 @@ export const PrivacySecuritySection: React.FC<{
     }
     if (tunnelStatus.state === 'error') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[10.5px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] font-mono text-[10.5px] font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-danger-fg)]" />
           {t('tunnel.statusError')}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-muted text-[10.5px] font-medium">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] font-medium">
         {t('tunnel.statusOff')}
       </span>
     );
@@ -568,12 +568,12 @@ export const PrivacySecuritySection: React.FC<{
             type="button"
             disabled={tunnelTesting}
             onClick={() => void testTunnelConnection()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11.5px] font-medium text-chrome disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-medium text-chrome disabled:opacity-50"
           >
             {tunnelTesting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--aether-tonal-indigo)]" />
             ) : (
-              <Activity className="w-3.5 h-3.5 text-accent" />
+              <Activity className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
             )}
             {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
           </button>
@@ -583,7 +583,7 @@ export const PrivacySecuritySection: React.FC<{
         <div
           role="radiogroup"
           aria-label={t('tunnel.settingsTitle')}
-          className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}
+          className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}
         >
           {tunnelModeOptions.map((opt) => {
             const active = tunnelStatus.mode === opt.id;
@@ -595,10 +595,10 @@ export const PrivacySecuritySection: React.FC<{
                 aria-checked={active}
                 disabled={switchingMode}
                 onClick={() => void handleSelectTunnelMode(opt.id)}
-                className={`p-3 rounded-xl border text-left transition-[background-color,border-color,opacity] space-y-1 disabled:opacity-60 ${
+                className={`p-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
                   active
-                    ? 'border-accent bg-accent-soft/60'
-                    : 'border-chrome bg-chrome-bg hover:border-chrome-strong hover:bg-chrome-hover'
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -607,7 +607,7 @@ export const PrivacySecuritySection: React.FC<{
                     <span>{opt.label}</span>
                   </span>
                   {opt.recommended && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10px] font-semibold shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10px] font-semibold shrink-0">
                       {t('tunnel.recommendedBadge')}
                     </span>
                   )}
@@ -620,16 +620,16 @@ export const PrivacySecuritySection: React.FC<{
 
         {/* Live Tor Bootstrap / Circuit Bar */}
         {tunnelStatus.mode === 'tor' && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-2">
+          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11.5px] flex-wrap">
                 <span className="font-semibold text-chrome">{t('tunnel.torProgressLabel')}</span>
-                <span className="px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-muted text-[10.5px] font-mono">
+                <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-[10.5px] font-mono">
                   {t('tunnel.torEngineLabel')}
                 </span>
                 {typeof tunnelStatus.torCircuitGeneration === 'number' &&
                   tunnelStatus.torCircuitGeneration > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10.5px] font-mono tabular-nums">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-mono tabular-nums">
                       {t('tunnel.circuitGen', { gen: tunnelStatus.torCircuitGeneration })}
                     </span>
                   )}
@@ -638,7 +638,7 @@ export const PrivacySecuritySection: React.FC<{
                 type="button"
                 disabled={rotatingCircuit}
                 onClick={() => void handleTorAction()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11px] font-semibold disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin' : ''}`} />
                 {tunnelStatus.state === 'error'
@@ -654,10 +654,10 @@ export const PrivacySecuritySection: React.FC<{
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={torPercent}
-                  className="h-1.5 rounded-full bg-chrome-surface overflow-hidden"
+                  className="h-1.5 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
                 >
                   <div
-                    className="h-full w-full bg-accent origin-left transition-transform duration-300"
+                    className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left transition-transform duration-300"
                     style={{ transform: `scaleX(${Math.max(0, Math.min(1, torPercent / 100))})` }}
                   />
                 </div>
@@ -676,14 +676,14 @@ export const PrivacySecuritySection: React.FC<{
           (tunnelStatus.blockedLeaks ?? 0) > 0) && (
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
             {tunnelStatus.proxyPort > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-chrome-bg border border-chrome font-mono">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono">
                 {t('tunnel.localProxy')}: 127.0.0.1:{tunnelStatus.proxyPort}
               </span>
             )}
             {typeof tunnelStatus.dohQueriesTotal === 'number' && tunnelStatus.mode !== 'off' && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-chrome-bg border border-chrome">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
                 {t('tunnel.dohQueries')}:{' '}
-                <strong className="text-chrome">{tunnelStatus.dohQueriesTotal}</strong>
+                <strong className="font-mono text-[var(--aether-tonal-teal)]">{tunnelStatus.dohQueriesTotal}</strong>
                 {typeof tunnelStatus.dohCacheHits === 'number' && (
                   <span className="opacity-75">
                     ({t('tunnel.cacheHits')}: {tunnelStatus.dohCacheHits})
@@ -692,13 +692,13 @@ export const PrivacySecuritySection: React.FC<{
               </span>
             )}
             {typeof tunnelStatus.blockedLeaks === 'number' && tunnelStatus.blockedLeaks > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] font-medium">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
                 <ShieldCheck className="w-3 h-3" />
                 {t('tunnel.blockedLeaks')}: {tunnelStatus.blockedLeaks}
               </span>
             )}
             {tunnelStatus.dpiActive && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-accent-soft text-accent font-medium">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
                 {t('tunnel.dpiActive')}
               </span>
             )}
@@ -740,7 +740,7 @@ export const PrivacySecuritySection: React.FC<{
         )}
 
         {/* Tunnel Fine Configuration Toggles */}
-        <div className="space-y-1 pt-1 border-t border-chrome">
+        <div className="space-y-1 pt-2 border-t border-[var(--aether-border)]">
           <SettingRow
             label={t('tunnel.autoConnectOnStart')}
             description={t('tunnel.autoConnectOnStartDesc')}
@@ -818,7 +818,7 @@ export const PrivacySecuritySection: React.FC<{
                   .then(() => onSettingSaved?.())
                   .catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
-              className="px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] text-chrome"
+              className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
             >
               <option value="">{t('tunnel.exitCountryAuto')}</option>
               {TOR_EXIT_COUNTRIES.map((c) => {
@@ -875,19 +875,19 @@ export const PrivacySecuritySection: React.FC<{
                   }}
                   placeholder={t('tunnel.customProxyPlaceholder')}
                   aria-label={t('tunnel.customProxyLabel')}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono text-chrome"
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono text-chrome outline-none"
                 />
                 <button
                   type="submit"
                   disabled={!customProxyDraft.trim() && !tunnelConfig.customProxyUrl}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-50 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomProxy')}
                 </button>
               </form>
               {confirmProxySwitch && (
-                <div className="w-full rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-[11px]">
+                <div className="w-full rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-[11px]">
                   <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
                     {t('tunnel.confirmSwitchToProxy')}
                   </p>
@@ -895,14 +895,14 @@ export const PrivacySecuritySection: React.FC<{
                     <button
                       type="button"
                       onClick={() => setConfirmProxySwitch(false)}
-                      className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome"
+                      className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome"
                     >
                       {t('common.cancel')}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleSaveCustomProxy(true)}
-                      className="px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90"
+                      className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold hover:opacity-95"
                     >
                       {t('common.confirm')}
                     </button>
@@ -921,14 +921,14 @@ export const PrivacySecuritySection: React.FC<{
           </SettingRow>
         </div>
 
-        <p className="text-[11px] text-[var(--aether-info-fg)] bg-[var(--aether-info-bg)] border border-chrome rounded-xl px-3 py-2">
+        <p className="text-[11px] text-[var(--aether-tonal-on-teal-soft)] bg-[var(--aether-tonal-teal-soft)] rounded-[12px] px-3.5 py-2.5">
           {t('tunnel.settingsLiveDohNote')}
         </p>
       </SettingCard>
 
       {/* DNS-over-HTTPS (DoH) */}
       <SettingCard title={t('doh.title')} description={t('doh.desc')}>
-        <p className="text-[11px] text-chrome-muted bg-chrome-bg border border-chrome rounded-xl px-3 py-2 leading-snug">
+        <p className="text-[11px] text-chrome-muted bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] rounded-[12px] px-3.5 py-2.5 leading-snug">
           {t('tunnel.dohScopeNote')}
         </p>
         <SettingRow label={t('doh.title')}>
@@ -939,13 +939,13 @@ export const PrivacySecuritySection: React.FC<{
           />
         </SettingRow>
         {settings.shield.dohEnabled && (
-          <div className="space-y-2.5 pt-1 border-t border-chrome">
+          <div className="space-y-2.5 pt-2 border-t border-[var(--aether-border)]">
             <SettingRow label={t('doh.provider')}>
               <select
                 aria-label={t('doh.provider')}
                 value={settings.shield.dohProvider || 'cloudflare'}
                 onChange={(e) => void updateShieldSafe({ dohProvider: e.target.value })}
-                className="px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] text-chrome"
+                className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome"
               >
                 <option value="cloudflare">{t('doh.cloudflare')}</option>
                 <option value="quad9">{t('doh.quad9')}</option>
@@ -976,11 +976,11 @@ export const PrivacySecuritySection: React.FC<{
                     }}
                     placeholder={t('doh.customUrlPlaceholder')}
                     aria-label={t('doh.custom')}
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
                   />
                   <button
                     type="submit"
-                    className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shrink-0"
+                    className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
                   >
                     {t('common.save')}
                   </button>
@@ -1164,12 +1164,12 @@ export const PrivacySecuritySection: React.FC<{
           ).map((item) => (
             <SettingRow key={item.label} label={item.label}>
               <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                   securityAudit === null
-                    ? 'bg-chrome-bg border-chrome text-chrome-muted'
+                    ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
                     : item.ok
-                      ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
-                      : 'bg-chrome-bg border-chrome text-chrome-muted'
+                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
                 }`}
               >
                 {securityAudit === null ? (
@@ -1213,7 +1213,7 @@ export const PrivacySecuritySection: React.FC<{
             }}
           />
         </SettingRow>
-        <div className="pt-2 border-t border-chrome flex items-center justify-between gap-3">
+        <div className="pt-2 border-t border-[var(--aether-border)] flex items-center justify-between gap-3">
           <span className="text-[11.5px] text-chrome-muted">{t('extensions.subtitle')}</span>
           <button
             type="button"
@@ -1224,9 +1224,9 @@ export const PrivacySecuritySection: React.FC<{
                 void api.tabs.create({ url: INTERNAL_EXTENSIONS_URL, activate: true });
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome shrink-0"
           >
-            <Puzzle className="w-3.5 h-3.5 text-accent" />
+            <Puzzle className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
             <span>{t('extensions.title')}</span>
           </button>
         </div>
@@ -1234,7 +1234,7 @@ export const PrivacySecuritySection: React.FC<{
 
       {/* User-Agent Preset */}
       <SettingCard title={t('settings.userAgent')}>
-        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {(
             [
               { id: 'default', label: t('settings.uaDefault') },
@@ -1258,10 +1258,10 @@ export const PrivacySecuritySection: React.FC<{
                   showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
                 }
               }}
-              className={`py-2 px-3 rounded-xl border text-[12px] font-medium transition-colors ${
+              className={`py-2.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium transition-colors ${
                 userAgentPreset === ua.id
-                  ? 'border-accent bg-accent-soft text-accent font-semibold'
-                  : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                  ? 'ring-2 ring-[var(--aether-tonal-indigo)] text-chrome font-semibold'
+                  : 'hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
               }`}
             >
               {ua.label}
@@ -1326,7 +1326,7 @@ export const PrivacySecuritySection: React.FC<{
       {/* Community Filter Lists */}
       <SettingCard title={t('filters.title')}>
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-          <span className="text-[12px] font-medium text-[var(--aether-success-fg)] tabular-nums">
+          <span className="font-mono text-[12px] font-semibold text-[var(--aether-tonal-teal)] tabular-nums">
             {filterStatus
               ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
               : '—'}
@@ -1335,21 +1335,21 @@ export const PrivacySecuritySection: React.FC<{
             type="button"
             disabled={updatingLists}
             onClick={() => void handleUpdateFilterLists()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin' : ''}`} />
             {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
           </button>
         </div>
         {filterStatus && filterStatus.lists.length > 0 && (
-          <div className="divide-y divide-[var(--aether-border)] rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+          <div className="divide-y divide-[var(--aether-border)] rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
             {filterStatus.lists.map((fl) => {
               const isEnabled = fl.enabled ?? !disabledFilterLists.includes(fl.id);
               const updatedMs = normalizeTimestampMs(fl.updatedAt);
               return (
                 <div
                   key={fl.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className={`font-medium truncate ${isEnabled ? '' : 'opacity-50'}`}>
@@ -1375,7 +1375,7 @@ export const PrivacySecuritySection: React.FC<{
 
         <form
           onSubmit={(e) => void handleAddCustomFilterUrl(e)}
-          className="pt-2 space-y-2 border-t border-chrome"
+          className="pt-2 space-y-2 border-t border-[var(--aether-border)]"
         >
           <label
             htmlFor="settings-custom-filter-url"
@@ -1391,23 +1391,23 @@ export const PrivacySecuritySection: React.FC<{
               onChange={(e) => setCustomFilterUrlInput(e.target.value)}
               disabled={customFilterBusy}
               placeholder={t('filters.customListPlaceholder')}
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
             />
             <button
               type="submit"
               disabled={customFilterBusy}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0 disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
             </button>
           </div>
           {customFilterUrls.length > 0 && (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {customFilterUrls.map((url) => (
                 <div
                   key={url}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
                 >
                   <span className="truncate">{url}</span>
                   <button
@@ -1438,11 +1438,11 @@ export const PrivacySecuritySection: React.FC<{
                 if (forgetfulError) setForgetfulError('');
               }}
               placeholder={t('privacy.forgetfulPlaceholder')}
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
@@ -1459,7 +1459,7 @@ export const PrivacySecuritySection: React.FC<{
             {forgetfulDomains.map((domain) => (
               <span
                 key={domain}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
               >
                 <Flame className="w-3 h-3 text-[var(--aether-warning-fg)] shrink-0" />
                 <span>{domain}</span>
@@ -1495,11 +1495,11 @@ export const PrivacySecuritySection: React.FC<{
                 if (blockRuleError) setBlockRuleError('');
               }}
               placeholder="ads.example.com"
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] outline-none"
             />
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
+              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold shrink-0"
             >
               {t('settings.addRule')}
             </button>
@@ -1513,7 +1513,7 @@ export const PrivacySecuritySection: React.FC<{
             {settings.shield.customBlocklist.map((r) => (
               <span
                 key={r}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
               >
                 {r}
                 <button
@@ -1561,7 +1561,7 @@ export const PrivacySecuritySection: React.FC<{
             {neverSaveOrigins.map((originItem) => (
               <span
                 key={originItem}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
               >
                 <KeyRound className="w-3 h-3 text-chrome-muted shrink-0" />
                 <span className="truncate max-w-[240px]" title={originItem}>

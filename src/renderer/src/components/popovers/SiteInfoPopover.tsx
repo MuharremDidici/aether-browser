@@ -230,12 +230,12 @@ export const SiteInfoPopover: React.FC = () => {
           onChange={(e) =>
             void handlePermission(p.type, e.target.value as PermissionDecision)
           }
-          className={`px-2 py-0.5 rounded-lg bg-chrome-surface border text-[11px] font-medium outline-none shrink-0 focus:border-accent ${
+          className={`px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] border text-[11px] font-medium outline-none shrink-0 focus:border-accent ${
             current === 'allow'
-              ? 'border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+              ? 'border-[var(--aether-tonal-teal)]/50 text-[var(--aether-tonal-teal)]'
               : current === 'deny'
                 ? 'border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
-                : 'border-chrome text-chrome'
+                : 'border-[var(--aether-border)] text-chrome'
           }`}
         >
           <option value="ask">{t('siteInfo.ask')}</option>
@@ -257,12 +257,12 @@ export const SiteInfoPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div
-          className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+          className={`w-8 h-8 rounded-[10px] flex items-center justify-center ${
             isInternal
-              ? 'bg-accent-soft border-accent text-accent'
+              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
               : info?.isHttps && certVerified
-                ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
-                : 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+                ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
           }`}
         >
           {isInternal ? (
@@ -300,15 +300,15 @@ export const SiteInfoPopover: React.FC = () => {
         ) : undefined
       }
     >
-      <div className="p-3.5 space-y-3">
+      <div className="p-3.5 space-y-2.5">
         {/* Certificate / TLS Summary */}
         {!isInternal && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 text-[11px] space-y-1.5">
+          <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 text-[11px] space-y-1.5">
             {cert ? (
               <>
                 <div
                   className={`flex items-center gap-1.5 font-semibold ${
-                    certVerified ? 'text-[var(--aether-success-fg)]' : 'text-[var(--aether-danger-fg)]'
+                    certVerified ? 'text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-danger-fg)]'
                   }`}
                 >
                   {certVerified ? (
@@ -335,8 +335,8 @@ export const SiteInfoPopover: React.FC = () => {
                   </div>
                 )}
                 {(cert.validStart > 0 || cert.validExpiry > 0) && (
-                  <div className="text-chrome-muted truncate tabular-nums">
-                    <span className="text-chrome-secondary font-medium">{t('siteInfo.certValidity')}</span>{' '}
+                  <div className="text-chrome-muted truncate font-mono tabular-nums">
+                    <span className="text-chrome-secondary font-sans font-medium">{t('siteInfo.certValidity')}</span>{' '}
                     {cert.validStart > 0 && cert.validExpiry > 0
                       ? `${formatDate(normalizeCertTimestampMs(cert.validStart), lang)} – ${formatDate(normalizeCertTimestampMs(cert.validExpiry), lang)}`
                       : formatDate(normalizeCertTimestampMs(cert.validExpiry), lang)}
@@ -354,12 +354,12 @@ export const SiteInfoPopover: React.FC = () => {
 
         {/* Trackers blocked on this page */}
         {!isInternal && (
-          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px]">
+          <div className="flex items-center justify-between px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px]">
             <span className="flex items-center gap-2 text-chrome-secondary">
-              <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+              <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               {t('siteInfo.blockedOnPage')}
             </span>
-            <span className="font-bold text-chrome tabular-nums">
+            <span className="font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
               {formatNumber(info?.blockedOnPage ?? activeTab.blockedCount ?? 0, lang)}
             </span>
           </div>
@@ -368,7 +368,7 @@ export const SiteInfoPopover: React.FC = () => {
         {/* Per-Domain Forgetful Browsing (Auto-Burn on Leave) */}
         {!isInternal && domain && (
           <div
-            className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1"
+            className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-1"
             title={t('siteInfo.forgetfulDesc')}
           >
             <div className="flex items-center justify-between gap-2">
@@ -396,12 +396,12 @@ export const SiteInfoPopover: React.FC = () => {
 
         {/* Persistent Per-Site Permissions */}
         {!isInternal && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-chrome">
+          <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--aether-border)]/60">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="aether-section-label">{t('siteInfo.permissions')}</span>
                 {customOverrideCount > 0 && (
-                  <span className="aether-badge bg-accent-soft text-accent">
+                  <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums">
                     {t('siteInfo.customCount', { count: customOverrideCount })}
                   </span>
                 )}
@@ -415,16 +415,16 @@ export const SiteInfoPopover: React.FC = () => {
                 <Trash2 className="w-3 h-3" /> {t('common.reset')}
               </button>
             </div>
-            <div className="px-3 py-1.5 divide-y divide-[var(--aether-border)]">
+            <div className="px-3 py-1.5 divide-y divide-[var(--aether-border)]/60">
               {primaryPerms.map(renderPermRow)}
             </div>
             {secondaryPerms.length > 0 && (
-              <div className="border-t border-chrome">
+              <div className="border-t border-[var(--aether-border)]/60">
                 <button
                   type="button"
                   aria-expanded={showMorePerms}
                   onClick={() => setShowMorePerms((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                  className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-medium text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
                 >
                   <span>
                     {t('siteInfo.morePermissions')} ({secondaryPerms.length})
@@ -436,7 +436,7 @@ export const SiteInfoPopover: React.FC = () => {
                   )}
                 </button>
                 {showMorePerms && (
-                  <div className="px-3 pb-2 pt-1 border-t border-chrome divide-y divide-[var(--aether-border)] bg-chrome-surface/40">
+                  <div className="px-3 pb-2 pt-1 border-t border-[var(--aether-border)]/60 divide-y divide-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/35">
                     {secondaryPerms.map(renderPermRow)}
                   </div>
                 )}

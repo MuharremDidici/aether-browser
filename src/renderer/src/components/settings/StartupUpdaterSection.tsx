@@ -225,7 +225,7 @@ export const StartupSection: React.FC<{
                 })
               )
             }
-            className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+            className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px]"
           >
             <option value="aether">{t('settings.newTabAether')}</option>
             <option value="blank">{t('settings.newTabBlank')}</option>
@@ -255,11 +255,11 @@ export const StartupSection: React.FC<{
               }}
               onBlur={() => void handleSaveHomepage(false)}
               placeholder={t('settings.homepagePlaceholder')}
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
             />
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
             >
               {t('common.save')}
             </button>
@@ -298,19 +298,19 @@ export const StartupSection: React.FC<{
               }}
               onBlur={() => void handleSaveDownloadDir(false)}
               placeholder={t('settings.downloadDirectoryPlaceholder')}
-              className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-[160px] px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
             />
             <button
               type="button"
               onClick={() => void handleBrowseDownloadDir()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium shrink-0"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               {t('settings.browseFolder')}
             </button>
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
             >
               {t('common.save')}
             </button>
@@ -333,7 +333,7 @@ export const StartupSection: React.FC<{
           />
         </SettingRow>
         <p className="text-[11px] text-chrome-muted flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5 text-accent shrink-0" />
+          <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
           {t('islands.autoGroupDesc')}
         </p>
       </SettingCard>
@@ -349,25 +349,25 @@ export const StartupSection: React.FC<{
           />
         </SettingRow>
         <p className="text-[11px] text-chrome-muted flex items-center gap-1.5">
-          <MousePointerClick className="w-3.5 h-3.5 text-accent shrink-0" />
+          <MousePointerClick className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
           {t('gestures.hint')}
         </p>
         {settings.mouseGesturesEnabled && (
           <div
-            className={`grid gap-1.5 pt-1 text-[11px] text-chrome-muted ${
+            className={`grid gap-2 pt-1 text-[11px] text-chrome-muted ${
               compact ? 'grid-cols-1' : 'grid-cols-2'
             }`}
           >
-            <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+            <div className="px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
               {t('gestures.back')}
             </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+            <div className="px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
               {t('gestures.forward')}
             </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+            <div className="px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
               {t('gestures.closeTab')}
             </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+            <div className="px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
               {t('gestures.newTab')}
             </div>
           </div>
@@ -387,11 +387,11 @@ export const StartupSection: React.FC<{
                 if (sessionError) setSessionError('');
               }}
               placeholder={t('sessions.namePlaceholder')}
-              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] outline-none"
             />
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0"
             >
               {t('sessions.saveCurrent')}
             </button>
@@ -403,13 +403,13 @@ export const StartupSection: React.FC<{
         {sessions.length === 0 ? (
           <div className="text-[12px] text-chrome-muted py-2">{t('sessions.empty')}</div>
         ) : (
-          <div className="space-y-1.5 pt-1">
+          <div className="space-y-2 pt-1">
             {sessions.map((s) => {
               const isConfirming = confirmDeleteSessionId === s.id;
               return (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-[12px] font-semibold truncate">{s.name}</div>
@@ -429,7 +429,7 @@ export const StartupSection: React.FC<{
                           showToast(t('common.actionFailed'), 'error');
                         }
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-medium"
+                      className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold"
                     >
                       {t('sessions.restore')}
                     </button>
@@ -446,14 +446,14 @@ export const StartupSection: React.FC<{
                               showToast(t('common.actionFailed'), 'error');
                             }
                           }}
-                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                          className="px-2 py-1 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                         >
                           {t('common.confirm')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteSessionId(null)}
-                          className="px-2 py-1 rounded-lg bg-chrome-elevated text-chrome-muted text-[11px]"
+                          className="px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px]"
                         >
                           {t('common.cancel')}
                         </button>
@@ -587,18 +587,18 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[15px] font-bold">
+              <span className="font-display text-[15px] font-bold">
                 Aether Browser v{updateState.currentVersion || APP_VERSION}
               </span>
               <span
-                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                className={`px-2.5 py-0.5 rounded-full font-mono text-[11px] font-semibold ${
                   updateState.status === 'available' || updateState.status === 'ready'
-                    ? 'bg-accent-soft text-accent'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                     : updateState.status === 'error'
                       ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                       : updateState.status === 'up-to-date'
-                        ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
-                        : 'bg-chrome-elevated text-chrome-muted'
+                        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                        : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
                 }`}
               >
                 {updateState.status === 'checking'
@@ -641,7 +641,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 updateState.status === 'downloading'
               }
               onClick={() => void handleCheckUpdates()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium disabled:opacity-50"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
@@ -657,7 +657,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 type="button"
                 disabled={downloadingBusy}
                 onClick={() => void handleDownloadUpdate()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-50"
               >
                 {downloadingBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -673,7 +673,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 type="button"
                 disabled={restartingBusy}
                 onClick={() => void handleInstallRestart()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-50"
               >
                 {restartingBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -693,7 +693,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 {formatBytes(updateState.downloadedBytes)} /{' '}
                 {updateState.totalBytes > 0 ? formatBytes(updateState.totalBytes) : '—'}
               </span>
-              <span>{clampedPercent}%</span>
+              <span className="font-mono text-[var(--aether-tonal-teal)]">{clampedPercent}%</span>
             </div>
             <div
               role="progressbar"
@@ -703,10 +703,10 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={clampedPercent}
-              className="w-full h-2 rounded-full bg-chrome-bg border border-chrome overflow-hidden"
+              className="w-full h-2 rounded-full bg-[var(--aether-tonal-surface)] overflow-hidden"
             >
               <div
-                className="h-full w-full bg-accent origin-left transition-transform duration-200"
+                className="h-full w-full bg-[var(--aether-tonal-teal)] origin-left transition-transform duration-200"
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, clampedPercent / 100))})` }}
               />
             </div>
@@ -714,14 +714,14 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         )}
 
         {updateState.status === 'ready' && updateState.sha256Verified && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[12px] font-medium">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[12px] font-medium">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{t('updater.shaVerified')}</span>
           </div>
         )}
 
         {(updateState.status === 'error' || Boolean(updateState.error)) && (
-          <div className="p-3 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] space-y-2">
+          <div className="p-3.5 rounded-[14px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] space-y-2">
             <div>{updateState.error || t('common.actionFailed')}</div>
             <p className="text-[11px] opacity-90">
               {tl(
@@ -739,7 +739,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                   updateState.status === 'downloading'
                 }
                 onClick={() => void handleCheckUpdates()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${checkingBusy ? 'animate-spin' : ''}`} />
                 {t('error.retry')}
@@ -754,7 +754,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     })
                     .catch(() => showToast(t('common.actionFailed'), 'error'))
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-chrome text-[12px] font-medium"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[12px] font-medium"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 {tl('updater.openReleasesFallback', 'Open GitHub Releases')}
@@ -773,7 +773,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
           />
         </SettingRow>
 
-        <div className="flex items-start justify-between gap-4 py-1 pt-2 border-t border-chrome">
+        <div className="flex items-start justify-between gap-4 py-1 pt-2 border-t border-[var(--aether-border)]">
           <div className="min-w-0">
             <div className="text-[13px]">{t('updater.strictSignatureLabel')}</div>
             <p className="text-[11px] text-chrome-muted mt-0.5">
@@ -816,10 +816,10 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-mono text-[11px] font-semibold ${
                 installStatus?.installed
-                  ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
-                  : 'bg-chrome-elevated text-chrome-muted'
+                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
               }`}
             >
               {installStatus?.installed
@@ -837,7 +837,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               type="button"
               disabled={installingWindows}
               onClick={() => void handleInstallWindows()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] hover:opacity-95 text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold disabled:opacity-50"
             >
               <HardDriveDownload className="w-3.5 h-3.5" />
               {installingWindows
@@ -849,7 +849,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
             <button
               type="button"
               onClick={() => void handleOpenDefaultApps()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {t('installer.defaultAppsBtn')}
@@ -867,7 +867,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
 
       <SettingCard title={t('updater.linksTitle')}>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[12px] text-chrome-muted">
+          <span className="font-mono text-[12px] text-chrome-muted">
             github.com/MuharremDidici/aether-browser
           </span>
           <button
@@ -882,7 +882,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 })
                 .catch(() => showToast(t('common.actionFailed'), 'error'))
             }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             {t('updater.viewReleases')}

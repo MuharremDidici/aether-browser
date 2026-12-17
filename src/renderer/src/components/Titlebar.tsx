@@ -43,12 +43,12 @@ export const Titlebar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleTitlebarMouseDown}
-      className="aether-titlebar relative app-drag flex items-center min-w-0 h-[40px] pl-2 pr-0 bg-chrome-bg select-none shrink-0 gap-1.5 overflow-hidden"
+      className="aether-titlebar relative app-drag flex items-center min-w-0 h-[40px] pl-2 pr-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-hidden"
     >
       {/* Bottom 1px hairline behind the tab strip so active tab fuses seamlessly into Toolbar */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-[var(--aether-border)] z-0"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-[var(--aether-tonal-surface-high)] z-0"
       />
 
       {/* Workspace / Container Switcher Pill */}
@@ -59,10 +59,10 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg border text-[12px] font-medium shrink-0 transition-[background-color,border-color,color] ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color] ${
           activePopover === 'workspace'
-            ? 'bg-accent-soft border-accent text-accent'
-            : 'bg-chrome-surface/85 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+            : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
@@ -94,9 +94,9 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
         }
-        className={`app-no-drag relative z-10 btn-ghost w-7 h-7 shrink-0 ${
+        className={`app-no-drag relative z-10 btn-ghost w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
           activePopover === 'tab-search'
-            ? 'bg-accent-soft text-accent'
+            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
             : 'text-chrome-secondary hover:text-chrome'
         }`}
       >

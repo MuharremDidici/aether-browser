@@ -141,7 +141,7 @@ export const MediaHubPopover: React.FC = () => {
       widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Headphones className="w-3.5 h-3.5" />
         </div>
       }
@@ -149,7 +149,7 @@ export const MediaHubPopover: React.FC = () => {
         <span className="flex items-center gap-1.5">
           <span className="truncate">{t('media.title')}</span>
           {sessions.length > 0 && (
-            <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums shrink-0">
               {sessions.length}
             </span>
           )}
@@ -180,7 +180,7 @@ export const MediaHubPopover: React.FC = () => {
 
         {sessions.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-chrome-bg border border-chrome text-chrome-muted mx-auto">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[var(--aether-tonal-teal)] mx-auto">
               <Headphones className="w-5 h-5" />
             </div>
             <div className="text-[12.5px] font-semibold text-chrome">{t('media.empty')}</div>
@@ -191,20 +191,20 @@ export const MediaHubPopover: React.FC = () => {
             {sessions.map((s) => (
               <div
                 key={s.tabId}
-                className="p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong space-y-2.5 transition-colors"
+                className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2.5 transition-colors"
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0 relative">
+                  <span className="w-8 h-8 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
                     <MediaFavicon favicon={s.favicon} />
                     {!s.isPaused && !s.isMuted && (
-                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--aether-success-fg)] ring-2 ring-[var(--aether-bg)]" />
+                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
                     )}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[12px] font-semibold truncate text-chrome">{s.title}</span>
                       {s.isPip && (
-                        <span className="aether-badge bg-accent text-[var(--aether-accent-fg)] shrink-0">
+                        <span className="aether-badge bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shrink-0">
                           {t('media.pipActive')}
                         </span>
                       )}
@@ -228,11 +228,11 @@ export const MediaHubPopover: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleControl(s.tabId, s.isPaused ? 'play' : 'pause')}
-                    className="aether-btn-secondary flex-1 py-1.5 text-[11px]"
+                    className="aether-btn-secondary flex-1 py-1.5 text-[11px] rounded-[10px]"
                   >
                     {s.isPaused ? (
                       <>
-                        <Play className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                        <Play className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                         {t('media.play')}
                       </>
                     ) : (
@@ -247,12 +247,12 @@ export const MediaHubPopover: React.FC = () => {
                     onClick={() => void handleControl(s.tabId, s.isMuted ? 'unmute' : 'mute')}
                     aria-label={s.isMuted ? t('media.unmute') : t('media.mute')}
                     title={s.isMuted ? t('media.unmute') : t('media.mute')}
-                    className="aether-btn-secondary px-2.5 py-1.5 text-[11px]"
+                    className="aether-btn-secondary px-2.5 py-1.5 text-[11px] rounded-[10px]"
                   >
                     {s.isMuted ? (
                       <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
                     ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                      <Volume2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                     )}
                   </button>
                   <button
@@ -261,10 +261,10 @@ export const MediaHubPopover: React.FC = () => {
                     aria-label={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
                     aria-pressed={Boolean(s.isPip)}
                     title={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
-                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[10px] text-[11px] font-semibold transition-colors ${
                       s.isPip
-                        ? 'bg-accent text-[var(--aether-accent-fg)]'
-                        : 'bg-accent-soft text-accent hover:opacity-90'
+                        ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                        : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
                     }`}
                   >
                     <PictureInPicture2 className="w-3.5 h-3.5" />
