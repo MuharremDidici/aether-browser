@@ -1,5 +1,21 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { EyeOff, Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Activity,
+  Bookmark,
+  Clock,
+  Download,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Moon,
+  Pin,
+  Puzzle,
+  Settings,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { Tab } from '@shared/types';
 import { getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getContrastTextColor } from '../utils/theme';
@@ -117,7 +133,7 @@ interface TabItemProps {
 }
 
 const FALLBACK_PALETTE = [
-  '#6366f1',
+  '#2563eb',
   '#10b981',
   '#06b6d4',
   '#8b5cf6',
@@ -127,6 +143,52 @@ const FALLBACK_PALETTE = [
   '#f97316',
 ];
 
+export const AetherPageMark: React.FC<{ className?: string }> = ({
+  className = 'w-3.5 h-3.5 text-accent',
+}) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 16 16"
+    fill="none"
+    className={className}
+  >
+    <path
+      d="M8 2L2.75 13.5H5.2L6.45 10.6H9.55L10.8 13.5H13.25L8 2Z"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+    />
+    <path d="M5.6 9.1H10.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+);
+
+export function renderInternalPageIcon(
+  url: string,
+  className = 'w-3.5 h-3.5 text-accent'
+): React.ReactNode {
+  const host = url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0]?.toLowerCase() ?? '';
+  switch (host) {
+    case 'settings':
+      return <Settings className={className} />;
+    case 'vault':
+      return <KeyRound className={className} />;
+    case 'downloads':
+      return <Download className={className} />;
+    case 'history':
+      return <Clock className={className} />;
+    case 'bookmarks':
+      return <Bookmark className={className} />;
+    case 'extensions':
+      return <Puzzle className={className} />;
+    case 'performance':
+      return <Activity className={className} />;
+    case 'profiles':
+      return <Users className={className} />;
+    default:
+      return <AetherPageMark className={className} />;
+  }
+}
+
 function getDeterministicBadge(url: string, title: string): { letter: string; color: string } {
   const host = getHostname(url).replace(/^www\./i, '');
   const seed = host || title || 'A';
@@ -134,7 +196,7 @@ function getDeterministicBadge(url: string, title: string): { letter: string; co
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length] ?? '#6366f1';
+  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length] ?? '#2563eb';
   const letter = (seed.charAt(0) || 'A').toUpperCase();
   return { letter, color };
 }
@@ -240,7 +302,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         return <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />;
       }
       if (tab.url.startsWith('aether://')) {
-        return <Sparkles className="w-3.5 h-3.5 text-accent" />;
+        return renderInternalPageIcon(tab.url, 'w-3.5 h-3.5 text-accent');
       }
       if (isSafeChromeImageSrc(tab.favicon) && !faviconFailed) {
         return (
@@ -248,7 +310,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             src={tab.favicon}
             alt=""
             draggable={false}
-            className={`w-3.5 h-3.5 rounded-sm object-contain ${tab.isSuspended ? 'opacity-65' : ''}`}
+            className={`w-3.5 h-3.5 rounded-sm object-contain ${tab.isSuspended ? 'opacity-55' : ''}`}
             loading="lazy"
             onError={() => setFaviconFailed(true)}
           />
@@ -268,13 +330,17 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     const renderStatusIconSlot = (sizeClass = 'w-4 h-4') => (
       <div
         title={sleepTooltip}
-        className={`relative flex items-center justify-center ${sizeClass} shrink-0`}
+        className={`relative flex items-center justify-center ${sizeClass} shrink-0 ${
+          tab.isSuspended && !tab.isHibernated
+            ? 'rounded-full ring-1 ring-dashed ring-chrome-muted/45'
+            : ''
+        }`}
       >
         {renderIcon()}
         {tab.isSuspended && !tab.isHibernated && (
-          <span
-            title={t('eco.sleeping')}
-            className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 ring-1 ring-[var(--aether-surface)]"
+          <Moon
+            aria-hidden="true"
+            className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
           />
         )}
       </div>
@@ -327,10 +393,10 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           } ${
             capsule
               ? isActive
-                ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] text-chrome ${
+                ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] rounded-[8px] text-chrome ${
                     tab.isPrivate ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]' : ''
                   }`
-                : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-[10px] ${
+                : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-[8px] ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
@@ -338,10 +404,10 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                         : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`
               : isActive
-                ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[11px] text-chrome ${
+                ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[10px] text-chrome ${
                     tab.isPrivate ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]' : ''
                   }`
-                : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-lg ${
+                : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-[8px] ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
@@ -353,15 +419,17 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-chrome-surface text-chrome opacity-100'
               : ''
           }`}
-          style={{
-            ...((groupColorHex || islandColorHex) && !isActive
-              ? { borderBottom: `2px solid ${groupColorHex || islandColorHex}` }
-              : isInSplit && !isActive
-                ? { borderBottom: '2px solid var(--aether-accent)' }
-                : undefined),
-            ...dragStyle,
-          }}
+          style={dragStyle}
         >
+          {!isActive && (groupColorHex || islandColorHex || isInSplit) && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
+              style={{
+                backgroundColor: groupColorHex || islandColorHex || 'var(--aether-accent)',
+              }}
+            />
+          )}
           {dropIndicator === 'before' && (
             <span
               aria-hidden="true"
@@ -564,8 +632,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`group relative flex items-center gap-1.5 h-9 rounded-xl cursor-pointer transition-colors overflow-hidden ${
-          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full px-2.5'
+        className={`group relative flex items-center gap-1.5 h-9 rounded-[8px] cursor-pointer transition-colors overflow-hidden ${
+          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full pl-3 pr-2'
         } ${
           tab.isPrivate
             ? isActive
@@ -581,23 +649,24 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
           isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-chrome-surface text-chrome opacity-100' : ''
         }`}
-        style={{
-          ...((groupColorHex || islandColorHex) && !collapsed
-            ? { borderLeft: `3px solid ${groupColorHex || islandColorHex}` }
-            : isInSplit && !collapsed
-              ? { borderLeft: '3px solid var(--aether-accent)' }
-              : isActive && !collapsed
-                ? {
-                    borderLeft: `3px solid ${
-                      tab.isPrivate
-                        ? 'var(--aether-private-accent)'
-                        : workspaceColorHex || 'var(--aether-accent)'
-                    }`,
-                  }
-                : undefined),
-          ...dragStyle,
-        }}
+        style={dragStyle}
       >
+        {!collapsed && (groupColorHex || islandColorHex || isInSplit || isActive) && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1 top-2 bottom-2 w-[3px] rounded-full z-10"
+            style={{
+              backgroundColor:
+                groupColorHex ||
+                islandColorHex ||
+                (isInSplit
+                  ? 'var(--aether-accent)'
+                  : tab.isPrivate
+                    ? 'var(--aether-private-accent)'
+                    : workspaceColorHex || 'var(--aether-accent)'),
+            }}
+          />
+        )}
         {dropIndicator === 'before' && (
           <span
             aria-hidden="true"

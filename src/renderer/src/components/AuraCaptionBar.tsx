@@ -18,7 +18,11 @@ import {
 } from './chrome/ToolbarPrimitives';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { WindowControls } from './chrome/WindowControls';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import {
+  getGroupColorHex,
+  normalizeHexColor,
+  shouldReduceMotionForEco,
+} from '../utils/theme';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 export const AuraCaptionBar: React.FC = React.memo(() => {
@@ -28,7 +32,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const { tunnelStatus } = useTunnel();
   const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const { activePopover, setActivePopover } = useOverlayCore();
+  const { activePopover, setActivePopover, verticalTabsCollapsed } = useOverlayCore();
   const handleBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
     tabId: activeTabId ?? undefined,
@@ -36,12 +40,12 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
 
   const wsColor = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#6366f1';
+    : '#2563eb';
   const isControlOpen = activePopover === 'control-center';
   const isWorkspaceOpen = activePopover === 'workspace';
-  const ecoReducedMotion = settings.eco?.mode === 'ultra-eco';
-  const isEcoSurface =
-    settings.eco?.mode === 'eco' || settings.eco?.mode === 'ultra-eco';
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
+  const isEcoSurface = ecoReducedMotion;
+  const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
   const controlDotClass =
     tunnelStatus.state === 'error'
       ? 'bg-[var(--aether-danger-fg)]'
@@ -58,10 +62,11 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className="app-drag aether-mica-header relative z-30 h-[32px] min-w-0 shrink-0 px-2.5 flex items-center justify-between gap-2 select-none overflow-hidden"
+      className="app-drag aether-mica-header relative z-30 h-[36px] min-w-0 shrink-0 pl-2.5 pr-0 flex items-center justify-between gap-2 select-none overflow-hidden"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
-        {activeWorkspace && (
+        {/* Show Workspace & Private pills in CaptionBar ONLY when VerticalTabBar is collapsed to avoid duplication */}
+        {verticalTabsCollapsed && activeWorkspace && (
           <button
             type="button"
             aria-label={t('workspace.title')}
@@ -84,18 +89,18 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             </span>
           </button>
         )}
-        {isPrivateMode && <PrivateModeBadge className="h-6" />}
+        {verticalTabsCollapsed && isPrivateMode && <PrivateModeBadge className="h-6" />}
         <div className="flex-1 min-w-0 flex items-center">
           <Omnibox captionInline />
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 h-full shrink-0">
         <FocusTimerPill />
-        {tunnelStatus.mode !== 'off' && (
+        {tunnelActive && (
           <TunnelStatusButton compactLabelBreakpoint="never" className="!h-6" />
         )}
-        <DownloadsBadgeButton className="!h-6" />
+        <DownloadsBadgeButton hideWhenIdle className="!h-6" />
 
         <button
           type="button"
@@ -118,11 +123,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           <span className="hidden md:inline">{t('controlCenter.title')}</span>
         </button>
 
-        <WindowControls
-          buttonClassName="w-8 h-7 rounded-md"
-          className="gap-0.5 pl-1 ml-0.5 border-l border-chrome"
-          iconColorClassName="text-chrome-muted"
-        />
+        <WindowControls iconColorClassName="text-chrome-muted" />
       </div>
 
       {activeTab?.isLoading && (

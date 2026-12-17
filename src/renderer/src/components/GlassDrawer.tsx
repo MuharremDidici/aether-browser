@@ -22,7 +22,12 @@ import { getLocalizedWorkspaceName } from './TabItem';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
-import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import {
+  getContrastTextColor,
+  getGroupColorHex,
+  normalizeHexColor,
+  shouldReduceMotionForEco,
+} from '../utils/theme';
 
 const DrawerMemoryBadge: React.FC = () => {
   const { metrics } = useMetrics();
@@ -46,8 +51,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
   const { shieldStats } = useShieldStats();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = settings.framedCanvas ?? true;
-  const ecoReducedMotion =
-    settings.eco?.mode === 'eco' || settings.eco?.mode === 'ultra-eco';
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +85,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
       }}
       className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
         framedCanvas
-          ? 'aether-rail-card rounded-[14px] border border-chrome'
+          ? 'aether-rail-card rounded-[12px] border border-chrome'
           : 'border-r border-chrome'
       }`}
     >

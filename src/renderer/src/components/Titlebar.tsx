@@ -27,7 +27,7 @@ export const Titlebar: React.FC = React.memo(() => {
 
   const workspaceColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#6366f1';
+    : '#2563eb';
 
   const handleTitlebarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
@@ -103,8 +103,8 @@ export const Titlebar: React.FC = React.memo(() => {
         <Search className="w-3.5 h-3.5" />
       </button>
 
-      {/* Clean Compact Native Windows Controls */}
-      <WindowControls buttonClassName="w-11 h-full" />
+      {/* Native Windows 11 Caption Controls */}
+      <WindowControls />
     </header>
   );
 });

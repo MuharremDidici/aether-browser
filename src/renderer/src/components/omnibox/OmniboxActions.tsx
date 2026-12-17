@@ -13,9 +13,9 @@ import {
   Settings2,
   Shield,
   ShieldOff,
-  Sparkles,
   Star,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
@@ -134,7 +134,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 
   const activeWorkspaceHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#6366f1';
+    : '#2563eb';
 
   const activeWorkspaceTextColor = useMemo(() => {
     const effectiveTheme =
@@ -261,7 +261,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           onClick={() => setActivePopover(activePopover === 'boost' ? 'none' : 'boost')}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Wand2 className="w-3.5 h-3.5" />
         </button>
       )}
 
@@ -384,7 +384,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               }}
             />
             <PageActionItem
-              icon={<Sparkles className="w-3.5 h-3.5" />}
+              icon={<Wand2 className="w-3.5 h-3.5" />}
               label={t('boost.title')}
               active={hasActiveBoost}
               onClick={() => {

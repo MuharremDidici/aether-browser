@@ -18,8 +18,8 @@ import {
   RotateCw,
   Send,
   Settings,
-  Sparkles,
   StickyNote,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { SidebarApp } from '@shared/types';
@@ -125,7 +125,7 @@ function renderAppIcon(icon: string): React.ReactNode {
     case 'gamepad-2':
       return <Gamepad2 className="w-4 h-4 text-accent" />;
     case 'sparkles':
-      return <Sparkles className="w-4 h-4 text-[var(--aether-success-fg)]" />;
+      return <Wand2 className="w-4 h-4 text-[var(--aether-success-fg)]" />;
     case 'bot':
       return <Bot className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     default:
@@ -149,7 +149,7 @@ export const Sidebar: React.FC = React.memo(() => {
   const { t } = useI18n();
 
   const [railPinned, setRailPinned] = useState<boolean>(() =>
-    loadBoolPref(SIDEBAR_RAIL_PINNED_KEY, true)
+    loadBoolPref(SIDEBAR_RAIL_PINNED_KEY, false)
   );
   const [railCollapsed, setRailCollapsed] = useState<boolean>(() =>
     loadBoolPref(SIDEBAR_RAIL_COLLAPSED_KEY, false)

@@ -1,5 +1,6 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Camera,
   ChevronsRight,
   Columns2,
@@ -8,10 +9,8 @@ import {
   Headphones,
   Leaf,
   MoreHorizontal,
-  PanelLeft,
   PanelRight,
   SlidersHorizontal,
-  Sparkles,
 } from 'lucide-react';
 import {
   ProfilesContext,
@@ -19,26 +18,31 @@ import {
   useOverlayCore,
   useSettingsCore,
   useTabsCore,
+  useTunnel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { getContrastTextColor } from '../utils/theme';
+import { getContrastTextColor, shouldReduceMotionForEco } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
-import { ProfileSwitcherPopover } from './popovers/ProfileSwitcherPopover';
-import { StudioLayoutButton } from './StudioLayoutButton';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
   DownloadsBadgeButton,
-  EcoStatusButton,
   FocusTimerPill,
   NavButton,
   OverflowItem,
+  renderProfileAvatar,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { WindowControls } from './chrome/WindowControls';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
+
+const LazyProfileSwitcherPopover = lazy(() =>
+  import('./popovers/ProfileSwitcherPopover').then((m) => ({
+    default: m.ProfileSwitcherPopover,
+  }))
+);
 
 export const Toolbar: React.FC = React.memo(() => {
   const api = useApi();
@@ -52,14 +56,17 @@ export const Toolbar: React.FC = React.memo(() => {
     setActivePopover,
     registerDismissHandler,
   } = useOverlayCore();
+  const { tunnelStatus } = useTunnel();
   const { t } = useI18n();
   const profilesCtx = useContext(ProfilesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
+  const hasMultipleProfiles = (profilesCtx?.profiles.length ?? 0) > 1;
   const moreToolsLabel = t('toolbar.moreTools');
 
   const isVerticalLayout = settings.tabLayout === 'vertical';
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const isEcoSurface = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
+  const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
 
   const mediaTabCount = useMemo(
     () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
@@ -101,6 +108,8 @@ export const Toolbar: React.FC = React.memo(() => {
     disabled: !isVerticalLayout,
   });
 
+  const avatarBg = activeProfile?.avatarColor || '#2563eb';
+
   return (
     <div
       onMouseDown={handleUnifiedBarMouseDown}
@@ -112,23 +121,6 @@ export const Toolbar: React.FC = React.memo(() => {
     >
       {/* Left Navigation Ghost Cluster */}
       <NavigationCluster>
-        <NavButton
-          label={
-            isVerticalLayout
-              ? t('toolbar.horizontalTabs')
-              : t('toolbar.verticalTabs')
-          }
-          active={isVerticalLayout}
-          ariaPressed={isVerticalLayout}
-          onClick={() =>
-            api.settings.update({
-              tabLayout: isVerticalLayout ? 'horizontal' : 'vertical',
-              chromeStyle: isVerticalLayout ? 'island' : 'spatial',
-            })
-          }
-        >
-          <PanelLeft className="w-4 h-4" />
-        </NavButton>
         {isVerticalLayout && isPrivateMode && (
           <PrivateModeBadge className="ml-0.5" />
         )}
@@ -139,7 +131,7 @@ export const Toolbar: React.FC = React.memo(() => {
         <Omnibox />
       </div>
 
-      {/* Curated Right Utility Cluster */}
+      {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
       <div className="app-no-drag flex items-center gap-0.5 sm:gap-1 shrink-0">
         <FocusTimerPill />
 
@@ -168,20 +160,15 @@ export const Toolbar: React.FC = React.memo(() => {
           </span>
         )}
 
-        {/* Aether Tunnel */}
-        <span className="hidden min-[960px]:inline-flex items-center">
-          <TunnelStatusButton />
-        </span>
+        {/* Aether Tunnel: ONLY when active or error */}
+        {tunnelActive && (
+          <span className="hidden min-[960px]:inline-flex items-center">
+            <TunnelStatusButton />
+          </span>
+        )}
 
-        {/* Eco & Resource Limiter */}
-        <span className="hidden min-[960px]:inline-flex items-center">
-          <EcoStatusButton />
-        </span>
-
-        {/* Downloads Button with Progress Ring */}
-        <span className="hidden min-[960px]:inline-flex items-center">
-          <DownloadsBadgeButton />
-        </span>
+        {/* Downloads Button: ONLY when active or unread */}
+        <DownloadsBadgeButton hideWhenIdle className="hidden min-[960px]:inline-flex" />
 
         {/* Responsive >> Overflow Menu below 960px */}
         <span className="inline-flex min-[960px]:hidden items-center">
@@ -198,27 +185,6 @@ export const Toolbar: React.FC = React.memo(() => {
           >
             <ChevronsRight className="w-4 h-4" />
           </button>
-        </span>
-
-        {/* Subtle divider between status/utility cluster and chrome controls */}
-        <span
-          aria-hidden="true"
-          className="hidden min-[960px]:block w-px h-4 bg-[var(--aether-border-strong)] mx-0.5 shrink-0 opacity-70"
-        />
-
-        {/* Quick Split View Toggle */}
-        <span className="hidden min-[960px]:inline-flex items-center">
-          <NavButton
-            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
-            active={splitView.enabled}
-            ariaPressed={splitView.enabled}
-            onClick={() => {
-              if (splitView.enabled) void api.splitView.disable();
-              else void api.splitView.enable();
-            }}
-          >
-            <Columns2 className="w-4 h-4" />
-          </NavButton>
         </span>
 
         {/* Unified Control Center Pill */}
@@ -248,9 +214,6 @@ export const Toolbar: React.FC = React.memo(() => {
           <span className="hidden xl:inline">{t('controlCenter.title')}</span>
         </button>
 
-        {/* Studio Layout Switcher */}
-        <StudioLayoutButton />
-
         {/* Right Sidebar Toggle */}
         <NavButton
           label={t('toolbar.sidebar')}
@@ -261,33 +224,35 @@ export const Toolbar: React.FC = React.memo(() => {
           <PanelRight className="w-4 h-4" />
         </NavButton>
 
-        {/* Profile Switcher Avatar */}
-        <button
-          ref={profileBtnRef}
-          type="button"
-          data-popover-trigger="profiles"
-          aria-label={t('profiles.title')}
-          aria-expanded={profileMenuOpen}
-          title={
-            activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
-          }
-          onClick={() => {
-            setOverflowMenuOpen(false);
-            setActivePopover('none');
-            setProfileMenuOpen((v) => !v);
-          }}
-          className={`app-no-drag w-7 h-7 rounded-full border flex items-center justify-center text-[13px] font-bold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
-            profileMenuOpen
-              ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
-              : 'border-chrome hover:border-chrome-strong'
-          }`}
-          style={{
-            backgroundColor: activeProfile?.avatarColor || '#6366f1',
-            color: getContrastTextColor(activeProfile?.avatarColor || '#6366f1'),
-          }}
-        >
-          {activeProfile?.avatarEmoji || activeProfile?.name?.charAt(0).toUpperCase() || '🌐'}
-        </button>
+        {/* Profile Switcher Avatar (only when multiple profiles exist) */}
+        {hasMultipleProfiles && (
+          <button
+            ref={profileBtnRef}
+            type="button"
+            data-popover-trigger="profiles"
+            aria-label={t('profiles.title')}
+            aria-expanded={profileMenuOpen}
+            title={
+              activeProfile ? `${activeProfile.name} · ${t('profiles.title')}` : t('profiles.title')
+            }
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setActivePopover('none');
+              setProfileMenuOpen((v) => !v);
+            }}
+            className={`app-no-drag w-7 h-7 rounded-full border border-chrome flex items-center justify-center text-[11px] font-semibold shrink-0 transition-[border-color,transform] active:scale-[0.96] ${
+              profileMenuOpen
+                ? 'border-accent ring-2 ring-[var(--aether-accent-ring)]'
+                : 'hover:border-chrome-strong'
+            }`}
+            style={{
+              backgroundColor: avatarBg,
+              color: getContrastTextColor(avatarBg),
+            }}
+          >
+            {renderProfileAvatar(activeProfile)}
+          </button>
+        )}
 
         {/* Main Browser Menu */}
         <NavButton
@@ -304,7 +269,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
       {/* Unified Windows Controls when Titlebar is collapsed in Vertical Tabs Mode */}
       {isVerticalLayout && (
-        <WindowControls buttonClassName="w-11 h-full" iconColorClassName="text-chrome-muted" />
+        <WindowControls iconColorClassName="text-chrome-muted" />
       )}
 
       {/* Responsive Overflow Popover below 960px */}
@@ -362,7 +327,7 @@ export const Toolbar: React.FC = React.memo(() => {
           )}
           <div className="my-1 border-t border-chrome" />
           <OverflowItem
-            icon={<Sparkles className="w-4 h-4 text-accent" />}
+            icon={<Bot className="w-4 h-4 text-accent" />}
             label={t('ai.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
@@ -390,11 +355,13 @@ export const Toolbar: React.FC = React.memo(() => {
       </AnchoredPopover>
 
       {profileMenuOpen && profilesCtx && (
-        <ProfileSwitcherPopover
-          isOpen={profileMenuOpen}
-          onClose={() => setProfileMenuOpen(false)}
-          anchorRef={profileBtnRef}
-        />
+        <Suspense fallback={null}>
+          <LazyProfileSwitcherPopover
+            isOpen={profileMenuOpen}
+            onClose={() => setProfileMenuOpen(false)}
+            anchorRef={profileBtnRef}
+          />
+        </Suspense>
       )}
 
       {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}

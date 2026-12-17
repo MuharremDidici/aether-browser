@@ -1,18 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   ArrowRight,
-  BookOpen,
   ChevronDown,
   ChevronRight,
-  Columns2,
-  Download,
   Globe,
   Headphones,
   Layers,
-  LayoutGrid,
-  Maximize2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -22,8 +16,6 @@ import {
   RotateCw,
   Search,
   Settings,
-  SlidersHorizontal,
-  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -42,12 +34,14 @@ import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
-import { getHostname, isInternalUrl } from '../utils/format';
-import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import {
+  getGroupColorHex,
+  normalizeHexColor,
+  shouldReduceMotionForEco,
+} from '../utils/theme';
+import { getHostname } from '../utils/format';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
-import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -97,20 +91,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     activeWorkspaceId,
     splitView,
     openInternalPage,
-    toggleReaderMode,
   } = useTabsCore();
   const {
-    sidebarPanel,
-    setSidebarPanel,
     verticalTabsCollapsed,
     setVerticalTabsCollapsed,
     activePopover,
     setActivePopover,
     tabContextMenu,
     setTabContextMenu,
-    zenMode,
-    setZenMode,
-    readerContent,
     focusOmnibox,
     closeAllOverlays,
     invalidateCutouts,
@@ -121,11 +109,13 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
   const userToggledRef = useRef(false);
-  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
   const [filter, setFilter] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [widthPx, setWidthPx] = useState<number>(() => loadSavedVerticalWidth());
   const [isResizing, setIsResizing] = useState(false);
 
@@ -513,18 +503,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [tabs, workspaceTabs]
   );
 
-  const workspaceTabCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const tab of tabs) {
-      counts.set(tab.workspaceId, (counts.get(tab.workspaceId) ?? 0) + 1);
-    }
-    return counts;
-  }, [tabs]);
-
   const framedCanvas = settings.framedCanvas ?? true;
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isNarrowWidth = widthPx < 220;
-  const isCompactQuickRow = widthPx < 216;
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || verticalTabsCollapsed) return;
@@ -611,14 +592,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       style={!verticalTabsCollapsed ? { width: `${widthPx}px` } : undefined}
       className={`relative flex flex-col shrink-0 select-none ${
         framedCanvas
-          ? `rounded-2xl border border-chrome ${ecoReducedMotion ? 'bg-chrome-bg surface-specular' : 'aether-glass'}`
+          ? `rounded-[12px] border border-chrome ${ecoReducedMotion ? 'bg-chrome-bg surface-specular' : 'aether-glass'}`
           : `${ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass'} border-t border-r border-chrome`
       } ${verticalTabsCollapsed ? 'w-14' : ''}`}
     >
-      {/* Top Draggable Aura Navigation & Workspace Switcher Row */}
+      {/* Top Draggable Navigation & Utility Row (36px) */}
       <div
         onMouseDown={isClassicVertical ? undefined : handleHeaderMouseDown}
-        className={`flex items-center gap-1 pt-2 pb-1.5 border-b border-chrome ${
+        className={`flex items-center gap-1 h-[36px] border-b border-chrome shrink-0 ${
           isClassicVertical && !verticalTabsCollapsed ? 'justify-end' : 'justify-between'
         } ${isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'}`}
       >
@@ -669,22 +650,31 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         )}
 
         <div
-          className={`flex items-center gap-1 ${
-            verticalTabsCollapsed ? 'w-full flex-col justify-center gap-1.5' : 'shrink-0'
+          className={`flex items-center gap-0.5 ${
+            verticalTabsCollapsed ? 'w-full flex-col justify-center gap-1' : 'shrink-0'
           }`}
         >
           {!verticalTabsCollapsed && (
             <button
               type="button"
-              onClick={() =>
-                void api.settings.update({ tabLayout: 'horizontal', chromeStyle: 'island' })
-              }
-              aria-label={t('controlCenter.switchToTopGlass')}
-              title={t('controlCenter.switchToTopGlass')}
-              className="h-7 px-2 rounded-lg border border-chrome bg-chrome-surface/75 hover:bg-chrome-elevated hover:border-chrome-strong text-[11px] font-medium text-chrome-muted hover:text-chrome inline-flex items-center gap-1 transition-[background-color,border-color,color,transform] active:scale-[0.97]"
+              data-tab-search-trigger="true"
+              aria-label={t('tabs.filterTabs')}
+              aria-expanded={filterOpen || filter.trim().length > 0}
+              title={`${t('tabs.filterTabs')} (Ctrl+Shift+A)`}
+              onClick={() => {
+                if (filterOpen || filter.trim()) {
+                  setFilter('');
+                  setFilterOpen(false);
+                } else {
+                  setFilterOpen(true);
+                  window.requestAnimationFrame(() => filterInputRef.current?.focus());
+                }
+              }}
+              className={`btn-ghost w-7 h-7 shrink-0 ${
+                filterOpen || filter.trim() ? 'bg-accent-soft text-accent' : ''
+              }`}
             >
-              <LayoutGrid className="w-3 h-3 shrink-0" />
-              {widthPx >= 248 && <span>{t('controlCenter.layoutTopGlass')}</span>}
+              <Search className="w-3.5 h-3.5" />
             </button>
           )}
           <button
@@ -729,9 +719,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         </div>
       </div>
 
-      {/* Workspace Pill & Tab Filter */}
+      {/* Single Crisp Workspace Header & On-Demand Filter */}
       {!verticalTabsCollapsed && (
-        <div className={`${isNarrowWidth ? 'px-2' : 'px-2.5'} pt-2 space-y-2 relative z-30`}>
+        <div className={`${isNarrowWidth ? 'px-2' : 'px-2.5'} pt-2 space-y-1.5 relative z-30`}>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -740,7 +730,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               aria-expanded={activePopover === 'workspace'}
               data-popover-trigger="workspace"
               onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
-              className={`surface-specular flex items-center gap-2 flex-1 min-w-0 h-7 px-2.5 rounded-xl border text-[11.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
+              className={`surface-specular flex items-center gap-2 flex-1 min-w-0 h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
                 activePopover === 'workspace'
                   ? 'bg-accent-soft border-accent text-accent'
                   : 'bg-chrome-surface/75 border-chrome hover:border-chrome-strong hover:bg-chrome-elevated text-chrome'
@@ -752,7 +742,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   backgroundColor: activeWorkspace
                     ? normalizeHexColor(activeWorkspace.accentOverride) ??
                       getGroupColorHex(activeWorkspace.color)
-                    : '#6366f1',
+                    : '#2563eb',
                 }}
               />
               <span className="truncate flex-1 text-left">
@@ -762,39 +752,38 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             </button>
             {isPrivateMode && <PrivateModeBadge align="start" />}
           </div>
-          <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-xl bg-chrome-input/80 border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
-            <button
-              type="button"
-              data-tab-search-trigger="true"
-              aria-label={t('tabs.searchTabs')}
-              aria-expanded={activePopover === 'tab-search'}
-              title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
-              onClick={() =>
-                setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
-              }
-              className="p-0.5 -ml-0.5 rounded text-chrome-muted hover:text-chrome shrink-0"
-            >
-              <Search className="w-3 h-3" />
-            </button>
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t('tabs.filterTabs')}
-              aria-label={t('tabs.filterTabs')}
-              className="w-full bg-transparent text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted"
-            />
-            {filter && (
+          {(filterOpen || filter.trim().length > 0) && (
+            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input/80 border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
+              <Search className="w-3 h-3 text-chrome-muted shrink-0" />
+              <input
+                ref={filterInputRef}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setFilter('');
+                    setFilterOpen(false);
+                  }
+                }}
+                placeholder={t('tabs.filterTabs')}
+                aria-label={t('tabs.filterTabs')}
+                className="w-full bg-transparent text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted"
+              />
               <button
                 type="button"
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
-                onClick={() => setFilter('')}
+                onClick={() => {
+                  setFilter('');
+                  setFilterOpen(false);
+                }}
                 className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -970,7 +959,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   <button
                     type="button"
                     aria-expanded={!isGroupCollapsed}
-                    style={groupHeaderDragStyle}
+                    style={{
+                      backgroundColor: `${hex}24`,
+                      borderColor: `${hex}45`,
+                      ...groupHeaderDragStyle,
+                    }}
                     onClick={() => api.groups.update(group.id, { collapsed: !group.collapsed })}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -978,16 +971,16 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       setTabContextMenu(null);
                       setGroupContextMenu({ group, x: e.clientX, y: e.clientY });
                     }}
-                    className="flex items-center gap-1.5 w-full px-2 py-1 rounded-lg text-[11px] font-semibold text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                    className="flex items-center gap-1.5 w-full px-2 py-1 rounded-[8px] border text-[11px] font-semibold text-chrome hover:opacity-90 transition-opacity"
                   >
                     {isGroupCollapsed ? (
-                      <ChevronRight className="w-3 h-3" />
+                      <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" />
                     ) : (
-                      <ChevronDown className="w-3 h-3" />
+                      <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
                     )}
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: hex }} />
                     <span className="truncate flex-1 text-left">{group.name}</span>
-                    <span className="text-[10px] tabular-nums">{entry.totalCount}</span>
+                    <span className="text-[10px] text-chrome-muted tabular-nums">{entry.totalCount}</span>
                   </button>
                 )}
                 {!isGroupCollapsed &&
@@ -1108,18 +1101,22 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           return (
             <div
               key={entry.key}
-              className={`space-y-1 rounded-xl border ${
+              className={`space-y-1 rounded-[10px] border ${
                 verticalTabsCollapsed ? 'p-0.5' : 'p-1'
               }`}
               style={{
-                backgroundColor: `${entry.colorHex}0d`,
+                backgroundColor: `${entry.colorHex}14`,
                 borderColor: `${entry.colorHex}45`,
               }}
             >
               {!verticalTabsCollapsed && (
                 <div
-                  className="flex items-center gap-1 px-1.5 py-0.5"
-                  style={islandHeaderDragStyle}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-[7px] border"
+                  style={{
+                    backgroundColor: `${entry.colorHex}24`,
+                    borderColor: `${entry.colorHex}45`,
+                    ...islandHeaderDragStyle,
+                  }}
                 >
                   <button
                     type="button"
@@ -1306,173 +1303,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         </div>
       )}
 
-      {!verticalTabsCollapsed && (
-        <div className="px-2 py-1.5 border-t border-chrome grid grid-cols-4 gap-1">
-          <button
-            type="button"
-            aria-pressed={splitView.enabled}
-            aria-label={t('controlCenter.quickSplit')}
-            title={t('controlCenter.quickSplit')}
-            onClick={() => {
-              if (splitView.enabled) void api.splitView.disable();
-              else void api.splitView.enable();
-            }}
-            className={`inline-flex items-center justify-center gap-1 h-7 px-1 rounded-lg border text-[10.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
-              splitView.enabled
-                ? 'bg-accent-soft border-accent text-accent'
-                : 'bg-chrome-bg/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-            }`}
-          >
-            <Columns2 className="w-3 h-3 shrink-0" />
-            <span className={isCompactQuickRow ? 'sr-only' : 'truncate'}>
-              {t('controlCenter.quickSplit')}
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={sidebarPanel === 'ai'}
-            aria-label={t('controlCenter.quickAi')}
-            title={t('controlCenter.quickAi')}
-            onClick={() => setSidebarPanel(sidebarPanel === 'ai' ? 'none' : 'ai')}
-            className={`inline-flex items-center justify-center gap-1 h-7 px-1 rounded-lg border text-[10.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
-              sidebarPanel === 'ai'
-                ? 'bg-accent-soft border-accent text-accent'
-                : 'bg-chrome-bg/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-            }`}
-          >
-            <Sparkles className="w-3 h-3 shrink-0" />
-            <span className={isCompactQuickRow ? 'sr-only' : 'truncate'}>
-              {t('controlCenter.quickAi')}
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={!activeTab || isInternalUrl(activeTab.url)}
-            aria-pressed={readerContent !== null}
-            aria-label={t('controlCenter.quickReader')}
-            title={t('controlCenter.quickReader')}
-            onClick={() => void toggleReaderMode()}
-            className={`inline-flex items-center justify-center gap-1 h-7 px-1 rounded-lg border text-[10.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed ${
-              readerContent !== null
-                ? 'bg-accent-soft border-accent text-accent'
-                : 'bg-chrome-bg/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-            }`}
-          >
-            <BookOpen className="w-3 h-3 shrink-0" />
-            <span className={isCompactQuickRow ? 'sr-only' : 'truncate'}>
-              {t('controlCenter.quickReader')}
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={zenMode}
-            aria-label={t('controlCenter.quickZen')}
-            title={t('controlCenter.quickZen')}
-            onClick={() => setZenMode(!zenMode)}
-            className={`inline-flex items-center justify-center gap-1 h-7 px-1 rounded-lg border text-[10.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
-              zenMode
-                ? 'bg-accent-soft border-accent text-accent'
-                : 'bg-chrome-bg/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
-            }`}
-          >
-            <Maximize2 className="w-3 h-3 shrink-0" />
-            <span className={isCompactQuickRow ? 'sr-only' : 'truncate'}>
-              {t('controlCenter.quickZen')}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {/* Tactile Bottom Workspace Switcher Dock */}
-      <div
-        aria-label={t('shell.workspaceDock')}
-        className={`border-t border-chrome bg-chrome-bg/50 ${
-          verticalTabsCollapsed ? 'px-1.5 py-2 flex flex-col items-center gap-1.5' : 'px-2 py-2 space-y-1.5'
-        }`}
-      >
-        {!verticalTabsCollapsed && (
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
-              {t('shell.workspaceDock')}
-            </span>
-            <button
-              type="button"
-              aria-label={t('workspace.title')}
-              title={t('workspace.title')}
-              onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
-              className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-        <div
-          className={
-            verticalTabsCollapsed
-              ? 'flex flex-col items-center gap-1.5 w-full max-h-[168px] overflow-y-auto no-scrollbar py-0.5'
-              : 'grid grid-cols-4 gap-1'
-          }
-        >
-          {workspaces.map((ws) => {
-            const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
-            const isActiveWs = ws.id === activeWorkspaceId;
-            const wsName = getLocalizedWorkspaceName(ws, t);
-            const wsCount = workspaceTabCounts.get(ws.id) ?? 0;
-            return (
-              <button
-                key={ws.id}
-                type="button"
-                aria-label={`${wsName} (${wsCount})`}
-                aria-pressed={isActiveWs}
-                title={`${wsName} (${wsCount})`}
-                onClick={() => {
-                  if (!isActiveWs) void api.workspaces.switch(ws.id);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setActivePopover('workspace');
-                }}
-                style={
-                  isActiveWs
-                    ? {
-                        borderColor: wsHex,
-                        backgroundColor: `${wsHex}22`,
-                        boxShadow: `0 0 0 1px ${wsHex}55`,
-                      }
-                    : undefined
-                }
-                className={`relative flex items-center justify-center rounded-xl border transition-[background-color,border-color,color,transform] active:scale-[0.97] shrink-0 ${
-                  verticalTabsCollapsed
-                    ? 'w-9 h-8 gap-0.5'
-                    : isNarrowWidth
-                      ? 'h-8 px-1 gap-0.5'
-                      : 'h-8 px-1.5 gap-1'
-                } ${
-                  isActiveWs
-                    ? 'text-chrome font-semibold'
-                    : 'bg-chrome-surface/70 border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-                }`}
-              >
-                <span
-                  className={`${verticalTabsCollapsed ? 'w-1.5 h-1.5' : 'w-2 h-2'} rounded-full shrink-0`}
-                  style={{ backgroundColor: wsHex }}
-                />
-                <span className="text-chrome-secondary shrink-0">
-                  {renderWorkspaceIcon(ws.icon)}
-                </span>
-                {wsCount > 0 && !verticalTabsCollapsed && (
-                  <span className="text-[9.5px] tabular-nums text-chrome-muted">
-                    {wsCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Clean Bottom Utility Bar (Sleep Idle, Downloads, Performance, Settings) */}
-      <div className="px-2 py-2 border-t border-chrome flex items-center justify-between gap-1">
+      {/* Clean Unified Bottom Footer (36px) */}
+      <div className="h-[36px] px-2 border-t border-chrome flex items-center justify-between gap-1 shrink-0">
         <button
           type="button"
           onClick={async () => {
@@ -1488,7 +1320,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           }}
           aria-label={t('tabs.sleepIdle')}
           title={t('eco.hibernateNow')}
-          className={`btn-ghost h-8 gap-1.5 text-[11px] shrink-0 ${
+          className={`btn-ghost h-7 gap-1.5 text-[11px] shrink-0 ${
             verticalTabsCollapsed ? 'w-9 mx-auto' : isNarrowWidth ? 'w-7 px-0' : 'px-2 min-w-0'
           }`}
         >
@@ -1501,51 +1333,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         </button>
 
         {!verticalTabsCollapsed && (
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              data-control-center-anchor="vertical"
-              aria-label={`${t('controlCenter.title')} (${t('toolbar.verticalTabs')})`}
-              aria-expanded={activePopover === 'control-center'}
-              title={t('controlCenter.title')}
-              onClick={() => {
-                if (activePopover !== 'control-center') setControlCenterAnchorSource('vertical');
-                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
-              }}
-              className={`btn-ghost w-7 h-7 ${
-                activePopover === 'control-center' ? 'bg-accent-soft text-accent' : ''
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('menu.downloads')}
-              title={t('menu.downloads')}
-              onClick={() => openInternalPage('downloads')}
-              className="btn-ghost w-7 h-7"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('menu.performance')}
-              title={t('menu.performance')}
-              onClick={() => openInternalPage('performance')}
-              className="btn-ghost w-7 h-7"
-            >
-              <Activity className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('menu.settings')}
-              title={t('menu.settings')}
-              onClick={() => openInternalPage('settings')}
-              className="btn-ghost w-7 h-7"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            aria-label={t('menu.settings')}
+            title={t('menu.settings')}
+            onClick={() => openInternalPage('settings')}
+            className="btn-ghost w-7 h-7 shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
         )}
       </div>
 

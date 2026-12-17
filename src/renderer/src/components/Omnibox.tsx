@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ClipboardPaste,
   EyeOff,
   Globe,
   Lock,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { BOOKMARKS_BAR_FOLDER_ID, SEARCH_ENGINES } from '@shared/constants';
@@ -30,6 +28,7 @@ import {
 } from './omnibox/OmniboxActions';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
+import { AetherPageMark } from './TabItem';
 import {
   buildOmniboxSuggestions,
   buildSearchUrlForEngine,
@@ -416,7 +415,7 @@ export const Omnibox: React.FC<{
       const maxAllowedWidth = Math.max(160, vw - 24);
       const desiredWidth = Math.min(
         maxAllowedWidth,
-        Math.max(rect.width, Math.min(360, maxAllowedWidth))
+        Math.max(rect.width, Math.min(460, maxAllowedWidth))
       );
       const clampedLeft = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12));
       const next = {
@@ -703,25 +702,6 @@ export const Omnibox: React.FC<{
     }
   };
 
-  const handlePasteAndGo = async () => {
-    try {
-      const clip = (await navigator.clipboard.readText()).trim();
-      if (!clip) {
-        showToast(t('omnibox.clipboardEmpty'), 'info');
-        return;
-      }
-      finishNavigationUi();
-      setInputValue(clip);
-      if (activeTabId) {
-        await api.tabs.navigate(activeTabId, clip);
-      } else {
-        await api.tabs.create({ url: clip, activate: true });
-      }
-    } catch {
-      showToast(t('omnibox.clipboardError'), 'error');
-    }
-  };
-
   const handleOpenBookmarkPopover = useCallback(async () => {
     if (!activeTab || !isWebPage) return;
     if (existingBookmark) {
@@ -820,7 +800,7 @@ export const Omnibox: React.FC<{
       (activeTab.url.startsWith('https://') ? 'secure' : 'insecure');
 
   const renderSecurityIcon = () => {
-    if (secState === 'internal') return <Sparkles className="w-3.5 h-3.5 text-accent" />;
+    if (secState === 'internal') return <AetherPageMark className="w-3.5 h-3.5 text-accent" />;
     if (secState === 'secure') return <Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />;
     if (secState === 'warning' || secState === 'insecure') {
       return <AlertTriangle className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />;
@@ -911,13 +891,9 @@ export const Omnibox: React.FC<{
       ref={omniboxContainerRef}
       className={
         captionInline
-          ? `relative flex-1 min-w-0 origin-left transition-[transform,opacity] duration-150 ${
-              isCaptionActive
-                ? 'max-w-[520px] scale-x-100 opacity-100'
-                : 'max-w-[320px] scale-x-100 opacity-95'
-            }`
+          ? 'relative flex-1 min-w-0 max-w-[460px]'
           : compactIsland
-            ? 'relative w-full min-w-0 origin-left transition-transform duration-150'
+            ? 'relative w-full min-w-0'
             : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >
@@ -930,15 +906,15 @@ export const Omnibox: React.FC<{
           captionInline
             ? isCaptionActive
               ? isPrivateMode
-                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface shadow-[0_0_0_2px_rgba(139,92,246,0.28)]'
+                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface shadow-[0_0_0_2px_var(--aether-private-border)]'
                 : 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
               : isPrivateMode
-                ? 'group h-[26px] px-2 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
-                : 'group h-[26px] px-2 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
-            : `h-[34px] px-2.5 gap-1.5 ${
+                ? 'group h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
+                : 'group h-[28px] px-2.5 gap-1.5 border-chrome bg-chrome-surface/65 hover:bg-chrome-elevated/85 hover:border-chrome-strong'
+            : `h-[32px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
-                    ? 'border-[var(--aether-private-border)] shadow-[0_0_0_3px_rgba(139,92,246,0.25)] bg-chrome-surface'
+                    ? 'border-[var(--aether-private-border)] shadow-[0_0_0_2px_var(--aether-private-border)] bg-chrome-surface'
                     : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
                   : isPrivateMode
                     ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
@@ -1132,25 +1108,6 @@ export const Omnibox: React.FC<{
               className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
             >
               <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {isEditing && (
-            <button
-              type="button"
-              aria-label={t('omnibox.pasteAndGo')}
-              title={t('omnibox.pasteAndGo')}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handlePasteAndGo();
-              }}
-              onBlur={scheduleBlurCheck}
-              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-accent hover:bg-chrome-hover shrink-0"
-            >
-              <ClipboardPaste className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
