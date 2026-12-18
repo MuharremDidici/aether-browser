@@ -1,20 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bot,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
   FileSpreadsheet,
   Globe,
+  KeyRound,
   Loader2,
   Lock,
   PanelLeft,
   Plus,
   RefreshCw,
   Save,
+  ShieldOff,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { DEFAULT_SIDEBAR_APPS } from '@shared/constants';
-import type { DetectedBrowser, ImportOptions, ImportResult, SidebarApp } from '@shared/types';
+import type {
+  AiPosture,
+  DetectedBrowser,
+  ImportOptions,
+  ImportResult,
+  SidebarApp,
+} from '@shared/types';
 import type { VaultStatus } from '@shared/security-types';
 import {
   useApi,
@@ -30,10 +41,27 @@ import { SectionTitle, SettingCard } from './SettingsPrimitives';
 
 const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
   ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
+  lmstudio: { endpoint: 'http://127.0.0.1:1234/v1', model: 'local-model' },
+  llamacpp: { endpoint: 'http://127.0.0.1:8080/v1', model: 'local-model' },
   openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-latest' },
   custom: { endpoint: '', model: '' },
 };
+
+const UNIVERSAL_IMPORT_SOURCES: ReadonlyArray<{
+  id: string;
+  name: string;
+  kind: 'browser' | 'vault';
+  summary: string;
+}> = [
+  { id: 'zen', name: 'Zen', kind: 'browser', summary: 'Bookmarks, History & Spaces' },
+  { id: 'arc', name: 'Arc', kind: 'browser', summary: 'Bookmarks, History & Pinned Spaces' },
+  { id: 'ardia', name: 'Ardia', kind: 'browser', summary: 'Bookmarks & Browsing History' },
+  { id: 'compass', name: 'Compass', kind: 'browser', summary: 'Bookmarks & Browsing History' },
+  { id: 'bitwarden', name: 'Bitwarden', kind: 'vault', summary: 'Encrypted Vault CSV' },
+  { id: '1password', name: '1Password', kind: 'vault', summary: 'Passwords CSV Export' },
+  { id: 'keepass', name: 'KeePass', kind: 'vault', summary: 'Passwords CSV Export' },
+];
 
 function isValidAiEndpoint(raw: string, provider: string): boolean {
   const trimmed = raw.trim();
@@ -322,15 +350,99 @@ export const AiAssistantSection: React.FC<{
     }
   };
 
+  const handleSelectPosture = async (posture: AiPosture) => {
+    try {
+      await api.pilot?.setPosture(posture);
+      await api.settings.update({
+        aiPosture: posture,
+        featureCapabilitiesOverride: {
+          ...(settings.featureCapabilitiesOverride ?? {}),
+          aiPosture: posture,
+        },
+      });
+      onSettingSaved?.();
+      showToast(t('settings.savedToast'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const activePosture: AiPosture = settings.aiPosture ?? 'pure';
+
   return (
     <>
       <SectionTitle title={t('ai.title')} desc={t('settings.aiSubtitle')} />
 
+      {/* AI Posture Selector (Pure / Assist / Pilot) */}
+      <SettingCard title={t('pilot.postureLabel')}>
+        <div
+          role="group"
+          aria-label={t('pilot.postureLabel')}
+          className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}
+        >
+          {(
+            [
+              {
+                id: 'pure' as AiPosture,
+                title: t('pilot.posturePure'),
+                desc: t('pilot.posturePureDesc'),
+                icon: <ShieldOff className="w-4 h-4 text-chrome-muted shrink-0" />,
+              },
+              {
+                id: 'assist' as AiPosture,
+                title: t('pilot.postureAssist'),
+                desc: t('pilot.postureAssistDesc'),
+                icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />,
+              },
+              {
+                id: 'pilot' as AiPosture,
+                title: t('pilot.posturePilot'),
+                desc: t('pilot.posturePilotDesc'),
+                icon: <Sparkles className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />,
+              },
+            ] as const
+          ).map((opt) => {
+            const active = activePosture === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-ai-posture={opt.id}
+                aria-pressed={active}
+                onClick={() => void handleSelectPosture(opt.id)}
+                className={`flex flex-col gap-1.5 p-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
+                  active
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    {opt.icon}
+                    <span
+                      className={`text-[12px] font-semibold truncate ${
+                        active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
+                      }`}
+                    >
+                      {opt.title}
+                    </span>
+                  </span>
+                  {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />}
+                </div>
+                <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+      </SettingCard>
+
       <SettingCard title={t('ai.provider')}>
         <form onSubmit={handleSaveAiConfig} className="space-y-3">
-          <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+          <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
             {[
               { id: 'ollama', label: t('ai.providerOllama') },
+              { id: 'lmstudio', label: 'LM Studio (Local)' },
+              { id: 'llamacpp', label: 'llama.cpp (Local)' },
               { id: 'openai', label: t('ai.providerOpenAi') },
               { id: 'anthropic', label: t('ai.providerAnthropic') },
               { id: 'custom', label: t('doh.custom') },
@@ -955,6 +1067,67 @@ export const BrowserImporterSection: React.FC = () => {
             })}
           </div>
         )}
+
+        {/* Universal Browser & Password Manager Importer Cards */}
+        <div className="pt-3 border-t border-[var(--aether-border)] space-y-2.5">
+          <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+            {t('importer.title')} · Universal Sources
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {UNIVERSAL_IMPORT_SOURCES.map((source) => {
+              const busy = importingBrowserId === source.id;
+              return (
+                <div
+                  key={source.id}
+                  data-importer-source={source.id}
+                  className="flex items-center justify-between gap-2.5 p-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-semibold text-chrome flex items-center gap-1.5">
+                      {source.kind === 'vault' ? (
+                        <KeyRound className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+                      )}
+                      <span className="truncate">{source.name}</span>
+                    </div>
+                    <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">
+                      {source.summary}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      importingBrowserId !== null ||
+                      (source.kind === 'browser' && !canImportBrowser)
+                    }
+                    onClick={() => {
+                      if (source.kind === 'vault') {
+                        setImportPasswordsCsv(true);
+                        if (passwordsCsvText.trim()) {
+                          void handleRunImport(source.id, true);
+                        } else {
+                          csvInputRef.current?.click();
+                        }
+                      } else {
+                        void handleRunImport(source.id, false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-semibold text-chrome shrink-0 disabled:opacity-45"
+                  >
+                    {busy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FileSpreadsheet className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
+                    )}
+                    <span>{source.kind === 'vault' ? t('importer.csvTag').replace(/[()]/g, '') : t('importer.importBtn')}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </SettingCard>
     </>
   );

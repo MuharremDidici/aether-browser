@@ -100,6 +100,8 @@ function TestProviders({
     DEFAULT_WORKSPACES.find((w) => w.id === activeTab?.workspaceId) ?? DEFAULT_WORKSPACES[0]!;
   const effectiveSettings: BrowserSettings = {
     ...DEFAULT_SETTINGS,
+    personaPreset: 'ai-studio',
+    aiPosture: 'assist',
     language: 'en',
     ...settings,
   };

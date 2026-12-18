@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   FolderOpen,
   FolderPlus,
+  Info,
+  Pin,
+  PinOff,
   Puzzle,
   Search,
   ShieldCheck,
@@ -17,107 +20,154 @@ import { ToggleSwitch } from '../ToggleSwitch';
 
 type InstallMode = 'unpacked' | 'archive' | null;
 
+function isSafeExtensionIconSrc(src?: string | null): src is string {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  if (/^(?:aether-chrome:\/\/localhost|https:\/\/aether-chrome\.localhost)\/ext-icon\//i.test(trimmed)) {
+    return true;
+  }
+  return isSafeChromeImageSrc(trimmed);
+}
+
 interface ExtensionCardProps {
   ext: InstalledExtension;
+  pinned: boolean;
   onToggle: (id: string, enabled: boolean) => void;
+  onPin: (id: string, pinned: boolean) => void;
   onRemove: (id: string) => void;
 }
 
-const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(({ ext, onToggle, onRemove }) => {
-  const { t } = useI18n();
-  const hasSafeIcon = Boolean(ext.iconUrl && isSafeChromeImageSrc(ext.iconUrl));
+const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
+  ({ ext, pinned, onToggle, onPin, onRemove }) => {
+    const { t } = useI18n();
+    const [iconFailed, setIconFailed] = useState(false);
+    useEffect(() => {
+      setIconFailed(false);
+    }, [ext.iconUrl]);
+    const hasSafeIcon = !iconFailed && isSafeExtensionIconSrc(ext.iconUrl);
+    const resolvedChromiumId =
+      ext.chromiumId ||
+      (ext.chromiumIdsByProfile ? Object.values(ext.chromiumIdsByProfile)[0] : undefined) ||
+      null;
 
-  return (
-    <div
-      className={`p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
-        ext.enabled ? '' : 'opacity-80'
-      }`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0 flex-1">
-          <div className="w-10 h-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0 overflow-hidden">
-            {hasSafeIcon ? (
-              <img
-                src={ext.iconUrl}
-                alt={ext.name}
-                className="w-6 h-6 object-contain"
-              />
-            ) : (
-              <Puzzle className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-[13.5px] font-semibold text-chrome truncate">{ext.name}</h3>
-              <span className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-chrome-secondary">
-                {t('extensions.version', { version: ext.version })}
-              </span>
-              <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono">
-                {t('extensions.manifestVersion', { version: ext.manifestVersion })}
-              </span>
-              <span
-                className={`aether-badge font-mono ${
-                  ext.enabled
-                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                    : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
-                }`}
-              >
-                {ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}
-              </span>
+    return (
+      <div
+        className={`p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
+          ext.enabled ? '' : 'opacity-80'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="w-10 h-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0 overflow-hidden">
+              {hasSafeIcon ? (
+                <img
+                  src={ext.iconUrl}
+                  alt={ext.name}
+                  onError={() => setIconFailed(true)}
+                  className="w-6 h-6 object-contain"
+                />
+              ) : (
+                <Puzzle className="w-5 h-5 text-[var(--aether-tonal-indigo)]" />
+              )}
             </div>
-            {ext.description && (
-              <p className="text-[12px] text-chrome-secondary mt-1 line-clamp-2">
-                {ext.description}
-              </p>
-            )}
-            <div className="text-[11px] text-chrome-muted mt-1.5 font-mono truncate">
-              <span className="font-sans font-medium text-chrome-secondary mr-1">
-                {t('extensions.installPath')}:
-              </span>
-              {ext.installPath}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-[13.5px] font-semibold text-chrome truncate">{ext.name}</h3>
+                <span className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-chrome-secondary">
+                  {t('extensions.version', { version: ext.version })}
+                </span>
+                <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono">
+                  {t('extensions.manifestVersion', { version: ext.manifestVersion })}
+                </span>
+                {resolvedChromiumId && (
+                  <span
+                    data-testid={`ext-chromium-id-${ext.id}`}
+                    title={resolvedChromiumId}
+                    className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-secondary font-mono text-[10.5px]"
+                  >
+                    ID: {resolvedChromiumId}
+                  </span>
+                )}
+                <span
+                  className={`aether-badge font-mono ${
+                    ext.enabled
+                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                      : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
+                  }`}
+                >
+                  {ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}
+                </span>
+              </div>
+              {ext.description && (
+                <p className="text-[12px] text-chrome-secondary mt-1 line-clamp-2">
+                  {ext.description}
+                </p>
+              )}
+              <div className="text-[11px] text-chrome-muted mt-1.5 font-mono truncate">
+                <span className="font-sans font-medium text-chrome-secondary mr-1">
+                  {t('extensions.installPath')}:
+                </span>
+                {ext.installPath}
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <ToggleSwitch
-            checked={ext.enabled}
-            onChange={(next) => onToggle(ext.id, next)}
-            ariaLabel={`${ext.name} ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
-          />
-          <button
-            type="button"
-            aria-label={`${t('extensions.remove')} ${ext.name}`}
-            title={t('extensions.remove')}
-            onClick={() => onRemove(ext.id)}
-            className="aether-btn-danger px-2.5 py-1.5 rounded-[12px] text-[11.5px]"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>{t('extensions.remove')}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="pt-2.5 border-t border-[var(--aether-border)] flex items-center gap-1.5 flex-wrap">
-        <span className="text-[11px] font-semibold text-chrome-muted mr-1">
-          {t('extensions.permissions')}:
-        </span>
-        {ext.permissions && ext.permissions.length > 0 ? (
-          ext.permissions.map((perm) => (
-            <span
-              key={perm}
-              className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[10.5px]"
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-pressed={pinned}
+              aria-label={`Pin to Toolbar: ${ext.name}`}
+              title={pinned ? 'Unpin from Toolbar' : 'Pin to Toolbar'}
+              onClick={() => onPin(ext.id, !pinned)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] text-[11.5px] font-medium transition-colors ${
+                pinned
+                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+              }`}
             >
-              {perm}
-            </span>
-          ))
-        ) : (
-          <span className="text-[11px] text-chrome-muted">{t('extensions.noPermissions')}</span>
-        )}
+              {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              <span>{pinned ? 'Pinned' : 'Pin to Toolbar'}</span>
+            </button>
+            <ToggleSwitch
+              checked={ext.enabled}
+              onChange={(next) => onToggle(ext.id, next)}
+              ariaLabel={`${ext.name} ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
+            />
+            <button
+              type="button"
+              aria-label={`${t('extensions.remove')} ${ext.name}`}
+              title={t('extensions.remove')}
+              onClick={() => onRemove(ext.id)}
+              className="aether-btn-danger px-2.5 py-1.5 rounded-[12px] text-[11.5px]"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t('extensions.remove')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-2.5 border-t border-[var(--aether-border)] flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] font-semibold text-chrome-muted mr-1">
+            {t('extensions.permissions')}:
+          </span>
+          {ext.permissions && ext.permissions.length > 0 ? (
+            ext.permissions.map((perm) => (
+              <span
+                key={perm}
+                className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[10.5px]"
+              >
+                {perm}
+              </span>
+            ))
+          ) : (
+            <span className="text-[11px] text-chrome-muted">{t('extensions.noPermissions')}</span>
+          )}
+        </div>
       </div>
-    </div>
-  );
-});
+    );
+  }
+);
 ExtensionCard.displayName = 'ExtensionCard';
 
 export const ExtensionsPage: React.FC = () => {
@@ -126,6 +176,7 @@ export const ExtensionsPage: React.FC = () => {
   const {
     extensions,
     extensionsLoading,
+    refreshExtensions,
     installUnpackedExtension,
     installArchiveExtension,
     toggleExtension,
@@ -138,6 +189,7 @@ export const ExtensionsPage: React.FC = () => {
   const [installMode, setInstallMode] = useState<InstallMode>(null);
   const [installPath, setInstallPath] = useState('');
   const [installing, setInstalling] = useState(false);
+  const [pinOverrides, setPinOverrides] = useState<Record<string, boolean>>({});
 
   const extensionsEnabled = settings.extensionsEnabled ?? true;
 
@@ -227,6 +279,23 @@ export const ExtensionsPage: React.FC = () => {
 
   const handleToggleExtension = async (id: string, enabled: boolean) => {
     await toggleExtension(id, enabled);
+  };
+
+  const handlePinExtension = async (id: string, pinned: boolean) => {
+    setPinOverrides((prev) => ({ ...prev, [id]: pinned }));
+    try {
+      if (typeof api.extensions?.pin === 'function') {
+        await api.extensions.pin(id, pinned);
+        await refreshExtensions().catch(() => {});
+      }
+    } catch {
+      setPinOverrides((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleRemoveExtension = async (id: string) => {
@@ -405,12 +474,31 @@ export const ExtensionsPage: React.FC = () => {
               <ExtensionCard
                 key={ext.id}
                 ext={ext}
+                pinned={pinOverrides[ext.id] ?? Boolean(ext.pinnedToToolbar)}
                 onToggle={(id, enabled) => void handleToggleExtension(id, enabled)}
+                onPin={(id, pinned) => void handlePinExtension(id, pinned)}
                 onRemove={(id) => void handleRemoveExtension(id)}
               />
             ))}
           </div>
         )}
+
+        {/* Honest WebView2 Capability & Chrome Web Store Notice */}
+        <div
+          data-testid="extensions-webview2-notice"
+          className="p-4 rounded-[16px] bg-[var(--aether-tonal-surface-low)] flex items-start gap-2.5 text-[11.5px] text-chrome-secondary"
+        >
+          <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
+          <div className="space-y-0.5">
+            <div className="font-semibold text-chrome">WebView2 MV3 Runtime Notice</div>
+            <p className="text-chrome-muted leading-relaxed">
+              Aether loads unpacked MV3 folders and packaged .zip / .crx archives through Windows
+              WebView2. Direct 1-click Chrome Web Store installs, automatic CWS updates, and
+              unsupported Chromium-only APIs (action popups, chrome.sidePanel, and certain
+              background hooks) are not available in WebView2.
+            </p>
+          </div>
+        </div>
 
         {/* Quiet Private Mode Footer Note */}
         <p className="text-[11.5px] text-chrome-muted pt-1">

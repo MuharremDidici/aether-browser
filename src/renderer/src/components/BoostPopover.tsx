@@ -1,16 +1,49 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Contrast, EyeOff, Info, Moon, RotateCcw, Sun, Type, Wand2 } from 'lucide-react';
 import {
+  Contrast,
+  Crosshair,
+  Download,
+  EyeOff,
+  Info,
+  Loader2,
+  Moon,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Sun,
+  Type,
+  Undo2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import {
+  isCapabilityEnabled,
+  useApi,
   useBoosts,
+  useCapabilities,
   useOverlayCore,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
-import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
+import {
+  DEFAULT_BOOST_CONFIG,
+  normalizeBoostConfig,
+  sanitizeBoostFontFamily,
+  sanitizeBoostSelector,
+  type SiteBoostConfig,
+} from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { AnchoredPopover } from './AnchoredPopover';
 import { ToggleSwitch } from './ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
+
+const BOOST_FONT_OPTIONS: ReadonlyArray<{ value: string; label?: string; labelKey?: string }> = [
+  { value: '', labelKey: 'boost.fontDefault' },
+  { value: 'Inter, system-ui, sans-serif', label: 'Inter / System Sans' },
+  { value: 'Georgia, Cambria, serif', label: 'Georgia / Serif' },
+  { value: '"JetBrains Mono", ui-monospace, monospace', label: 'JetBrains Mono' },
+  { value: '"OpenDyslexic", "Comic Sans MS", sans-serif', label: 'OpenDyslexic' },
+];
 
 function getOriginSafe(url?: string): string {
   if (!url || url.startsWith('aether://')) return '';
@@ -22,9 +55,11 @@ function getOriginSafe(url?: string): string {
 }
 
 export const BoostPopover: React.FC = () => {
+  const api = useApi();
   const { boosts, updateSiteBoost, resetSiteBoost } = useBoosts();
   const { activeTab, activeTabId } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
+  const capabilities = useCapabilities();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -36,10 +71,16 @@ export const BoostPopover: React.FC = () => {
 
   const origin = getOriginSafe(activeTab?.url);
   const current: SiteBoostConfig = (origin && boosts[origin]) || DEFAULT_BOOST_CONFIG;
+  const aiBoostEnabled = isCapabilityEnabled(capabilities, 'aiAssist');
 
   const [cssDraft, setCssDraft] = useState(current.customCss);
+  const [zapperActive, setZapperActive] = useState(false);
+  const [selectorInput, setSelectorInput] = useState('');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [generatingAi, setGeneratingAi] = useState(false);
   const cssTimerRef = useRef<number | null>(null);
   const cssTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const prevOriginRef = useRef(origin);
   const pendingCssRef = useRef<{ origin: string; config: SiteBoostConfig; tabId: string | null } | null>(null);
   const updateSiteBoostRef = useRef(updateSiteBoost);
@@ -124,9 +165,119 @@ export const BoostPopover: React.FC = () => {
     try {
       await resetSiteBoost(origin, activeTabId);
       setCssDraft('');
+      setZapperActive(false);
       showToast(t('boost.reset'), 'info');
     } catch {
       // store already handles error toast & rollback
+    }
+  };
+
+  const hiddenSelectors = current.hiddenSelectors ?? [];
+
+  const handleToggleZapper = () => {
+    if (!origin) return;
+    const next = !zapperActive;
+    setZapperActive(next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('aether:boost-zapper-toggle', {
+          detail: { origin, tabId: activeTabId, active: next },
+        })
+      );
+    }
+  };
+
+  const handleAddHiddenSelector = (rawSelector: string) => {
+    if (!origin) return;
+    const clean = sanitizeBoostSelector(rawSelector);
+    if (!clean) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
+    if (hiddenSelectors.includes(clean)) {
+      setSelectorInput('');
+      return;
+    }
+    patchBoost({ hiddenSelectors: [...hiddenSelectors, clean] });
+    setSelectorInput('');
+  };
+
+  const handleRemoveHiddenSelector = (selector: string) => {
+    if (!origin) return;
+    patchBoost({
+      hiddenSelectors: hiddenSelectors.filter((s) => s !== selector),
+    });
+  };
+
+  const handleClearHiddenSelectors = () => {
+    if (!origin) return;
+    patchBoost({ hiddenSelectors: [] });
+  };
+
+  const handleFontFamilyChange = (rawFont: string) => {
+    if (!origin) return;
+    const clean = sanitizeBoostFontFamily(rawFont);
+    patchBoost({ fontFamily: clean || null });
+  };
+
+  const handleExportBoost = () => {
+    if (!origin) return;
+    const payload = {
+      version: 2,
+      ...normalizeBoostConfig(origin, { ...current, customCss: cssDraft }),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    let hostSlug = 'site';
+    try {
+      hostSlug = new URL(origin).hostname.replace(/[^a-z0-9.-]/gi, '_');
+    } catch {
+      hostSlug = 'site';
+    }
+    a.href = url;
+    a.download = `${hostSlug}.aetherboost`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleImportBoostFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !origin) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<SiteBoostConfig>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid .aetherboost');
+      }
+      const normalized = normalizeBoostConfig(origin, parsed);
+      setCssDraft(normalized.customCss);
+      await updateSiteBoost(origin, normalized, activeTabId);
+      showToast(t('common.save'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleGenerateAiBoost = async () => {
+    if (!origin || !aiBoostEnabled || generatingAi || !aiPrompt.trim()) return;
+    if (typeof api.pilot?.generateBoost !== 'function') return;
+    setGeneratingAi(true);
+    try {
+      const res = await api.pilot.generateBoost(origin, aiPrompt.trim());
+      if (res.ok && res.css) {
+        const combinedCss = cssDraft.trim() ? `${cssDraft.trim()}\n${res.css}` : res.css;
+        setCssDraft(combinedCss);
+        patchBoost({ customCss: combinedCss });
+        setAiPrompt('');
+      } else {
+        showToast(res.error || t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setGeneratingAi(false);
     }
   };
 
@@ -275,9 +426,9 @@ export const BoostPopover: React.FC = () => {
           </div>
         </div>
 
-        {/* Font Size Scale Slider */}
+        {/* Font Size Scale & Font Family */}
         <div
-          className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-2 ${
+          className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-2.5 ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
@@ -307,15 +458,205 @@ export const BoostPopover: React.FC = () => {
             onChange={(e) => patchBoost({ fontScale: Number(e.target.value) })}
             className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
           />
+          <label className="block space-y-1 pt-1 border-t border-[var(--aether-border)]">
+            <span className="text-[11px] font-medium text-chrome-secondary block">
+              {t('boost.fontFamily')}
+            </span>
+            <select
+              aria-label={t('boost.fontFamily')}
+              disabled={isDisabled}
+              value={current.fontFamily ?? ''}
+              onChange={(e) => handleFontFamilyChange(e.target.value)}
+              className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+            >
+              {BOOST_FONT_OPTIONS.map((opt) => (
+                <option key={opt.value || 'default'} value={opt.value}>
+                  {opt.labelKey ? t(opt.labelKey) : opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
-        {/* Custom CSS Mini-Editor (200ms debounced) */}
+        {/* Element Zapper & Hidden Selectors */}
+        <div
+          className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-2 ${
+            isDisabled ? 'opacity-45 pointer-events-none' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={isDisabled}
+              aria-pressed={zapperActive}
+              onClick={handleToggleZapper}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[11.5px] font-semibold transition-colors ${
+                zapperActive
+                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-[var(--aether-tonal-surface)] text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
+              }`}
+            >
+              <Crosshair className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('boost.elementZapper')}</span>
+            </button>
+            <span className="text-[10.5px] font-mono text-chrome-muted">
+              {t('boost.hiddenElementsCount', { count: hiddenSelectors.length })}
+            </span>
+          </div>
+
+          {zapperActive && (
+            <div className="space-y-1.5">
+              <p className="text-[10.5px] text-[var(--aether-tonal-teal)]">
+                {t('boost.elementZapperActive')}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  aria-label={t('boost.elementZapper')}
+                  value={selectorInput}
+                  onChange={(e) => setSelectorInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddHiddenSelector(selectorInput);
+                    }
+                  }}
+                  placeholder=".ad-banner, #cookie-wall"
+                  className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={!selectorInput.trim()}
+                  aria-label={t('common.add')}
+                  onClick={() => handleAddHiddenSelector(selectorInput)}
+                  className="px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {hiddenSelectors.length > 0 && (
+            <div className="space-y-1 pt-1 border-t border-[var(--aether-border)]">
+              <div className="max-h-24 overflow-y-auto space-y-1">
+                {hiddenSelectors.map((sel) => (
+                  <div
+                    key={sel}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-surface)] text-[11px]"
+                  >
+                    <code className="font-mono text-chrome-secondary truncate flex-1 min-w-0">
+                      {sel}
+                    </code>
+                    <button
+                      type="button"
+                      aria-label={`${t('common.undo')}: ${sel}`}
+                      onClick={() => handleRemoveHiddenSelector(sel)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-surface-lowest)] hover:bg-[var(--aether-tonal-surface-high)] text-[10.5px] text-chrome font-medium shrink-0"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      <span>{t('common.undo')}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleClearHiddenSelectors}
+                className="text-[10.5px] font-medium text-[var(--aether-tonal-indigo)] hover:underline"
+              >
+                {t('boost.clearZapped')}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Gated AI Boost Generator (hidden when aiPosture === 'pure') */}
+        {aiBoostEnabled && (
+          <div
+            className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-1.5 ${
+              isDisabled ? 'opacity-45 pointer-events-none' : ''
+            }`}
+          >
+            <div className="aether-section-label flex items-center gap-1">
+              <Sparkles className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
+              <span>{t('boost.generateAi')}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                disabled={isDisabled || generatingAi}
+                aria-label={t('boost.aiPromptPlaceholder')}
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleGenerateAiBoost();
+                  }
+                }}
+                placeholder={t('boost.aiPromptPlaceholder')}
+                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={isDisabled || generatingAi || !aiPrompt.trim()}
+                aria-label={t('boost.generateAi')}
+                onClick={() => void handleGenerateAiBoost()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold disabled:opacity-45 shrink-0"
+              >
+                {generatingAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{t('boost.generateAi')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Custom CSS Mini-Editor (200ms debounced) + .aetherboost Export/Import */}
         <div
           className={`space-y-1.5 ${
             isDisabled ? 'opacity-45 pointer-events-none' : ''
           }`}
         >
-          <label className="aether-section-label block">{t('boost.customCss')}</label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="aether-section-label block">{t('boost.customCss')}</label>
+            <div className="flex items-center gap-1">
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".aetherboost,.json,application/json"
+                aria-label="Import .aetherboost"
+                onChange={(e) => void handleImportBoostFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isDisabled}
+                title="Export .aetherboost"
+                aria-label="Export .aetherboost"
+                onClick={handleExportBoost}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-mono text-chrome-secondary"
+              >
+                <Download className="w-3 h-3" />
+                <span>.aetherboost</span>
+              </button>
+              <button
+                type="button"
+                disabled={isDisabled}
+                title="Import .aetherboost"
+                aria-label="Import .aetherboost"
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-mono text-chrome-secondary"
+              >
+                <Upload className="w-3 h-3" />
+                <span>{t('importer.importBtn')}</span>
+              </button>
+            </div>
+          </div>
           <textarea
             ref={cssTextareaRef}
             rows={3}

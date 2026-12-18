@@ -4,12 +4,24 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Cpu,
   Globe,
+  Layers,
   Loader2,
+  Minimize2,
+  Shield,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { AetherMonogram } from './chrome/AetherMonogram';
-import type { BrowserSettings, ChromeStyleMode, DetectedBrowser, ThemeMode } from '@shared/types';
+import { PERSONA_PRESETS, normalizePersonaPreset } from '@shared/constants';
+import type {
+  BrowserSettings,
+  ChromeStyleMode,
+  DetectedBrowser,
+  PersonaPreset,
+  ThemeMode,
+} from '@shared/types';
 import {
   BookmarksActionsContext,
   SettingsDispatchContext,
@@ -34,7 +46,7 @@ const TOTAL_STEPS = 3;
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClose }) => {
   const api = useApi();
-  const { settings } = useSettingsCore();
+  const { settings, applyPersonaPreset } = useSettingsCore();
   const settingsDispatch = useContext(SettingsDispatchContext);
   const bookmarksActions = useContext(BookmarksActionsContext);
   const { showToast } = useToast();
@@ -44,6 +56,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const [dismissed, setDismissed] = useState(false);
   const [step, setStep] = useState(0);
   const [finishing, setFinishing] = useState(false);
+  const [applyingPersona, setApplyingPersona] = useState<PersonaPreset | null>(null);
 
   const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowser[]>([]);
   const [detectingBrowsers, setDetectingBrowsers] = useState(false);
@@ -113,6 +126,49 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     void updateSettings({ theme: themeId }).catch(() => {
       showToast(t('common.actionFailed'), 'error');
     });
+  };
+
+  const handleSelectPersona = async (presetId: PersonaPreset) => {
+    if (applyingPersona) return;
+    setApplyingPersona(presetId);
+    try {
+      if (applyPersonaPreset) {
+        await applyPersonaPreset(presetId);
+      } else {
+        const meta = PERSONA_PRESETS.find((p) => p.id === presetId);
+        await updateSettings({
+          personaPreset: presetId,
+          ...(meta ? { aiPosture: meta.capabilities.aiPosture, chromeStyle: meta.capabilities.chromeStyle } : {}),
+        });
+      }
+      const meta = PERSONA_PRESETS.find((p) => p.id === presetId);
+      if (meta) {
+        showToast(t('persona.switchToast', { name: t(meta.labelKey) }), 'success');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setApplyingPersona(null);
+    }
+  };
+
+  const activePersona = normalizePersonaPreset(settings.personaPreset);
+
+  const renderPersonaIcon = (id: PersonaPreset) => {
+    switch (id) {
+      case 'minimal':
+        return <Minimize2 className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />;
+      case 'spatial':
+        return <Layers className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />;
+      case 'privacy':
+        return <Shield className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />;
+      case 'gamer':
+        return <Cpu className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />;
+      case 'ai-studio':
+        return <Sparkles className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />;
+      default:
+        return <Minimize2 className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />;
+    }
   };
 
   const handleSelectLayout = (layout: ChromeStyleMode, tabLayout: 'horizontal' | 'vertical') => {
@@ -276,6 +332,79 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       <div className="p-5 space-y-5">
         {step === 0 && (
           <>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                  {t('persona.title')}
+                </div>
+                <span className="text-[10.5px] text-chrome-muted">
+                  {t('persona.zeroBloatNote')}
+                </span>
+              </div>
+              <p className="text-[11px] text-chrome-muted leading-snug">
+                {t('persona.subtitle')}
+              </p>
+              <div
+                role="group"
+                aria-label={t('persona.title')}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+              >
+                {PERSONA_PRESETS.map((preset) => {
+                  const active = activePersona === preset.id;
+                  const aiLabel =
+                    preset.capabilities.aiPosture === 'pure'
+                      ? t('pilot.posturePure')
+                      : preset.capabilities.aiPosture === 'pilot'
+                        ? t('pilot.posturePilot')
+                        : t('pilot.postureAssist');
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-persona-preset={preset.id}
+                      aria-pressed={active}
+                      disabled={applyingPersona !== null}
+                      onClick={() => void handleSelectPersona(preset.id)}
+                      className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-[14px] text-left transition-colors shadow-[var(--aether-shadow-rest)] ${
+                        active
+                          ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-2 ring-[var(--aether-tonal-indigo)]'
+                          : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          {renderPersonaIcon(preset.id)}
+                          <span
+                            className={`text-[12px] font-semibold truncate ${
+                              active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
+                            }`}
+                          >
+                            {t(preset.labelKey)}
+                          </span>
+                        </span>
+                        {active && (
+                          <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+                        )}
+                      </div>
+                      <p className="text-[10.5px] text-chrome-muted leading-snug line-clamp-2">
+                        {t(preset.descKey)}
+                      </p>
+                      <div className="flex items-center gap-1 pt-0.5 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-[9.5px] font-mono text-chrome-secondary">
+                          {preset.capabilities.chromeStyle === 'spatial'
+                            ? t('onboarding.layoutSpatial')
+                            : t('onboarding.layoutIsland')}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[9.5px] font-mono">
+                          {aiLabel}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="space-y-2">
               <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.languageLabel')}</div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">

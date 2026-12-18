@@ -4,11 +4,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Download,
   Eye,
   EyeOff,
   KeyRound,
+  Link2,
   Lock,
   RefreshCw,
   Server,
@@ -16,6 +18,7 @@ import {
   Unplug,
   Upload,
 } from 'lucide-react';
+import type { ByocProvider, SyncTier } from '@shared/types';
 import type { SyncCollectionsConfig, SyncStatus } from '@shared/security-types';
 
 type ExtendedSyncCollectionsConfig = SyncCollectionsConfig & {
@@ -52,6 +55,15 @@ const DEFAULT_SYNC_STATUS: SyncStatus = {
 };
 
 const MIN_SYNC_PASSPHRASE_LENGTH = 12;
+
+const BYOC_PROVIDERS: ReadonlyArray<{ id: ByocProvider; label: string }> = [
+  { id: 'onedrive', label: 'OneDrive' },
+  { id: 'icloud', label: 'iCloud Drive' },
+  { id: 'gdrive', label: 'Google Drive' },
+  { id: 'dropbox', label: 'Dropbox' },
+  { id: 's3', label: 'S3' },
+  { id: 'webdav', label: 'WebDAV' },
+];
 
 function isValidHttpsEndpointClient(raw: string): boolean {
   const trimmed = raw.trim();
@@ -99,6 +111,12 @@ export const SyncSection: React.FC<{
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [selectedTier, setSelectedTier] = useState<SyncTier>('tier1-spake2');
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [pairingExpiresAt, setPairingExpiresAt] = useState<number | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [byocProvider, setByocProvider] = useState<ByocProvider>('onedrive');
+  const [byocPath, setByocPath] = useState('');
   const didInitAdvancedRef = useRef(false);
 
   useEffect(() => {
@@ -109,6 +127,8 @@ export const SyncSection: React.FC<{
         if (!active) return;
         setStatus(next);
         setEndpointUrl(next.endpointUrl ?? '');
+        if (next.tier) setSelectedTier(next.tier);
+        if (next.byocProvider) setByocProvider(next.byocProvider);
         if (!didInitAdvancedRef.current) {
           didInitAdvancedRef.current = true;
           if (next.configured) {
@@ -121,6 +141,8 @@ export const SyncSection: React.FC<{
     const unsub = api.on.syncStatusUpdated((next) => {
       if (!active) return;
       setStatus(next);
+      if (next.tier) setSelectedTier(next.tier);
+      if (next.byocProvider) setByocProvider(next.byocProvider);
       setEndpointUrl((prev) => (prev === '' && next.endpointUrl ? next.endpointUrl : prev));
     });
     return () => {
@@ -334,9 +356,90 @@ export const SyncSection: React.FC<{
       setRecoveryInput('');
       setEndpointUrl('');
       setBearerToken('');
+      setPairingCode(null);
+      setPairingExpiresAt(null);
+      setJoinCodeInput('');
       setConfirmDisconnect(false);
       setAdvancedOpen(false);
       showToast(t('sync.disconnectedToast'), 'info');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSelectTier = async (tier: SyncTier) => {
+    setSelectedTier(tier);
+    if (typeof api.sync.setTier !== 'function') return;
+    try {
+      const next = await api.sync.setTier(
+        tier,
+        tier === 'tier2-byoc'
+          ? { byocProvider, byocPath: byocPath.trim() || undefined }
+          : tier === 'tier3-byos'
+            ? { endpointUrl: endpointUrl.trim() || undefined }
+            : undefined
+      );
+      setStatus(next);
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleCreatePairing = async () => {
+    if (busyAction || typeof api.sync.createPairing !== 'function') return;
+    setBusyAction('create-pairing');
+    try {
+      const res = await api.sync.createPairing();
+      if (res.ok && res.code) {
+        setPairingCode(res.code);
+        setPairingExpiresAt(res.expiresAt ?? null);
+      } else {
+        showToast(res.error ?? t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleJoinPairing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = joinCodeInput.trim().toUpperCase();
+    if (!clean || busyAction || typeof api.sync.joinPairing !== 'function') return;
+    setBusyAction('join-pairing');
+    try {
+      const res = await api.sync.joinPairing(clean);
+      setStatus(res.status);
+      if (res.ok) {
+        setJoinCodeInput('');
+        setPairingCode(null);
+        showToast(t('sync.pairSuccessToast'), 'success');
+        onSettingSaved?.();
+      } else {
+        showToast(res.error ?? t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyByoc = async () => {
+    if (busyAction || typeof api.sync.setTier !== 'function') return;
+    setBusyAction('byoc');
+    try {
+      const next = await api.sync.setTier('tier2-byoc', {
+        byocProvider,
+        byocPath: byocPath.trim() || undefined,
+      });
+      setStatus(next);
+      onSettingSaved?.();
+      showToast(t('settings.savedToast'), 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {
@@ -442,6 +545,165 @@ export const SyncSection: React.FC<{
           {status.lastError}
         </div>
       )}
+
+      {/* 3-Tier Sync v2 Transport Selector (Tier 1 SPAKE2 / Tier 2 BYOC / Tier 3 BYOS) */}
+      <SettingCard title={t('sync.tierLabel')}>
+        <div
+          role="group"
+          aria-label={t('sync.tierLabel')}
+          className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}
+        >
+          {(
+            [
+              {
+                id: 'tier1-spake2' as SyncTier,
+                title: t('sync.tier1Spake2'),
+                desc: t('sync.tier1Desc'),
+              },
+              {
+                id: 'tier2-byoc' as SyncTier,
+                title: t('sync.tier2Byoc'),
+                desc: t('sync.tier2Desc'),
+              },
+              {
+                id: 'tier3-byos' as SyncTier,
+                title: t('sync.tier3Byos'),
+                desc: t('sync.tier3Desc'),
+              },
+            ] as const
+          ).map((tierOpt) => {
+            const active = selectedTier === tierOpt.id;
+            return (
+              <button
+                key={tierOpt.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => void handleSelectTier(tierOpt.id)}
+                className={`flex flex-col gap-1 p-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
+                  active
+                    ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
+                    : 'hover:bg-[var(--aether-tonal-surface)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`text-[12px] font-semibold ${
+                      active ? 'text-[var(--aether-tonal-indigo)]' : 'text-chrome'
+                    }`}
+                  >
+                    {tierOpt.title}
+                  </span>
+                  {active && <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />}
+                </div>
+                <p className="text-[11px] text-chrome-muted leading-snug">{tierOpt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tier 1: Account-Free SPAKE2 6-char Pairing */}
+        {selectedTier === 'tier1-spake2' && (
+          <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleCreatePairing()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {t('sync.pairCreateBtn')}
+              </button>
+              {pairingCode && (
+                <div
+                  data-testid="sync-pairing-code"
+                  className="inline-flex items-center gap-2 px-3 py-1 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[13px] font-bold tracking-widest"
+                >
+                  <span>{pairingCode}</span>
+                  {pairingExpiresAt && (
+                    <span className="text-[10px] font-normal opacity-80">
+                      {new Date(pairingExpiresAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleJoinPairing(e)} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                maxLength={6}
+                value={joinCodeInput}
+                onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                placeholder={t('sync.pairJoinPlaceholder')}
+                aria-label={t('sync.pairCodeLabel')}
+                className="flex-1 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12.5px] font-mono uppercase tracking-widest outline-none"
+              />
+              <button
+                type="submit"
+                disabled={joinCodeInput.trim().length < 6 || busyAction !== null}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50"
+              >
+                <Link2 className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                {t('sync.pairJoinBtn')}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Tier 2: BYOC Cloud Provider */}
+        {selectedTier === 'tier2-byoc' && (
+          <div className="pt-2.5 border-t border-[var(--aether-border)] space-y-2.5">
+            <div className="text-[11.5px] font-medium text-chrome-secondary">
+              {t('sync.byocProviderLabel')}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {BYOC_PROVIDERS.map((prov) => {
+                const active = byocProvider === prov.id;
+                return (
+                  <button
+                    key={prov.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setByocProvider(prov.id)}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-[12px] text-[12px] font-medium transition-colors shadow-[var(--aether-shadow-rest)] ${
+                      active
+                        ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                        : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome'
+                    }`}
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{prov.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={byocPath}
+                onChange={(e) => setByocPath(e.target.value)}
+                placeholder={
+                  byocProvider === 's3' || byocProvider === 'webdav'
+                    ? 'https://bucket.example.com/aether-sync'
+                    : 'AetherSync/vault-delta.aethersync'
+                }
+                aria-label={t('sync.byocProviderLabel')}
+                className="flex-1 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
+              />
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleApplyByoc()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                {t('common.save')}
+              </button>
+            </div>
+          </div>
+        )}
+      </SettingCard>
 
       {/* Step 1: Recovery Key or Passphrase */}
       <SettingCard
