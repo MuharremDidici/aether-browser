@@ -200,6 +200,100 @@ pub fn clear_tab_thumbnails() {
     }
 }
 
+const MAX_EXTENSION_ICON_BYTES: usize = 512 * 1024;
+const MAX_EXTENSION_ICON_ENTRIES: usize = 256;
+
+type ExtensionIconEntry = (Vec<u8>, &'static str);
+type ExtensionIconMap = HashMap<String, ExtensionIconEntry>;
+
+static EXTENSION_ICON_CACHE: OnceLock<Mutex<ExtensionIconMap>> = OnceLock::new();
+
+fn extension_icon_cache() -> &'static Mutex<ExtensionIconMap> {
+    EXTENSION_ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_valid_extension_asset_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+fn extension_icon_mime_type(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "svg" => Some("image/svg+xml"),
+        "webp" => Some("image/webp"),
+        "ico" => Some("image/x-icon"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// Validates strict canonical containment of `rel_icon_path` inside `install_root`, caches its bytes,
+/// and returns `"aether-chrome://localhost/ext-icon/<ext_id>"`.
+#[allow(dead_code)]
+pub fn register_extension_icon_from_install_dir(
+    ext_id: &str,
+    install_root: &std::path::Path,
+    rel_icon_path: &str,
+) -> Option<String> {
+    if !is_valid_extension_asset_id(ext_id) {
+        return None;
+    }
+    let clean_rel = rel_icon_path.trim().trim_start_matches(['/', '\\']);
+    if clean_rel.is_empty() {
+        return None;
+    }
+    let candidate = install_root.join(clean_rel);
+    let canon_root = std::fs::canonicalize(install_root).ok()?;
+    let canon_cand = std::fs::canonicalize(&candidate).ok()?;
+    if canon_cand == canon_root || !canon_cand.starts_with(&canon_root) || !canon_cand.is_file() {
+        return None;
+    }
+    let mime = extension_icon_mime_type(&canon_cand)?;
+    let meta = std::fs::metadata(&canon_cand).ok()?;
+    if meta.len() == 0 || meta.len() as usize > MAX_EXTENSION_ICON_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&canon_cand).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_EXTENSION_ICON_BYTES {
+        return None;
+    }
+    if let Ok(mut cache) = extension_icon_cache().lock() {
+        if cache.len() >= MAX_EXTENSION_ICON_ENTRIES && !cache.contains_key(ext_id) {
+            if let Some(evict_key) = cache.keys().next().cloned() {
+                cache.remove(&evict_key);
+            }
+        }
+        cache.insert(ext_id.to_string(), (bytes, mime));
+    }
+    Some(format!("aether-chrome://localhost/ext-icon/{ext_id}"))
+}
+
+#[allow(dead_code)]
+pub fn remove_extension_icon(ext_id: &str) {
+    if !is_valid_extension_asset_id(ext_id) {
+        return;
+    }
+    if let Ok(mut cache) = extension_icon_cache().lock() {
+        cache.remove(ext_id);
+    }
+}
+
+fn get_cached_extension_icon(ext_id: &str) -> Option<(Vec<u8>, &'static str)> {
+    extension_icon_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(ext_id).cloned())
+}
+
 fn get_cached_tab_thumbnail(tab_id: &str) -> Option<Vec<u8>> {
     thumbnail_cache()
         .lock()
@@ -424,6 +518,31 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header("X-Content-Type-Options", "nosniff")
             .header("Content-Security-Policy", CHROME_CSP)
             .body(std::borrow::Cow::Borrowed(b"Thumbnail not found" as &[u8]))
+            .unwrap_or_else(|_| internal_error_response());
+    }
+
+    if let Some(ext_id) = lookup.strip_prefix("ext-icon/") {
+        if is_valid_extension_asset_id(ext_id) {
+            if let Some((bytes, mime)) = get_cached_extension_icon(ext_id) {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, mime)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", CHROME_CSP)
+                    .body(std::borrow::Cow::Owned(bytes))
+                    .unwrap_or_else(|_| internal_error_response());
+            }
+        }
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", CHROME_CSP)
+            .body(std::borrow::Cow::Borrowed(
+                b"Extension icon not found" as &[u8],
+            ))
             .unwrap_or_else(|_| internal_error_response());
     }
 

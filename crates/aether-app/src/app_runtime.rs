@@ -921,6 +921,59 @@ impl AppRuntime {
         loaded
     }
 
+    #[allow(dead_code)]
+    pub fn set_extension_pinned(
+        &self,
+        id: &str,
+        pinned: bool,
+    ) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        let Some(entry) = next.extensions.iter_mut().find(|e| e.id == id) else {
+            return Err(format!("Extension not found: {id}"));
+        };
+        entry.pinned_to_toolbar = pinned;
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    #[allow(dead_code)]
+    pub fn record_extension_chromium_id(
+        &self,
+        ext_id: &str,
+        profile_key: &str,
+        chromium_id: &str,
+    ) -> Option<ExtensionsManifest> {
+        if chromium_id.trim().is_empty() || profile_key.trim().is_empty() {
+            return None;
+        }
+        let mut next = self.get_extensions();
+        let entry = next
+            .extensions
+            .iter_mut()
+            .find(|e| e.id == ext_id || e.install_path == ext_id)?;
+        let mut changed = false;
+        if entry.chromium_id.as_deref() != Some(chromium_id) && entry.chromium_id.is_none() {
+            entry.chromium_id = Some(chromium_id.to_string());
+            changed = true;
+        }
+        if entry
+            .chromium_ids_by_profile
+            .get(profile_key)
+            .map(String::as_str)
+            != Some(chromium_id)
+        {
+            entry
+                .chromium_ids_by_profile
+                .insert(profile_key.to_string(), chromium_id.to_string());
+            changed = true;
+        }
+        if !changed {
+            return None;
+        }
+        self.set_extensions(next.clone()).ok()?;
+        Some(next)
+    }
+
     // --- Shared WebView2 Tab Environment Manager ---
 
     #[allow(dead_code)]

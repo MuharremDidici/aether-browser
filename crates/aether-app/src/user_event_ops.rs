@@ -550,6 +550,65 @@ pub(crate) fn handle_user_event_ops(
                     .on_inline_autofill_requested(&tab_id, &origin, &kind);
             }
         }
+        UserEvent::ExtensionRegisteredInProfile {
+            ext_id,
+            profile_key,
+            chromium_id,
+        } => {
+            let changed_manifest =
+                state
+                    .runtime
+                    .record_extension_chromium_id(&ext_id, &profile_key, &chromium_id);
+            let current_manifest = changed_manifest
+                .clone()
+                .unwrap_or_else(|| state.runtime.get_extensions());
+            if let Some(ext) = current_manifest.get(&ext_id) {
+                if !ext.enabled {
+                    for bw in state.windows.values() {
+                        bw.engine
+                            .toggle_extension_on_profile(ext, &profile_key, false);
+                    }
+                }
+            }
+            if let Some(manifest) = changed_manifest {
+                let payload = serde_json::json!(manifest);
+                for bw in state.windows.values() {
+                    bw.engine.emit("event:extensions-updated", payload.clone());
+                }
+            }
+        }
+        UserEvent::ExtensionPickerCompleted {
+            ipc_id,
+            window_id,
+            ext,
+        } => match state.runtime.upsert_extension(ext.clone()) {
+            Ok(manifest) => {
+                if let Some(bw) = state.windows.get_mut(&window_id) {
+                    bw.engine.register_extension_with_live_webviews(
+                        &ext.id,
+                        std::path::Path::new(&ext.install_path),
+                    );
+                    bw.engine
+                        .emit("event:extensions-updated", serde_json::json!(manifest));
+                }
+                let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: serde_json::json!({
+                        "canceled": false,
+                        "extension": ext,
+                        "manifest": manifest,
+                    }),
+                });
+            }
+            Err(err) => {
+                let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: false,
+                    payload: serde_json::json!(err),
+                });
+            }
+        },
         _ => {}
     }
 }

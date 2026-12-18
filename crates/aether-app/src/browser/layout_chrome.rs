@@ -3,8 +3,10 @@
 use super::{BrowserEngine, DetachedWindowPayload, WebViewVisualState};
 use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::layout::{compute_single_bounds, compute_split_bounds};
+use aether_core::layout::compute_single_bounds;
 use aether_core::models::{ChromeLayoutInsets, WindowState, INTERNAL_PROTOCOL};
+use aether_shell_native::compute_split_bounds_n;
+use aether_shell_native::layout::SPLIT_DIVIDER_WIDTH;
 use serde_json::{json, Value};
 use tao::dpi::PhysicalSize;
 use tao::window::Window;
@@ -36,14 +38,7 @@ impl BrowserEngine {
     pub(super) fn visible_tab_ids(&self) -> Vec<String> {
         let mut visible_ids = Vec::new();
         if self.split_view.enabled {
-            if let Some(ref l) = self.split_view.left_tab_id {
-                visible_ids.push(l.clone());
-            }
-            if let Some(ref r) = self.split_view.right_tab_id {
-                if !visible_ids.contains(r) {
-                    visible_ids.push(r.clone());
-                }
-            }
+            visible_ids = self.split_pane_tab_ids();
         } else if let Some(ref active) = self.active_tab_id {
             visible_ids.push(active.clone());
         }
@@ -139,15 +134,20 @@ impl BrowserEngine {
             self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
 
         if self.split_view.enabled {
-            let split =
-                compute_split_bounds(logical_w, logical_h, eff_insets, self.split_view.ratio, 6);
-            if let Some(left_id) = self.split_view.left_tab_id.clone() {
-                self.show_tab_at_logical(&left_id, split.left, eff_scale);
-            }
-            if let Some(right_id) = self.split_view.right_tab_id.clone() {
-                if self.split_view.right_tab_id != self.split_view.left_tab_id {
-                    self.show_tab_at_logical(&right_id, split.right, eff_scale);
-                }
+            let bounds_n = compute_split_bounds_n(
+                logical_w,
+                logical_h,
+                eff_insets,
+                self.split_view.layout,
+                self.split_view.ratio,
+                self.split_view.secondary_ratio,
+                self.split_view.cross_ratio,
+                SPLIT_DIVIDER_WIDTH as i32,
+                self.is_ui_rtl(),
+            );
+            let pane_ids = self.split_pane_tab_ids();
+            for (tab_id, rect) in pane_ids.iter().zip(bounds_n.panes.iter()) {
+                self.show_tab_at_logical(tab_id, *rect, eff_scale);
             }
         } else if let Some(active_id) = self.active_tab_id.clone() {
             let bounds = compute_single_bounds(logical_w, logical_h, eff_insets);

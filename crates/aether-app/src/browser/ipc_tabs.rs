@@ -689,6 +689,7 @@ impl BrowserEngine {
             right_tab_id: Some(new_tab.id),
             active_pane: "right".into(),
             ratio: self.split_view.ratio,
+            ..Default::default()
         };
         self.layout_webviews(window);
         self.sync_window_title(window);
@@ -1441,6 +1442,72 @@ impl BrowserEngine {
                 self.persist_session();
                 Ok(json!(updated))
             }
+            "tab:set-pin-tier" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let id = obj
+                    .and_then(|o| {
+                        o.get("tabId")
+                            .or_else(|| o.get("id"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 0));
+                let tier = obj
+                    .and_then(|o| {
+                        o.get("pinTier")
+                            .or_else(|| o.get("tier"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 1));
+                let normalized = match tier.trim() {
+                    "essential" | "workspace" | "none" => tier.trim().to_string(),
+                    other => {
+                        return Some(Err(format!("Invalid pin tier: {other}")));
+                    }
+                };
+                let container_id = obj
+                    .and_then(|o| o.get("essentialContainerId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
+                    t.pin_tier = normalized.clone();
+                    t.is_pinned = normalized != "none";
+                    if let Some(cid) = container_id {
+                        t.essential_container_id = Some(cid);
+                    }
+                    t.clone()
+                });
+                self.emit_tabs_now();
+                self.persist_session();
+                Ok(json!(updated))
+            }
+            "tab:set-folder" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let id = obj
+                    .and_then(|o| {
+                        o.get("tabId")
+                            .or_else(|| o.get("id"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 0));
+                let folder_id = obj
+                    .and_then(|o| o.get("folderId").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        let s = arg_str(args, 1);
+                        (!s.trim().is_empty()).then_some(s)
+                    });
+                let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
+                    t.folder_id = folder_id.clone();
+                    t.clone()
+                });
+                self.emit_tabs_now();
+                self.persist_session();
+                Ok(json!(updated))
+            }
             "tab:mute-toggle" => {
                 let id = arg_str(args, 0);
                 let mut muted = false;
@@ -2080,6 +2147,10 @@ mod tests {
             parent_tab_id: None,
             scroll_y: None,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }
     }
 
