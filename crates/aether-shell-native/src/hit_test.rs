@@ -288,6 +288,22 @@ pub fn hit_test_shell_logical(
     hit_test_shell(layout, phys_x, phys_y)
 }
 
+/// Returns the 0-based index of the split-view pane containing `(logical_x, logical_y)`.
+pub fn hit_test_split_pane_n(
+    panes: &[aether_core::layout::Rect],
+    logical_x: i32,
+    logical_y: i32,
+) -> Option<usize> {
+    panes.iter().position(|r| {
+        r.width > 0
+            && r.height > 0
+            && logical_x >= r.x
+            && logical_x < r.x.saturating_add(r.width)
+            && logical_y >= r.y
+            && logical_y < r.y.saturating_add(r.height)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -485,20 +501,4 @@ mod tests {
         assert_eq!(hit_test_resize_border(-1, 0, 1280, 800, 1.0), None);
         assert_eq!(hit_test_resize_border(0, 0, 0, 0, 1.0), None);
     }
-}
-
-/// Returns the 0-based index of the split-view pane containing `(logical_x, logical_y)`.
-pub fn hit_test_split_pane_n(
-    panes: &[aether_core::layout::Rect],
-    logical_x: i32,
-    logical_y: i32,
-) -> Option<usize> {
-    panes.iter().position(|r| {
-        r.width > 0
-            && r.height > 0
-            && logical_x >= r.x
-            && logical_x < r.x.saturating_add(r.width)
-            && logical_y >= r.y
-            && logical_y < r.y.saturating_add(r.height)
-    })
 }

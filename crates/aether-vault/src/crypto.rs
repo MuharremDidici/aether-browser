@@ -316,16 +316,7 @@ impl DecryptedVaultData {
 
     /// Transfers ownership of all six decrypted collections out of this guard (leaving empty maps
     /// for `Drop`).
-    pub(crate) fn take_all(
-        &mut self,
-    ) -> (
-        HashMap<String, VaultEntry>,
-        HashMap<String, VaultCard>,
-        HashMap<String, VaultAddress>,
-        HashMap<String, VaultPasskeyEntry>,
-        HashMap<String, VaultSshKey>,
-        HashMap<String, VaultApiSecret>,
-    ) {
+    pub(crate) fn take_all(&mut self) -> DecryptedVaultMaps {
         (
             std::mem::take(&mut self.entries),
             std::mem::take(&mut self.cards),
@@ -346,6 +337,15 @@ impl DecryptedVaultData {
         zeroize_api_secrets_map(&mut self.api_secrets);
     }
 }
+
+pub(crate) type DecryptedVaultMaps = (
+    HashMap<String, VaultEntry>,
+    HashMap<String, VaultCard>,
+    HashMap<String, VaultAddress>,
+    HashMap<String, VaultPasskeyEntry>,
+    HashMap<String, VaultSshKey>,
+    HashMap<String, VaultApiSecret>,
+);
 
 impl Drop for DecryptedVaultData {
     fn drop(&mut self) {
