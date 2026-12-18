@@ -8,7 +8,12 @@ import {
   useSettingsCore,
   useTabsCore,
 } from '../../store/useBrowserStore';
-import { getIslandColor, getTabIslandKey, useTabIslands } from '../../store/tabIslands';
+import {
+  getIslandColor,
+  getTabIslandKey,
+  getVisibleTabStripTabs,
+  useTabIslands,
+} from '../../store/tabIslands';
 import { startWindowDrag } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../../hooks/useTabDrag';
@@ -45,6 +50,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     const {
       tabs,
       workspaceTabs,
+      tabStripScope,
+      lockedWorkspaceIds,
       activeTabId,
       tabGroups,
       workspaces,
@@ -94,10 +101,34 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
 
     useEffect(() => clearHoverTimer, [clearHoverTimer]);
 
+    const effectiveScope =
+      settings.tabStripScope === 'unified' || tabStripScope === 'unified'
+        ? 'unified'
+        : 'workspace';
+    const lockedIdSet = useMemo(
+      () => new Set(lockedWorkspaceIds ?? []),
+      [lockedWorkspaceIds]
+    );
+    const isUnifiedStrip = Boolean(
+      effectiveScope === 'unified' &&
+        activeWorkspace &&
+        !activeWorkspace.isPrivate &&
+        !activeWorkspace.strictIsolation &&
+        !activeWorkspace.lockedByBiometric &&
+        !lockedIdSet.has(activeWorkspace.id)
+    );
+    const stripTabs = useMemo(
+      () =>
+        isUnifiedStrip
+          ? getVisibleTabStripTabs(tabs, workspaces, activeWorkspaceId, 'unified', lockedIdSet)
+          : workspaceTabs,
+      [isUnifiedStrip, tabs, workspaces, activeWorkspaceId, lockedIdSet, workspaceTabs]
+    );
+
     useEffect(() => {
-      const validIds = new Set(workspaceTabs.map((tab) => tab.id));
+      const validIds = new Set(stripTabs.map((tab) => tab.id));
       pruneTabSelection(validIds);
-    }, [workspaceTabs]);
+    }, [stripTabs]);
 
     useEffect(() => {
       const onBlur = () => {
@@ -119,6 +150,13 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     const workspaceColorHex = activeWorkspace
       ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
       : '#2563eb';
+    const workspaceColorById = useMemo(() => {
+      const map = new Map<string, string>();
+      for (const ws of workspaces) {
+        map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+      }
+      return map;
+    }, [workspaces]);
 
     const handleReorder = useCallback(
       async (fromId: string, toId: string, placeAfter: boolean) => {
@@ -242,10 +280,10 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
       return map;
     }, [tabGroups, activeWorkspaceId]);
 
-    const pinnedTabs = useMemo(() => workspaceTabs.filter((tab) => tab.isPinned), [workspaceTabs]);
+    const pinnedTabs = useMemo(() => stripTabs.filter((tab) => tab.isPinned), [stripTabs]);
     const unpinnedTabs = useMemo(
-      () => workspaceTabs.filter((tab) => !tab.isPinned),
-      [workspaceTabs]
+      () => stripTabs.filter((tab) => !tab.isPinned),
+      [stripTabs]
     );
     const pinnedIds = useMemo(() => pinnedTabs.map((tab) => tab.id), [pinnedTabs]);
 
@@ -335,7 +373,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     }, [
       syncScrollButtons,
       clearHoverTimer,
-      workspaceTabs.length,
+      stripTabs.length,
       visibleUnpinnedIds,
       pinnedIds.length,
       collapsedIslands,
@@ -350,7 +388,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
         inline: 'nearest',
         block: 'nearest',
       });
-    }, [activeTabId, workspaceTabs.length, ecoReducedMotion]);
+    }, [activeTabId, stripTabs.length, ecoReducedMotion]);
 
     const handleActivate = useCallback(
       (id: string) => {
@@ -545,7 +583,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 capsule={capsule}
                 reducedMotion={ecoReducedMotion}
                 groupColorHex={hex}
-                workspaceColorHex={workspaceColorHex}
+                workspaceColorHex={workspaceColorById.get(segTab.workspaceId) ?? workspaceColorHex}
+                unifiedMode={isUnifiedStrip}
                 onActivate={handleActivate}
                 onMultiSelect={handleMultiSelect}
                 onClose={handleClose}
@@ -689,7 +728,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                       capsule={capsule}
                       reducedMotion={ecoReducedMotion}
                       islandColorHex={colorHex}
-                      workspaceColorHex={workspaceColorHex}
+                      workspaceColorHex={workspaceColorById.get(it.workspaceId) ?? workspaceColorHex}
+                      unifiedMode={isUnifiedStrip}
                       onActivate={handleActivate}
                       onMultiSelect={handleMultiSelect}
                       onClose={handleClose}
@@ -731,7 +771,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             variant="horizontal"
             capsule={capsule}
             reducedMotion={ecoReducedMotion}
-            workspaceColorHex={workspaceColorHex}
+            workspaceColorHex={workspaceColorById.get(tab.workspaceId) ?? workspaceColorHex}
+            unifiedMode={isUnifiedStrip}
             onActivate={handleActivate}
             onMultiSelect={handleMultiSelect}
             onClose={handleClose}
@@ -793,6 +834,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
       toggleIslandCollapsed,
       ungroupIslandDomain,
       workspaceColorHex,
+      workspaceColorById,
+      isUnifiedStrip,
       handleActivate,
       handleMultiSelect,
       handleClose,
@@ -831,7 +874,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 variant="horizontal"
                 capsule={capsule}
                 reducedMotion={ecoReducedMotion}
-                workspaceColorHex={workspaceColorHex}
+                workspaceColorHex={workspaceColorById.get(tab.workspaceId) ?? workspaceColorHex}
+                unifiedMode={isUnifiedStrip}
                 onActivate={handleActivate}
                 onMultiSelect={handleMultiSelect}
                 onClose={handleClose}
@@ -870,6 +914,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
         splitView,
         ecoReducedMotion,
         workspaceColorHex,
+        workspaceColorById,
+        isUnifiedStrip,
         handleActivate,
         handleMultiSelect,
         handleClose,
