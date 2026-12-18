@@ -3,7 +3,7 @@ use crate::browser::{
     SHIELD_SNAPSHOT_FILE,
 };
 use crate::events::UserEvent;
-use crate::limiter::{self, CpuLimiter};
+use crate::limiter::CpuLimiter;
 use crate::locale_strings::GLOBAL_LOCALE;
 pub use crate::locale_strings::{current_global_locale, LocaleStrings};
 use crate::translator;
@@ -65,20 +65,23 @@ impl SharedShield {
     }
 }
 
+const ZOOM_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+
 /// Shared process-wide application state referenced across all in-process `BrowserWindow`s.
 pub struct AppRuntime {
     pub base_data_dir: PathBuf,
     pub data_dir: PathBuf,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub profile_id: String,
     pub storage: Arc<Mutex<StorageManager>>,
     pub profiles: Mutex<ProfilesManifest>,
-    pub extensions: Mutex<ExtensionsManifest>,
+    pub extensions: Arc<Mutex<ExtensionsManifest>>,
     pub tab_env_config: Mutex<TabEnvConfig>,
     tab_env_manager: Mutex<Option<Arc<Mutex<SharedTabEnvManager>>>>,
     pub vault: Arc<Mutex<PasswordVault>>,
     pub vault_kdf_lock: Arc<Mutex<()>>,
     pub vault_write_gen: Arc<AtomicU64>,
+    pub vault_pw_change_in_flight: Arc<AtomicBool>,
     pub shield: Arc<SharedShield>,
     pub hibernation: Arc<Mutex<HibernationEngine>>,
     pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
@@ -92,6 +95,8 @@ pub struct AppRuntime {
     pub locale_strings: Arc<Mutex<LocaleStrings>>,
     pub origin_zooms: Arc<Mutex<HashMap<String, f64>>>,
     pub origin_zooms_save_lock: Arc<Mutex<()>>,
+    origin_zooms_dirty: Arc<AtomicBool>,
+    origin_zooms_worker_active: Arc<AtomicBool>,
     pub telemetry_tx: Sender<TelemetryJob>,
     pub shared_coalesced_dirty: Arc<AtomicBool>,
     pub shared_telemetry_active: Arc<AtomicBool>,
@@ -100,12 +105,7 @@ pub struct AppRuntime {
     pub effective_proxy_port: Arc<AtomicU16>,
     pub update_check_in_flight: Arc<AtomicBool>,
     pub update_download_in_flight: Arc<AtomicBool>,
-    /// Retained for WebView2 arg hardening tests; active tabs now configure args via `SharedTabEnvManager`.
-    #[allow(dead_code)]
-    pub external_webview2_args: bool,
-    #[allow(dead_code)]
-    pub hardware_acceleration: bool,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub tab_args: String,
     pub profile_locked: bool,
     pub unclean_shutdown_at_start: bool,
@@ -118,7 +118,7 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn initialize(
         data_dir: PathBuf,
         proxy: EventLoopProxy<UserEvent>,
@@ -160,13 +160,17 @@ impl AppRuntime {
                 fluent_overlay_scrollbars: false,
                 custom_schemes: default_chrome_custom_schemes(),
             };
+            let _ = external_webview2_args;
+            #[cfg(not(test))]
+            let _ = clean_profile_id;
             return Arc::new(Self {
                 base_data_dir,
                 data_dir: data_dir.clone(),
+                #[cfg(test)]
                 profile_id: clean_profile_id,
                 storage: Arc::new(Mutex::new(storage_mgr)),
                 profiles: Mutex::new(profiles_manifest),
-                extensions: Mutex::new(extensions_manifest),
+                extensions: Arc::new(Mutex::new(extensions_manifest)),
                 tab_env_config: Mutex::new(tab_env_cfg),
                 tab_env_manager: Mutex::new(None),
                 vault: Arc::new(Mutex::new(PasswordVault::new(
@@ -174,6 +178,7 @@ impl AppRuntime {
                 ))),
                 vault_kdf_lock: Arc::new(Mutex::new(())),
                 vault_write_gen: Arc::new(AtomicU64::new(0)),
+                vault_pw_change_in_flight: Arc::new(AtomicBool::new(false)),
                 shield: Arc::new(SharedShield::new(ShieldEngine::new_empty(settings.shield))),
                 hibernation: Arc::new(Mutex::new(HibernationEngine::new(settings.eco))),
                 cpu_limiter: Arc::new(Mutex::new(CpuLimiter::new())),
@@ -190,6 +195,8 @@ impl AppRuntime {
                 locale_strings: Arc::new(Mutex::new(init_locale)),
                 origin_zooms: Arc::new(Mutex::new(HashMap::new())),
                 origin_zooms_save_lock: Arc::new(Mutex::new(())),
+                origin_zooms_dirty: Arc::new(AtomicBool::new(false)),
+                origin_zooms_worker_active: Arc::new(AtomicBool::new(false)),
                 telemetry_tx,
                 shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
                 shared_telemetry_active: Arc::new(AtomicBool::new(false)),
@@ -198,8 +205,7 @@ impl AppRuntime {
                 effective_proxy_port: Arc::new(AtomicU16::new(0)),
                 update_check_in_flight: Arc::new(AtomicBool::new(false)),
                 update_download_in_flight: Arc::new(AtomicBool::new(false)),
-                external_webview2_args,
-                hardware_acceleration,
+                #[cfg(test)]
                 tab_args: String::new(),
                 profile_locked: false,
                 unclean_shutdown_at_start: false,
@@ -315,23 +321,25 @@ impl AppRuntime {
             browser::write_active_proxy_record(&data_dir, std::process::id(), proxy_port);
         }
 
-        let base_tab_args = webview2_hooks::build_chromium_hardening_args(
-            &settings.shield,
-            settings.eco.hardware_acceleration,
-            proxy_port,
-        );
-        let (tab_args, effective_external_webview2_args) = if external_webview2_args {
-            let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
-            (
+        #[cfg(test)]
+        let tab_args = {
+            let base_tab_args = webview2_hooks::build_chromium_hardening_args(
+                &settings.shield,
+                settings.eco.hardware_acceleration,
+                proxy_port,
+            );
+            if external_webview2_args {
+                let ext = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
                 webview2_hooks::theme_eco::merge_mandatory_webview2_args(
                     &base_tab_args,
                     ext.as_deref(),
-                ),
-                false,
-            )
-        } else {
-            (base_tab_args, false)
+                )
+            } else {
+                base_tab_args
+            }
         };
+        #[cfg(not(test))]
+        let _ = external_webview2_args;
 
         let filters_dir = data_dir.join("filters");
         let (initial_shield, sync_snapshot_rules) =
@@ -393,13 +401,21 @@ impl AppRuntime {
         let telemetry_tx = browser::spawn_telemetry_worker(proxy.clone());
 
         let mut profiles_manifest = load_profiles_manifest(&base_data_dir);
-        let now = now_millis();
-        if let Some(p) = profiles_manifest
-            .profiles
-            .iter_mut()
-            .find(|p| p.id == clean_profile_id)
-        {
-            p.last_used_at = now;
+        let profiles_file_exists = base_data_dir.join("profiles.json").exists();
+        if should_persist_profiles_on_startup(
+            profiles_file_exists,
+            &profiles_manifest,
+            &clean_profile_id,
+        ) {
+            let now = now_millis();
+            if let Some(p) = profiles_manifest
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == clean_profile_id)
+            {
+                p.last_used_at = now;
+                profiles_manifest.active_profile_id = clean_profile_id.clone();
+            }
             let _ = save_profiles_manifest(&base_data_dir, &profiles_manifest);
         }
         let extensions_manifest = load_extensions_manifest(&data_dir);
@@ -417,15 +433,17 @@ impl AppRuntime {
         let runtime = Arc::new(Self {
             base_data_dir,
             data_dir: data_dir.clone(),
+            #[cfg(test)]
             profile_id: clean_profile_id,
             storage: Arc::new(Mutex::new(storage_mgr)),
             profiles: Mutex::new(profiles_manifest),
-            extensions: Mutex::new(extensions_manifest),
+            extensions: Arc::new(Mutex::new(extensions_manifest)),
             tab_env_config: Mutex::new(tab_env_cfg),
             tab_env_manager: Mutex::new(None),
             vault,
             vault_kdf_lock: Arc::new(Mutex::new(())),
             vault_write_gen: Arc::new(AtomicU64::new(0)),
+            vault_pw_change_in_flight: Arc::new(AtomicBool::new(false)),
             shield,
             hibernation,
             cpu_limiter,
@@ -439,6 +457,8 @@ impl AppRuntime {
             locale_strings,
             origin_zooms: Arc::new(Mutex::new(origin_zooms)),
             origin_zooms_save_lock: Arc::new(Mutex::new(())),
+            origin_zooms_dirty: Arc::new(AtomicBool::new(false)),
+            origin_zooms_worker_active: Arc::new(AtomicBool::new(false)),
             telemetry_tx,
             shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
             shared_telemetry_active: Arc::new(AtomicBool::new(false)),
@@ -447,8 +467,7 @@ impl AppRuntime {
             effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
             update_check_in_flight: Arc::new(AtomicBool::new(false)),
             update_download_in_flight: Arc::new(AtomicBool::new(false)),
-            external_webview2_args: effective_external_webview2_args,
-            hardware_acceleration: settings.eco.hardware_acceleration,
+            #[cfg(test)]
             tab_args,
             profile_locked: true,
             unclean_shutdown_at_start: unclean_shutdown,
@@ -530,7 +549,6 @@ impl AppRuntime {
     }
 
     /// Wakes the background ticker thread immediately when dirty/telemetry/tab flags transition.
-    #[allow(dead_code)]
     pub fn notify_ticker(&self) {
         notify_ticker_pair(&self.ticker_wake);
     }
@@ -565,11 +583,6 @@ impl AppRuntime {
         translator::set_active_proxy_mode(self.active_http_proxy_url(), is_tor);
     }
 
-    #[allow(dead_code)]
-    pub fn should_auto_check_remote(&self) -> bool {
-        should_auto_check_remote_for(&self.tunnel)
-    }
-
     pub fn sync_shortcuts_and_locale(&self, overrides: &HashMap<String, String>, language: &str) {
         if let Ok(mut map) = self.shortcut_map.lock() {
             map.sync_overrides(overrides);
@@ -581,14 +594,6 @@ impl AppRuntime {
         if let Ok(mut g) = GLOBAL_LOCALE.lock() {
             *g = next_loc;
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn locale_snapshot(&self) -> LocaleStrings {
-        self.locale_strings
-            .lock()
-            .map(|l| l.clone())
-            .unwrap_or_else(|_| LocaleStrings::for_language("en"))
     }
 
     pub fn get_origin_zoom(&self, origin: &str) -> Option<f64> {
@@ -624,32 +629,34 @@ impl AppRuntime {
     }
 
     pub fn persist_origin_zooms_async(&self) {
-        let zooms = Arc::clone(&self.origin_zooms);
-        let save_lock = Arc::clone(&self.origin_zooms_save_lock);
-        let path = self.data_dir.join("zoom-levels.json");
-        let _ = std::thread::Builder::new()
-            .name("aether-zoom-save".into())
-            .spawn(move || {
-                let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let snapshot = zooms.lock().map(|m| m.clone()).unwrap_or_default();
-                let _ = write_json_atomic(&path, &snapshot);
-            });
+        schedule_coalesced_origin_zoom_save(
+            Arc::clone(&self.origin_zooms),
+            Arc::clone(&self.origin_zooms_save_lock),
+            Arc::clone(&self.origin_zooms_dirty),
+            Arc::clone(&self.origin_zooms_worker_active),
+            self.data_dir.join("zoom-levels.json"),
+            ZOOM_SAVE_DEBOUNCE,
+        );
     }
 
-    /// Retained for legacy fallback & refcount unit tests (tabs now isolate via `SetIsInPrivateModeEnabled`).
-    #[allow(dead_code)]
-    pub fn acquire_private_profile_dir(&self) -> PathBuf {
-        acquire_shared_private_profile_in(&self.private_profile)
+    pub fn flush_origin_zooms_if_dirty_sync(&self) {
+        if !self.origin_zooms_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let _guard = self
+            .origin_zooms_save_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let snapshot = self
+            .origin_zooms
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let _ = write_json_atomic(&self.data_dir.join("zoom-levels.json"), &snapshot);
     }
 
-    #[allow(dead_code)]
     pub fn release_private_profile_dir(&self, dir: &Path) {
         release_shared_private_profile_in(&self.private_profile, dir, false);
-    }
-
-    #[allow(dead_code)]
-    pub fn release_private_profile_dir_sync(&self, dir: &Path) {
-        release_shared_private_profile_in(&self.private_profile, dir, true);
     }
 
     pub fn mount_partition(&self, partition: &str) {
@@ -700,7 +707,6 @@ impl AppRuntime {
 
     // --- Profile Management (`profiles.json` in `base_data_dir`) ---
 
-    #[allow(dead_code)]
     pub fn get_profiles(&self) -> ProfilesManifest {
         self.profiles
             .lock()
@@ -708,7 +714,6 @@ impl AppRuntime {
             .unwrap_or_else(|_| load_profiles_manifest(&self.base_data_dir))
     }
 
-    #[allow(dead_code)]
     pub fn create_profile(
         &self,
         name: &str,
@@ -759,7 +764,6 @@ impl AppRuntime {
         Ok(profile)
     }
 
-    #[allow(dead_code)]
     pub fn update_profile(
         &self,
         id: &str,
@@ -799,7 +803,6 @@ impl AppRuntime {
         Ok(updated)
     }
 
-    #[allow(dead_code)]
     pub fn delete_profile(&self, id: &str) -> Result<ProfilesManifest, String> {
         let clean_id = sanitize_profile_id(id);
         if clean_id == "default" {
@@ -814,7 +817,6 @@ impl AppRuntime {
         Ok(guard.clone())
     }
 
-    #[allow(dead_code)]
     pub fn set_active_profile(&self, id: &str) -> Result<ProfilesManifest, String> {
         let clean_id = sanitize_profile_id(id);
         let mut guard = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
@@ -830,7 +832,6 @@ impl AppRuntime {
         Ok(guard.clone())
     }
 
-    #[allow(dead_code)]
     pub fn launch_profile_window(&self, profile_id: &str) -> Result<u32, String> {
         let clean_id = sanitize_profile_id(profile_id);
         {
@@ -859,71 +860,40 @@ impl AppRuntime {
 
     // --- Extensions Management (`extensions.json` in profile `data_dir`) ---
 
-    #[allow(dead_code)]
+    pub fn extensions_store_handle(&self) -> ExtensionsStoreHandle {
+        ExtensionsStoreHandle {
+            data_dir: self.data_dir.clone(),
+            extensions: Arc::clone(&self.extensions),
+            storage: Arc::clone(&self.storage),
+        }
+    }
+
     pub fn get_extensions(&self) -> ExtensionsManifest {
-        self.extensions
-            .lock()
-            .map(|m| m.clone())
-            .unwrap_or_else(|_| load_extensions_manifest(&self.data_dir))
+        self.extensions_store_handle().get_extensions()
     }
 
-    #[allow(dead_code)]
-    pub fn set_extensions(&self, manifest: ExtensionsManifest) -> Result<(), String> {
-        save_extensions_manifest(&self.data_dir, &manifest)
-            .map_err(|e| format!("Failed to save extensions manifest: {e}"))?;
-        if let Ok(mut guard) = self.extensions.lock() {
-            *guard = manifest.clone();
-        }
-        if let Ok(mut st) = self.storage.lock() {
-            let _ = st.save_extensions(manifest);
-        }
-        Ok(())
-    }
-
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn upsert_extension(&self, ext: InstalledExtension) -> Result<ExtensionsManifest, String> {
-        let mut next = self.get_extensions();
-        next.upsert(ext);
-        self.set_extensions(next.clone())?;
-        Ok(next)
+        self.extensions_store_handle().upsert_extension(ext)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_extension_enabled(
         &self,
         id: &str,
         enabled: bool,
     ) -> Result<ExtensionsManifest, String> {
-        let mut next = self.get_extensions();
-        if !next.set_enabled(id, enabled) {
-            return Err(format!("Extension not found: {id}"));
-        }
-        self.set_extensions(next.clone())?;
-        Ok(next)
+        self.extensions_store_handle()
+            .set_extension_enabled(id, enabled)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn remove_extension(&self, id: &str) -> Result<ExtensionsManifest, String> {
-        let mut next = self.get_extensions();
-        if !next.remove(id) {
-            return Err(format!("Extension not found: {id}"));
-        }
-        self.set_extensions(next.clone())?;
-        Ok(next)
-    }
-
-    #[allow(dead_code)]
-    pub fn reload_extensions_manifest(&self) -> ExtensionsManifest {
-        let loaded = load_extensions_manifest(&self.data_dir);
-        if let Ok(mut guard) = self.extensions.lock() {
-            *guard = loaded.clone();
-        }
-        loaded
+        self.extensions_store_handle().remove_extension(id)
     }
 
     // --- Shared WebView2 Tab Environment Manager ---
 
-    #[allow(dead_code)]
     pub fn tab_env_config_snapshot(&self) -> TabEnvConfig {
         self.tab_env_config
             .lock()
@@ -931,7 +901,6 @@ impl AppRuntime {
             .clone()
     }
 
-    #[allow(dead_code)]
     pub fn update_tab_env_config(&self, config: TabEnvConfig) {
         if let Ok(mut cfg) = self.tab_env_config.lock() {
             *cfg = config.clone();
@@ -946,7 +915,7 @@ impl AppRuntime {
     }
 
     /// Lazily initializes and returns the single process-wide `SharedTabEnvManager` on the UI thread.
-    #[allow(dead_code, clippy::arc_with_non_send_sync)]
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn get_or_init_tab_env_manager(
         &self,
         _hwnd_owner: isize,
@@ -968,13 +937,137 @@ impl AppRuntime {
         mgr
     }
 
-    #[allow(dead_code)]
     pub fn has_tab_env_manager(&self) -> bool {
         self.tab_env_manager
             .lock()
             .map(|g| g.is_some())
             .unwrap_or(false)
     }
+}
+
+/// Returns `true` only when `profiles.json` is missing on disk or its active profile metadata
+/// is dirty/uninitialized — avoiding synchronous disk + NTFS ACL writes on every repeat launch.
+pub(crate) fn should_persist_profiles_on_startup(
+    file_exists: bool,
+    manifest: &ProfilesManifest,
+    active_profile_id: &str,
+) -> bool {
+    if !file_exists {
+        return true;
+    }
+    if manifest.active_profile_id != active_profile_id {
+        return true;
+    }
+    manifest
+        .profiles
+        .iter()
+        .find(|p| p.id == active_profile_id)
+        .is_some_and(|p| p.last_used_at == 0)
+}
+
+/// Thread-safe handle for mutating and persisting `extensions.json` on worker threads
+/// without sending non-`Send` WebView2 COM objects across threads.
+#[derive(Clone)]
+pub struct ExtensionsStoreHandle {
+    pub data_dir: PathBuf,
+    extensions: Arc<Mutex<ExtensionsManifest>>,
+    storage: Arc<Mutex<StorageManager>>,
+}
+
+impl ExtensionsStoreHandle {
+    pub fn get_extensions(&self) -> ExtensionsManifest {
+        self.extensions
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| load_extensions_manifest(&self.data_dir))
+    }
+
+    fn set_extensions(&self, manifest: ExtensionsManifest) -> Result<(), String> {
+        save_extensions_manifest(&self.data_dir, &manifest)
+            .map_err(|e| format!("Failed to save extensions manifest: {e}"))?;
+        if let Ok(mut guard) = self.extensions.lock() {
+            *guard = manifest.clone();
+        }
+        if let Ok(mut st) = self.storage.lock() {
+            let _ = st.save_extensions(manifest);
+        }
+        Ok(())
+    }
+
+    pub fn upsert_extension(&self, ext: InstalledExtension) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        next.upsert(ext);
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    pub fn set_extension_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        if !next.set_enabled(id, enabled) {
+            return Err(format!("Extension not found: {id}"));
+        }
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+
+    pub fn remove_extension(&self, id: &str) -> Result<ExtensionsManifest, String> {
+        let mut next = self.get_extensions();
+        if !next.remove(id) {
+            return Err(format!("Extension not found: {id}"));
+        }
+        self.set_extensions(next.clone())?;
+        Ok(next)
+    }
+}
+
+/// Debounces and coalesces rapid origin zoom updates onto at most ONE background writer thread.
+pub(crate) fn schedule_coalesced_origin_zoom_save(
+    zooms: Arc<Mutex<HashMap<String, f64>>>,
+    save_lock: Arc<Mutex<()>>,
+    dirty: Arc<AtomicBool>,
+    worker_active: Arc<AtomicBool>,
+    path: PathBuf,
+    debounce: Duration,
+) -> bool {
+    dirty.store(true, Ordering::Release);
+    if worker_active
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    let worker_active_bg = Arc::clone(&worker_active);
+    let spawned = std::thread::Builder::new()
+        .name("aether-zoom-save".into())
+        .spawn(move || loop {
+            if !debounce.is_zero() {
+                std::thread::sleep(debounce);
+            }
+            if dirty.swap(false, Ordering::AcqRel) {
+                let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let snapshot = zooms.lock().map(|m| m.clone()).unwrap_or_default();
+                let _ = write_json_atomic(&path, &snapshot);
+            }
+            if !dirty.load(Ordering::Acquire) {
+                worker_active_bg.store(false, Ordering::Release);
+                if !dirty.load(Ordering::Acquire)
+                    || worker_active_bg
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    if spawned.is_err() {
+        worker_active.store(false, Ordering::Release);
+        return false;
+    }
+    true
 }
 
 /// Custom WebView2 scheme descriptor registered exclusively on the Direct environment
@@ -1059,14 +1152,14 @@ fn unmount_partition_in(map: &mut HashMap<String, usize>, partition: &str) {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn acquire_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>) -> PathBuf {
     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut existing) = *guard {
         existing.ref_count += 1;
         return existing.dir.clone();
     }
-    let name = limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
+    let name = crate::limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
     let dir = std::env::temp_dir().join(name);
     let _ = std::fs::create_dir_all(&dir);
     *guard = Some(SharedPrivateProfile {

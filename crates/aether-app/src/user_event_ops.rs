@@ -19,12 +19,10 @@ fn should_clear_drop_preview(active: bool, window_count: usize) -> bool {
     !active || window_count <= 1
 }
 
-pub(crate) fn handle_user_event_ops(
+fn handle_shield_and_filter_event(
     event: UserEvent,
-    target: &EventLoopWindowTarget<UserEvent>,
-    control_flow: &mut ControlFlow,
     state: &mut WindowManagerState,
-) {
+) -> Option<UserEvent> {
     match event {
         UserEvent::ShieldStatsChanged => {
             for bw in state.windows.values_mut() {
@@ -86,6 +84,16 @@ pub(crate) fn handle_user_event_ops(
                 }
             }
         }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_tab_content_and_vault_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
         UserEvent::NativeContextAction {
             tab_id,
             action,
@@ -149,109 +157,6 @@ pub(crate) fn handle_user_event_ops(
                 bw.engine.on_password_form_detected(tab_id, origin, focused);
             }
         }
-        UserEvent::FlushCoalesced => {
-            state
-                .ipc_owners
-                .retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(120));
-            for bw in state.windows.values_mut() {
-                bw.engine.flush_coalesced();
-            }
-            let any_dirty = state
-                .windows
-                .values()
-                .any(|bw| bw.engine.is_coalesced_dirty());
-            state
-                .runtime
-                .shared_coalesced_dirty
-                .store(any_dirty, Ordering::Release);
-        }
-        UserEvent::TickTelemetry => {
-            let mut auto_sync_ticked = false;
-            for bw in state.windows.values_mut() {
-                bw.engine.refresh_from_sync_if_dirty();
-                bw.engine.refresh_chrome_process_pids(&bw.chrome_webview);
-                bw.engine.request_background_metrics(&bw.window);
-                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
-                    bw.engine.maybe_tick_auto_sync();
-                    auto_sync_ticked = true;
-                }
-            }
-        }
-        UserEvent::TickHibernation => {
-            let mut auto_sync_ticked = false;
-            for bw in state.windows.values_mut() {
-                bw.engine.refresh_from_sync_if_dirty();
-                bw.engine.sweep_idle_tabs(&bw.window);
-                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
-                    bw.engine.maybe_tick_auto_sync();
-                    auto_sync_ticked = true;
-                }
-            }
-        }
-        UserEvent::RequestExit(window_id) => {
-            state.close_browser_window(window_id);
-            if state.windows.is_empty() {
-                *control_flow = ControlFlow::Exit;
-            }
-        }
-        UserEvent::MetricsReady { window_id, metrics } => {
-            if let Some(bw) = state.windows.get_mut(&window_id) {
-                bw.engine.on_metrics_ready(metrics, &bw.window);
-            }
-        }
-        UserEvent::SaveImageFinished {
-            ipc_id,
-            tab_id,
-            url,
-            result,
-        } => {
-            let target_wid = state
-                .ipc_owners
-                .get(&ipc_id)
-                .map(|(w, _)| *w)
-                .filter(|wid| state.windows.contains_key(wid))
-                .or_else(|| {
-                    state
-                        .windows
-                        .iter()
-                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
-                        .map(|(wid, _)| *wid)
-                });
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
-                bw.engine
-                    .on_save_image_finished(ipc_id, tab_id, url, result);
-            }
-        }
-        UserEvent::AiPageContextReady {
-            ipc_id,
-            request_id,
-            cancel_flag,
-            messages,
-            page_title,
-            page_url,
-            page_text,
-            summarize_lang,
-            is_private,
-            draft_config,
-        } => {
-            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
-                if let Some(bw) = state.windows.get(&wid) {
-                    bw.engine
-                        .on_ai_page_context_ready(browser::AiPageContextRequest {
-                            ipc_id,
-                            request_id,
-                            cancel_flag,
-                            messages,
-                            page_title,
-                            page_url,
-                            page_text,
-                            summarize_lang,
-                            tab_is_private: is_private,
-                            draft_config,
-                        });
-                }
-            }
-        }
         UserEvent::PermissionPromptRequested {
             request_id,
             tab_id,
@@ -271,39 +176,39 @@ pub(crate) fn handle_user_event_ops(
                 );
             }
         }
-        UserEvent::AppUpdateStateChanged(upd) => {
-            for bw in state.windows.values_mut() {
-                bw.engine.on_app_update_state_changed(upd.clone());
-            }
-        }
-        UserEvent::TunnelStatusChanged(status) => {
-            let port = status.proxy_port;
-            let mode = status.mode;
-            for bw in state.windows.values_mut() {
-                bw.engine.set_effective_proxy_port(port);
-                bw.engine.on_tunnel_status_changed(status.clone());
+        UserEvent::InlineAutofillRequested {
+            window_id,
+            tab_id,
+            origin,
+            kind,
+        } => {
+            let target_wid = state
+                .windows
+                .get(&window_id)
+                .filter(|bw| bw.engine.has_tab(&tab_id))
+                .map(|_| window_id)
+                .or_else(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
+                        .map(|(&wid, _)| wid)
+                });
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
                 bw.engine
-                    .reconcile_tunnel_tab_migration(mode, port, &bw.window);
+                    .on_inline_autofill_requested(&tab_id, &origin, &kind);
             }
         }
-        UserEvent::ThemeChanged { window_id, theme } => {
-            let mica_enabled = state
-                .runtime
-                .storage
-                .lock()
-                .ok()
-                .is_some_and(|s| s.settings_ref().mica_backdrop);
-            if let Some(bw) = state.windows.get(&window_id) {
-                webview2_hooks::set_preferred_color_scheme(&bw.chrome_webview, &theme);
-                crate::window_manager::apply_dwm_window_theme(&bw.window, &theme);
-                crate::compositor::apply_window_mica_policy(
-                    &bw.window,
-                    &*bw.chrome_webview,
-                    &theme,
-                    mica_enabled,
-                );
-            }
-        }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_tab_state_and_media_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
         UserEvent::TabSuspendCompleted { tab_id, succeeded } => {
             if let Some(bw) = state
                 .windows
@@ -311,76 +216,6 @@ pub(crate) fn handle_user_event_ops(
                 .find(|bw| bw.engine.has_tab(&tab_id))
             {
                 bw.engine.on_tab_suspend_completed(tab_id, succeeded);
-            }
-        }
-        UserEvent::DetachTabToWindow {
-            source_window_id,
-            tab_id,
-            screen_x,
-            screen_y,
-            width,
-            height,
-        } => {
-            state.update_drop_preview(None);
-            let cursor = browser::get_cursor_screen_pos().or(screen_x.zip(screen_y));
-            if let Some((target_wid, ratio)) = cursor
-                .and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy))
-            {
-                if let Some(live) = state
-                    .windows
-                    .get_mut(&source_window_id)
-                    .and_then(|bw| bw.engine.extract_tab_for_reparent(&tab_id, &bw.window))
-                {
-                    if let Some(tbw) = state.windows.get_mut(&target_wid) {
-                        tbw.engine.adopt_redocked_live_tab(live, ratio, &tbw.window);
-                        tbw.window.set_focus();
-                        tbw.engine.on_window_focused();
-                    } else if let Some(sbw) = state.windows.get_mut(&source_window_id) {
-                        sbw.engine.adopt_detached_live_tab(live, &sbw.window);
-                    }
-                    return;
-                }
-            }
-            let Some(live) = state
-                .windows
-                .get_mut(&source_window_id)
-                .and_then(|bw| bw.engine.extract_tab_for_reparent(&tab_id, &bw.window))
-            else {
-                return;
-            };
-            let payload = DetachedWindowPayload {
-                url: Some(live.tab.url.clone()),
-                title: Some(live.tab.title.clone()),
-                workspace_id: Some(live.tab.workspace_id.clone()),
-                is_private: Some(live.tab.is_private),
-                is_muted: Some(live.tab.is_muted),
-                zoom_factor: Some(live.tab.zoom_factor),
-                scroll_y: live.tab.scroll_y,
-                screen_x: cursor.map(|(x, _)| x).or(screen_x),
-                screen_y: cursor.map(|(_, y)| y).or(screen_y),
-                width,
-                height,
-                ..Default::default()
-            };
-            if let Err(Some(returned_live)) =
-                state.create_browser_window_with_fallback(target, true, Some(&payload), Some(live))
-            {
-                if let Some(sbw) = state.windows.get_mut(&source_window_id) {
-                    sbw.engine
-                        .adopt_detached_live_tab(*returned_live, &sbw.window);
-                }
-            }
-        }
-        UserEvent::DragTabHover {
-            source_window_id,
-            active,
-        } => {
-            if should_clear_drop_preview(active, state.windows.len()) {
-                state.update_drop_preview(None);
-            } else {
-                let target = browser::get_cursor_screen_pos()
-                    .and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy));
-                state.update_drop_preview(target);
             }
         }
         UserEvent::TabCertificateUpdated {
@@ -448,6 +283,176 @@ pub(crate) fn handle_user_event_ops(
                 bw.engine.on_tab_scroll_y_changed(&tab_id, scroll_y);
             }
         }
+        UserEvent::TabThumbnailCaptured {
+            window_id,
+            tab_id,
+            png_bytes,
+        } => {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.on_tab_thumbnail_captured(&tab_id, png_bytes);
+            }
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_tick_metrics_and_runtime_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
+        UserEvent::FlushCoalesced => {
+            state
+                .ipc_owners
+                .retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(120));
+            for bw in state.windows.values_mut() {
+                bw.engine.flush_coalesced();
+            }
+            let any_dirty = state
+                .windows
+                .values()
+                .any(|bw| bw.engine.is_coalesced_dirty());
+            state
+                .runtime
+                .shared_coalesced_dirty
+                .store(any_dirty, Ordering::Release);
+        }
+        UserEvent::TickTelemetry => {
+            let mut auto_sync_ticked = false;
+            for bw in state.windows.values_mut() {
+                bw.engine.refresh_from_sync_if_dirty();
+                bw.engine.request_background_metrics(&bw.window);
+                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                    bw.engine.maybe_tick_auto_sync();
+                    auto_sync_ticked = true;
+                }
+            }
+        }
+        UserEvent::TickHibernation => {
+            let mut auto_sync_ticked = false;
+            for bw in state.windows.values_mut() {
+                bw.engine.refresh_from_sync_if_dirty();
+                bw.engine.sweep_idle_tabs(&bw.window);
+                if !auto_sync_ticked && !bw.engine.is_private_window_context() {
+                    bw.engine.maybe_tick_auto_sync();
+                    auto_sync_ticked = true;
+                }
+            }
+        }
+        UserEvent::MetricsReady { window_id, metrics } => {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.on_metrics_ready(metrics, &bw.window);
+            }
+        }
+        UserEvent::AppUpdateStateChanged(upd) => {
+            for bw in state.windows.values_mut() {
+                bw.engine.on_app_update_state_changed(upd.clone());
+            }
+        }
+        UserEvent::TunnelStatusChanged(status) => {
+            let port = status.proxy_port;
+            let mode = status.mode;
+            for bw in state.windows.values_mut() {
+                bw.engine.set_effective_proxy_port(port);
+                bw.engine.on_tunnel_status_changed(status.clone());
+                bw.engine
+                    .reconcile_tunnel_tab_migration(mode, port, &bw.window);
+            }
+        }
+        UserEvent::ThemeChanged { window_id, theme } => {
+            let mica_enabled = state
+                .runtime
+                .storage
+                .lock()
+                .ok()
+                .is_some_and(|s| s.settings_ref().mica_backdrop);
+            if let Some(bw) = state.windows.get(&window_id) {
+                webview2_hooks::set_preferred_color_scheme(&bw.chrome_webview, &theme);
+                crate::compositor::apply_window_mica_policy(
+                    &bw.window,
+                    &*bw.chrome_webview,
+                    &theme,
+                    mica_enabled,
+                );
+            }
+        }
+        UserEvent::ExtensionInstalled {
+            window_id,
+            ipc_id,
+            extension,
+            manifest,
+            include_canceled,
+        } => {
+            let target_wid = window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .or(state.focused_window_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get(&wid)) {
+                bw.engine
+                    .on_extension_installed(ipc_id, extension, manifest, include_canceled);
+            }
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_async_job_event(event: UserEvent, state: &mut WindowManagerState) -> Option<UserEvent> {
+    match event {
+        UserEvent::SaveImageFinished {
+            ipc_id,
+            tab_id,
+            url,
+            result,
+        } => {
+            let target_wid = state
+                .ipc_owners
+                .get(&ipc_id)
+                .map(|(w, _)| *w)
+                .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
+                        .map(|(wid, _)| *wid)
+                });
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine
+                    .on_save_image_finished(ipc_id, tab_id, url, result);
+            }
+        }
+        UserEvent::AiPageContextReady {
+            ipc_id,
+            request_id,
+            cancel_flag,
+            messages,
+            page_title,
+            page_url,
+            page_text,
+            summarize_lang,
+            is_private,
+            draft_config,
+        } => {
+            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
+                if let Some(bw) = state.windows.get(&wid) {
+                    bw.engine
+                        .on_ai_page_context_ready(browser::AiPageContextRequest {
+                            ipc_id,
+                            request_id,
+                            cancel_flag,
+                            messages,
+                            page_title,
+                            page_url,
+                            page_text,
+                            summarize_lang,
+                            tab_is_private: is_private,
+                            draft_config,
+                        });
+                }
+            }
+        }
         UserEvent::ImporterFinished {
             ipc_id,
             browser_id,
@@ -462,9 +467,115 @@ pub(crate) fn handle_user_event_ops(
         UserEvent::DownloadSaveAsChosen { request_id, chosen } => {
             webview2_hooks::complete_save_as_download(&request_id, chosen);
         }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_detach_tab_to_window(
+    source_window_id: tao::window::WindowId,
+    tab_id: String,
+    screen_pos: (Option<i32>, Option<i32>),
+    size: (Option<u32>, Option<u32>),
+    target: &EventLoopWindowTarget<UserEvent>,
+    state: &mut WindowManagerState,
+) {
+    let (screen_x, screen_y) = screen_pos;
+    let (width, height) = size;
+    state.update_drop_preview(None);
+    let cursor = browser::get_cursor_screen_pos().or(screen_x.zip(screen_y));
+    if let Some((target_wid, ratio)) =
+        cursor.and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy))
+    {
+        if let Some(live) = state
+            .windows
+            .get_mut(&source_window_id)
+            .and_then(|bw| bw.engine.extract_tab_for_reparent(&tab_id, &bw.window))
+        {
+            if let Some(tbw) = state.windows.get_mut(&target_wid) {
+                tbw.engine.adopt_redocked_live_tab(live, ratio, &tbw.window);
+                tbw.window.set_focus();
+                tbw.engine.on_window_focused();
+            } else if let Some(sbw) = state.windows.get_mut(&source_window_id) {
+                sbw.engine.adopt_detached_live_tab(live, &sbw.window);
+            }
+            return;
+        }
+    }
+    let Some(live) = state
+        .windows
+        .get_mut(&source_window_id)
+        .and_then(|bw| bw.engine.extract_tab_for_reparent(&tab_id, &bw.window))
+    else {
+        return;
+    };
+    let payload = DetachedWindowPayload {
+        url: Some(live.tab.url.clone()),
+        title: Some(live.tab.title.clone()),
+        workspace_id: Some(live.tab.workspace_id.clone()),
+        is_private: Some(live.tab.is_private),
+        is_muted: Some(live.tab.is_muted),
+        zoom_factor: Some(live.tab.zoom_factor),
+        scroll_y: live.tab.scroll_y,
+        screen_x: cursor.map(|(x, _)| x).or(screen_x),
+        screen_y: cursor.map(|(_, y)| y).or(screen_y),
+        width,
+        height,
+        ..Default::default()
+    };
+    if let Err(Some(returned_live)) =
+        state.create_browser_window_with_fallback(target, true, Some(&payload), Some(live))
+    {
+        if let Some(sbw) = state.windows.get_mut(&source_window_id) {
+            sbw.engine
+                .adopt_detached_live_tab(*returned_live, &sbw.window);
+        }
+    }
+}
+
+fn handle_drag_broadcast_and_exit_event(
+    event: UserEvent,
+    target: &EventLoopWindowTarget<UserEvent>,
+    control_flow: &mut ControlFlow,
+    state: &mut WindowManagerState,
+) {
+    match event {
+        UserEvent::RequestExit(window_id) => {
+            state.close_browser_window(window_id);
+            if state.windows.is_empty() {
+                *control_flow = ControlFlow::Exit;
+            }
+        }
         UserEvent::QuitApp => {
             state.quit_all_windows();
             *control_flow = ControlFlow::Exit;
+        }
+        UserEvent::DetachTabToWindow {
+            source_window_id,
+            tab_id,
+            screen_x,
+            screen_y,
+            width,
+            height,
+        } => handle_detach_tab_to_window(
+            source_window_id,
+            tab_id,
+            (screen_x, screen_y),
+            (width, height),
+            target,
+            state,
+        ),
+        UserEvent::DragTabHover {
+            source_window_id,
+            active,
+        } => {
+            if should_clear_drop_preview(active, state.windows.len()) {
+                state.update_drop_preview(None);
+            } else {
+                let target_win = browser::get_cursor_screen_pos()
+                    .and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy));
+                state.update_drop_preview(target_win);
+            }
         }
         UserEvent::SettingsUpdatedBroadcast {
             source_window_id,
@@ -526,28 +637,32 @@ pub(crate) fn handle_user_event_ops(
                 }
             }
         }
-        UserEvent::TabThumbnailCaptured {
-            window_id,
-            tab_id,
-            png_bytes,
-        } => {
-            if let Some(bw) = state.windows.get_mut(&window_id) {
-                bw.engine.on_tab_thumbnail_captured(&tab_id, png_bytes);
-            }
-        }
-        UserEvent::InlineAutofillRequested {
-            window_id,
-            tab_id,
-            origin,
-            kind,
-        } => {
-            if let Some(bw) = state.windows.get_mut(&window_id) {
-                bw.engine
-                    .on_inline_autofill_requested(&tab_id, &origin, &kind);
-            }
-        }
         _ => {}
     }
+}
+
+pub(crate) fn handle_user_event_ops(
+    event: UserEvent,
+    target: &EventLoopWindowTarget<UserEvent>,
+    control_flow: &mut ControlFlow,
+    state: &mut WindowManagerState,
+) {
+    let Some(event) = handle_shield_and_filter_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_tab_content_and_vault_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_tab_state_and_media_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_tick_metrics_and_runtime_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_async_job_event(event, state) else {
+        return;
+    };
+    handle_drag_broadcast_and_exit_event(event, target, control_flow, state);
 }
 
 #[cfg(test)]
@@ -556,6 +671,7 @@ mod tests {
 
     #[test]
     fn sibling_broadcast_and_drop_preview_helpers_behave_accurately() {
+        // SAFETY: `WindowId::dummy` produces a synthetic ID used solely for pure equality checks in unit tests.
         let w1 = unsafe { tao::window::WindowId::dummy() };
         assert!(!should_broadcast_to_sibling(Some(w1), w1));
         assert!(should_broadcast_to_sibling(None, w1));

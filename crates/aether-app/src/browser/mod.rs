@@ -23,6 +23,7 @@ mod session_lifecycle;
 mod session_restore;
 mod shortcuts_handler;
 mod sidebar_app;
+mod state;
 mod tab_health;
 mod tab_lifecycle;
 mod tab_ops;
@@ -38,76 +39,71 @@ mod tests;
 use crate::app_runtime::AppRuntime;
 use crate::events::UserEvent;
 use crate::limiter::CpuLimiter;
-use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore};
+use crate::webview2_hooks;
 use aether_core::hibernation::HibernationEngine;
 use aether_core::models::{
-    default_workspaces, AppUpdateState, CertificateSummary, ChromeLayoutInsets, ClosedTabEntry,
-    DownloadItem, EcoMode, SavedTab, SplitViewState, SystemMetrics, Tab, TabGroup, Workspace,
-    APP_VERSION, INTERNAL_PROTOCOL,
+    default_workspaces, AppUpdateState, ChromeLayoutInsets, Tab, INTERNAL_PROTOCOL,
 };
 use aether_core::storage::StorageManager;
 use aether_tunnel::TunnelManager;
 use aether_vault::PasswordVault;
 use serde_json::{json, Value};
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
 
-pub use focus_cutouts::FocusOwner;
+use state::{
+    SecurityState, SessionAndUpdatesState, SidebarState, TabState, TelemetryState, VaultUiState,
+    WindowChromeState,
+};
+
+use focus_cutouts::FocusOwner;
 pub use forgetful::{
     consume_partition_wipe, partition_profile_dir, queue_partition_wipe, PendingPartitionWipe,
 };
 use forgetful::{
     normalize_domain_host, safely_remove_unmounted_partition_files, sanitize_partition_dir,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
 pub use fullscreen_split::resolve_split_fallback_right;
 pub use ipc_data::compile_boost_css;
-#[allow(unused_imports)]
+#[cfg(test)]
 use ipc_data::{parse_limiter_update, parse_site_boost_payload};
-#[allow(unused_imports)]
-use ipc_router::{arg_str, IpcMessage};
+use ipc_router::arg_str;
 pub use ipc_router::{merge_json_object_patch, IpcReply};
-pub use ipc_security::apply_downloaded_filters_and_notify;
-#[allow(unused_imports)]
-pub use ipc_security::{
-    parse_shield_config_update, spawn_unmounted_partition_wipes, try_parse_panic_burn_ipc_id,
-};
+pub(crate) use ipc_router::{parse_ipc_message, IpcMessage};
+#[cfg(test)]
+pub use ipc_security::parse_shield_config_update;
+pub use ipc_security::{apply_downloaded_filters_and_notify, spawn_unmounted_partition_wipes};
 pub(crate) use ipc_sync::mark_sync_dirty;
-#[allow(unused_imports)]
+#[cfg(test)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
 pub use ipc_vault::extract_origin_strict;
-#[allow(unused_imports)]
+#[cfg(test)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
 pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
 #[cfg(test)]
 use proxy_record::validate_reusable_private_profile_dir;
-use proxy_record::TabMediaState;
-#[allow(unused_imports)]
+use proxy_record::{clear_active_proxy_file_if_owned, TabMediaState};
 pub use proxy_record::{
-    active_proxy_record_path, clear_active_proxy_file_if_owned, remove_dir_with_retry,
-    remove_dir_with_retry_sync, write_active_proxy_record, ActiveProxyRecord, DetachedLiveTab,
-    DetachedWindowPayload, ACTIVE_PROXY_FILE,
+    remove_dir_with_retry, remove_dir_with_retry_sync, write_active_proxy_record, DetachedLiveTab,
+    DetachedWindowPayload,
 };
-#[allow(unused_imports)]
+use tab_ops::stamp_outgoing_active_tab;
+#[cfg(test)]
 pub use tab_ops::{
     close_tabs_to_right_in_list, compute_redock_insert_index, compute_tab_insert_index,
-    select_next_tab_in_workspace, stamp_outgoing_active_tab,
+    select_next_tab_in_workspace,
 };
 pub use tab_webview_factory::TabWebView;
 pub use telemetry_worker::{spawn_telemetry_worker, TelemetryJob};
-#[allow(unused_imports)]
 pub use window_bounds::{
-    clamp_window_to_monitor, compute_clamped_window_rect, compute_detached_window_rect,
-    compute_redock_drop_ratio, find_topmost_window_at_point, get_cursor_screen_pos,
-    get_monitor_work_area, get_window_client_screen_rect, is_primary_mouse_button_down,
-    position_window_at_point,
+    clamp_window_to_monitor, compute_redock_drop_ratio, find_topmost_window_at_point,
+    get_cursor_screen_pos, get_monitor_work_area, get_window_client_screen_rect,
+    is_primary_mouse_button_down, position_window_at_point,
 };
 
 pub(super) const COALESCE_WINDOW: Duration = Duration::from_millis(250);
@@ -322,90 +318,27 @@ pub struct BrowserEngine {
     pub shield: Arc<crate::app_runtime::SharedShield>,
     pub tunnel: Option<Arc<TunnelManager>>,
 
+    // Top-level compatibility fields directly accessed by `window_manager.rs` / `window_subclass.rs`.
     pub tabs: Vec<Tab>,
-    pub active_tab_id: Option<String>,
-    pub closed_tabs: Vec<ClosedTabEntry>,
-    pub tab_groups: Vec<TabGroup>,
-    pub workspaces: Vec<Workspace>,
-    pub active_workspace_id: String,
-    pub split_view: SplitViewState,
     pub insets: ChromeLayoutInsets,
-    pub viewport_corner_radius: i32,
     pub overlay_visible: bool,
-    pub(super) overlay_cutouts: Vec<webview2_hooks::OverlayCutoutRect>,
-    pub(super) overlay_interactive: bool,
+    pub(crate) overlay_interactive: bool,
     pub html_fullscreen: bool,
     pub f11_fullscreen: bool,
-    pub was_maximized_before_fullscreen: bool,
-    pub downloads: Vec<DownloadItem>,
-    pub(super) private_download_ids: HashSet<String>,
-    pub unclean_shutdown: bool,
     pub is_secondary_window: bool,
-    pub(super) crash_session_tabs: Vec<SavedTab>,
-    pub(super) effective_proxy_port: u16,
-    pub(super) shutdown_done: bool,
 
-    pub(super) chrome_webview: Option<Rc<webview2_hooks::AetherWebView>>,
-    pub(super) focus_owner: Cell<FocusOwner>,
-    pub(super) suppress_chrome_focus_until: Cell<Option<Instant>>,
-    pub(super) tab_webviews: HashMap<String, TabWebView>,
-    pub(super) pending_burn_webviews: HashMap<String, TabWebView>,
-    pub(super) pending_burn_navigations: HashMap<String, (String, String)>,
-    pub(super) pending_allowed_local_files: HashMap<String, String>,
-    pub(super) tab_visual_state: HashMap<String, WebViewVisualState>,
-    pub(super) tab_certificates: HashMap<String, CertificateSummary>,
-    pub(super) tab_media_states: HashMap<String, TabMediaState>,
-    pub(super) boost_css_map: Arc<Mutex<HashMap<String, String>>>,
-    pub(super) permissions_map: PermissionsStore,
-    pub(super) download_settings: Arc<Mutex<DownloadSettings>>,
-    pub(super) block_heavy_media: Arc<AtomicBool>,
-    pub(super) mounted_partitions: HashSet<String>,
-    pub(super) pending_partition_wipes: HashMap<String, PendingPartitionWipe>,
-    pub(super) tab_env_proxy_ports: HashMap<String, u16>,
-    pub(super) pending_env_migration_tabs: HashSet<String>,
-    pub(super) last_thumbnail_capture: HashMap<String, Instant>,
-    pub(super) last_any_thumbnail_capture: Option<Instant>,
-    pub(super) thumbnail_seq: u64,
-    pub(super) sidebar_webview: Option<webview2_hooks::AetherWebView>,
-    pub(super) sidebar_open: bool,
-    pub(super) sidebar_app_id: Option<String>,
-    pub(super) sidebar_app_url: Option<String>,
-    pub(super) sidebar_panel_width: i32,
-    pub(super) sidebar_proxy_port: u16,
-    pub(super) window_id: Option<WindowId>,
-    pub(super) proxy: EventLoopProxy<UserEvent>,
-    pub(super) last_applied_chrome_theme: String,
+    // Window routing handles (private to `crate::browser` submodules).
+    window_id: Option<WindowId>,
+    proxy: EventLoopProxy<UserEvent>,
 
-    pub(super) telemetry_tx: Sender<TelemetryJob>,
-    pub(super) telemetry_active_flag: Arc<AtomicBool>,
-    pub(super) renderer_telemetry_active: bool,
-    pub(super) latest_metrics: SystemMetrics,
-    pub(super) tracked_pids: Vec<u32>,
-    pub(super) chrome_process_pids: Vec<(u32, String)>,
-    pub(super) pending_ai_jobs: HashMap<String, PendingAiJob>,
-    pub(super) active_ai_requests: HashMap<String, (String, Arc<AtomicBool>)>,
-    pub(super) pending_password_prompt: Option<PendingPasswordPrompt>,
-    pub(super) password_form_tabs: HashSet<String>,
-    pub(super) pending_suspend_tabs: HashMap<String, Instant>,
-    pub(super) update_state: AppUpdateState,
-    pub(super) update_check_in_flight: Arc<AtomicBool>,
-    pub(super) update_download_in_flight: Arc<AtomicBool>,
-
-    pub(super) last_shield_emit: Instant,
-    pub(super) shield_stats_dirty: bool,
-    pub(super) last_blocked_emit: Instant,
-    pub(super) last_tabs_emit: Instant,
-    pub(super) tabs_dirty: bool,
-    pub(super) last_downloads_emit: Instant,
-    pub(super) downloads_dirty: bool,
-    pub(super) last_session_persist: Instant,
-    pub(super) session_dirty: bool,
-    pub(super) local_coalesced_dirty: bool,
-    pub(super) coalesced_dirty: Arc<AtomicBool>,
-    pub(super) tab_nav_history: HashMap<String, TabNavStack>,
-    pub(super) last_selection_open: Instant,
-    pub(super) last_ram_enforce: Instant,
-    pub(super) last_aggressive_gc_ms: u64,
+    // Decomposed domain sub-structs (private to `crate::browser` submodules).
+    tab_state: TabState,
+    chrome: WindowChromeState,
+    security: SecurityState,
+    vault_ui: VaultUiState,
+    sidebar: SidebarState,
+    telemetry: TelemetryState,
+    session: SessionAndUpdatesState,
 }
 
 impl BrowserEngine {
@@ -439,114 +372,39 @@ impl BrowserEngine {
             .unwrap_or(true);
         webview2_hooks::resource_filter::set_shield_enabled_hint(shield_enabled);
 
+        let security = SecurityState::new(
+            effective_proxy_port,
+            runtime.boost_css_map.clone(),
+            runtime.permissions_map.clone(),
+            runtime.block_heavy_media.clone(),
+        );
+        let telemetry = TelemetryState::new(
+            runtime.telemetry_tx.clone(),
+            runtime.shared_telemetry_active.clone(),
+            now,
+        );
+        let session = SessionAndUpdatesState::new(downloads, &runtime, is_secondary_window, now);
+
         Self {
             shield: runtime.shield.clone(),
             tunnel: runtime.tunnel.clone(),
-            boost_css_map: runtime.boost_css_map.clone(),
-            permissions_map: runtime.permissions_map.clone(),
-            download_settings: runtime.download_settings.clone(),
-            block_heavy_media: runtime.block_heavy_media.clone(),
-            telemetry_tx: runtime.telemetry_tx.clone(),
-            telemetry_active_flag: runtime.shared_telemetry_active.clone(),
-            coalesced_dirty: runtime.shared_coalesced_dirty.clone(),
-            update_check_in_flight: runtime.update_check_in_flight.clone(),
-            update_download_in_flight: runtime.update_download_in_flight.clone(),
-            unclean_shutdown: if is_secondary_window {
-                false
-            } else {
-                runtime.unclean_shutdown_at_start
-            },
-            crash_session_tabs: if is_secondary_window {
-                Vec::new()
-            } else {
-                runtime.crash_session_tabs_at_start.clone()
-            },
             runtime,
             tabs: Vec::new(),
-            active_tab_id: None,
-            closed_tabs: Vec::new(),
-            tab_groups,
-            workspaces,
-            active_workspace_id,
-            split_view: SplitViewState::default(),
             insets: ChromeLayoutInsets::default(),
-            viewport_corner_radius: 0,
             overlay_visible: false,
-            overlay_cutouts: Vec::new(),
             overlay_interactive: false,
             html_fullscreen: false,
             f11_fullscreen: false,
-            was_maximized_before_fullscreen: false,
-            downloads,
-            private_download_ids: HashSet::new(),
             is_secondary_window,
-            effective_proxy_port,
-            shutdown_done: false,
-            chrome_webview: None,
-            focus_owner: Cell::new(FocusOwner::ChromeUi),
-            suppress_chrome_focus_until: Cell::new(None),
-            tab_webviews: HashMap::new(),
-            pending_burn_webviews: HashMap::new(),
-            pending_burn_navigations: HashMap::new(),
-            pending_allowed_local_files: HashMap::new(),
-            tab_visual_state: HashMap::new(),
-            tab_certificates: HashMap::new(),
-            tab_media_states: HashMap::new(),
-            mounted_partitions: HashSet::new(),
-            pending_partition_wipes: HashMap::new(),
-            tab_env_proxy_ports: HashMap::new(),
-            pending_env_migration_tabs: HashSet::new(),
-            last_thumbnail_capture: HashMap::new(),
-            last_any_thumbnail_capture: None,
-            thumbnail_seq: 0,
-            sidebar_webview: None,
-            sidebar_open: false,
-            sidebar_app_id: None,
-            sidebar_app_url: None,
-            sidebar_panel_width: 360,
-            sidebar_proxy_port: 0,
             window_id,
             proxy,
-            last_applied_chrome_theme: String::new(),
-            renderer_telemetry_active: false,
-            latest_metrics: SystemMetrics {
-                timestamp: 0,
-                total_cpu_percent: 0.0,
-                total_memory_mb: 0,
-                gpu_memory_mb: 0,
-                gpu_cpu_percent: 0.0,
-                gpu_vram_mb: 0.0,
-                gpu_usage_pct: 0.0,
-                gpu_adapter_name: None,
-                active_tab_count: 0,
-                hibernated_tab_count: 0,
-                estimated_memory_saved_mb: 0,
-                estimated_cpu_saved_percent: 0.0,
-                eco_mode: EcoMode::Performance,
-                processes: Vec::new(),
-            },
-            tracked_pids: Vec::new(),
-            chrome_process_pids: Vec::new(),
-            pending_ai_jobs: HashMap::new(),
-            active_ai_requests: HashMap::new(),
-            pending_password_prompt: None,
-            password_form_tabs: HashSet::new(),
-            pending_suspend_tabs: HashMap::new(),
-            update_state: AppUpdateState::idle(APP_VERSION),
-            last_shield_emit: now,
-            shield_stats_dirty: false,
-            last_blocked_emit: now,
-            last_tabs_emit: now,
-            tabs_dirty: false,
-            last_downloads_emit: now,
-            downloads_dirty: false,
-            last_session_persist: now,
-            session_dirty: false,
-            local_coalesced_dirty: false,
-            tab_nav_history: HashMap::new(),
-            last_selection_open: now - SELECTION_OPEN_COOLDOWN,
-            last_ram_enforce: now,
-            last_aggressive_gc_ms: 0,
+            tab_state: TabState::new(workspaces, active_workspace_id, tab_groups),
+            chrome: WindowChromeState::new(now, SELECTION_OPEN_COOLDOWN),
+            security,
+            vault_ui: VaultUiState::default(),
+            sidebar: SidebarState::default(),
+            telemetry,
+            session,
         }
     }
 
@@ -584,17 +442,17 @@ impl BrowserEngine {
     }
 
     pub fn set_chrome_webview(&mut self, wv: Rc<webview2_hooks::AetherWebView>) {
-        self.chrome_webview = Some(wv);
+        self.chrome.chrome_webview = Some(wv);
     }
 
     pub fn is_coalesced_dirty(&self) -> bool {
-        self.local_coalesced_dirty
+        self.session.coalesce.local_dirty
     }
 
     pub fn has_pending_burn(&self, burn_id: &str) -> bool {
         !burn_id.is_empty()
-            && (self.pending_burn_webviews.contains_key(burn_id)
-                || self.pending_burn_navigations.contains_key(burn_id))
+            && (self.security.pending_burn_webviews.contains_key(burn_id)
+                || self.security.pending_burn_navigations.contains_key(burn_id))
     }
 
     pub fn has_tab(&self, tab_id: &str) -> bool {
@@ -607,11 +465,13 @@ impl BrowserEngine {
 
     pub(crate) fn is_private_window_context(&self) -> bool {
         let active_ws_private = self
+            .tab_state
             .workspaces
             .iter()
-            .find(|w| w.id == self.active_workspace_id)
+            .find(|w| w.id == self.tab_state.active_workspace_id)
             .is_some_and(|w| w.is_private);
         let active_tab_private = self
+            .tab_state
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -631,23 +491,27 @@ impl BrowserEngine {
             .tabs
             .iter()
             .any(|t| t.is_loading && !t.url.starts_with(INTERNAL_PROTOCOL));
-        let active = self.renderer_telemetry_active || has_loading_web;
-        let prev = self.telemetry_active_flag.swap(active, Ordering::AcqRel);
+        let active = self.telemetry.renderer_active || has_loading_web;
+        let prev = self.telemetry.active_flag.swap(active, Ordering::AcqRel);
         if active && !prev {
             self.runtime.notify_ticker();
         }
     }
 
     pub(super) fn mark_coalesced_dirty(&mut self) {
-        self.local_coalesced_dirty = true;
-        let prev = self.coalesced_dirty.swap(true, Ordering::AcqRel);
+        self.session.coalesce.local_dirty = true;
+        let prev = self
+            .session
+            .coalesce
+            .shared_dirty
+            .swap(true, Ordering::AcqRel);
         if !prev {
             self.runtime.notify_ticker();
         }
     }
 
     pub fn on_app_update_state_changed(&mut self, state: AppUpdateState) {
-        self.update_state = state.clone();
+        self.session.update_state = state.clone();
         self.emit("event:app-update-state", json!(state));
     }
 
@@ -656,11 +520,12 @@ impl BrowserEngine {
         chrome_webview: &W,
     ) {
         let infos = webview2_hooks::get_webview_process_extended_infos(chrome_webview);
-        self.chrome_process_pids = process_attribution::filter_chrome_process_pids(&infos);
+        self.telemetry.chrome_process_pids =
+            process_attribution::filter_chrome_process_pids(&infos);
     }
 
     pub fn set_effective_proxy_port(&mut self, port: u16) {
-        self.effective_proxy_port = port;
+        self.security.effective_proxy_port = port;
         self.runtime
             .effective_proxy_port
             .store(port, Ordering::Relaxed);
@@ -705,35 +570,35 @@ impl BrowserEngine {
         self.refresh_all_tab_shields();
         self.apply_network_limiter_all(&settings.resource_limiter);
         self.sync_scheduled_themes_if_changed();
-        for (tid, wv) in &self.tab_webviews {
+        for (tid, wv) in &self.tab_state.tab_webviews {
             let ws_id = self
                 .tabs
                 .iter()
                 .find(|t| &t.id == tid)
                 .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.active_workspace_id.as_str());
+                .unwrap_or(self.tab_state.active_workspace_id.as_str());
             let effective = self.effective_theme_for_workspace(ws_id);
             webview2_hooks::set_preferred_color_scheme(wv, &effective);
             webview2_hooks::apply_user_agent_preset(wv, &settings.user_agent_preset);
         }
-        let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
-        self.last_applied_chrome_theme = active_effective.clone();
-        if let Some(ref swv) = self.sidebar_webview {
+        let active_effective =
+            self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+        self.chrome.last_applied_chrome_theme = active_effective.clone();
+        if let Some(ref swv) = self.sidebar.webview {
             webview2_hooks::set_preferred_color_scheme(swv, &active_effective);
-        }
-        if let Some(ref chrome_wv) = self.chrome_webview {
-            crate::compositor::apply_window_mica_policy(
-                window,
-                &**chrome_wv,
-                &active_effective,
-                settings.mica_backdrop,
-            );
         }
         if let Some(window_id) = self.window_id {
             let _ = self.proxy.send_event(UserEvent::ThemeChanged {
                 window_id,
                 theme: active_effective,
             });
+        } else if let Some(ref chrome_wv) = self.chrome.chrome_webview {
+            crate::compositor::apply_window_mica_policy(
+                window,
+                &**chrome_wv,
+                &active_effective,
+                settings.mica_backdrop,
+            );
         }
         self.sync_tab_env_config_from_settings(settings);
         let (mode, port) = self.current_tunnel_mode_and_port();
@@ -754,9 +619,9 @@ impl BrowserEngine {
 
 impl Drop for BrowserEngine {
     fn drop(&mut self) {
-        if !self.mounted_partitions.is_empty() {
+        if !self.security.mounted_partitions.is_empty() {
             self.runtime
-                .unmount_partitions(self.mounted_partitions.drain());
+                .unmount_partitions(self.security.mounted_partitions.drain());
         }
     }
 }

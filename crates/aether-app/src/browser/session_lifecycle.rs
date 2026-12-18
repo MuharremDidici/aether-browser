@@ -24,7 +24,7 @@ impl BrowserEngine {
                 && !t.url.starts_with(INTERNAL_PROTOCOL)
                 && !forgetful::is_url_forgetful(&t.url, &forgetful_domains)
             {
-                self.closed_tabs.insert(
+                self.tab_state.closed_tabs.insert(
                     0,
                     ClosedTabEntry {
                         url: t.url.clone(),
@@ -38,7 +38,7 @@ impl BrowserEngine {
                 );
             }
         }
-        self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
+        self.tab_state.closed_tabs.truncate(super::MAX_CLOSED_TABS);
     }
 
     pub fn shutdown_window_only(&mut self, keep_private_profile_dir: bool) {
@@ -54,15 +54,15 @@ impl BrowserEngine {
         keep_private_profile_dir: bool,
         persist_session: bool,
     ) {
-        if self.shutdown_done {
+        if self.session.shutdown_done {
             return;
         }
-        self.shutdown_done = true;
+        self.session.shutdown_done = true;
 
         if persist_session && !self.is_secondary_window {
             self.persist_session_now();
         } else {
-            self.session_dirty = false;
+            self.session.coalesce.session_dirty = false;
         }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
@@ -71,12 +71,12 @@ impl BrowserEngine {
         self.drain_all_tab_webviews(&all_tab_ids);
         self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
-        self.tab_webviews.clear();
-        self.pending_burn_webviews.clear();
-        self.pending_burn_navigations.clear();
+        self.tab_state.tab_webviews.clear();
+        self.security.pending_burn_webviews.clear();
+        self.security.pending_burn_navigations.clear();
         self.runtime
-            .unmount_partitions(self.mounted_partitions.drain());
-        self.chrome_webview = None;
+            .unmount_partitions(self.security.mounted_partitions.drain());
+        self.chrome.chrome_webview = None;
 
         if !keep_private_profile_dir {
             self.cleanup_private_profile_with_mode(false);
@@ -93,19 +93,20 @@ impl BrowserEngine {
     }
 
     fn shutdown_cleanly_inner(&mut self, persist_session: bool, mark_clean_exit: bool) {
-        if self.shutdown_done {
+        if self.session.shutdown_done {
             return;
         }
-        self.shutdown_done = true;
+        self.session.shutdown_done = true;
 
         if persist_session && !self.is_secondary_window {
             self.persist_session_now();
         } else {
-            self.session_dirty = false;
+            self.session.coalesce.session_dirty = false;
         }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.vault_lock().lock();
+        self.runtime.flush_origin_zooms_if_dirty_sync();
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         clear_active_proxy_file_if_owned(&data_dir, std::process::id());
         if mark_clean_exit {
@@ -117,12 +118,12 @@ impl BrowserEngine {
         self.drain_all_tab_webviews(&all_tab_ids);
         self.close_sidebar_webview_on_shutdown();
         self.tabs.clear();
-        self.tab_webviews.clear();
-        self.pending_burn_webviews.clear();
-        self.pending_burn_navigations.clear();
+        self.tab_state.tab_webviews.clear();
+        self.security.pending_burn_webviews.clear();
+        self.security.pending_burn_navigations.clear();
         self.runtime
-            .unmount_partitions(self.mounted_partitions.drain());
-        self.chrome_webview = None;
+            .unmount_partitions(self.security.mounted_partitions.drain());
+        self.chrome.chrome_webview = None;
 
         // Release and wait for shared tab WebView2 environments to flush SQLite cookies/storage
         // and exit cleanly BEFORE shutting down the local tunnel or exiting the host process.
@@ -162,6 +163,7 @@ impl BrowserEngine {
     pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
         let shield_stats = self.shield.read().map(|s| s.stats()).unwrap_or_default();
         let active_site_security = self
+            .tab_state
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -176,11 +178,11 @@ impl BrowserEngine {
 
         BrowserSnapshot {
             tabs: self.tabs.clone(),
-            active_tab_id: self.active_tab_id.clone(),
-            tab_groups: self.tab_groups.clone(),
-            workspaces: self.workspaces.clone(),
-            active_workspace_id: self.active_workspace_id.clone(),
-            split_view: self.split_view.clone(),
+            active_tab_id: self.tab_state.active_tab_id.clone(),
+            tab_groups: self.tab_state.tab_groups.clone(),
+            workspaces: self.tab_state.workspaces.clone(),
+            active_workspace_id: self.tab_state.active_workspace_id.clone(),
+            split_view: self.tab_state.split_view.clone(),
             settings,
             window_state: self.window_state(window),
             shield_stats,
@@ -189,71 +191,95 @@ impl BrowserEngine {
     }
 
     pub(super) fn emit_tabs_now(&mut self) {
-        self.tabs_dirty = false;
-        self.last_tabs_emit = Instant::now();
+        self.session.coalesce.tabs_dirty = false;
+        self.session.coalesce.last_tabs_emit = Instant::now();
         self.emit(
             "event:tabs-updated",
             json!({
                 "tabs": self.tabs,
-                "activeTabId": self.active_tab_id,
-                "activeWorkspaceId": self.active_workspace_id,
+                "activeTabId": self.tab_state.active_tab_id,
+                "activeWorkspaceId": self.tab_state.active_workspace_id,
             }),
         );
     }
 
     pub(super) fn emit_tabs_throttled(&mut self) {
-        if self.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
+        if self.session.coalesce.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
             self.emit_tabs_now();
         } else {
-            self.tabs_dirty = true;
+            self.session.coalesce.tabs_dirty = true;
             self.mark_coalesced_dirty();
         }
     }
 
     pub(super) fn emit_downloads_throttled(&mut self) {
-        if self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
-            self.downloads_dirty = false;
-            self.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.downloads));
+        if self.session.coalesce.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
+            self.session.coalesce.downloads_dirty = false;
+            self.session.coalesce.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.session.downloads));
         } else {
-            self.downloads_dirty = true;
+            self.session.coalesce.downloads_dirty = true;
             self.mark_coalesced_dirty();
         }
     }
 
     pub fn flush_coalesced(&mut self) {
-        if self.shield_stats_dirty && self.last_shield_emit.elapsed() >= COALESCE_WINDOW {
+        if self.session.coalesce.shield_stats_dirty
+            && self.session.coalesce.last_shield_emit.elapsed() >= COALESCE_WINDOW
+        {
             self.emit_shield_stats_now();
         }
-        if self.tabs_dirty && self.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
+        if self.session.coalesce.tabs_dirty
+            && self.session.coalesce.last_tabs_emit.elapsed() >= COALESCE_WINDOW
+        {
             self.emit_tabs_now();
         }
-        if self.downloads_dirty && self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
-            self.downloads_dirty = false;
-            self.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.downloads));
+        if self.session.coalesce.downloads_dirty
+            && self.session.coalesce.last_downloads_emit.elapsed() >= COALESCE_WINDOW
+        {
+            self.session.coalesce.downloads_dirty = false;
+            self.session.coalesce.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.session.downloads));
         }
-        if self.session_dirty && self.last_session_persist.elapsed() >= SESSION_SAVE_DEBOUNCE {
+        if self.session.coalesce.session_dirty
+            && self.session.coalesce.last_session_persist.elapsed() >= SESSION_SAVE_DEBOUNCE
+        {
             self.persist_session_now();
         }
-        self.local_coalesced_dirty = self.shield_stats_dirty
-            || self.tabs_dirty
-            || self.downloads_dirty
-            || self.session_dirty;
+        if self.chrome.pending_window_state.is_some()
+            && self
+                .chrome
+                .last_window_state_emit
+                .is_none_or(|ts| ts.elapsed() >= super::layout_chrome::WINDOW_STATE_RESIZE_THROTTLE)
+        {
+            if let Some(st) = self.chrome.pending_window_state.take() {
+                self.chrome.last_window_state_emit = Some(Instant::now());
+                self.chrome.last_window_state_flags =
+                    Some((st.is_maximized, st.is_full_screen, st.is_focused));
+                self.emit("event:window-state-updated", json!(st));
+            }
+        }
+        self.session.coalesce.local_dirty = self.session.coalesce.shield_stats_dirty
+            || self.session.coalesce.tabs_dirty
+            || self.session.coalesce.downloads_dirty
+            || self.session.coalesce.session_dirty
+            || self.chrome.pending_window_state.is_some();
     }
 
     pub(super) fn clear_pending_password_prompt(&mut self) {
-        if self.pending_password_prompt.take().is_some() {
+        if self.vault_ui.pending_password_prompt.take().is_some() {
             self.emit("event:vault-password-prompt", Value::Null);
         }
     }
 
     pub(super) fn sync_scheduled_themes_if_changed(&mut self) {
-        let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
-        if let Some(next_chrome) =
-            check_chrome_theme_transition(&mut self.last_applied_chrome_theme, &active_effective)
-        {
-            for (tid, wv) in &self.tab_webviews {
+        let active_effective =
+            self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+        if let Some(next_chrome) = check_chrome_theme_transition(
+            &mut self.chrome.last_applied_chrome_theme,
+            &active_effective,
+        ) {
+            for (tid, wv) in &self.tab_state.tab_webviews {
                 let ws_theme = self
                     .tabs
                     .iter()

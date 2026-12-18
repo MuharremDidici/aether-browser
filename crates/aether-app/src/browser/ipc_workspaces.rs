@@ -135,7 +135,8 @@ pub(crate) fn resolve_effective_theme_for_workspace_at(
 
 impl BrowserEngine {
     pub(super) fn workspace_partition(&self, workspace_id: &str) -> String {
-        self.workspaces
+        self.tab_state
+            .workspaces
             .iter()
             .find(|w| w.id == workspace_id)
             .map(|w| w.partition.clone())
@@ -146,7 +147,7 @@ impl BrowserEngine {
     pub fn effective_theme_for_workspace(&self, workspace_id: &str) -> String {
         let storage = self.storage_lock();
         resolve_effective_theme_for_workspace(
-            &self.workspaces,
+            &self.tab_state.workspaces,
             storage.settings_ref(),
             workspace_id,
         )
@@ -156,8 +157,8 @@ impl BrowserEngine {
         self.emit(
             "event:workspaces-updated",
             json!({
-                "workspaces": self.workspaces,
-                "activeWorkspaceId": self.active_workspace_id,
+                "workspaces": self.tab_state.workspaces,
+                "activeWorkspaceId": self.tab_state.active_workspace_id,
             }),
         );
     }
@@ -171,7 +172,7 @@ impl BrowserEngine {
             .proxy
             .send_event(UserEvent::WorkspacesUpdatedBroadcast {
                 source_window_id: self.window_id,
-                workspaces: self.workspaces.clone(),
+                workspaces: self.tab_state.workspaces.clone(),
                 deleted_workspace_id,
             });
     }
@@ -182,9 +183,9 @@ impl BrowserEngine {
         deleted_workspace_id: Option<&str>,
         window: &Window,
     ) {
-        self.workspaces = workspaces.to_vec();
-        if self.workspaces.is_empty() {
-            self.workspaces = aether_core::models::default_workspaces();
+        self.tab_state.workspaces = workspaces.to_vec();
+        if self.tab_state.workspaces.is_empty() {
+            self.tab_state.workspaces = aether_core::models::default_workspaces();
         }
         let mut tabs_changed = false;
         let mut groups_changed = false;
@@ -196,6 +197,7 @@ impl BrowserEngine {
                 .map(|t| t.id.clone())
                 .collect();
             let active_doomed = self
+                .tab_state
                 .active_tab_id
                 .as_ref()
                 .is_some_and(|a| doomed_ids.contains(a));
@@ -205,6 +207,7 @@ impl BrowserEngine {
                     self.exit_html_fullscreen_if_active(window);
                 }
                 if self
+                    .vault_ui
                     .pending_password_prompt
                     .as_ref()
                     .is_some_and(|p| doomed_ids.contains(&p.tab_id))
@@ -215,36 +218,42 @@ impl BrowserEngine {
                 for tid in &doomed_ids {
                     webview2_hooks::cancel_pending_permissions_for_tab(tid);
                     self.remove_tab_webview(tid);
-                    self.password_form_tabs.remove(tid);
-                    self.tab_nav_history.remove(tid);
-                    self.pending_allowed_local_files.remove(tid);
+                    self.vault_ui.password_form_tabs.remove(tid);
+                    self.tab_state.tab_nav_history.remove(tid);
+                    self.security.pending_allowed_local_files.remove(tid);
                     if let Ok(mut sh) = self.shield.lock() {
                         sh.prune_tab(tid);
                     }
                 }
-                if self.split_view.enabled
+                if self.tab_state.split_view.enabled
                     && (self
+                        .tab_state
                         .split_view
                         .left_tab_id
                         .as_ref()
                         .is_some_and(|id| doomed_ids.contains(id))
                         || self
+                            .tab_state
                             .split_view
                             .right_tab_id
                             .as_ref()
                             .is_some_and(|id| doomed_ids.contains(id)))
                 {
-                    self.split_view.enabled = false;
-                    self.split_view.left_tab_id = None;
-                    self.split_view.right_tab_id = None;
-                    self.emit("event:split-view-updated", json!(self.split_view));
+                    self.tab_state.split_view.enabled = false;
+                    self.tab_state.split_view.left_tab_id = None;
+                    self.tab_state.split_view.right_tab_id = None;
+                    self.emit("event:split-view-updated", json!(self.tab_state.split_view));
                 }
                 self.tabs.retain(|t| t.workspace_id != ws_id);
-                self.closed_tabs.retain(|c| c.workspace_id != ws_id);
+                self.tab_state
+                    .closed_tabs
+                    .retain(|c| c.workspace_id != ws_id);
             }
-            let prev_groups_len = self.tab_groups.len();
-            self.tab_groups.retain(|g| g.workspace_id != ws_id);
-            groups_changed = self.tab_groups.len() != prev_groups_len;
+            let prev_groups_len = self.tab_state.tab_groups.len();
+            self.tab_state
+                .tab_groups
+                .retain(|g| g.workspace_id != ws_id);
+            groups_changed = self.tab_state.tab_groups.len() != prev_groups_len;
 
             let part = format!("persist:{ws_id}");
             let is_priv = ws_id.starts_with("private:")
@@ -252,7 +261,7 @@ impl BrowserEngine {
                     .tabs
                     .iter()
                     .any(|t| t.workspace_id == ws_id && t.is_private);
-            if self.mounted_partitions.remove(&part) {
+            if self.security.mounted_partitions.remove(&part) {
                 self.runtime.unmount_partition(&part);
             }
             self.runtime.remove_pending_partition_wipe(&part);
@@ -262,21 +271,21 @@ impl BrowserEngine {
             }
             self.wipe_private_context_if_empty();
             self.purge_private_downloads_if_empty();
-            if self.active_workspace_id == ws_id {
-                self.active_workspace_id = self.workspaces[0].id.clone();
+            if self.tab_state.active_workspace_id == ws_id {
+                self.tab_state.active_workspace_id = self.tab_state.workspaces[0].id.clone();
                 self.sync_scheduled_themes_if_changed();
             }
             if active_doomed {
                 if let Some(next_id) = super::tab_lifecycle::select_next_tab_in_workspace(
                     &self.tabs,
                     0,
-                    &self.active_workspace_id,
+                    &self.tab_state.active_workspace_id,
                 ) {
                     self.activate_tab(&next_id, window);
                 } else {
                     self.create_tab(
                         None,
-                        Some(self.active_workspace_id.clone()),
+                        Some(self.tab_state.active_workspace_id.clone()),
                         None,
                         true,
                         false,
@@ -288,7 +297,7 @@ impl BrowserEngine {
             }
         }
         for tab in &self.tabs {
-            if let Some(wv) = self.tab_webviews.get(&tab.id) {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                 let effective = self.effective_theme_for_workspace(&tab.workspace_id);
                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
             }
@@ -300,7 +309,7 @@ impl BrowserEngine {
             self.sync_telemetry_active();
         }
         if groups_changed {
-            self.emit("event:groups-updated", json!(self.tab_groups));
+            self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
         }
         self.emit_workspaces_updated();
     }
@@ -315,7 +324,7 @@ impl BrowserEngine {
             return cleared_partitions;
         }
         for tab in &self.tabs {
-            let Some(wv) = self.tab_webviews.get(&tab.id) else {
+            let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
                 continue;
             };
             let part = if tab.is_private {
@@ -347,6 +356,7 @@ impl BrowserEngine {
             || (wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none());
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         let non_private_ws_ids: Vec<String> = self
+            .tab_state
             .workspaces
             .iter()
             .filter(|w| !w.is_private)
@@ -357,8 +367,12 @@ impl BrowserEngine {
         for ws_id in non_private_ws_ids {
             let part = self.workspace_partition(&ws_id);
             if !cleared_partitions.contains(&part) {
-                queue_partition_wipe(&mut self.pending_partition_wipes, &part, wipe.clone());
-                if is_full_disk_wipe && !self.mounted_partitions.contains(&part) {
+                queue_partition_wipe(
+                    &mut self.security.pending_partition_wipes,
+                    &part,
+                    wipe.clone(),
+                );
+                if is_full_disk_wipe && !self.security.mounted_partitions.contains(&part) {
                     dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
                 }
             }
@@ -379,7 +393,13 @@ impl BrowserEngine {
         ws_id: &str,
         window: &Window,
     ) -> bool {
-        let Some(target_ws) = self.workspaces.iter().find(|w| w.id == ws_id).cloned() else {
+        let Some(target_ws) = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .cloned()
+        else {
             return false;
         };
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
@@ -389,20 +409,20 @@ impl BrowserEngine {
         let old_private = self.tabs[idx].is_private;
         let url = self.tabs[idx].url.clone();
         let was_hibernated = self.tabs[idx].is_hibernated;
-        let was_active = self.active_tab_id.as_deref() == Some(tab_id);
+        let was_active = self.tab_state.active_tab_id.as_deref() == Some(tab_id);
 
         if old_ws_id != target_ws.id {
             if was_active {
                 self.exit_html_fullscreen_if_active(window);
             }
-            if self.split_view.enabled
-                && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
-                    || self.split_view.right_tab_id.as_deref() == Some(tab_id))
+            if self.tab_state.split_view.enabled
+                && (self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id)
+                    || self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id))
             {
-                self.split_view.enabled = false;
-                self.split_view.left_tab_id = None;
-                self.split_view.right_tab_id = None;
-                self.emit("event:split-view-updated", json!(self.split_view));
+                self.tab_state.split_view.enabled = false;
+                self.tab_state.split_view.left_tab_id = None;
+                self.tab_state.split_view.right_tab_id = None;
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
             }
 
             self.maybe_burn_origin_on_leave_with_closing(
@@ -412,15 +432,17 @@ impl BrowserEngine {
                 true,
             );
             webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
-            self.password_form_tabs.remove(tab_id);
-            self.tab_certificates.remove(tab_id);
-            self.tab_media_states.remove(tab_id);
-            self.tab_nav_history.remove(tab_id);
+            self.vault_ui.password_form_tabs.remove(tab_id);
+            self.security.tab_certificates.remove(tab_id);
+            self.tab_state.tab_media_states.remove(tab_id);
+            self.tab_state.tab_nav_history.remove(tab_id);
             let preserved_local_file = self
+                .security
                 .pending_allowed_local_files
                 .remove(tab_id)
                 .or_else(|| aether_shield::is_safe_local_file_url(&url).then(|| url.clone()));
             if self
+                .vault_ui
                 .pending_password_prompt
                 .as_ref()
                 .map(|p| p.tab_id.as_str())
@@ -447,7 +469,8 @@ impl BrowserEngine {
             self.remove_tab_webview(tab_id);
             webview2_hooks::register_tab_workspace_id(tab_id, &target_ws.id);
             if let Some(local_url) = preserved_local_file {
-                self.pending_allowed_local_files
+                self.security
+                    .pending_allowed_local_files
                     .insert(tab_id.to_string(), local_url.clone());
                 webview2_hooks::set_allowed_local_file_for_tab(tab_id, Some(local_url));
             }
@@ -455,15 +478,15 @@ impl BrowserEngine {
                 self.wipe_private_context_if_empty();
                 self.purge_private_downloads_if_empty();
             }
-            if self.active_workspace_id == target_ws.id
+            if self.tab_state.active_workspace_id == target_ws.id
                 && !was_hibernated
                 && !url.starts_with(INTERNAL_PROTOCOL)
             {
                 self.ensure_tab_webview(tab_id, &url, window);
             }
 
-            if was_active && self.active_workspace_id != target_ws.id {
-                let source_ws = self.active_workspace_id.clone();
+            if was_active && self.tab_state.active_workspace_id != target_ws.id {
+                let source_ws = self.tab_state.active_workspace_id.clone();
                 if let Some(next_id) =
                     super::tab_lifecycle::select_next_tab_in_workspace(&self.tabs, idx, &source_ws)
                 {
@@ -473,7 +496,9 @@ impl BrowserEngine {
                     self.create_tab(None, Some(source_ws), None, true, false, None, None, window);
                     return true;
                 }
-            } else if self.active_tab_id.is_none() && self.active_workspace_id == target_ws.id {
+            } else if self.tab_state.active_tab_id.is_none()
+                && self.tab_state.active_workspace_id == target_ws.id
+            {
                 self.activate_tab(tab_id, window);
                 return true;
             }
@@ -545,8 +570,9 @@ impl BrowserEngine {
                     theme_override,
                     accent_override,
                 };
-                self.workspaces.push(ws.clone());
-                self.storage_lock().save_workspaces(self.workspaces.clone());
+                self.tab_state.workspaces.push(ws.clone());
+                self.storage_lock()
+                    .save_workspaces(self.tab_state.workspaces.clone());
                 self.emit_and_broadcast_workspaces_updated(None);
                 Ok(json!(ws))
             }
@@ -561,55 +587,62 @@ impl BrowserEngine {
                 } else {
                     (arg_str(args, 0), args.get(1).cloned().unwrap_or(json!({})))
                 };
-                let updated = self.workspaces.iter_mut().find(|w| w.id == id).map(|w| {
-                    if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
-                        if !n.trim().is_empty() {
-                            w.name = n.trim().to_string();
+                let updated = self
+                    .tab_state
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .map(|w| {
+                        if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
+                            if !n.trim().is_empty() {
+                                w.name = n.trim().to_string();
+                            }
                         }
-                    }
-                    if let Some(i) = patch.get("icon").and_then(|v| v.as_str()) {
-                        if !i.trim().is_empty() {
-                            w.icon = i.trim().to_string();
+                        if let Some(i) = patch.get("icon").and_then(|v| v.as_str()) {
+                            if !i.trim().is_empty() {
+                                w.icon = i.trim().to_string();
+                            }
                         }
-                    }
-                    if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
-                        if !c.trim().is_empty() {
-                            w.color = c.trim().to_string();
+                        if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
+                            if !c.trim().is_empty() {
+                                w.color = c.trim().to_string();
+                            }
                         }
-                    }
-                    if !w.is_private {
-                        if let Some(strict) = patch.get("strictIsolation").and_then(|v| v.as_bool())
-                        {
-                            w.strict_isolation = strict;
+                        if !w.is_private {
+                            if let Some(strict) =
+                                patch.get("strictIsolation").and_then(|v| v.as_bool())
+                            {
+                                w.strict_isolation = strict;
+                            }
                         }
-                    }
-                    if let Some(theme_val) = patch.get("themeOverride") {
-                        w.theme_override = theme_val
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from);
-                    }
-                    if let Some(accent_val) = patch.get("accentOverride") {
-                        w.accent_override = accent_val
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from);
-                    }
-                    w.clone()
-                });
+                        if let Some(theme_val) = patch.get("themeOverride") {
+                            w.theme_override = theme_val
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                        }
+                        if let Some(accent_val) = patch.get("accentOverride") {
+                            w.accent_override = accent_val
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                        }
+                        w.clone()
+                    });
                 if updated.is_some() {
-                    self.storage_lock().save_workspaces(self.workspaces.clone());
+                    self.storage_lock()
+                        .save_workspaces(self.tab_state.workspaces.clone());
                     let effective = self.effective_theme_for_workspace(&id);
                     for tab in &self.tabs {
                         if tab.workspace_id == id {
-                            if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
                             }
                         }
                     }
-                    if id == self.active_workspace_id {
+                    if id == self.tab_state.active_workspace_id {
                         self.sync_scheduled_themes_if_changed();
                     }
                     self.emit_and_broadcast_workspaces_updated(None);
@@ -619,9 +652,10 @@ impl BrowserEngine {
             }
             "workspace:switch" => {
                 let (ws_id, target_tab_id) = parse_workspace_switch_args(args);
-                if self.workspaces.iter().any(|w| w.id == ws_id) {
-                    if self.split_view.enabled {
+                if self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
+                    if self.tab_state.split_view.enabled {
                         let left_in_ws = self
+                            .tab_state
                             .split_view
                             .left_tab_id
                             .as_deref()
@@ -629,6 +663,7 @@ impl BrowserEngine {
                             .map(|t| t.workspace_id == ws_id)
                             .unwrap_or(false);
                         let right_in_ws = self
+                            .tab_state
                             .split_view
                             .right_tab_id
                             .as_deref()
@@ -636,18 +671,18 @@ impl BrowserEngine {
                             .map(|t| t.workspace_id == ws_id)
                             .unwrap_or(false);
                         if !left_in_ws || !right_in_ws {
-                            self.split_view.enabled = false;
-                            self.split_view.left_tab_id = None;
-                            self.split_view.right_tab_id = None;
-                            self.emit("event:split-view-updated", json!(self.split_view));
+                            self.tab_state.split_view.enabled = false;
+                            self.tab_state.split_view.left_tab_id = None;
+                            self.tab_state.split_view.right_tab_id = None;
+                            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
                         }
                     }
 
-                    self.active_workspace_id = ws_id.clone();
+                    self.tab_state.active_workspace_id = ws_id.clone();
                     let effective = self.effective_theme_for_workspace(&ws_id);
                     for tab in &self.tabs {
                         if tab.workspace_id == ws_id {
-                            if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
                             }
                         }
@@ -686,10 +721,11 @@ impl BrowserEngine {
     }
 
     fn delete_workspace_by_id(&mut self, ws_id: &str, window: &Window) {
-        if self.workspaces.len() <= 1 {
+        if self.tab_state.workspaces.len() <= 1 {
             return;
         }
         let Some((part, is_private)) = self
+            .tab_state
             .workspaces
             .iter()
             .find(|w| w.id == ws_id)
@@ -705,6 +741,7 @@ impl BrowserEngine {
             .map(|t| t.id.clone())
             .collect();
         let active_doomed = self
+            .tab_state
             .active_tab_id
             .as_ref()
             .map(|a| doomed_ids.contains(a))
@@ -714,6 +751,7 @@ impl BrowserEngine {
             self.exit_html_fullscreen_if_active(window);
         }
         if self
+            .vault_ui
             .pending_password_prompt
             .as_ref()
             .is_some_and(|p| doomed_ids.contains(&p.tab_id))
@@ -724,41 +762,47 @@ impl BrowserEngine {
         for tid in &doomed_ids {
             webview2_hooks::cancel_pending_permissions_for_tab(tid);
             self.remove_tab_webview(tid);
-            self.password_form_tabs.remove(tid);
-            self.tab_nav_history.remove(tid);
-            self.pending_allowed_local_files.remove(tid);
+            self.vault_ui.password_form_tabs.remove(tid);
+            self.tab_state.tab_nav_history.remove(tid);
+            self.security.pending_allowed_local_files.remove(tid);
             if let Ok(mut sh) = self.shield.lock() {
                 sh.prune_tab(tid);
             }
         }
-        if self.split_view.enabled
+        if self.tab_state.split_view.enabled
             && (self
+                .tab_state
                 .split_view
                 .left_tab_id
                 .as_ref()
                 .map(|id| doomed_ids.contains(id))
                 .unwrap_or(false)
                 || self
+                    .tab_state
                     .split_view
                     .right_tab_id
                     .as_ref()
                     .map(|id| doomed_ids.contains(id))
                     .unwrap_or(false))
         {
-            self.split_view.enabled = false;
-            self.split_view.left_tab_id = None;
-            self.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.split_view));
+            self.tab_state.split_view.enabled = false;
+            self.tab_state.split_view.left_tab_id = None;
+            self.tab_state.split_view.right_tab_id = None;
+            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
         }
 
-        self.workspaces.retain(|w| w.id != ws_id);
+        self.tab_state.workspaces.retain(|w| w.id != ws_id);
         self.tabs.retain(|t| t.workspace_id != ws_id);
-        self.tab_groups.retain(|g| g.workspace_id != ws_id);
-        self.closed_tabs.retain(|c| c.workspace_id != ws_id);
+        self.tab_state
+            .tab_groups
+            .retain(|g| g.workspace_id != ws_id);
+        self.tab_state
+            .closed_tabs
+            .retain(|c| c.workspace_id != ws_id);
         let data_dir = self.storage_lock().data_dir().to_path_buf();
-        self.pending_partition_wipes.remove(&part);
+        self.security.pending_partition_wipes.remove(&part);
         self.runtime.remove_pending_partition_wipe(&part);
-        if self.mounted_partitions.remove(&part) {
+        if self.security.mounted_partitions.remove(&part) {
             self.runtime.unmount_partition(&part);
         }
         if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {
@@ -768,25 +812,25 @@ impl BrowserEngine {
         self.purge_private_downloads_if_empty();
         {
             let mut storage = self.storage_lock();
-            storage.save_workspaces(self.workspaces.clone());
-            storage.save_tab_groups(self.tab_groups.clone());
+            storage.save_workspaces(self.tab_state.workspaces.clone());
+            storage.save_tab_groups(self.tab_state.tab_groups.clone());
         }
 
-        if self.active_workspace_id == ws_id {
-            self.active_workspace_id = self.workspaces[0].id.clone();
+        if self.tab_state.active_workspace_id == ws_id {
+            self.tab_state.active_workspace_id = self.tab_state.workspaces[0].id.clone();
             self.sync_scheduled_themes_if_changed();
         }
         if active_doomed {
             if let Some(next_id) = super::tab_lifecycle::select_next_tab_in_workspace(
                 &self.tabs,
                 0,
-                &self.active_workspace_id,
+                &self.tab_state.active_workspace_id,
             ) {
                 self.activate_tab(&next_id, window);
             } else {
                 self.create_tab(
                     None,
-                    Some(self.active_workspace_id.clone()),
+                    Some(self.tab_state.active_workspace_id.clone()),
                     None,
                     true,
                     false,
@@ -802,7 +846,7 @@ impl BrowserEngine {
         }
 
         self.sync_telemetry_active();
-        self.emit("event:groups-updated", json!(self.tab_groups));
+        self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
         self.emit_and_broadcast_workspaces_updated(Some(ws_id.to_string()));
     }
 }

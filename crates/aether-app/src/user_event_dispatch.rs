@@ -1,6 +1,6 @@
 //! `UserEvent` dispatcher for lifecycle, IPC, chrome/tab navigation, and translation events.
 
-use crate::browser::IpcReply;
+use crate::browser::{parse_ipc_message, IpcMessage, IpcReply};
 use crate::events::UserEvent;
 use crate::user_event_ops::handle_user_event_ops;
 use crate::webview2_hooks;
@@ -10,15 +10,10 @@ use crate::window_manager::{
 };
 use std::time::Instant;
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
+use tao::window::WindowId;
 
-fn is_ready_hint_raw_ipc(raw: &str) -> bool {
-    raw.contains("\"app:get-snapshot\"") || raw.contains("\"chrome:ready\"")
-}
-
-fn extract_deferred_ipc_id(raw: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .and_then(|val| val.get("id").and_then(|v| v.as_str()).map(String::from))
+fn is_ready_hint_channel(channel: &str) -> bool {
+    matches!(channel, "app:get-snapshot" | "chrome:ready")
 }
 
 fn cascade_window_position(
@@ -34,12 +29,184 @@ fn cascade_window_position(
     (screen_x, screen_y)
 }
 
-pub(crate) fn handle_user_event(
-    event: UserEvent,
+fn find_ipc_or_tab_window(
+    state: &WindowManagerState,
+    ipc_id: &str,
+    tab_id: &str,
+) -> Option<WindowId> {
+    state
+        .ipc_owners
+        .get(ipc_id)
+        .map(|(w, _)| *w)
+        .filter(|wid| state.windows.contains_key(wid))
+        .or_else(|| {
+            state
+                .windows
+                .iter()
+                .find(|(_, bw)| bw.engine.has_tab(tab_id))
+                .map(|(wid, _)| *wid)
+        })
+}
+
+fn emit_tunnel_startup_error_if_present(window_id: WindowId, state: &WindowManagerState) {
+    let Some(ref err) = state.runtime.tunnel_startup_error else {
+        return;
+    };
+    let Some(bw) = state.windows.get(&window_id) else {
+        return;
+    };
+    let settings = bw.engine.storage_lock().settings();
+    let mode = aether_tunnel::TunnelMode::parse_str(&settings.tunnel.mode)
+        .unwrap_or(aether_tunnel::TunnelMode::Off);
+    let status = aether_tunnel::TunnelStatus {
+        mode,
+        state: aether_tunnel::TunnelConnectionState::Error,
+        proxy_port: 0,
+        tor_bootstrap_percent: 0,
+        tor_status_text: format!("Tunnel error: {err}"),
+        active_connections: 0,
+        bytes_proxied: 0,
+        doh_provider: settings.shield.doh_provider,
+        last_error: Some(err.clone()),
+        doh_enabled: settings.shield.doh_enabled,
+        doh_custom_url: settings.shield.doh_custom_url,
+        doh_queries_total: 0,
+        doh_cache_hits: 0,
+        doh_last_latency_ms: None,
+        blocked_leaks: 0,
+        tor_circuit_generation: 0,
+        tor_engine: String::new(),
+        dpi_active: false,
+        tor_exit_country: settings.tunnel.tor_exit_country,
+        custom_proxy_display: String::new(),
+    };
+    emit_to_chrome(
+        &bw.chrome_webview,
+        "event:tunnel-status-changed",
+        &serde_json::json!(status),
+    );
+}
+
+fn handle_ipc_request(window_id: WindowId, raw: &str, state: &mut WindowManagerState) {
+    let Some(msg) = parse_ipc_message(raw) else {
+        return;
+    };
+    handle_parsed_ipc_message(window_id, msg, state);
+}
+
+fn handle_parsed_ipc_message(window_id: WindowId, msg: IpcMessage, state: &mut WindowManagerState) {
+    if msg.channel == "security:panic-burn" {
+        state.execute_panic_burn(window_id, &msg.id);
+        return;
+    }
+    let is_ready_hint = is_ready_hint_channel(&msg.channel);
+    let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
+        bw.engine.handle_ipc_message(&msg, &bw.window)
+    } else {
+        None
+    };
+    if is_ready_hint {
+        state.reveal_window_if_hidden(window_id);
+        emit_tunnel_startup_error_if_present(window_id, state);
+    }
+    if let Some(rep) = reply {
+        match rep {
+            IpcReply::Immediate(id, ok, payload) => {
+                if let Some(bw) = state.windows.get(&window_id) {
+                    resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+                }
+            }
+            IpcReply::Deferred => {
+                if !msg.id.is_empty() {
+                    state.ipc_owners.insert(msg.id, (window_id, Instant::now()));
+                }
+            }
+        }
+    }
+}
+
+fn handle_external_launch(
+    urls: Vec<String>,
+    new_window: bool,
+    focus: bool,
     target: &EventLoopWindowTarget<UserEvent>,
-    control_flow: &mut ControlFlow,
     state: &mut WindowManagerState,
 ) {
+    if new_window || state.windows.is_empty() {
+        let payload = crate::browser::DetachedWindowPayload {
+            url: urls.first().cloned(),
+            ..Default::default()
+        };
+        if let Some(wid) =
+            state.create_browser_window(target, !state.windows.is_empty(), Some(&payload), None)
+        {
+            if urls.len() > 1 {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    bw.engine.open_startup_urls(&bw.window, &urls[1..]);
+                }
+            }
+            if focus {
+                if let Some(bw) = state.windows.get(&wid) {
+                    bw.window.set_focus();
+                }
+            }
+        }
+        return;
+    }
+    let target_wid = state
+        .windows
+        .iter()
+        .find(|(_, bw)| !bw.engine.is_secondary_window)
+        .map(|(&wid, _)| wid)
+        .or(state.focused_window_id)
+        .or_else(|| state.windows.keys().next().copied());
+    if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+        if !urls.is_empty() {
+            bw.engine.open_startup_urls(&bw.window, &urls);
+        }
+        if focus {
+            if bw.window.is_minimized() {
+                bw.window.set_minimized(false);
+            }
+            bw.window.set_focus();
+            bw.engine.on_window_focused();
+        }
+    }
+}
+
+fn handle_start_window_drag(
+    window_id: WindowId,
+    tab_id: Option<String>,
+    state: &mut WindowManagerState,
+) {
+    if !crate::browser::is_primary_mouse_button_down() || !state.windows.contains_key(&window_id) {
+        state.clear_single_tab_drag();
+        return;
+    }
+    if let Some(tid) = tab_id {
+        crate::window_subclass::reset_pending_single_tab_drag_clear();
+        state.active_single_tab_drag = Some(SingleTabDragState {
+            window_id,
+            tab_id: tid,
+            started_at: Instant::now(),
+            entered_sizemove: false,
+        });
+    } else {
+        state.clear_single_tab_drag();
+    }
+    if let Some(bw) = state.windows.get(&window_id) {
+        start_native_window_drag(&bw.window);
+        if state.active_single_tab_drag.is_some() {
+            crate::window_subclass::reset_pending_single_tab_drag_clear();
+        }
+    }
+}
+
+fn handle_window_and_chrome_event(
+    event: UserEvent,
+    target: &EventLoopWindowTarget<UserEvent>,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
     match event {
         UserEvent::StartupInit => {
             let urls = std::mem::take(&mut state.startup_urls);
@@ -57,69 +224,7 @@ pub(crate) fn handle_user_event(
                 }
             }
         }
-        UserEvent::IpcRequest { window_id, raw } => {
-            if let Some(ipc_id) = crate::browser::try_parse_panic_burn_ipc_id(&raw) {
-                state.execute_panic_burn(window_id, &ipc_id);
-                return;
-            }
-            let is_ready_hint = is_ready_hint_raw_ipc(&raw);
-            let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
-                bw.engine.handle_ipc_raw(&raw, &bw.window)
-            } else {
-                None
-            };
-            if is_ready_hint {
-                state.reveal_window_if_hidden(window_id);
-                if let Some(ref err) = state.runtime.tunnel_startup_error {
-                    if let Some(bw) = state.windows.get(&window_id) {
-                        let settings = bw.engine.storage_lock().settings();
-                        let mode = aether_tunnel::TunnelMode::parse_str(&settings.tunnel.mode)
-                            .unwrap_or(aether_tunnel::TunnelMode::Off);
-                        let status = aether_tunnel::TunnelStatus {
-                            mode,
-                            state: aether_tunnel::TunnelConnectionState::Error,
-                            proxy_port: 0,
-                            tor_bootstrap_percent: 0,
-                            tor_status_text: format!("Tunnel error: {err}"),
-                            active_connections: 0,
-                            bytes_proxied: 0,
-                            doh_provider: settings.shield.doh_provider,
-                            last_error: Some(err.clone()),
-                            doh_enabled: settings.shield.doh_enabled,
-                            doh_custom_url: settings.shield.doh_custom_url,
-                            doh_queries_total: 0,
-                            doh_cache_hits: 0,
-                            doh_last_latency_ms: None,
-                            blocked_leaks: 0,
-                            tor_circuit_generation: 0,
-                            tor_engine: String::new(),
-                            dpi_active: false,
-                            tor_exit_country: settings.tunnel.tor_exit_country,
-                            custom_proxy_display: String::new(),
-                        };
-                        emit_to_chrome(
-                            &bw.chrome_webview,
-                            "event:tunnel-status-changed",
-                            &serde_json::json!(status),
-                        );
-                    }
-                }
-            }
-            if let Some(rep) = reply {
-                match rep {
-                    IpcReply::Immediate(id, ok, payload) => {
-                        if let Some(bw) = state.windows.get(&window_id) {
-                            resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
-                        }
-                    }
-                    IpcReply::Deferred => {
-                        if let Some(id) = extract_deferred_ipc_id(&raw) {
-                            state.ipc_owners.insert(id, (window_id, Instant::now()));
-                        }
-                    }
-                }
-            }
-        }
+        UserEvent::IpcRequest { window_id, raw } => handle_ipc_request(window_id, &raw, state),
         UserEvent::ResolveIpc { id, ok, payload } => {
             if let Some((wid, _)) = state.ipc_owners.remove(&id) {
                 if let Some(bw) = state.windows.get(&wid) {
@@ -150,108 +255,27 @@ pub(crate) fn handle_user_event(
             eprintln!("[aether] chrome webview process failed ({code}); rebuilding");
             state.rebuild_chrome_webview_on_crash(window_id);
         }
-        UserEvent::ShowWindowFallback(window_id) => {
-            state.reveal_window_if_hidden(window_id);
-        }
+        UserEvent::ShowWindowFallback(window_id) => state.reveal_window_if_hidden(window_id),
         UserEvent::CreateWindow {
-            payload,
+            mut payload,
             source_window_id,
         } => {
-            let mut p = payload;
             let src_pos = source_window_id
                 .and_then(|wid| state.windows.get(&wid))
                 .and_then(|src| src.window.outer_position().ok())
                 .map(|pos| (pos.x, pos.y));
-            let (sx, sy) = cascade_window_position(p.screen_x, p.screen_y, src_pos);
-            p.screen_x = sx;
-            p.screen_y = sy;
-            let _ = state.create_browser_window(target, true, Some(&p), None);
+            let (sx, sy) = cascade_window_position(payload.screen_x, payload.screen_y, src_pos);
+            payload.screen_x = sx;
+            payload.screen_y = sy;
+            let _ = state.create_browser_window(target, true, Some(&payload), None);
         }
         UserEvent::ExternalLaunch {
             urls,
             new_window,
             focus,
-        } => {
-            if new_window || state.windows.is_empty() {
-                let first = urls.first().cloned();
-                let payload = crate::browser::DetachedWindowPayload {
-                    url: first,
-                    ..Default::default()
-                };
-                if let Some(wid) = state.create_browser_window(
-                    target,
-                    !state.windows.is_empty(),
-                    Some(&payload),
-                    None,
-                ) {
-                    if urls.len() > 1 {
-                        if let Some(bw) = state.windows.get_mut(&wid) {
-                            bw.engine.open_startup_urls(&bw.window, &urls[1..]);
-                        }
-                    }
-                    if focus {
-                        if let Some(bw) = state.windows.get(&wid) {
-                            bw.window.set_focus();
-                        }
-                    }
-                }
-            } else {
-                let target_wid = state
-                    .windows
-                    .iter()
-                    .find(|(_, bw)| !bw.engine.is_secondary_window)
-                    .map(|(&wid, _)| wid)
-                    .or(state.focused_window_id)
-                    .or_else(|| state.windows.keys().next().copied());
-                if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
-                    if !urls.is_empty() {
-                        bw.engine.open_startup_urls(&bw.window, &urls);
-                    }
-                    if focus {
-                        if bw.window.is_minimized() {
-                            bw.window.set_minimized(false);
-                        }
-                        bw.window.set_focus();
-                        bw.engine.on_window_focused();
-                    }
-                }
-            }
-        }
+        } => handle_external_launch(urls, new_window, focus, target, state),
         UserEvent::StartWindowDrag { window_id, tab_id } => {
-            if !crate::browser::is_primary_mouse_button_down() {
-                state.clear_single_tab_drag();
-                return;
-            }
-            if !state.windows.contains_key(&window_id) {
-                state.clear_single_tab_drag();
-                return;
-            }
-            if let Some(tid) = tab_id {
-                crate::window_subclass::reset_pending_single_tab_drag_clear();
-                state.active_single_tab_drag = Some(SingleTabDragState {
-                    window_id,
-                    tab_id: tid,
-                    started_at: Instant::now(),
-                    entered_sizemove: false,
-                });
-            } else {
-                state.clear_single_tab_drag();
-            }
-            if let Some(bw) = state.windows.get(&window_id) {
-                start_native_window_drag(&bw.window);
-                if state.active_single_tab_drag.is_some() {
-                    crate::window_subclass::reset_pending_single_tab_drag_clear();
-                }
-            }
-        }
-        UserEvent::TabWebViewFocused(tab_id) => {
-            if let Some(bw) = state
-                .windows
-                .values_mut()
-                .find(|bw| bw.engine.has_tab(&tab_id))
-            {
-                bw.engine.on_tab_webview_focused(tab_id, &bw.window);
-            }
+            handle_start_window_drag(window_id, tab_id, state);
         }
         UserEvent::ShortcutTriggered {
             window_id,
@@ -263,6 +287,25 @@ pub(crate) fn handle_user_event(
                 .or_else(|| state.windows.keys().next().copied());
             if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
                 bw.engine.handle_shortcut(&shortcut_id, &bw.window);
+            }
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_tab_navigation_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
+        UserEvent::TabWebViewFocused(tab_id) => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_tab_webview_focused(tab_id, &bw.window);
             }
         }
         UserEvent::OpenNewTab {
@@ -319,7 +362,8 @@ pub(crate) fn handle_user_event(
                 .values_mut()
                 .find(|bw| bw.engine.has_tab(&tab_id))
             {
-                bw.engine.on_tab_loading_changed(&tab_id, loading);
+                bw.engine
+                    .on_tab_loading_changed(&tab_id, loading, &bw.window);
             }
         }
         UserEvent::TabHistoryChanged {
@@ -336,6 +380,16 @@ pub(crate) fn handle_user_event(
                     .on_tab_history_changed(&tab_id, can_go_back, can_go_forward);
             }
         }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_tab_ui_and_zoom_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
         UserEvent::TabFaviconChanged { tab_id, favicon } => {
             if let Some(bw) = state
                 .windows
@@ -377,22 +431,6 @@ pub(crate) fn handle_user_event(
                     .on_find_result(tab_id, active_match_ordinal, matches);
             }
         }
-        UserEvent::DownloadUpdated {
-            item,
-            tab_id,
-            is_private,
-        } => {
-            let target_wid = state
-                .windows
-                .iter()
-                .find(|(_, bw)| !tab_id.is_empty() && bw.engine.has_tab(&tab_id))
-                .map(|(wid, _)| *wid)
-                .or(state.focused_window_id)
-                .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
-                bw.engine.on_download_updated(item, &tab_id, is_private);
-            }
-        }
         UserEvent::StatusBarTextChanged { tab_id, text } => {
             if let Some(bw) = state
                 .windows
@@ -412,6 +450,32 @@ pub(crate) fn handle_user_event(
                 .find(|bw| bw.engine.has_tab(&tab_id))
             {
                 bw.engine.on_tab_zoom_changed(tab_id, zoom_factor);
+            }
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+fn handle_download_translation_and_vault_event(
+    event: UserEvent,
+    state: &mut WindowManagerState,
+) -> Option<UserEvent> {
+    match event {
+        UserEvent::DownloadUpdated {
+            item,
+            tab_id,
+            is_private,
+        } => {
+            let target_wid = state
+                .windows
+                .iter()
+                .find(|(_, bw)| !tab_id.is_empty() && bw.engine.has_tab(&tab_id))
+                .map(|(wid, _)| *wid)
+                .or(state.focused_window_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine.on_download_updated(item, &tab_id, is_private);
             }
         }
         UserEvent::ForgetfulOriginBurnCompleted {
@@ -446,19 +510,9 @@ pub(crate) fn handle_user_event(
             ipc_id,
             texts,
         } => {
-            let target_wid = state
-                .ipc_owners
-                .get(&ipc_id)
-                .map(|(w, _)| *w)
-                .filter(|wid| state.windows.contains_key(wid))
-                .or_else(|| {
-                    state
-                        .windows
-                        .iter()
-                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
-                        .map(|(wid, _)| *wid)
-                });
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+            if let Some(bw) = find_ipc_or_tab_window(state, &ipc_id, &tab_id)
+                .and_then(|wid| state.windows.get_mut(&wid))
+            {
                 bw.engine
                     .on_translate_dom_extracted(tab_id, target_lang, ipc_id, texts);
             }
@@ -478,19 +532,9 @@ pub(crate) fn handle_user_event(
             ipc_id,
             translated,
         } => {
-            let target_wid = state
-                .ipc_owners
-                .get(&ipc_id)
-                .map(|(w, _)| *w)
-                .filter(|wid| state.windows.contains_key(wid))
-                .or_else(|| {
-                    state
-                        .windows
-                        .iter()
-                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
-                        .map(|(wid, _)| *wid)
-                });
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+            if let Some(bw) = find_ipc_or_tab_window(state, &ipc_id, &tab_id)
+                .and_then(|wid| state.windows.get_mut(&wid))
+            {
                 bw.engine
                     .on_translate_batch_ready(tab_id, target_lang, ipc_id, translated);
             }
@@ -502,32 +546,49 @@ pub(crate) fn handle_user_event(
                 bw.engine.emit_autofill_state_for_active_tab(false);
             }
         }
-        other => handle_user_event_ops(other, target, control_flow, state),
+        other => return Some(other),
     }
+    None
+}
+
+pub(crate) fn handle_user_event(
+    event: UserEvent,
+    target: &EventLoopWindowTarget<UserEvent>,
+    control_flow: &mut ControlFlow,
+    state: &mut WindowManagerState,
+) {
+    let Some(event) = handle_window_and_chrome_event(event, target, state) else {
+        return;
+    };
+    let Some(event) = handle_tab_navigation_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_tab_ui_and_zoom_event(event, state) else {
+        return;
+    };
+    let Some(event) = handle_download_translation_and_vault_event(event, state) else {
+        return;
+    };
+    handle_user_event_ops(event, target, control_flow, state);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cascade_window_position, extract_deferred_ipc_id, is_ready_hint_raw_ipc};
+    use super::{cascade_window_position, is_ready_hint_channel};
+    use crate::browser::parse_ipc_message;
 
     #[test]
-    fn ready_hint_deferred_id_and_window_cascade_helpers_work() {
-        assert!(is_ready_hint_raw_ipc(
-            r#"{"id":"1","channel":"app:get-snapshot"}"#
-        ));
-        assert!(is_ready_hint_raw_ipc(
-            r#"{"id":"2","channel":"chrome:ready"}"#
-        ));
-        assert!(!is_ready_hint_raw_ipc(
-            r#"{"id":"3","channel":"tabs:list"}"#
-        ));
+    fn ready_hint_single_parse_ipc_and_window_cascade_helpers_work() {
+        assert!(is_ready_hint_channel("app:get-snapshot"));
+        assert!(is_ready_hint_channel("chrome:ready"));
+        assert!(!is_ready_hint_channel("tabs:list"));
 
-        assert_eq!(
-            extract_deferred_ipc_id(r#"{"id":"req-9","channel":"ai:chat"}"#).as_deref(),
-            Some("req-9")
-        );
-        assert_eq!(extract_deferred_ipc_id("not-json"), None);
-        assert_eq!(extract_deferred_ipc_id(r#"{"channel":"x"}"#), None);
+        let parsed = parse_ipc_message(r#"{"id":"req-9","channel":"ai:chat","args":[]}"#)
+            .expect("valid IPC JSON parses once");
+        assert_eq!(parsed.id, "req-9");
+        assert_eq!(parsed.channel, "ai:chat");
+        assert!(parse_ipc_message("not-json").is_none());
+        assert!(parse_ipc_message(r#"{"channel":"x"}"#).is_none());
 
         assert_eq!(
             cascade_window_position(None, None, Some((100, 200))),

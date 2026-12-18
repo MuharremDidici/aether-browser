@@ -6,8 +6,29 @@ use crate::webview2_hooks;
 use aether_core::layout::{compute_single_bounds, compute_split_bounds};
 use aether_core::models::{ChromeLayoutInsets, WindowState, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 use tao::dpi::PhysicalSize;
 use tao::window::Window;
+
+/// Minimum interval between `event:window-state-updated` emissions during live resize drags
+/// (maximize/fullscreen/focus state transitions bypass throttling immediately).
+pub(crate) const WINDOW_STATE_RESIZE_THROTTLE: Duration = Duration::from_millis(100);
+
+pub(crate) fn should_emit_window_state_now(
+    prev_flags: Option<(bool, bool, bool)>,
+    next: &WindowState,
+    last_emit: Option<Instant>,
+    now: Instant,
+) -> bool {
+    let next_flags = (next.is_maximized, next.is_full_screen, next.is_focused);
+    if prev_flags != Some(next_flags) {
+        return true;
+    }
+    match last_emit {
+        None => true,
+        Some(ts) => now.saturating_duration_since(ts) >= WINDOW_STATE_RESIZE_THROTTLE,
+    }
+}
 
 impl BrowserEngine {
     pub fn window_state(&self, window: &Window) -> WindowState {
@@ -23,8 +44,43 @@ impl BrowserEngine {
         }
     }
 
+    /// Evaluates whether a `WindowEvent::Resized` state update should be emitted immediately or
+    /// coalesced for a trailing flush, preventing 60–144 Hz IPC floods while dragging borders.
+    pub fn take_throttled_window_state_for_resize(
+        &mut self,
+        window: &Window,
+    ) -> Option<WindowState> {
+        let next = self.window_state(window);
+        let now = Instant::now();
+        if should_emit_window_state_now(
+            self.chrome.last_window_state_flags,
+            &next,
+            self.chrome.last_window_state_emit,
+            now,
+        ) {
+            self.chrome.last_window_state_emit = Some(now);
+            self.chrome.last_window_state_flags =
+                Some((next.is_maximized, next.is_full_screen, next.is_focused));
+            self.chrome.pending_window_state = None;
+            Some(next)
+        } else {
+            self.chrome.pending_window_state = Some(next);
+            self.mark_coalesced_dirty();
+            None
+        }
+    }
+
+    /// Records an immediate window-state emission (focus/DPI/fullscreen change) and clears any pending resize state.
+    pub fn record_immediate_window_state_emit(&mut self, st: &WindowState) {
+        self.chrome.last_window_state_emit = Some(Instant::now());
+        self.chrome.last_window_state_flags =
+            Some((st.is_maximized, st.is_full_screen, st.is_focused));
+        self.chrome.pending_window_state = None;
+    }
+
     pub fn sync_window_title(&self, window: &Window) {
         let title = self
+            .tab_state
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -35,16 +91,16 @@ impl BrowserEngine {
 
     pub(super) fn visible_tab_ids(&self) -> Vec<String> {
         let mut visible_ids = Vec::new();
-        if self.split_view.enabled {
-            if let Some(ref l) = self.split_view.left_tab_id {
+        if self.tab_state.split_view.enabled {
+            if let Some(ref l) = self.tab_state.split_view.left_tab_id {
                 visible_ids.push(l.clone());
             }
-            if let Some(ref r) = self.split_view.right_tab_id {
+            if let Some(ref r) = self.tab_state.split_view.right_tab_id {
                 if !visible_ids.contains(r) {
                     visible_ids.push(r.clone());
                 }
             }
-        } else if let Some(ref active) = self.active_tab_id {
+        } else if let Some(ref active) = self.tab_state.active_tab_id {
             visible_ids.push(active.clone());
         }
         visible_ids
@@ -52,19 +108,19 @@ impl BrowserEngine {
 
     pub fn notify_tabs_position_changed(&self) {
         for id in self.visible_tab_ids() {
-            if let Some(wv) = self.tab_webviews.get(&id) {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                 webview2_hooks::notify_parent_position_changed(wv);
             }
         }
-        if self.sidebar_open && !self.html_fullscreen && !self.f11_fullscreen {
-            if let Some(ref swv) = self.sidebar_webview {
+        if self.sidebar.open && !self.html_fullscreen && !self.f11_fullscreen {
+            if let Some(ref swv) = self.sidebar.webview {
                 webview2_hooks::notify_parent_position_changed(swv);
             }
         }
     }
 
     pub fn notify_visible_webviews_moved(&self) {
-        if let Some(ref wv) = self.chrome_webview {
+        if let Some(ref wv) = self.chrome.chrome_webview {
             webview2_hooks::notify_parent_position_changed(wv);
         }
         self.notify_tabs_position_changed();
@@ -93,7 +149,7 @@ impl BrowserEngine {
         } else {
             (phys_size.width.max(1), phys_size.height.max(1))
         };
-        if let Some(ref wv) = self.chrome_webview {
+        if let Some(ref wv) = self.chrome.chrome_webview {
             webview2_hooks::sync_webview_to_client_rect(wv, phys_w, phys_h);
             // Cutout layering keeps chrome_webview at HWND_BOTTOM beneath visible tab WebViews
             // (which carve transparent SetWindowRgn holes for popovers/toasts to show through).
@@ -103,7 +159,7 @@ impl BrowserEngine {
         }
 
         let visible_ids = self.visible_tab_ids();
-        let all_tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        let all_tab_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         let low_mem_bg = self.hibernation_lock().policy().memory_usage_target_low;
 
         if self.overlay_visible {
@@ -117,11 +173,11 @@ impl BrowserEngine {
         if is_fullscreen {
             self.hide_sidebar_webview();
             for id in &all_tab_ids {
-                if Some(id) != self.active_tab_id.as_ref() {
+                if Some(id) != self.tab_state.active_tab_id.as_ref() {
                     self.hide_tab_webview(id, false);
                 }
             }
-            if let Some(active_id) = self.active_tab_id.clone() {
+            if let Some(active_id) = self.tab_state.active_tab_id.clone() {
                 self.show_tab_at_phys(&active_id, 0, 0, phys_w as i32, phys_h as i32, eff_scale);
             }
             return;
@@ -138,30 +194,37 @@ impl BrowserEngine {
         let (eff_insets, sidebar_rect) =
             self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
 
-        if self.split_view.enabled {
-            let split =
-                compute_split_bounds(logical_w, logical_h, eff_insets, self.split_view.ratio, 6);
-            if let Some(left_id) = self.split_view.left_tab_id.clone() {
+        if self.tab_state.split_view.enabled {
+            let split = compute_split_bounds(
+                logical_w,
+                logical_h,
+                eff_insets,
+                self.tab_state.split_view.ratio,
+                6,
+            );
+            if let Some(left_id) = self.tab_state.split_view.left_tab_id.clone() {
                 self.show_tab_at_logical(&left_id, split.left, eff_scale);
             }
-            if let Some(right_id) = self.split_view.right_tab_id.clone() {
-                if self.split_view.right_tab_id != self.split_view.left_tab_id {
+            if let Some(right_id) = self.tab_state.split_view.right_tab_id.clone() {
+                if self.tab_state.split_view.right_tab_id != self.tab_state.split_view.left_tab_id {
                     self.show_tab_at_logical(&right_id, split.right, eff_scale);
                 }
             }
-        } else if let Some(active_id) = self.active_tab_id.clone() {
+        } else if let Some(active_id) = self.tab_state.active_tab_id.clone() {
             let bounds = compute_single_bounds(logical_w, logical_h, eff_insets);
             self.show_tab_at_logical(&active_id, bounds, eff_scale);
         }
 
         if let Some(sb_rect) = sidebar_rect {
-            if let Some(ref swv) = self.sidebar_webview {
+            if let Some(ref swv) = self.sidebar.webview {
                 let px = (sb_rect.x as f64 * eff_scale).round() as i32;
                 let py = (sb_rect.y as f64 * eff_scale).round() as i32;
                 let pw = (sb_rect.width as f64 * eff_scale).round().max(1.0) as i32;
                 let ph = (sb_rect.height as f64 * eff_scale).round().max(1.0) as i32;
-                let cutouts =
-                    super::focus_cutouts::effective_cutouts_for_mode(false, &self.overlay_cutouts);
+                let cutouts = super::focus_cutouts::effective_cutouts_for_mode(
+                    false,
+                    &self.chrome.overlay_cutouts,
+                );
                 webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                     swv,
                     px,
@@ -171,7 +234,7 @@ impl BrowserEngine {
                     eff_scale,
                     cutouts,
                     false,
-                    self.viewport_corner_radius,
+                    self.chrome.viewport_corner_radius,
                 );
                 webview2_hooks::cutouts::bring_webview_to_top(swv);
                 #[cfg(target_os = "windows")]
@@ -183,8 +246,13 @@ impl BrowserEngine {
     }
 
     fn hide_tab_webview(&mut self, id: &str, low_mem_bg: bool) {
-        if let Some(wv) = self.tab_webviews.get(id) {
-            let prev = self.tab_visual_state.get(id).copied().unwrap_or_default();
+        if let Some(wv) = self.tab_state.tab_webviews.get(id) {
+            let prev = self
+                .tab_state
+                .tab_visual_state
+                .get(id)
+                .copied()
+                .unwrap_or_default();
             if prev.visible {
                 let _ = wv.set_visible(false);
             }
@@ -194,7 +262,7 @@ impl BrowserEngine {
             } else {
                 prev.low_memory
             };
-            self.tab_visual_state.insert(
+            self.tab_state.tab_visual_state.insert(
                 id.to_string(),
                 WebViewVisualState {
                     visible: false,
@@ -223,13 +291,14 @@ impl BrowserEngine {
             self.hide_tab_webview(tab_id, false);
             return;
         }
-        if let Some(wv) = self.tab_webviews.get(tab_id) {
-            self.pending_suspend_tabs.remove(tab_id);
+        if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+            self.tab_state.pending_suspend_tabs.remove(tab_id);
             if tab.is_suspended {
                 webview2_hooks::resume_webview(wv);
                 tab.is_suspended = false;
             }
             let prev = self
+                .tab_state
                 .tab_visual_state
                 .get(tab_id)
                 .copied()
@@ -241,11 +310,11 @@ impl BrowserEngine {
             let effective_radius = if is_fullscreen {
                 0
             } else {
-                self.viewport_corner_radius
+                self.chrome.viewport_corner_radius
             };
             let cutouts = super::focus_cutouts::effective_cutouts_for_mode(
                 self.html_fullscreen,
-                &self.overlay_cutouts,
+                &self.chrome.overlay_cutouts,
             );
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 wv,
@@ -264,7 +333,7 @@ impl BrowserEngine {
             if !prev.visible {
                 let _ = wv.set_visible(true);
             }
-            self.tab_visual_state.insert(
+            self.tab_state.tab_visual_state.insert(
                 tab_id.to_string(),
                 WebViewVisualState {
                     visible: true,
@@ -297,10 +366,13 @@ impl BrowserEngine {
                     .and_then(|v| v.get("workspaceId"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .filter(|ws| !ws.is_empty() && self.workspaces.iter().any(|w| w.id == *ws))
+                    .filter(|ws| {
+                        !ws.is_empty() && self.tab_state.workspaces.iter().any(|w| w.id == *ws)
+                    })
                     .map(String::from)
-                    .unwrap_or_else(|| self.active_workspace_id.clone());
+                    .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
                 let ws_is_private = self
+                    .tab_state
                     .workspaces
                     .iter()
                     .find(|w| w.id == requested_ws)
@@ -313,7 +385,8 @@ impl BrowserEngine {
                         .and_then(|v| v.get("isPrivate").or(Some(v)))
                         .and_then(|v| v.as_bool())
                         .unwrap_or_else(|| {
-                            self.active_tab_id
+                            self.tab_state
+                                .active_tab_id
                                 .as_deref()
                                 .and_then(|id| self.tabs.iter().find(|t| t.id == id))
                                 .filter(|t| t.workspace_id == requested_ws)
@@ -348,7 +421,7 @@ impl BrowserEngine {
                         .filter(|id| !id.is_empty() && self.tabs.iter().any(|t| t.id == *id))
                         .map(String::from);
                     let drag_tab_id = if self.tabs.len() == 1 {
-                        requested_tab.or_else(|| self.active_tab_id.clone())
+                        requested_tab.or_else(|| self.tab_state.active_tab_id.clone())
                     } else {
                         None
                     };
@@ -417,10 +490,10 @@ impl BrowserEngine {
                             self.insets.right,
                             self.insets.bottom,
                         ) != (clamped.top, clamped.left, clamped.right, clamped.bottom)
-                            || self.viewport_corner_radius != next_radius
+                            || self.chrome.viewport_corner_radius != next_radius
                         {
                             self.insets = clamped;
-                            self.viewport_corner_radius = next_radius;
+                            self.chrome.viewport_corner_radius = next_radius;
                             self.layout_webviews(window);
                         }
                     }
@@ -445,7 +518,7 @@ impl BrowserEngine {
                 let (rects, interactive, preserve_chrome_focus) =
                     parse_overlay_cutouts_payload(&payload);
                 let was_interactive = self.overlay_interactive;
-                self.overlay_cutouts = rects;
+                self.chrome.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
                 self.apply_cutouts_to_visible(window);
                 if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen

@@ -24,22 +24,6 @@ use std::time::Instant;
 use tao::window::Window;
 use uuid::Uuid;
 
-/// Triggers CDP `HeapProfiler.collectGarbage` on a live WebView2 tab (best-effort).
-#[cfg(target_os = "windows")]
-fn collect_garbage_cdp<W: webview2_hooks::AsWebViewRef + ?Sized>(webview: &W) {
-    use windows::core::w;
-
-    unsafe {
-        if let Some(core) = webview.wv_core() {
-            let _ =
-                core.CallDevToolsProtocolMethod(w!("HeapProfiler.collectGarbage"), w!("{}"), None);
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn collect_garbage_cdp<W: webview2_hooks::AsWebViewRef + ?Sized>(_webview: &W) {}
-
 /// Selects ONLY background/suspended tab renderer PIDs for safe memory trimming,
 /// strictly excluding the host process (`host_pid`), Chrome UI processes, GPU/Browser/
 /// Utility/Plugin processes, and any renderer serving an active or visible split-view tab.
@@ -788,37 +772,37 @@ impl BrowserEngine {
             .unwrap_or(is_private);
 
         if origin_is_private {
-            self.private_download_ids.insert(item.id.clone());
+            self.session.private_download_ids.insert(item.id.clone());
         }
-        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+        if let Some(existing) = self.session.downloads.iter_mut().find(|d| d.id == item.id) {
             *existing = item.clone();
         } else {
-            self.downloads.insert(0, item.clone());
+            self.session.downloads.insert(0, item.clone());
         }
         if !origin_is_private && (is_terminal || item.received_bytes == 0) {
             self.storage_lock().upsert_download(item);
         }
         if is_terminal {
-            self.downloads_dirty = false;
-            self.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.downloads));
+            self.session.coalesce.downloads_dirty = false;
+            self.session.coalesce.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.session.downloads));
         } else {
             self.emit_downloads_throttled();
         }
     }
 
     pub(super) fn purge_private_downloads_if_empty(&mut self) {
-        if self.tabs.iter().any(|t| t.is_private) || self.private_download_ids.is_empty() {
+        if self.tabs.iter().any(|t| t.is_private) || self.session.private_download_ids.is_empty() {
             return;
         }
-        let ids = std::mem::take(&mut self.private_download_ids);
+        let ids = std::mem::take(&mut self.session.private_download_ids);
         mark_downloads_deleted(ids.iter().cloned());
-        let before = self.downloads.len();
-        self.downloads.retain(|d| !ids.contains(&d.id));
-        if self.downloads.len() != before {
-            self.downloads_dirty = false;
-            self.last_downloads_emit = Instant::now();
-            self.emit("event:downloads-updated", json!(self.downloads));
+        let before = self.session.downloads.len();
+        self.session.downloads.retain(|d| !ids.contains(&d.id));
+        if self.session.downloads.len() != before {
+            self.session.coalesce.downloads_dirty = false;
+            self.session.coalesce.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.session.downloads));
         }
     }
 
@@ -977,128 +961,168 @@ impl BrowserEngine {
         window: &Window,
     ) -> Option<IpcReply> {
         match msg.channel.as_str() {
-            "importer:detect" => {
-                let proxy = self.proxy.clone();
-                let ipc_id = msg.id.clone();
-                std::thread::spawn(move || {
-                    let detected = importer::detect_browsers();
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload: json!(detected),
-                    });
-                });
-                Some(IpcReply::Deferred)
-            }
-            "importer:run" => {
-                let (browser_id, options) = parse_importer_run_args(&msg.args);
-                let proxy = self.proxy.clone();
-                let ipc_id = msg.id.clone();
-                std::thread::spawn(move || {
-                    let result = importer::import_from_browser(&browser_id, &options);
-                    let _ = proxy.send_event(UserEvent::ImporterFinished {
-                        ipc_id,
-                        browser_id,
-                        result,
-                    });
-                });
-                Some(IpcReply::Deferred)
-            }
-            "dialog:pick-folder" => {
-                let initial_dir = msg
-                    .args
-                    .first()
-                    .and_then(|v| {
-                        v.get("initialDir")
-                            .and_then(|d| d.as_str())
-                            .or_else(|| v.as_str())
-                    })
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                let _ = window;
-                let proxy = self.proxy.clone();
-                let ipc_id = msg.id.clone();
-                std::thread::spawn(move || {
-                    let payload = match webview2_hooks::pick_folder_dialog_with_owner(
-                        initial_dir.as_deref(),
-                        None,
-                    ) {
-                        Some(path) if !path.is_empty() => {
-                            json!({ "canceled": false, "path": path })
-                        }
-                        _ => json!({ "canceled": true }),
-                    };
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload,
-                    });
-                });
-                Some(IpcReply::Deferred)
-            }
-            "perf:trim-memory" => {
-                let visible = self.visible_tab_ids();
-                for (tid, wv) in &self.tab_webviews {
-                    let tab_meta = self.tabs.iter().find(|t| &t.id == tid);
-                    let is_suspended = tab_meta.map(|t| t.is_suspended).unwrap_or(false);
-                    let is_protected = tab_meta.map(|t| t.is_audible || t.is_pip).unwrap_or(false)
-                        || self
-                            .tab_media_states
-                            .get(tid)
-                            .map(|m| m.is_pip)
-                            .unwrap_or(false);
-                    if !visible.contains(tid) && !is_protected {
-                        let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
-                        let entry = self.tab_visual_state.entry(tid.clone()).or_insert(
-                            WebViewVisualState {
-                                visible: false,
-                                low_memory: true,
-                            },
-                        );
-                        entry.low_memory = true;
-                        if !is_suspended {
-                            collect_garbage_cdp(wv);
-                        }
-                    }
-                }
-                if let Some(chrome_wv) = self.chrome_webview.clone() {
-                    self.refresh_chrome_process_pids(&*chrome_wv);
-                }
-                self.request_background_metrics(window);
-                let (roles, tab_map) = self.collect_webview_roles();
-                let pids = select_safe_trim_pids(
-                    &roles,
-                    &tab_map,
-                    &self.latest_metrics.processes,
-                    &visible,
-                    self.active_tab_id.as_deref(),
-                    &self.chrome_process_pids,
-                    std::process::id(),
-                );
-                let proxy = self.proxy.clone();
-                let ipc_id = msg.id.clone();
-                std::thread::spawn(move || {
-                    let (trimmed_count, freed_kb) = if pids.is_empty() {
-                        (0, 0)
-                    } else {
-                        limiter::trim_process_memory_with_delta(&pids)
-                    };
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id,
-                        ok: true,
-                        payload: json!({
-                            "ok": true,
-                            "trimmedProcesses": trimmed_count,
-                            "freedMB": freed_kb / 1024,
-                            "freedKB": freed_kb,
-                        }),
-                    });
-                });
-                Some(IpcReply::Deferred)
-            }
+            "importer:detect" => Some(self.handle_importer_detect_deferred(msg)),
+            "importer:run" => Some(self.handle_importer_run_deferred(msg)),
+            "dialog:pick-folder" => Some(self.handle_dialog_pick_folder_deferred(msg)),
+            "perf:trim-memory" => Some(self.handle_perf_trim_memory_deferred(msg, window)),
+            "settings:update" => Some(self.handle_settings_update_deferred(msg, window)),
             _ => None,
         }
+    }
+
+    fn handle_importer_detect_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let detected = importer::detect_browsers();
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!(detected),
+            });
+        });
+        IpcReply::Deferred
+    }
+
+    fn handle_importer_run_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let (browser_id, options) = parse_importer_run_args(&msg.args);
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let result = importer::import_from_browser(&browser_id, &options);
+            let _ = proxy.send_event(UserEvent::ImporterFinished {
+                ipc_id,
+                browser_id,
+                result,
+            });
+        });
+        IpcReply::Deferred
+    }
+
+    fn handle_dialog_pick_folder_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let initial_dir = msg
+            .args
+            .first()
+            .and_then(|v| {
+                v.get("initialDir")
+                    .and_then(|d| d.as_str())
+                    .or_else(|| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let payload =
+                match webview2_hooks::pick_folder_dialog_with_owner(initial_dir.as_deref(), None) {
+                    Some(path) if !path.is_empty() => json!({ "canceled": false, "path": path }),
+                    _ => json!({ "canceled": true }),
+                };
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload,
+            });
+        });
+        IpcReply::Deferred
+    }
+
+    fn handle_perf_trim_memory_deferred(&mut self, msg: &IpcMessage, window: &Window) -> IpcReply {
+        let visible = self.visible_tab_ids();
+        for (tid, wv) in &self.tab_state.tab_webviews {
+            let tab_meta = self.tabs.iter().find(|t| &t.id == tid);
+            let is_suspended = tab_meta.map(|t| t.is_suspended).unwrap_or(false);
+            let is_protected = tab_meta.map(|t| t.is_audible || t.is_pip).unwrap_or(false)
+                || self
+                    .tab_state
+                    .tab_media_states
+                    .get(tid)
+                    .map(|m| m.is_pip)
+                    .unwrap_or(false);
+            if !visible.contains(tid) && !is_protected {
+                let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                let entry = self
+                    .tab_state
+                    .tab_visual_state
+                    .entry(tid.clone())
+                    .or_insert(WebViewVisualState {
+                        visible: false,
+                        low_memory: true,
+                    });
+                entry.low_memory = true;
+                if !is_suspended {
+                    webview2_hooks::cdp::collect_garbage_cdp(wv);
+                }
+            }
+        }
+        if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
+            self.refresh_chrome_process_pids(&*chrome_wv);
+        }
+        self.request_background_metrics(window);
+        let (roles, tab_map) = self.collect_webview_roles();
+        let pids = select_safe_trim_pids(
+            &roles,
+            &tab_map,
+            &self.telemetry.latest_metrics.processes,
+            &visible,
+            self.tab_state.active_tab_id.as_deref(),
+            &self.telemetry.chrome_process_pids,
+            std::process::id(),
+        );
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            let (trimmed_count, freed_kb) = if pids.is_empty() {
+                (0, 0)
+            } else {
+                limiter::trim_process_memory_with_delta(&pids)
+            };
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": true,
+                    "trimmedProcesses": trimmed_count,
+                    "freedMB": freed_kb / 1024,
+                    "freedKB": freed_kb,
+                }),
+            });
+        });
+        IpcReply::Deferred
+    }
+
+    fn handle_settings_update_deferred(&mut self, msg: &IpcMessage, window: &Window) -> IpcReply {
+        let (prev, next, explicit_key_patch) =
+            match self.parse_and_validate_settings_patch(msg.args.first()) {
+                Ok(parsed) => parsed,
+                Err(err) => return IpcReply::Immediate(msg.id.clone(), false, json!(err)),
+            };
+        let shield_changed = prev.shield != next.shield;
+        let blocklist_changed =
+            shield_changed && Self::shield_blocklist_changed(&prev.shield, &next.shield);
+        let disabled_changed =
+            prev.shield.disabled_filter_lists != next.shield.disabled_filter_lists;
+        let next_shield_for_rebuild = blocklist_changed.then(|| next.shield.clone());
+
+        let (ipc_safe, tunnel_changed) = self.apply_settings_subsystems(
+            &prev,
+            next,
+            explicit_key_patch.as_deref(),
+            shield_changed,
+            blocklist_changed,
+        );
+        self.apply_settings_post_save(&prev, &ipc_safe, tunnel_changed, window);
+
+        if let Some(rebuild_cfg) = next_shield_for_rebuild {
+            self.spawn_shield_rebuild_off_thread(
+                rebuild_cfg,
+                disabled_changed,
+                Some((msg.id.clone(), Some(json!(ipc_safe)))),
+            );
+            return IpcReply::Deferred;
+        }
+        IpcReply::Immediate(msg.id.clone(), true, json!(ipc_safe))
     }
 
     pub(super) fn handle_ipc_data(
@@ -1107,172 +1131,90 @@ impl BrowserEngine {
         args: &[Value],
         window: &Window,
     ) -> Option<Result<Value, String>> {
-        let res = match channel {
-            // Omnibox
-            "omnibox:suggest" => {
-                let q = arg_str(args, 0);
-                let active_ws = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == self.active_workspace_id);
-                let active_is_private = self
-                    .active_tab_id
-                    .as_deref()
-                    .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-                    .map(|t| t.is_private)
-                    .unwrap_or_else(|| active_ws.map(|w| w.is_private).unwrap_or(false));
-                let isolated_workspace_ids: HashSet<String> = self
-                    .workspaces
-                    .iter()
-                    .filter(|w| w.strict_isolation || w.is_private)
-                    .map(|w| w.id.clone())
-                    .collect();
-                let ws_ctx = OmniboxWorkspaceContext {
-                    active_workspace_id: Some(self.active_workspace_id.as_str()),
-                    strict_isolation: active_ws
-                        .map(|w| w.strict_isolation || w.is_private)
-                        .unwrap_or(false),
-                    isolated_workspace_ids,
-                };
-                let storage = self.storage_lock();
-                let settings = storage.settings_ref();
-                let out = build_omnibox_suggestions_with_workspace(
-                    &q,
-                    &settings.default_search_engine_id,
-                    &settings.custom_search_engines,
-                    &self.tabs,
-                    storage.bookmarks_ref(),
-                    storage.all_history(),
-                    !active_is_private,
-                    &ws_ctx,
-                );
-                Ok(json!(out))
-            }
+        if channel == "omnibox:suggest" {
+            return Some(self.handle_omnibox_suggest(args));
+        }
+        if let Some(res) = self.handle_ipc_bookmarks(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_history(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_downloads(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_updater(channel) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_installer(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_perf_and_eco(channel, args, window) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_reading_notes_and_clipboard(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_ipc_boosts(channel, args) {
+            return Some(res);
+        }
+        self.handle_ipc_sessions(channel, args, window)
+    }
 
-            // Bookmarks
+    fn handle_omnibox_suggest(&self, args: &[Value]) -> Result<Value, String> {
+        let q = arg_str(args, 0);
+        let active_ws = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.tab_state.active_workspace_id);
+        let active_is_private = self
+            .tab_state
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.is_private)
+            .unwrap_or_else(|| active_ws.map(|w| w.is_private).unwrap_or(false));
+        let isolated_workspace_ids: HashSet<String> = self
+            .tab_state
+            .workspaces
+            .iter()
+            .filter(|w| w.strict_isolation || w.is_private)
+            .map(|w| w.id.clone())
+            .collect();
+        let ws_ctx = OmniboxWorkspaceContext {
+            active_workspace_id: Some(self.tab_state.active_workspace_id.as_str()),
+            strict_isolation: active_ws
+                .map(|w| w.strict_isolation || w.is_private)
+                .unwrap_or(false),
+            isolated_workspace_ids,
+        };
+        let storage = self.storage_lock();
+        let settings = storage.settings_ref();
+        let out = build_omnibox_suggestions_with_workspace(
+            &q,
+            &settings.default_search_engine_id,
+            &settings.custom_search_engines,
+            &self.tabs,
+            storage.bookmarks_ref(),
+            storage.all_history(),
+            !active_is_private,
+            &ws_ctx,
+        );
+        Ok(json!(out))
+    }
+
+    fn handle_ipc_bookmarks(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        let res = match channel {
             "bookmarks:list" => Ok(json!(self.storage_lock().list_bookmarks())),
-            "bookmarks:add" => {
-                let obj = args.first().cloned().unwrap_or(json!({}));
-                let title = obj
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let raw_url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let url = match validate_bookmark_url(raw_url) {
-                    Ok(u) => u,
-                    Err(e) => return Some(Err(e)),
-                };
-                let folder = obj
-                    .get("folder")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Bookmarks Bar")
-                    .to_string();
-                let favicon = obj
-                    .get("favicon")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                Ok(json!(self
-                    .storage_lock()
-                    .add_bookmark(title, url, folder, favicon)))
-            }
+            "bookmarks:add" => self.handle_bookmark_add(args),
             "bookmarks:remove" => Ok(json!(self
                 .storage_lock()
                 .remove_bookmark(&arg_str(args, 0)))),
-            "bookmarks:update" => {
-                let id = arg_str(args, 0);
-                let patch = args.get(1).cloned().unwrap_or(json!({}));
-                let validated_url = match patch.get("url") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => {
-                        let Some(raw) = v.as_str() else {
-                            return Some(Err("Invalid bookmark URL: expected string".into()));
-                        };
-                        match validate_bookmark_url(raw) {
-                            Ok(u) => Some(u),
-                            Err(e) => return Some(Err(e)),
-                        }
-                    }
-                };
-                Ok(json!(self.storage_lock().update_bookmark(
-                    &id,
-                    patch
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                    validated_url,
-                    patch
-                        .get("folder")
-                        .and_then(|v| v.as_str())
-                        .map(String::from),
-                )))
-            }
-            "bookmarks:reorder" => {
-                let ordered_ids: Vec<String> =
-                    if let Some(arr) = args.first().and_then(|v| v.as_array()) {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    } else if let Some(arr) = args
-                        .first()
-                        .and_then(|v| v.get("orderedIds"))
-                        .and_then(|v| v.as_array())
-                    {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                let mut storage = self.storage_lock();
-                storage.reorder_bookmarks(&ordered_ids);
-                Ok(json!(storage.list_bookmarks()))
-            }
-            "bookmarks:rename-folder" => {
-                let (old_name, new_name) =
-                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                        (
-                            obj.get("oldName")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .to_string(),
-                            obj.get("newName")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim()
-                                .to_string(),
-                        )
-                    } else {
-                        (
-                            arg_str(args, 0).trim().to_string(),
-                            arg_str(args, 1).trim().to_string(),
-                        )
-                    };
-                if old_name.is_empty() || new_name.is_empty() {
-                    return Some(Err("Bookmark folder names cannot be empty".into()));
-                }
-                let mut storage = self.storage_lock();
-                storage.rename_bookmark_folder(&old_name, &new_name);
-                Ok(json!(storage.list_bookmarks()))
-            }
-            "bookmarks:delete-folder" => {
-                let name = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    obj.get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
-                } else {
-                    arg_str(args, 0).trim().to_string()
-                };
-                if name.is_empty() {
-                    return Some(Err("Bookmark folder name cannot be empty".into()));
-                }
-                let mut storage = self.storage_lock();
-                storage.delete_bookmark_folder(&name);
-                Ok(json!(storage.list_bookmarks()))
-            }
+            "bookmarks:update" => self.handle_bookmark_update(args),
+            "bookmarks:reorder" => self.handle_bookmark_reorder(args),
+            "bookmarks:rename-folder" => self.handle_bookmark_rename_folder(args),
+            "bookmarks:delete-folder" => self.handle_bookmark_delete_folder(args),
             "bookmarks:is-bookmarked" => {
                 Ok(json!(self.storage_lock().is_bookmarked(&arg_str(args, 0))))
             }
@@ -1280,8 +1222,123 @@ impl BrowserEngine {
             "bookmarks:import-html" => Ok(json!(self
                 .storage_lock()
                 .import_bookmarks_html(&arg_str(args, 0)))),
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // History
+    fn handle_bookmark_add(&self, args: &[Value]) -> Result<Value, String> {
+        let obj = args.first().cloned().unwrap_or(json!({}));
+        let title = obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let raw_url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let url = validate_bookmark_url(raw_url)?;
+        let folder = obj
+            .get("folder")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Bookmarks Bar")
+            .to_string();
+        let favicon = obj
+            .get("favicon")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        Ok(json!(self
+            .storage_lock()
+            .add_bookmark(title, url, folder, favicon)))
+    }
+
+    fn handle_bookmark_update(&self, args: &[Value]) -> Result<Value, String> {
+        let id = arg_str(args, 0);
+        let patch = args.get(1).cloned().unwrap_or(json!({}));
+        let validated_url = match patch.get("url") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| "Invalid bookmark URL: expected string".to_string())?;
+                Some(validate_bookmark_url(raw)?)
+            }
+        };
+        Ok(json!(self.storage_lock().update_bookmark(
+            &id,
+            patch
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            validated_url,
+            patch
+                .get("folder")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+        )))
+    }
+
+    fn handle_bookmark_reorder(&self, args: &[Value]) -> Result<Value, String> {
+        let ordered_ids: Vec<String> = args
+            .first()
+            .and_then(|v| v.as_array().or_else(|| v.get("orderedIds")?.as_array()))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut storage = self.storage_lock();
+        storage.reorder_bookmarks(&ordered_ids);
+        Ok(json!(storage.list_bookmarks()))
+    }
+
+    fn handle_bookmark_rename_folder(&self, args: &[Value]) -> Result<Value, String> {
+        let (old_name, new_name) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            (
+                obj.get("oldName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                obj.get("newName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            )
+        } else {
+            (
+                arg_str(args, 0).trim().to_string(),
+                arg_str(args, 1).trim().to_string(),
+            )
+        };
+        if old_name.is_empty() || new_name.is_empty() {
+            return Err("Bookmark folder names cannot be empty".into());
+        }
+        let mut storage = self.storage_lock();
+        storage.rename_bookmark_folder(&old_name, &new_name);
+        Ok(json!(storage.list_bookmarks()))
+    }
+
+    fn handle_bookmark_delete_folder(&self, args: &[Value]) -> Result<Value, String> {
+        let name = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            obj.get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            arg_str(args, 0).trim().to_string()
+        };
+        if name.is_empty() {
+            return Err("Bookmark folder name cannot be empty".into());
+        }
+        let mut storage = self.storage_lock();
+        storage.delete_bookmark_folder(&name);
+        Ok(json!(storage.list_bookmarks()))
+    }
+
+    fn handle_ipc_history(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        let res = match channel {
             "history:query" => {
                 let q = arg_str(args, 0);
                 let limit = args.get(1).and_then(|v| v.as_u64()).unwrap_or(100) as usize;
@@ -1291,28 +1348,27 @@ impl BrowserEngine {
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != "all");
                 let active_ws = self
+                    .tab_state
                     .workspaces
                     .iter()
-                    .find(|w| w.id == self.active_workspace_id);
+                    .find(|w| w.id == self.tab_state.active_workspace_id);
                 if active_ws.map(|w| w.is_private).unwrap_or(false) {
                     return Some(Ok(json!(Vec::<HistoryEntry>::new())));
                 }
                 let isolated_workspace_ids: HashSet<String> = self
+                    .tab_state
                     .workspaces
                     .iter()
                     .filter(|w| w.strict_isolation || w.is_private)
                     .map(|w| w.id.clone())
                     .collect();
                 let effective_ws = if active_ws.map(|w| w.strict_isolation).unwrap_or(false) {
-                    Some(self.active_workspace_id.as_str())
-                } else if let Some(req) = requested_ws {
-                    if isolated_workspace_ids.contains(req) && req != self.active_workspace_id {
-                        None
-                    } else {
-                        Some(req)
-                    }
+                    Some(self.tab_state.active_workspace_id.as_str())
                 } else {
-                    None
+                    requested_ws.filter(|&req| {
+                        !(isolated_workspace_ids.contains(req)
+                            && req != self.tab_state.active_workspace_id)
+                    })
                 };
                 Ok(json!(self.storage_lock().query_history_for_workspace(
                     &q,
@@ -1354,287 +1410,311 @@ impl BrowserEngine {
                     .clear_history_for_workspace(range, workspace_id);
                 Ok(Value::Null)
             }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // Downloads (Safe Win32 ShellExecuteW + SHOpenFolderAndSelectItems)
-            "downloads:list" => Ok(json!(self.downloads)),
-            "downloads:pause" => {
-                let id = arg_str(args, 0);
-                let ok = webview2_hooks::pause_download(&id);
-                if ok {
-                    let mut to_persist = None;
-                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-                        d.state = "paused".into();
-                        d.speed_bytes_per_sec = 0;
-                        if !self.private_download_ids.contains(&id) {
-                            to_persist = Some(d.clone());
-                        }
-                    }
-                    if let Some(item) = to_persist {
-                        self.storage_lock().upsert_download(item);
-                    }
-                    self.emit("event:downloads-updated", json!(self.downloads));
-                }
-                Ok(json!(ok))
-            }
-            "downloads:resume" => {
-                let id = arg_str(args, 0);
-                let ok = webview2_hooks::resume_download(&id);
-                if ok {
-                    let mut to_persist = None;
-                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-                        d.state = "progressing".into();
-                        if !self.private_download_ids.contains(&id) {
-                            to_persist = Some(d.clone());
-                        }
-                    }
-                    if let Some(item) = to_persist {
-                        self.storage_lock().upsert_download(item);
-                    }
-                    self.emit("event:downloads-updated", json!(self.downloads));
-                }
-                Ok(json!(ok))
-            }
-            "downloads:cancel" => {
-                let id = arg_str(args, 0);
-                let ok = webview2_hooks::cancel_download(&id);
-                let mut cancelled_local = false;
-                let mut to_persist = None;
-                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-                    if ok || d.state == "progressing" || d.state == "paused" {
-                        d.state = "cancelled".into();
-                        d.speed_bytes_per_sec = 0;
-                        d.completed_at = Some(now_millis());
-                        cancelled_local = true;
-                        if !self.private_download_ids.contains(&id) {
-                            to_persist = Some(d.clone());
-                        }
-                    }
-                }
-                if let Some(item) = to_persist {
-                    self.storage_lock().upsert_download(item);
-                }
-                if ok || cancelled_local {
-                    self.emit("event:downloads-updated", json!(self.downloads));
-                }
-                Ok(json!(ok || cancelled_local))
-            }
-            "downloads:delete" => {
-                let id = arg_str(args, 0);
-                let is_active = self
-                    .downloads
-                    .iter()
-                    .any(|d| d.id == id && (d.state == "progressing" || d.state == "paused"));
-                if is_active {
-                    let _ = webview2_hooks::cancel_download(&id);
-                }
-                mark_downloads_deleted([id.clone()]);
-                let before_len = self.downloads.len();
-                self.downloads.retain(|d| d.id != id);
-                self.private_download_ids.remove(&id);
-                let removed_mem = self.downloads.len() < before_len;
-                let removed_disk = self.storage_lock().delete_download(&id);
-                let deleted = removed_mem || removed_disk;
-                if deleted {
-                    self.downloads_dirty = false;
-                    self.last_downloads_emit = Instant::now();
-                    self.emit("event:downloads-updated", json!(self.downloads));
-                }
-                Ok(json!(deleted))
-            }
-            "downloads:open" => {
-                let (id, confirm_dangerous) = if let Some(obj) =
-                    args.first().and_then(|v| v.as_object())
-                {
-                    (
-                        obj.get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        obj.get("confirmDangerous")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                    )
-                } else {
-                    (
-                        arg_str(args, 0),
-                        args.get(1)
-                            .and_then(|v| {
-                                v.as_bool()
-                                    .or_else(|| v.get("confirmDangerous").and_then(|b| b.as_bool()))
-                            })
-                            .unwrap_or(false),
-                    )
-                };
-                if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                    if d.is_dangerous && !confirm_dangerous {
-                        return Some(Err(
-                            "Opening dangerous executable requires confirmDangerous: true"
-                                .to_string(),
-                        ));
-                    }
-                    Ok(json!(
-                        limiter::open_file_safely(Path::new(&d.save_path)).is_ok()
-                    ))
-                } else {
-                    Ok(json!(false))
-                }
-            }
+    fn handle_ipc_downloads(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "downloads:list" => Ok(json!(self.session.downloads)),
+            "downloads:pause" => Ok(json!(
+                self.set_download_paused_state(&arg_str(args, 0), true)
+            )),
+            "downloads:resume" => Ok(json!(
+                self.set_download_paused_state(&arg_str(args, 0), false)
+            )),
+            "downloads:cancel" => Ok(json!(self.cancel_download_entry(&arg_str(args, 0)))),
+            "downloads:delete" => Ok(json!(self.delete_download_entry(&arg_str(args, 0)))),
+            "downloads:open" => self.handle_download_open(args),
             "downloads:show-in-folder" => {
                 let id = arg_str(args, 0);
-                if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                    Ok(json!(
-                        limiter::reveal_in_explorer(Path::new(&d.save_path)).is_ok()
-                    ))
-                } else {
-                    Ok(json!(false))
-                }
-            }
-            "shell:show-file-in-folder" => {
-                let raw_path = arg_str(args, 0);
-                let ok = if let Ok(canon) = Path::new(&raw_path).canonicalize() {
-                    if canon.is_file() {
-                        let screenshots_dir = self.storage_lock().data_dir().join("screenshots");
-                        let cdp_screenshots_dir = dirs::picture_dir()
-                            .or_else(dirs::download_dir)
-                            .map(|p| p.join("AetherBrowser"));
-                        let allowed_roots: Vec<PathBuf> = [
-                            Some(self.resolve_download_dir()),
-                            Some(screenshots_dir),
-                            cdp_screenshots_dir,
-                            dirs::picture_dir(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                        if is_canonical_file_within_roots(&canon, &allowed_roots) {
-                            limiter::reveal_in_explorer(&canon).is_ok()
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
+                let ok = self
+                    .session
+                    .downloads
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| limiter::reveal_in_explorer(Path::new(&d.save_path)).is_ok())
+                    .unwrap_or(false);
                 Ok(json!(ok))
             }
+            "shell:show-file-in-folder" => Ok(json!(self.reveal_allowed_file(&arg_str(args, 0)))),
             "downloads:clear-completed" => {
                 mark_downloads_deleted(
-                    self.downloads
+                    self.session
+                        .downloads
                         .iter()
                         .filter(|d| d.state != "progressing" && d.state != "paused")
                         .map(|d| d.id.clone()),
                 );
-                self.downloads
+                self.session
+                    .downloads
                     .retain(|d| d.state == "progressing" || d.state == "paused");
-                self.private_download_ids
-                    .retain(|pid| self.downloads.iter().any(|d| &d.id == pid));
+                self.session
+                    .private_download_ids
+                    .retain(|pid| self.session.downloads.iter().any(|d| &d.id == pid));
                 self.storage_lock().clear_completed_downloads();
-                self.emit("event:downloads-updated", json!(self.downloads));
+                self.emit("event:downloads-updated", json!(self.session.downloads));
                 Ok(Value::Null)
             }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // App Auto-Updater (GitHub Releases)
-            "updater:get-state" => Ok(json!(self.update_state)),
+    fn set_download_paused_state(&mut self, id: &str, pause: bool) -> bool {
+        let ok = if pause {
+            webview2_hooks::pause_download(id)
+        } else {
+            webview2_hooks::resume_download(id)
+        };
+        if !ok {
+            return false;
+        }
+        let mut to_persist = None;
+        if let Some(d) = self.session.downloads.iter_mut().find(|d| d.id == id) {
+            d.state = if pause { "paused" } else { "progressing" }.into();
+            if pause {
+                d.speed_bytes_per_sec = 0;
+            }
+            if !self.session.private_download_ids.contains(id) {
+                to_persist = Some(d.clone());
+            }
+        }
+        if let Some(item) = to_persist {
+            self.storage_lock().upsert_download(item);
+        }
+        self.emit("event:downloads-updated", json!(self.session.downloads));
+        true
+    }
+
+    fn cancel_download_entry(&mut self, id: &str) -> bool {
+        let ok = webview2_hooks::cancel_download(id);
+        let mut cancelled_local = false;
+        let mut to_persist = None;
+        if let Some(d) = self.session.downloads.iter_mut().find(|d| d.id == id) {
+            if ok || d.state == "progressing" || d.state == "paused" {
+                d.state = "cancelled".into();
+                d.speed_bytes_per_sec = 0;
+                d.completed_at = Some(now_millis());
+                cancelled_local = true;
+                if !self.session.private_download_ids.contains(id) {
+                    to_persist = Some(d.clone());
+                }
+            }
+        }
+        if let Some(item) = to_persist {
+            self.storage_lock().upsert_download(item);
+        }
+        if ok || cancelled_local {
+            self.emit("event:downloads-updated", json!(self.session.downloads));
+        }
+        ok || cancelled_local
+    }
+
+    fn delete_download_entry(&mut self, id: &str) -> bool {
+        let is_active = self
+            .session
+            .downloads
+            .iter()
+            .any(|d| d.id == id && (d.state == "progressing" || d.state == "paused"));
+        if is_active {
+            let _ = webview2_hooks::cancel_download(id);
+        }
+        mark_downloads_deleted([id.to_string()]);
+        let before_len = self.session.downloads.len();
+        self.session.downloads.retain(|d| d.id != id);
+        self.session.private_download_ids.remove(id);
+        let removed_mem = self.session.downloads.len() < before_len;
+        let removed_disk = self.storage_lock().delete_download(id);
+        let deleted = removed_mem || removed_disk;
+        if deleted {
+            self.session.coalesce.downloads_dirty = false;
+            self.session.coalesce.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.session.downloads));
+        }
+        deleted
+    }
+
+    fn handle_download_open(&self, args: &[Value]) -> Result<Value, String> {
+        let (id, confirm_dangerous) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            (
+                obj.get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                obj.get("confirmDangerous")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            )
+        } else {
+            (
+                arg_str(args, 0),
+                args.get(1)
+                    .and_then(|v| {
+                        v.as_bool()
+                            .or_else(|| v.get("confirmDangerous").and_then(|b| b.as_bool()))
+                    })
+                    .unwrap_or(false),
+            )
+        };
+        if let Some(d) = self.session.downloads.iter().find(|d| d.id == id) {
+            if d.is_dangerous && !confirm_dangerous {
+                return Err(
+                    "Opening dangerous executable requires confirmDangerous: true".to_string(),
+                );
+            }
+            Ok(json!(
+                limiter::open_file_safely(Path::new(&d.save_path)).is_ok()
+            ))
+        } else {
+            Ok(json!(false))
+        }
+    }
+
+    fn reveal_allowed_file(&self, raw_path: &str) -> bool {
+        let Ok(canon) = Path::new(raw_path).canonicalize() else {
+            return false;
+        };
+        if !canon.is_file() {
+            return false;
+        }
+        let screenshots_dir = self.storage_lock().data_dir().join("screenshots");
+        let cdp_screenshots_dir = dirs::picture_dir()
+            .or_else(dirs::download_dir)
+            .map(|p| p.join("AetherBrowser"));
+        let allowed_roots: Vec<PathBuf> = [
+            Some(self.resolve_download_dir()),
+            Some(screenshots_dir),
+            cdp_screenshots_dir,
+            dirs::picture_dir(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        is_canonical_file_within_roots(&canon, &allowed_roots)
+            && limiter::reveal_in_explorer(&canon).is_ok()
+    }
+
+    fn handle_ipc_updater(&mut self, channel: &str) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "updater:get-state" => Ok(json!(self.session.update_state)),
             "updater:check" => {
-                if !self.update_check_in_flight.swap(true, Ordering::AcqRel) {
-                    self.update_state.status = "checking".into();
-                    self.update_state.error = None;
-                    self.emit("event:app-update-state", json!(self.update_state));
-
+                if !self
+                    .session
+                    .update_check_in_flight
+                    .swap(true, Ordering::AcqRel)
+                {
+                    self.session.update_state.status = "checking".into();
+                    self.session.update_state.error = None;
+                    self.emit("event:app-update-state", json!(self.session.update_state));
                     let proxy = self.proxy.clone();
-                    let in_flight = self.update_check_in_flight.clone();
+                    let in_flight = self.session.update_check_in_flight.clone();
                     std::thread::spawn(move || {
                         let next = updater::check_for_updates(APP_VERSION);
                         in_flight.store(false, Ordering::Release);
                         let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(next));
                     });
                 }
-                Ok(json!(self.update_state))
+                Ok(json!(self.session.update_state))
             }
-            "updater:download" => {
-                if self.update_state.download_url.is_none()
-                    || (self.update_state.status != "available"
-                        && self.update_state.status != "error")
-                {
-                    return Some(Err("No downloadable update is currently available".into()));
-                }
-                if !self.update_download_in_flight.swap(true, Ordering::AcqRel) {
-                    self.update_state.status = "downloading".into();
-                    self.update_state.downloaded_bytes = 0;
-                    self.update_state.percent = 0;
-                    self.update_state.sha256_verified = false;
-                    self.update_state.error = None;
-                    self.emit("event:app-update-state", json!(self.update_state));
+            "updater:download" => self.start_updater_download(),
+            "updater:install-and-restart" => self.install_staged_update(),
+            _ => return None,
+        };
+        Some(res)
+    }
 
-                    let data_dir = self.storage_lock().data_dir().to_path_buf();
-                    let snapshot = self.update_state.clone();
-                    let strict_signature =
-                        self.storage_lock().settings_ref().strict_update_signature;
-                    let proxy = self.proxy.clone();
-                    let in_flight = self.update_download_in_flight.clone();
-                    std::thread::spawn(move || {
-                        let progress_base = snapshot.clone();
-                        let result = updater::download_and_verify_update(
-                            &snapshot,
-                            strict_signature,
-                            &data_dir,
-                            |downloaded, total, pct| {
-                                let mut progress_state = progress_base.clone();
-                                progress_state.status = "downloading".into();
-                                progress_state.downloaded_bytes = downloaded;
-                                progress_state.total_bytes = total;
-                                progress_state.percent = pct;
-                                progress_state.error = None;
-                                let _ = proxy
-                                    .send_event(UserEvent::AppUpdateStateChanged(progress_state));
-                            },
-                        );
-                        in_flight.store(false, Ordering::Release);
-                        let final_state = match result {
-                            Ok(ready) => ready,
-                            Err(err) => {
-                                let mut failed = snapshot;
-                                failed.status = "error".into();
-                                failed.error = Some(err);
-                                failed
-                            }
-                        };
-                        let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(final_state));
-                    });
-                }
-                Ok(json!(self.update_state))
-            }
-            "updater:install-and-restart" => {
-                if self.update_state.status != "ready" {
-                    return Some(Err("Update package is not ready to install".into()));
-                }
-                let Some(staged_path) = self.update_state.staged_path.clone() else {
-                    return Some(Err("Staged update path is missing".into()));
-                };
-                let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
-                let data_dir = self.storage_lock().data_dir().to_path_buf();
-                match updater::spawn_windows_self_updater(
-                    Path::new(&staged_path),
-                    self.update_state.staged_sha256.as_deref(),
+    fn start_updater_download(&mut self) -> Result<Value, String> {
+        if self.session.update_state.download_url.is_none()
+            || (self.session.update_state.status != "available"
+                && self.session.update_state.status != "error")
+        {
+            return Err("No downloadable update is currently available".into());
+        }
+        if !self
+            .session
+            .update_download_in_flight
+            .swap(true, Ordering::AcqRel)
+        {
+            self.session.update_state.status = "downloading".into();
+            self.session.update_state.downloaded_bytes = 0;
+            self.session.update_state.percent = 0;
+            self.session.update_state.sha256_verified = false;
+            self.session.update_state.error = None;
+            self.emit("event:app-update-state", json!(self.session.update_state));
+
+            let data_dir = self.storage_lock().data_dir().to_path_buf();
+            let snapshot = self.session.update_state.clone();
+            let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
+            let proxy = self.proxy.clone();
+            let in_flight = self.session.update_download_in_flight.clone();
+            std::thread::spawn(move || {
+                let progress_base = snapshot.clone();
+                let result = updater::download_and_verify_update(
+                    &snapshot,
                     strict_signature,
-                    self.update_state.latest_version.as_deref(),
                     &data_dir,
-                ) {
-                    Ok(()) => {
-                        let _ = self.proxy.send_event(UserEvent::QuitApp);
-                        Ok(json!({ "ok": true }))
+                    |downloaded, total, pct| {
+                        let mut progress_state = progress_base.clone();
+                        progress_state.status = "downloading".into();
+                        progress_state.downloaded_bytes = downloaded;
+                        progress_state.total_bytes = total;
+                        progress_state.percent = pct;
+                        progress_state.error = None;
+                        let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(progress_state));
+                    },
+                );
+                in_flight.store(false, Ordering::Release);
+                let final_state = match result {
+                    Ok(ready) => ready,
+                    Err(err) => {
+                        let mut failed = snapshot;
+                        failed.status = "error".into();
+                        failed.error = Some(err);
+                        failed
                     }
-                    Err(e) => {
-                        self.update_state.error = Some(e.clone());
-                        self.emit("event:app-update-state", json!(self.update_state));
-                        Err(e)
-                    }
-                }
-            }
+                };
+                let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(final_state));
+            });
+        }
+        Ok(json!(self.session.update_state))
+    }
 
-            // Windows Installation & Default Browser Integration
+    fn install_staged_update(&mut self) -> Result<Value, String> {
+        if self.session.update_state.status != "ready" {
+            return Err("Update package is not ready to install".into());
+        }
+        let Some(staged_path) = self.session.update_state.staged_path.clone() else {
+            return Err("Staged update path is missing".into());
+        };
+        let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
+        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        match updater::spawn_windows_self_updater(
+            Path::new(&staged_path),
+            self.session.update_state.staged_sha256.as_deref(),
+            strict_signature,
+            self.session.update_state.latest_version.as_deref(),
+            &data_dir,
+        ) {
+            Ok(()) => {
+                let _ = self.proxy.send_event(UserEvent::QuitApp);
+                Ok(json!({ "ok": true }))
+            }
+            Err(e) => {
+                self.session.update_state.error = Some(e.clone());
+                self.emit("event:app-update-state", json!(self.session.update_state));
+                Err(e)
+            }
+        }
+    }
+
+    fn handle_ipc_installer(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        let res = match channel {
             "app:install-status" => Ok(json!(installer::get_install_status())),
             "app:install-windows" => {
                 let desktop_shortcut = args
@@ -1645,99 +1725,39 @@ impl BrowserEngine {
                             .or_else(|| v.as_bool())
                     })
                     .unwrap_or(true);
-                match installer::install_app(desktop_shortcut) {
-                    Ok(status) => Ok(json!(status)),
-                    Err(e) => Err(e),
-                }
+                installer::install_app(desktop_shortcut).map(|status| json!(status))
             }
-            "app:open-default-apps" => match installer::open_windows_default_apps_settings() {
-                Ok(()) => Ok(json!(true)),
-                Err(e) => Err(e),
-            },
+            "app:open-default-apps" => {
+                installer::open_windows_default_apps_settings().map(|()| json!(true))
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // Settings, Eco Performance & Opera GX+ Resource Limiters
+    fn handle_ipc_perf_and_eco(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+        window: &Window,
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
             "settings:get" => {
                 let storage = self.storage_lock();
                 let mut safe = storage.settings().redacted_for_ipc();
                 safe.ai_api_key_configured = storage.has_ai_api_key();
                 Ok(json!(safe))
             }
-            "settings:update" => self.update_settings_from_patch(args.first(), window),
             "perf:get-metrics" => {
-                if let Some(chrome_wv) = self.chrome_webview.clone() {
+                if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
                     self.refresh_chrome_process_pids(&*chrome_wv);
                 }
                 self.request_background_metrics(window);
-                Ok(json!(self.latest_metrics))
+                Ok(json!(self.telemetry.latest_metrics))
             }
-            "perf:set-eco-mode" => {
-                let Some(raw_mode) = args.first() else {
-                    return Some(Err("Invalid EcoMode payload: missing mode".into()));
-                };
-                let mode: EcoMode = match serde_json::from_value(raw_mode.clone()) {
-                    Ok(m) => m,
-                    Err(e) => return Some(Err(format!("Invalid EcoMode payload: {e}"))),
-                };
-                let policy = self.hibernation_lock().set_eco_mode(mode);
-                self.block_heavy_media
-                    .store(policy.block_heavy_media, Ordering::Relaxed);
-                let mut s = self.storage_lock().settings();
-                s.eco = policy.clone();
-                self.save_and_emit_settings(s);
-                self.apply_memory_target_all();
-                self.apply_eco_throttle_all();
-                self.layout_webviews(window);
-                self.sweep_delayed_suspends();
-                Ok(json!(policy))
-            }
-            "perf:update-eco-policy" => {
-                let mut cur =
-                    serde_json::to_value(self.hibernation_lock().policy()).unwrap_or(json!({}));
-                if let Err(e) = merge_json_object_patch(&mut cur, args.first(), "EcoPolicy") {
-                    return Some(Err(e));
-                }
-                let next = match serde_json::from_value::<EcoPolicy>(cur) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(format!("Invalid EcoPolicy payload: {e}"))),
-                };
-                let policy = self.hibernation_lock().update_policy(next);
-                self.block_heavy_media
-                    .store(policy.block_heavy_media, Ordering::Relaxed);
-                let mut s = self.storage_lock().settings();
-                s.eco = policy.clone();
-                self.save_and_emit_settings(s);
-                self.apply_memory_target_all();
-                self.apply_eco_throttle_all();
-                Ok(json!(policy))
-            }
-            "perf:update-limiter" => {
-                let next = {
-                    let storage = self.storage_lock();
-                    match parse_limiter_update(
-                        &storage.settings_ref().resource_limiter,
-                        args.first(),
-                    ) {
-                        Ok(v) => v,
-                        Err(e) => return Some(Err(e)),
-                    }
-                };
-                self.cpu_limiter_lock()
-                    .set_limit(next.cpu_limit_enabled, next.cpu_limit_percent);
-                self.apply_network_limiter_all(&next);
-                if next.ram_limit_enabled && self.latest_metrics.total_memory_mb > next.ram_limit_mb
-                {
-                    self.enforce_ram_limit(
-                        self.latest_metrics.total_memory_mb,
-                        next.ram_limit_mb,
-                        next.ram_hard_limit,
-                        window,
-                    );
-                }
-                let mut s = self.storage_lock().settings();
-                s.resource_limiter = next.clone();
-                self.save_and_emit_settings(s);
-                Ok(json!(next))
-            }
+            "perf:set-eco-mode" => self.handle_perf_set_eco_mode(args, window),
+            "perf:update-eco-policy" => self.handle_perf_update_eco_policy(args),
+            "perf:update-limiter" => self.handle_perf_update_limiter(args, window),
             "perf:kill-tab" => Ok(json!(self.kill_tab_process(&arg_str(args, 0), window))),
             "perf:set-telemetry-active" => {
                 let active = args
@@ -1747,18 +1767,97 @@ impl BrowserEngine {
                             .or_else(|| v.get("active").and_then(|a| a.as_bool()))
                     })
                     .unwrap_or(false);
-                self.renderer_telemetry_active = active;
+                self.telemetry.renderer_active = active;
                 self.sync_telemetry_active();
                 if active {
-                    if let Some(chrome_wv) = self.chrome_webview.clone() {
+                    if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
                         self.refresh_chrome_process_pids(&*chrome_wv);
                     }
                     self.request_background_metrics(window);
                 }
                 Ok(json!(true))
             }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // Reading List
+    fn handle_perf_set_eco_mode(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
+        let raw_mode = args
+            .first()
+            .ok_or_else(|| "Invalid EcoMode payload: missing mode".to_string())?;
+        let mode: EcoMode = serde_json::from_value(raw_mode.clone())
+            .map_err(|e| format!("Invalid EcoMode payload: {e}"))?;
+        let policy = self.hibernation_lock().set_eco_mode(mode);
+        self.security
+            .block_heavy_media
+            .store(policy.block_heavy_media, Ordering::Relaxed);
+        let mut s = self.storage_lock().settings();
+        s.eco = policy.clone();
+        self.save_and_emit_settings(s);
+        self.apply_memory_target_all();
+        self.apply_eco_throttle_all();
+        self.layout_webviews(window);
+        self.sweep_delayed_suspends();
+        Ok(json!(policy))
+    }
+
+    fn handle_perf_update_eco_policy(&mut self, args: &[Value]) -> Result<Value, String> {
+        let mut cur = serde_json::to_value(self.hibernation_lock().policy()).unwrap_or(json!({}));
+        merge_json_object_patch(&mut cur, args.first(), "EcoPolicy")?;
+        let next = serde_json::from_value::<EcoPolicy>(cur)
+            .map_err(|e| format!("Invalid EcoPolicy payload: {e}"))?;
+        let policy = self.hibernation_lock().update_policy(next);
+        self.security
+            .block_heavy_media
+            .store(policy.block_heavy_media, Ordering::Relaxed);
+        let mut s = self.storage_lock().settings();
+        s.eco = policy.clone();
+        self.save_and_emit_settings(s);
+        self.apply_memory_target_all();
+        self.apply_eco_throttle_all();
+        Ok(json!(policy))
+    }
+
+    fn handle_perf_update_limiter(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
+        let next = {
+            let storage = self.storage_lock();
+            parse_limiter_update(&storage.settings_ref().resource_limiter, args.first())?
+        };
+        self.cpu_limiter_lock()
+            .set_limit(next.cpu_limit_enabled, next.cpu_limit_percent);
+        self.apply_network_limiter_all(&next);
+        if next.ram_limit_enabled
+            && self.telemetry.latest_metrics.total_memory_mb > next.ram_limit_mb
+        {
+            self.enforce_ram_limit(
+                self.telemetry.latest_metrics.total_memory_mb,
+                next.ram_limit_mb,
+                next.ram_hard_limit,
+                window,
+            );
+        }
+        let mut s = self.storage_lock().settings();
+        s.resource_limiter = next.clone();
+        self.save_and_emit_settings(s);
+        Ok(json!(next))
+    }
+
+    fn handle_ipc_reading_notes_and_clipboard(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
+        let res = match channel {
             "reading-list:list" => Ok(json!(self.storage_lock().list_reading_list())),
             "reading-list:add" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
@@ -1786,22 +1885,94 @@ impl BrowserEngine {
             "reading-list:delete" => Ok(json!(self
                 .storage_lock()
                 .delete_reading_list_item(&arg_str(args, 0)))),
-
-            // Quick Notes
             "notes:get" => Ok(json!(self.storage_lock().get_notes())),
             "notes:save" => {
                 self.storage_lock().save_notes(arg_str(args, 0));
                 Ok(json!(true))
             }
+            "tab:copy-clean-url" => Ok(self.handle_copy_clean_url(args)),
+            "clipboard:write-sensitive" => {
+                let Some(text) = args.first().and_then(|v| v.as_str()) else {
+                    return Some(Err("Sensitive clipboard text must be a string".into()));
+                };
+                if text.is_empty() || text.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
+                    return Some(Err(
+                        "Sensitive clipboard text must be non-empty and at most 64KB".into(),
+                    ));
+                }
+                Ok(json!({ "ok": webview2_hooks::ipc_bridge::write_text_to_clipboard(text) }))
+            }
+            "clipboard:clear-if-matches" => {
+                let expected = args.first().and_then(|v| v.as_str()).unwrap_or("");
+                let cleared = !expected.is_empty()
+                    && expected.len() <= MAX_SENSITIVE_CLIPBOARD_BYTES
+                    && webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected);
+                Ok(json!({ "cleared": cleared }))
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // Site Boosts (Full SiteBoostConfig persistence + live CSS compilation)
+    fn handle_copy_clean_url(&mut self, args: &[Value]) -> Value {
+        let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            obj.get("tabId")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| self.tab_state.active_tab_id.clone())
+        } else {
+            args.first()
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| self.tab_state.active_tab_id.clone())
+        };
+        let raw_url = id
+            .as_deref()
+            .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let mut stripped_any = false;
+        let clean = self
+            .shield
+            .lock()
+            .map(|mut s| {
+                let (url, stripped) = s.sanitize_url_with_count(&raw_url);
+                if stripped > 0 {
+                    stripped_any = true;
+                }
+                url
+            })
+            .unwrap_or(raw_url);
+        if stripped_any {
+            self.session.coalesce.shield_stats_dirty = true;
+            self.mark_coalesced_dirty();
+        }
+        let ok = !clean.is_empty() && webview2_hooks::write_text_to_clipboard(&clean);
+        json!({ "ok": ok, "url": clean })
+    }
+
+    fn apply_boost_css_to_origin_tabs(&self, origin: &str, css: &str) {
+        for tab in &self.tabs {
+            if let Ok(parsed) = url::Url::parse(&tab.url) {
+                if parsed.origin().ascii_serialization() == origin {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                        webview2_hooks::apply_site_boost_css(wv, css);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_ipc_boosts(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        let res = match channel {
             "tab:apply-boost" => {
                 let (id, raw_css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                     (
                         obj.get("tabId")
                             .and_then(|v| v.as_str())
                             .map(String::from)
-                            .or_else(|| self.active_tab_id.clone())
+                            .or_else(|| self.tab_state.active_tab_id.clone())
                             .unwrap_or_default(),
                         obj.get("css")
                             .and_then(|v| v.as_str())
@@ -1812,13 +1983,13 @@ impl BrowserEngine {
                     (arg_str(args, 0), arg_str(args, 1))
                 };
                 let css = sanitize_boost_css(&raw_css);
-                if let Some(wv) = self.tab_webviews.get(&id) {
+                if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                     webview2_hooks::apply_site_boost_css(wv, &css);
                 }
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
                     if let Ok(parsed) = url::Url::parse(&tab.url) {
                         let origin = parsed.origin().ascii_serialization();
-                        if let Ok(mut map) = self.boost_css_map.lock() {
+                        if let Ok(mut map) = self.security.boost_css_map.lock() {
                             if css.trim().is_empty() {
                                 map.remove(&origin);
                             } else {
@@ -1843,129 +2014,131 @@ impl BrowserEngine {
                     } else {
                         (arg_str(args, 0), args.get(1).cloned().unwrap_or(json!({})))
                     };
-                if !origin.is_empty() {
-                    let cfg = match parse_site_boost_payload(&origin, &config_val) {
-                        Ok(v) => v,
-                        Err(e) => return Some(Err(e)),
-                    };
-                    let effective_css = compile_boost_css(&cfg, Some(&config_val));
-
-                    if let Ok(mut map) = self.boost_css_map.lock() {
-                        if effective_css.trim().is_empty() {
-                            map.remove(&origin);
-                        } else {
-                            map.insert(origin.clone(), effective_css.clone());
-                        }
-                    }
-                    for tab in &self.tabs {
-                        if let Ok(parsed) = url::Url::parse(&tab.url) {
-                            if parsed.origin().ascii_serialization() == origin {
-                                if let Some(wv) = self.tab_webviews.get(&tab.id) {
-                                    webview2_hooks::apply_site_boost_css(wv, &effective_css);
-                                }
-                            }
-                        }
-                    }
-                    let all = self.storage_lock().save_boost_config(origin, cfg);
-                    Ok(json!(all))
-                } else {
-                    Ok(json!(self.storage_lock().list_boost_configs()))
+                if origin.is_empty() {
+                    return Some(Ok(json!(self.storage_lock().list_boost_configs())));
                 }
+                let cfg = match parse_site_boost_payload(&origin, &config_val) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let effective_css = compile_boost_css(&cfg, Some(&config_val));
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
+                    if effective_css.trim().is_empty() {
+                        map.remove(&origin);
+                    } else {
+                        map.insert(origin.clone(), effective_css.clone());
+                    }
+                }
+                self.apply_boost_css_to_origin_tabs(&origin, &effective_css);
+                Ok(json!(self.storage_lock().save_boost_config(origin, cfg)))
             }
             "boosts:delete" => {
                 let origin = arg_str(args, 0);
-                if let Ok(mut map) = self.boost_css_map.lock() {
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
                     map.remove(&origin);
                 }
-                for tab in &self.tabs {
-                    if let Ok(parsed) = url::Url::parse(&tab.url) {
-                        if parsed.origin().ascii_serialization() == origin {
-                            if let Some(wv) = self.tab_webviews.get(&tab.id) {
-                                webview2_hooks::apply_site_boost_css(wv, "");
-                            }
-                        }
-                    }
-                }
+                self.apply_boost_css_to_origin_tabs(&origin, "");
                 Ok(json!(self.storage_lock().delete_boost(&origin)))
             }
+            _ => return None,
+        };
+        Some(res)
+    }
 
-            // Copy Clean Tracking-Free URL
-            "tab:copy-clean-url" => {
-                let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    obj.get("tabId")
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                        .or_else(|| self.active_tab_id.clone())
-                } else {
-                    args.first()
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .or_else(|| self.active_tab_id.clone())
-                };
-                let raw_url = id
-                    .as_deref()
-                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                let mut stripped_any = false;
-                let clean = self
-                    .shield
-                    .lock()
-                    .map(|mut s| {
-                        let (url, stripped) = s.sanitize_url_with_count(&raw_url);
-                        if stripped > 0 {
-                            stripped_any = true;
-                        }
-                        url
-                    })
-                    .unwrap_or(raw_url);
-                if stripped_any {
-                    self.shield_stats_dirty = true;
-                    self.mark_coalesced_dirty();
-                }
-                let ok = if !clean.is_empty() {
-                    webview2_hooks::write_text_to_clipboard(&clean)
-                } else {
-                    false
-                };
-                Ok(json!({ "ok": ok, "url": clean }))
-            }
+    fn resolve_non_private_workspace_fallback(&self) -> (HashSet<String>, String) {
+        let non_private_ws_ids: HashSet<String> = self
+            .tab_state
+            .workspaces
+            .iter()
+            .filter(|w| !w.is_private)
+            .map(|w| w.id.clone())
+            .collect();
+        let fallback_ws = if non_private_ws_ids.contains(&self.tab_state.active_workspace_id) {
+            self.tab_state.active_workspace_id.clone()
+        } else {
+            self.tab_state
+                .workspaces
+                .iter()
+                .find(|w| !w.is_private)
+                .map(|w| w.id.clone())
+                .unwrap_or_else(|| "ws-default".into())
+        };
+        (non_private_ws_ids, fallback_ws)
+    }
 
-            // Sensitive Clipboard Write & Match-Conditional Scrub (Vault / TOTP auto-clear)
-            "clipboard:write-sensitive" => {
-                const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
-                let Some(text) = args.first().and_then(|v| v.as_str()) else {
-                    return Some(Err("Sensitive clipboard text must be a string".into()));
-                };
-                if text.is_empty() || text.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
-                    return Some(Err(
-                        "Sensitive clipboard text must be non-empty and at most 64KB".into(),
-                    ));
-                }
-                let ok = webview2_hooks::ipc_bridge::write_text_to_clipboard(text);
-                Ok(json!({ "ok": ok }))
+    fn build_restored_tab(
+        &self,
+        st: SavedTab,
+        non_private_ws_ids: &HashSet<String>,
+        fallback_ws: &str,
+        hibernated: bool,
+        clamp_zoom: bool,
+    ) -> Tab {
+        let target_ws = if non_private_ws_ids.contains(&st.workspace_id) {
+            st.workspace_id
+        } else {
+            fallback_ws.to_string()
+        };
+        let valid_group_id = st.group_id.filter(|gid| {
+            self.tab_state
+                .tab_groups
+                .iter()
+                .any(|g| g.id == *gid && g.workspace_id == target_ws)
+        });
+        let zoom_factor = if clamp_zoom {
+            if st.zoom_factor.is_finite() {
+                st.zoom_factor.clamp(0.25, 3.0)
+            } else {
+                1.0
             }
-            "clipboard:clear-if-matches" => {
-                const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
-                let expected = args.first().and_then(|v| v.as_str()).unwrap_or("");
-                let cleared =
-                    if expected.is_empty() || expected.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
-                        false
-                    } else {
-                        webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected)
-                    };
-                Ok(json!({ "cleared": cleared }))
-            }
+        } else {
+            st.zoom_factor
+        };
+        Tab {
+            id: Uuid::new_v4().to_string(),
+            url: st.url,
+            title: st.title,
+            favicon: st.favicon,
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_pinned: st.is_pinned,
+            is_muted: st.is_muted,
+            is_audible: false,
+            is_hibernated: hibernated,
+            group_id: valid_group_id,
+            workspace_id: target_ws,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at: now_millis(),
+            is_private: false,
+            zoom_factor,
+            scroll_y: st.scroll_y,
+            blocked_count: Some(0),
+            parent_tab_id: None,
+            island_id: st.island_id,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+            thumbnail_url: None,
+        }
+    }
 
-            // Named Session Snapshots & Crash Recovery
+    fn handle_ipc_sessions(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+        window: &Window,
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
             "sessions:list" => Ok(json!(self.storage_lock().list_session_snapshots())),
             "sessions:save" => {
                 let name = arg_str(args, 0);
                 let is_private_ws = self
+                    .tab_state
                     .workspaces
                     .iter()
-                    .find(|w| w.id == self.active_workspace_id)
+                    .find(|w| w.id == self.tab_state.active_workspace_id)
                     .map(|w| w.is_private)
                     .unwrap_or(false);
                 if is_private_ws {
@@ -1975,7 +2148,7 @@ impl BrowserEngine {
                 }
                 let mut saved_tabs = resolve_session_save_tabs(
                     &self.tabs,
-                    &self.active_workspace_id,
+                    &self.tab_state.active_workspace_id,
                     is_private_ws,
                     args.get(1),
                 );
@@ -1985,190 +2158,84 @@ impl BrowserEngine {
                     .retain(|t| !super::forgetful::is_url_forgetful(&t.url, forgetful_domains));
                 Ok(json!(storage.save_session_snapshot(name, saved_tabs)))
             }
-            "sessions:restore" => {
-                let id = arg_str(args, 0);
-                let (snap_opt, forgetful_domains) = {
-                    let storage = self.storage_lock();
-                    (
-                        storage.get_session_snapshot(&id),
-                        storage.settings_ref().shield.forgetful_domains.clone(),
-                    )
-                };
-                if let Some(snap) = snap_opt {
-                    let non_private_ws_ids: HashSet<String> = self
-                        .workspaces
-                        .iter()
-                        .filter(|w| !w.is_private)
-                        .map(|w| w.id.clone())
-                        .collect();
-                    let fallback_ws = if non_private_ws_ids.contains(&self.active_workspace_id) {
-                        self.active_workspace_id.clone()
-                    } else {
-                        self.workspaces
-                            .iter()
-                            .find(|w| !w.is_private)
-                            .map(|w| w.id.clone())
-                            .unwrap_or_else(|| "ws-default".into())
-                    };
-
-                    let mut first_new_id: Option<String> = None;
-                    for st in snap.tabs {
-                        if super::forgetful::is_url_forgetful(&st.url, &forgetful_domains) {
-                            continue;
-                        }
-                        let target_ws = if non_private_ws_ids.contains(&st.workspace_id) {
-                            st.workspace_id
-                        } else {
-                            fallback_ws.clone()
-                        };
-                        let valid_group_id = st.group_id.filter(|gid| {
-                            self.tab_groups
-                                .iter()
-                                .any(|g| g.id == *gid && g.workspace_id == target_ws)
-                        });
-                        let new_id = Uuid::new_v4().to_string();
-                        let is_first = first_new_id.is_none();
-                        if is_first {
-                            first_new_id = Some(new_id.clone());
-                        }
-                        let hibernated = !is_first && !st.url.starts_with(INTERNAL_PROTOCOL);
-                        self.tabs.push(Tab {
-                            id: new_id.clone(),
-                            url: st.url.clone(),
-                            title: st.title,
-                            favicon: st.favicon,
-                            is_loading: false,
-                            can_go_back: false,
-                            can_go_forward: false,
-                            is_pinned: st.is_pinned,
-                            is_muted: st.is_muted,
-                            is_audible: false,
-                            is_hibernated: hibernated,
-                            group_id: valid_group_id,
-                            workspace_id: target_ws,
-                            memory_kb: 0,
-                            cpu_percent: 0.0,
-                            last_active_at: now_millis(),
-                            is_private: false,
-                            zoom_factor: st.zoom_factor,
-                            scroll_y: st.scroll_y,
-                            blocked_count: Some(0),
-                            parent_tab_id: None,
-                            island_id: st.island_id,
-                            is_suspended: false,
-                            media_paused: false,
-                            is_pip: false,
-                            thumbnail_url: None,
-                        });
-                    }
-                    if let Some(first_id) = first_new_id {
-                        self.activate_tab(&first_id, window);
-                    } else {
-                        self.emit_tabs_now();
-                    }
-                    Ok(json!(true))
-                } else {
-                    Ok(json!(false))
-                }
-            }
+            "sessions:restore" => Ok(json!(self.restore_named_session(&arg_str(args, 0), window))),
             "sessions:delete" => Ok(json!(self
                 .storage_lock()
                 .delete_session_snapshot(&arg_str(args, 0)))),
-            "session:restore-crash" => {
-                self.unclean_shutdown = false;
-                let mut restored = 0usize;
-                let existing_urls: HashSet<String> =
-                    self.tabs.iter().map(|t| t.url.clone()).collect();
-                let non_private_ws_ids: HashSet<String> = self
-                    .workspaces
-                    .iter()
-                    .filter(|w| !w.is_private)
-                    .map(|w| w.id.clone())
-                    .collect();
-                let fallback_ws = if non_private_ws_ids.contains(&self.active_workspace_id) {
-                    self.active_workspace_id.clone()
-                } else {
-                    self.workspaces
-                        .iter()
-                        .find(|w| !w.is_private)
-                        .map(|w| w.id.clone())
-                        .unwrap_or_else(|| "ws-default".into())
-                };
-                let forgetful_domains = self
-                    .storage_lock()
-                    .settings_ref()
-                    .shield
-                    .forgetful_domains
-                    .clone();
-                let to_restore = std::mem::take(&mut self.crash_session_tabs);
-                for st in to_restore {
-                    if st.url.starts_with(INTERNAL_PROTOCOL)
-                        || existing_urls.contains(&st.url)
-                        || super::forgetful::is_url_forgetful(&st.url, &forgetful_domains)
-                    {
-                        continue;
-                    }
-                    let zoom_factor = if st.zoom_factor.is_finite() {
-                        st.zoom_factor.clamp(0.25, 3.0)
-                    } else {
-                        1.0
-                    };
-                    let target_ws = if non_private_ws_ids.contains(&st.workspace_id) {
-                        st.workspace_id
-                    } else {
-                        fallback_ws.clone()
-                    };
-                    let valid_group_id = st.group_id.filter(|gid| {
-                        self.tab_groups
-                            .iter()
-                            .any(|g| g.id == *gid && g.workspace_id == target_ws)
-                    });
-                    self.tabs.push(Tab {
-                        id: Uuid::new_v4().to_string(),
-                        url: st.url,
-                        title: st.title,
-                        favicon: st.favicon,
-                        is_loading: false,
-                        can_go_back: false,
-                        can_go_forward: false,
-                        is_pinned: st.is_pinned,
-                        is_muted: st.is_muted,
-                        is_audible: false,
-                        is_hibernated: true,
-                        group_id: valid_group_id,
-                        workspace_id: target_ws,
-                        memory_kb: 0,
-                        cpu_percent: 0.0,
-                        last_active_at: now_millis(),
-                        is_private: false,
-                        zoom_factor,
-                        scroll_y: st.scroll_y,
-                        blocked_count: Some(0),
-                        parent_tab_id: None,
-                        island_id: st.island_id,
-                        is_suspended: false,
-                        media_paused: false,
-                        is_pip: false,
-                        thumbnail_url: None,
-                    });
-                    restored += 1;
-                }
-                if restored > 0 {
-                    self.emit_tabs_now();
-                    self.persist_session();
-                }
-                Ok(json!({ "ok": true, "restoredCount": restored }))
-            }
+            "session:restore-crash" => Ok(self.restore_crash_session()),
             _ => return None,
         };
         Some(res)
     }
 
-    fn update_settings_from_patch(
-        &mut self,
+    fn restore_named_session(&mut self, id: &str, window: &Window) -> bool {
+        let (snap_opt, forgetful_domains) = {
+            let storage = self.storage_lock();
+            (
+                storage.get_session_snapshot(id),
+                storage.settings_ref().shield.forgetful_domains.clone(),
+            )
+        };
+        let Some(snap) = snap_opt else {
+            return false;
+        };
+        let (non_private_ws_ids, fallback_ws) = self.resolve_non_private_workspace_fallback();
+        let mut first_new_id: Option<String> = None;
+        for st in snap.tabs {
+            if super::forgetful::is_url_forgetful(&st.url, &forgetful_domains) {
+                continue;
+            }
+            let is_first = first_new_id.is_none();
+            let hibernated = !is_first && !st.url.starts_with(INTERNAL_PROTOCOL);
+            let tab =
+                self.build_restored_tab(st, &non_private_ws_ids, &fallback_ws, hibernated, false);
+            if is_first {
+                first_new_id = Some(tab.id.clone());
+            }
+            self.tabs.push(tab);
+        }
+        if let Some(first_id) = first_new_id {
+            self.activate_tab(&first_id, window);
+        } else {
+            self.emit_tabs_now();
+        }
+        true
+    }
+
+    fn restore_crash_session(&mut self) -> Value {
+        self.session.unclean_shutdown = false;
+        let mut restored = 0usize;
+        let existing_urls: HashSet<String> = self.tabs.iter().map(|t| t.url.clone()).collect();
+        let (non_private_ws_ids, fallback_ws) = self.resolve_non_private_workspace_fallback();
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        let to_restore = std::mem::take(&mut self.session.crash_session_tabs);
+        for st in to_restore {
+            if st.url.starts_with(INTERNAL_PROTOCOL)
+                || existing_urls.contains(&st.url)
+                || super::forgetful::is_url_forgetful(&st.url, &forgetful_domains)
+            {
+                continue;
+            }
+            let tab = self.build_restored_tab(st, &non_private_ws_ids, &fallback_ws, true, true);
+            self.tabs.push(tab);
+            restored += 1;
+        }
+        if restored > 0 {
+            self.emit_tabs_now();
+            self.persist_session();
+        }
+        json!({ "ok": true, "restoredCount": restored })
+    }
+
+    fn parse_and_validate_settings_patch(
+        &self,
         patch: Option<&Value>,
-        window: &Window,
-    ) -> Result<Value, String> {
+    ) -> Result<(BrowserSettings, BrowserSettings, Option<String>), String> {
         let explicit_key_patch = patch
             .and_then(|v| v.as_object())
             .and_then(|o| o.get("aiApiKey"))
@@ -2185,8 +2252,7 @@ impl BrowserEngine {
         next.resource_limiter = next.resource_limiter.clone().clamped();
         next.tunnel = next.tunnel.clone().sanitized();
 
-        // Validate and apply DoH changes before mutating any other runtime subsystem
-        // so an invalid custom DoH URL fails atomically without partial state updates.
+        // Validate and apply DoH changes atomically before mutating other subsystems.
         if prev.shield != next.shield
             && (prev.shield.doh_provider != next.shield.doh_provider
                 || prev.shield.doh_custom_url != next.shield.doh_custom_url
@@ -2208,24 +2274,38 @@ impl BrowserEngine {
                 tunnel.set_doh_enabled(next.shield.doh_enabled);
             }
         }
+        Ok((prev, next, explicit_key_patch))
+    }
 
+    fn apply_settings_subsystems(
+        &mut self,
+        prev: &BrowserSettings,
+        next: BrowserSettings,
+        explicit_key_patch: Option<&str>,
+        shield_changed: bool,
+        blocklist_changed: bool,
+    ) -> (BrowserSettings, bool) {
         if prev.eco != next.eco {
             self.hibernation_lock().update_policy(next.eco.clone());
-            self.block_heavy_media
+            self.security
+                .block_heavy_media
                 .store(next.eco.block_heavy_media, Ordering::Relaxed);
             self.apply_memory_target_all();
             self.apply_eco_throttle_all();
         }
-        if prev.shield != next.shield {
-            if let Ok(mut sh) = self.shield.write() {
-                sh.update_config(next.shield.clone());
-            }
+        if shield_changed {
             webview2_hooks::resource_filter::set_shield_enabled_hint(next.shield.enabled);
-            self.refresh_all_tab_shields();
+            if !blocklist_changed {
+                if let Ok(mut sh) = self.shield.write() {
+                    sh.update_config(next.shield.clone());
+                }
+                self.refresh_all_tab_shields();
+            }
+            if prev.shield.strict_tracking_prevention != next.shield.strict_tracking_prevention {
+                self.apply_tracking_prevention_to_tabs(&next.shield);
+            }
         }
         let tunnel_changed = prev.tunnel != next.tunnel;
-        let shield_or_hw_changed = prev.shield != next.shield
-            || prev.eco.hardware_acceleration != next.eco.hardware_acceleration;
         if tunnel_changed {
             if let Some(ref tunnel) = self.tunnel {
                 let runtime_cfg = super::ipc_tunnel::to_runtime_config(&next.tunnel);
@@ -2252,20 +2332,29 @@ impl BrowserEngine {
             self.vault_lock()
                 .set_auto_lock_minutes(next.vault_auto_lock_minutes);
         }
-        let prev_ua = prev.user_agent_preset.clone();
-        let next_ua = next.user_agent_preset.clone();
-        if explicit_key_patch.as_deref() == Some("") {
+        if explicit_key_patch == Some("") {
             self.storage_lock().clear_unreadable_ai_api_key();
         }
         let ipc_safe = self.save_and_emit_settings(next);
+        (ipc_safe, tunnel_changed)
+    }
+
+    fn apply_settings_post_save(
+        &mut self,
+        prev: &BrowserSettings,
+        ipc_safe: &BrowserSettings,
+        tunnel_changed: bool,
+        window: &Window,
+    ) {
+        let shield_or_hw_changed = prev.shield != ipc_safe.shield
+            || prev.eco.hardware_acceleration != ipc_safe.eco.hardware_acceleration;
         if shield_or_hw_changed {
-            self.sync_tab_env_config_from_settings(&ipc_safe);
+            self.sync_tab_env_config_from_settings(ipc_safe);
         }
         if tunnel_changed {
             let (mode, port) = self.current_tunnel_mode_and_port();
             self.reconcile_tunnel_tab_migration(mode, port, window);
         }
-
         if prev.shortcut_overrides != ipc_safe.shortcut_overrides
             || prev.language != ipc_safe.language
         {
@@ -2273,33 +2362,39 @@ impl BrowserEngine {
                 .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
         }
 
-        let theme_changed = theme_or_schedule_changed(&prev, &ipc_safe);
+        let theme_changed = theme_or_schedule_changed(prev, ipc_safe);
         let mica_changed = prev.mica_backdrop != ipc_safe.mica_backdrop;
         if theme_changed || mica_changed {
-            for (tid, wv) in &self.tab_webviews {
+            for (tid, wv) in &self.tab_state.tab_webviews {
                 let ws_id = self
                     .tabs
                     .iter()
                     .find(|t| &t.id == tid)
                     .map(|t| t.workspace_id.as_str())
-                    .unwrap_or(self.active_workspace_id.as_str());
+                    .unwrap_or(self.tab_state.active_workspace_id.as_str());
                 let effective = self.effective_theme_for_workspace(ws_id);
                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
             }
-            let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
-            if let Some(ref swv) = self.sidebar_webview {
+            let active_effective =
+                self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+            if let Some(ref swv) = self.sidebar.webview {
                 webview2_hooks::set_preferred_color_scheme(swv, &active_effective);
             }
-            if let Some(ref chrome_wv) = self.chrome_webview {
-                crate::compositor::apply_window_mica_policy(
-                    window,
-                    &**chrome_wv,
-                    &active_effective,
-                    ipc_safe.mica_backdrop,
-                );
+            let will_emit_theme_event = theme_changed && self.window_id.is_some();
+            if !will_emit_theme_event {
+                if let Some(ref chrome_wv) = self.chrome.chrome_webview {
+                    crate::compositor::apply_window_mica_policy(
+                        window,
+                        &**chrome_wv,
+                        &active_effective,
+                        ipc_safe.mica_backdrop,
+                    );
+                } else {
+                    crate::compositor::apply_dwm_window_theme(window, &active_effective);
+                }
             }
             if theme_changed {
-                self.last_applied_chrome_theme = active_effective.clone();
+                self.chrome.last_applied_chrome_theme = active_effective.clone();
                 if let Some(window_id) = self.window_id {
                     let _ = self.proxy.send_event(UserEvent::ThemeChanged {
                         window_id,
@@ -2308,13 +2403,12 @@ impl BrowserEngine {
                 }
             }
         }
-        if next_ua != prev_ua {
-            for wv in self.tab_webviews.values() {
-                webview2_hooks::apply_user_agent_preset(wv, &next_ua);
+        if ipc_safe.user_agent_preset != prev.user_agent_preset {
+            for wv in self.tab_state.tab_webviews.values() {
+                webview2_hooks::apply_user_agent_preset(wv, &ipc_safe.user_agent_preset);
             }
         }
         self.sync_download_settings();
-        Ok(json!(ipc_safe))
     }
 
     pub(super) fn resolve_download_dir(&self) -> PathBuf {
@@ -2329,7 +2423,7 @@ impl BrowserEngine {
     pub(super) fn sync_download_settings(&self) {
         let ask_where_to_save = self.storage_lock().settings_ref().ask_where_to_save;
         let dir = self.resolve_download_dir();
-        if let Ok(mut g) = self.download_settings.lock() {
+        if let Ok(mut g) = self.session.download_settings.lock() {
             g.download_dir = dir;
             g.ask_where_to_save = ask_where_to_save;
         }
@@ -2340,17 +2434,17 @@ impl BrowserEngine {
         if self.is_secondary_window {
             return;
         }
-        self.session_dirty = true;
+        self.session.coalesce.session_dirty = true;
         self.mark_coalesced_dirty();
     }
 
     pub fn persist_session_now(&mut self) {
         if self.is_secondary_window {
-            self.session_dirty = false;
+            self.session.coalesce.session_dirty = false;
             return;
         }
-        self.session_dirty = false;
-        self.last_session_persist = Instant::now();
+        self.session.coalesce.session_dirty = false;
+        self.session.coalesce.last_session_persist = Instant::now();
         let forgetful_domains = self
             .storage_lock()
             .settings_ref()
@@ -2467,12 +2561,12 @@ pub(super) fn build_session_data(
 ) -> SessionData {
     let window_tab_lists: Vec<&[Tab]> = engines.iter().map(|e| e.tabs.as_slice()).collect();
     build_session_data_from_parts(SessionBuildInput {
-        active_workspace_id: &primary.active_workspace_id,
-        active_tab_id: primary.active_tab_id.as_deref(),
-        split_view: &primary.split_view,
-        workspaces: &primary.workspaces,
-        tab_groups: &primary.tab_groups,
-        primary_closed_tabs: &primary.closed_tabs,
+        active_workspace_id: &primary.tab_state.active_workspace_id,
+        active_tab_id: primary.tab_state.active_tab_id.as_deref(),
+        split_view: &primary.tab_state.split_view,
+        workspaces: &primary.tab_state.workspaces,
+        tab_groups: &primary.tab_state.tab_groups,
+        primary_closed_tabs: &primary.tab_state.closed_tabs,
         primary_tabs: &primary.tabs,
         window_tab_lists: &window_tab_lists,
         forgetful_domains,

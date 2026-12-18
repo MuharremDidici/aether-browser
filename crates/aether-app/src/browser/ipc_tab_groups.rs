@@ -45,7 +45,8 @@ impl BrowserEngine {
                     .map(|t| t.workspace_id.clone())
                 {
                     let valid_grp = grp.filter(|gid| {
-                        self.tab_groups
+                        self.tab_state
+                            .tab_groups
                             .iter()
                             .any(|g| g.id == *gid && g.workspace_id == tab_ws)
                     });
@@ -61,9 +62,9 @@ impl BrowserEngine {
                 let requested_ws = args
                     .get(2)
                     .and_then(|v| v.as_str())
-                    .filter(|ws| self.workspaces.iter().any(|w| w.id == *ws))
+                    .filter(|ws| self.tab_state.workspaces.iter().any(|w| w.id == *ws))
                     .map(String::from)
-                    .unwrap_or_else(|| self.active_workspace_id.clone());
+                    .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
                 let grp = TabGroup {
                     id: Uuid::new_v4().to_string(),
                     name: arg_str(args, 0),
@@ -71,8 +72,9 @@ impl BrowserEngine {
                     collapsed: false,
                     workspace_id: requested_ws,
                 };
-                self.tab_groups.push(grp.clone());
-                self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                self.tab_state.tab_groups.push(grp.clone());
+                self.storage_lock()
+                    .save_tab_groups(self.tab_state.tab_groups.clone());
                 self.persist_session();
                 self.emit_and_broadcast_tab_groups_updated(None);
                 Ok(json!(grp))
@@ -80,20 +82,26 @@ impl BrowserEngine {
             "group:update" => {
                 let id = arg_str(args, 0);
                 let patch = args.get(1).cloned().unwrap_or(json!({}));
-                let updated = self.tab_groups.iter_mut().find(|g| g.id == id).map(|g| {
-                    if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
-                        g.name = n.into();
-                    }
-                    if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
-                        g.color = c.into();
-                    }
-                    if let Some(col) = patch.get("collapsed").and_then(|v| v.as_bool()) {
-                        g.collapsed = col;
-                    }
-                    g.clone()
-                });
+                let updated = self
+                    .tab_state
+                    .tab_groups
+                    .iter_mut()
+                    .find(|g| g.id == id)
+                    .map(|g| {
+                        if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
+                            g.name = n.into();
+                        }
+                        if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
+                            g.color = c.into();
+                        }
+                        if let Some(col) = patch.get("collapsed").and_then(|v| v.as_bool()) {
+                            g.collapsed = col;
+                        }
+                        g.clone()
+                    });
                 if updated.is_some() {
-                    self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                    self.storage_lock()
+                        .save_tab_groups(self.tab_state.tab_groups.clone());
                     self.persist_session();
                     self.emit_and_broadcast_tab_groups_updated(None);
                 }
@@ -101,13 +109,14 @@ impl BrowserEngine {
             }
             "group:delete" => {
                 let id = arg_str(args, 0);
-                self.tab_groups.retain(|g| g.id != id);
+                self.tab_state.tab_groups.retain(|g| g.id != id);
                 for t in &mut self.tabs {
                     if t.group_id.as_deref() == Some(id.as_str()) {
                         t.group_id = None;
                     }
                 }
-                self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                self.storage_lock()
+                    .save_tab_groups(self.tab_state.tab_groups.clone());
                 self.persist_session();
                 self.emit_and_broadcast_tab_groups_updated(Some(id));
                 self.emit_tabs_now();
@@ -119,10 +128,10 @@ impl BrowserEngine {
     }
 
     pub(super) fn emit_and_broadcast_tab_groups_updated(&self, deleted_group_id: Option<String>) {
-        self.emit("event:groups-updated", json!(self.tab_groups));
+        self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
         let _ = self.proxy.send_event(UserEvent::TabGroupsUpdatedBroadcast {
             source_window_id: self.window_id,
-            tab_groups: self.tab_groups.clone(),
+            tab_groups: self.tab_state.tab_groups.clone(),
             deleted_group_id,
         });
     }
@@ -132,20 +141,20 @@ impl BrowserEngine {
         tab_groups: &[TabGroup],
         deleted_group_id: Option<&str>,
     ) {
-        self.tab_groups = tab_groups.to_vec();
+        self.tab_state.tab_groups = tab_groups.to_vec();
         let mut tabs_changed = false;
         for t in &mut self.tabs {
             let group_invalid = deleted_group_id
                 .is_some_and(|gid| t.group_id.as_deref() == Some(gid))
                 || t.group_id
                     .as_deref()
-                    .is_some_and(|gid| !self.tab_groups.iter().any(|g| g.id == gid));
+                    .is_some_and(|gid| !self.tab_state.tab_groups.iter().any(|g| g.id == gid));
             if group_invalid {
                 t.group_id = None;
                 tabs_changed = true;
             }
         }
-        self.emit("event:groups-updated", json!(self.tab_groups));
+        self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
         if tabs_changed {
             self.emit_tabs_now();
         }
