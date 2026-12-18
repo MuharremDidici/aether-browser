@@ -47,8 +47,7 @@ pub struct WindowManagerState {
     pub exit_armed: bool,
 }
 
-#[allow(unused_imports)]
-pub use crate::compositor::{apply_dwm_window_theme, apply_window_mica_policy};
+pub use crate::compositor::apply_dwm_window_theme;
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
 
 pub(crate) fn resolve_initial_window_theme(
@@ -83,9 +82,8 @@ pub fn emit_to_chrome(chrome_webview: &AetherWebView, channel: &str, payload: &s
     let _ = webview2_hooks::post_chrome_event(chrome_webview, channel, payload);
 }
 
-/// Resolves the legacy isolated WebView2 UserDataFolder (`persist:chrome`); retained for
-/// storage path boundary tests after unifying `chrome_webview` onto `direct_env`.
-#[allow(dead_code)]
+/// Resolves the legacy isolated WebView2 UserDataFolder (`persist:chrome`); used to prune
+/// stale pre-unification Chrome WebView2 directories at startup.
 pub(crate) fn chrome_profile_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     browser::partition_profile_dir(data_dir, "persist:chrome")
 }
@@ -96,129 +94,14 @@ pub(crate) fn should_dispatch_chrome_ipc(uri: &str) -> bool {
     crate::assets::is_allowed_chrome_uri(uri)
 }
 
-const UNSAFE_CHROME_UI_EXTERNAL_FLAG_KEYS: &[&str] = &[
-    "--no-sandbox",
-    "--disable-web-security",
-    "--remote-debugging-port",
-    "--remote-debugging-pipe",
-    "--user-data-dir",
-    "--proxy-server",
-    "--proxy-pac-url",
-    "--proxy-bypass-list",
-    "--disable-quic",
-    "--disable-site-isolation-trials",
-    "--allow-running-insecure-content",
-    "--ignore-certificate-errors",
-    "--load-extension",
-    "--disable-extensions-except",
-    "--disable-gpu-sandbox",
-];
+#[cfg(target_os = "windows")]
+const CHROME_UI_INITIAL_URL: &str = "aether-chrome://localhost/index.html";
 
-fn sanitize_chrome_ui_feature_token(
-    token: &str,
-    flag_name: &str,
-    blocked_feature: &str,
-) -> Option<String> {
-    let prefix = format!("{flag_name}=");
-    let raw_list = token.get(prefix.len()..)?;
-    let filtered: Vec<&str> = raw_list
-        .split(',')
-        .map(str::trim)
-        .filter(|feat| !feat.is_empty() && !feat.eq_ignore_ascii_case(blocked_feature))
-        .collect();
-    if filtered.is_empty() {
-        None
-    } else {
-        Some(format!("{prefix}{}", filtered.join(",")))
-    }
-}
-
-fn sanitize_chrome_ui_external_args(external_args: Option<&str>) -> Option<String> {
-    let raw = external_args?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let mut kept = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let push_if_safe = |token: String, out: &mut Vec<String>| {
-        if token.is_empty() {
-            return;
-        }
-        let key = token
-            .split_once('=')
-            .map(|(k, _)| k)
-            .unwrap_or(&token)
-            .to_ascii_lowercase();
-        if UNSAFE_CHROME_UI_EXTERNAL_FLAG_KEYS.contains(&key.as_str()) {
-            return;
-        }
-        if key == "--enable-features" {
-            if let Some(cleaned) = sanitize_chrome_ui_feature_token(
-                &token,
-                "--enable-features",
-                "StrictOriginIsolation",
-            ) {
-                out.push(cleaned);
-            }
-            return;
-        }
-        if key == "--disable-features" {
-            if let Some(cleaned) = sanitize_chrome_ui_feature_token(
-                &token,
-                "--disable-features",
-                "CalculateNativeWinOcclusion",
-            ) {
-                out.push(cleaned);
-            }
-            return;
-        }
-        out.push(token);
-    };
-    for ch in raw.chars() {
-        match ch {
-            '"' => {
-                in_quotes = !in_quotes;
-                current.push(ch);
-            }
-            c if c.is_whitespace() && !in_quotes => {
-                if !current.is_empty() {
-                    push_if_safe(std::mem::take(&mut current), &mut kept);
-                }
-            }
-            c => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        push_if_safe(current, &mut kept);
-    }
-    if kept.is_empty() {
-        None
-    } else {
-        Some(kept.join(" "))
-    }
-}
-
-/// Builds minimal, isolated WebView2 launch args for the Chrome UI (`aether-chrome://`):
-/// no loopback proxy, no `--disable-quic`, no `StrictOriginIsolation`, native occlusion kept
-/// intact, and Edge background bloat (`msSmartScreenProtection`, `msWebOOUI`, Privacy Sandbox)
-/// disabled on the offline `connect-src 'none'` Chrome UI environment.
-#[allow(dead_code)]
-pub(crate) fn build_chrome_ui_args(hardware_accel: bool, external_args: Option<&str>) -> String {
-    let mut args = vec![
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames",
-        "--enable-features=RemoveRedirectionBitmap",
-    ];
-    if !hardware_accel {
-        args.push("--disable-gpu");
-        args.push("--disable-gpu-compositing");
-    }
-    let base = args.join(" ");
-    let sanitized_ext = sanitize_chrome_ui_external_args(external_args);
-    webview2_hooks::theme_eco::merge_mandatory_webview2_args(&base, sanitized_ext.as_deref())
-}
-
-fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
+fn resolve_boot_accent_hex_for_polarity(
+    accent_id: &str,
+    custom_accent_hex: &str,
+    is_dark: bool,
+) -> String {
     let custom = custom_accent_hex.trim();
     if (accent_id.eq_ignore_ascii_case("custom") || !custom.is_empty())
         && custom.starts_with('#')
@@ -228,34 +111,83 @@ fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
         return custom.to_ascii_lowercase();
     }
     match accent_id.trim().to_ascii_lowercase().as_str() {
-        "cobalt" => "#5b8def",
-        "indigo" => "#6366f1",
+        "cobalt" => {
+            if is_dark {
+                "#5b8def"
+            } else {
+                "#2563eb"
+            }
+        }
+        "indigo" => {
+            if is_dark {
+                "#6366f1"
+            } else {
+                "#181c50"
+            }
+        }
         "emerald" => "#10b981",
         "cyan" => "#06b6d4",
         "violet" => "#8b5cf6",
         "rose" => "#f43f5e",
         "amber" => "#f59e0b",
         "sky" => "#0ea5e9",
-        "teal" => "#14b8a6",
-        _ => "#5b8def",
+        "teal" => {
+            if is_dark {
+                "#14b8a6"
+            } else {
+                "#0d9488"
+            }
+        }
+        _ => {
+            if is_dark {
+                "#5b8def"
+            } else {
+                "#2563eb"
+            }
+        }
     }
     .to_string()
 }
 
+#[cfg(test)]
+fn resolve_boot_accent_hex(accent_id: &str, custom_accent_hex: &str) -> String {
+    resolve_boot_accent_hex_for_polarity(accent_id, custom_accent_hex, true)
+}
+
 /// Builds a tiny, CSP-safe `AddScriptToExecuteOnDocumentCreated` boot script injected into
 /// `chrome_webview` before `Navigate("aether-chrome://localhost/index.html")` so first paint
-/// applies `data-theme`, `html.aether-mica`, and `window.__AETHER_BOOT__` with zero white flash.
+/// applies `data-theme`, `html.aether-mica`, private/high-contrast flags, and `window.__AETHER_BOOT__`
+/// with zero white flash.
 pub(crate) fn build_chrome_boot_script(
     theme: &str,
     settings: &aether_core::models::BrowserSettings,
     mica_active: bool,
+    is_private: bool,
 ) -> String {
     let clean_theme = if theme.trim().is_empty() {
         "dark"
     } else {
         theme.trim()
     };
-    let accent_color = resolve_boot_accent_hex(&settings.accent_id, &settings.custom_accent_hex);
+    let is_dark = is_private
+        || aether_shell_native::ThemePreset::from_name_with_system(
+            clean_theme,
+            compositor::system_prefers_dark_theme(),
+        )
+        .is_dark();
+    let accent_color = if is_private {
+        if settings.high_contrast {
+            "#c4b5fd".to_string()
+        } else {
+            "#a78bfa".to_string()
+        }
+    } else {
+        resolve_boot_accent_hex_for_polarity(
+            &settings.accent_id,
+            &settings.custom_accent_hex,
+            is_dark,
+        )
+    };
     let eco_mode = serde_json::to_value(settings.eco.mode)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
@@ -272,12 +204,14 @@ pub(crate) fn build_chrome_boot_script(
         "theme": clean_theme,
         "accentColor": accent_color,
         "micaBackdrop": mica_active,
+        "isPrivate": is_private,
+        "highContrast": settings.high_contrast,
         "eco": { "mode": eco_mode },
         "chromeStyle": chrome_style,
     })
     .to_string();
     format!(
-        "(()=>{{try{{const r=document.documentElement;const b={boot_json};window.__AETHER_BOOT__=b;r.setAttribute('data-theme',b.theme);if(b.micaBackdrop){{r.classList.add('aether-mica');r.setAttribute('data-mica-backdrop','true');}}const t=b.theme;const dk=t==='dark'||t==='midnight'||t==='nord'||t==='rose-pine'||t==='forest'||(t==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(dk)r.classList.add('dark');if(t!=='dark'&&t!=='light'&&t!=='system')r.classList.add('theme-'+t);if(b.eco&&b.eco.mode==='ultra-eco')r.classList.add('eco-reduced-motion','aether-eco');r.style.setProperty('--aether-accent',b.accentColor);}}catch(_){{}}}})();"
+        "(()=>{{try{{const r=document.documentElement;const b={boot_json};window.__AETHER_BOOT__=b;r.setAttribute('data-theme',b.theme);if(b.micaBackdrop){{r.classList.add('aether-mica');r.setAttribute('data-mica-backdrop','true');}}if(b.isPrivate){{r.classList.add('aether-private-mode','dark');r.setAttribute('data-private-mode','true');}}if(b.highContrast)r.classList.add('high-contrast');const t=b.theme;const dk=b.isPrivate||t==='dark'||t==='midnight'||t==='nord'||t==='rose-pine'||t==='forest'||((t==='system'||t==='auto')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);if(dk)r.classList.add('dark');if(!b.isPrivate&&t!=='dark'&&t!=='light'&&t!=='system'&&t!=='auto')r.classList.add('theme-'+t);if(b.eco&&b.eco.mode==='ultra-eco')r.classList.add('eco-reduced-motion','aether-eco');r.style.setProperty('--aether-accent',b.accentColor);}}catch(_){{}}}})();"
     )
 }
 
@@ -294,27 +228,44 @@ fn window_raw_hwnd(window: &Window) -> isize {
     }
 }
 
+struct ChromeWebViewBootConfig<'a> {
+    mica_active: bool,
+    initial_theme: &'a str,
+    bg_colorref: u32,
+    is_private: bool,
+}
+
 fn build_chrome_webview_for_window(
     window: &Window,
     window_id: WindowId,
     runtime: &Arc<AppRuntime>,
     proxy: EventLoopProxy<UserEvent>,
-    mica_active: bool,
-    initial_theme: &str,
+    boot: ChromeWebViewBootConfig<'_>,
 ) -> Result<AetherWebView, String> {
+    let ChromeWebViewBootConfig {
+        mica_active,
+        initial_theme,
+        bg_colorref,
+        is_private,
+    } = boot;
     let initial_phys = window.inner_size();
     let boot_script = runtime
         .storage
         .lock()
-        .map(|s| build_chrome_boot_script(initial_theme, s.settings_ref(), mica_active))
+        .map(|s| build_chrome_boot_script(initial_theme, s.settings_ref(), mica_active, is_private))
         .unwrap_or_else(|_| {
             build_chrome_boot_script(
                 initial_theme,
                 &aether_core::models::BrowserSettings::default(),
                 mica_active,
+                is_private,
             )
         });
     let ipc_proxy = proxy.clone();
+    // Keep `visible: false` and `initial_url: ""` during creation so we set the theme-matched
+    // WebView2 DefaultBackgroundColor, preferred color scheme, and `NavigationStarting` guard
+    // BEFORE revealing the controller and triggering a single clean navigation (zero white flash,
+    // zero NavigationStarting race).
     let spec = ChromeWebViewSpec {
         bounds: (
             0,
@@ -322,12 +273,12 @@ fn build_chrome_webview_for_window(
             initial_phys.width.max(1) as i32,
             initial_phys.height.max(1) as i32,
         ),
-        visible: true,
+        visible: false,
         z_order_bottom: true,
         transparent_background: mica_active,
         devtools_enabled: cfg!(debug_assertions),
         disable_reputation_checking: true,
-        initial_url: "aether-chrome://localhost/index.html".to_string(),
+        initial_url: String::new(),
         boot_script: Some(boot_script),
         expose_window_ipc: true,
         ipc_handler: Some(Arc::new(move |_source, raw| {
@@ -362,6 +313,8 @@ fn build_chrome_webview_for_window(
     }
     .map_err(|e| format!("Failed to create Chrome WebView2: {e}"))?;
 
+    compositor::apply_webview_theme_background(&chrome_webview, bg_colorref, mica_active);
+    webview2_hooks::set_preferred_color_scheme(&chrome_webview, initial_theme);
     webview2_hooks::sync_webview_to_client_rect(
         &chrome_webview,
         initial_phys.width.max(1),
@@ -373,6 +326,15 @@ fn build_chrome_webview_for_window(
         runtime.shortcut_map.clone(),
         proxy,
     );
+    #[cfg(target_os = "windows")]
+    {
+        chrome_webview
+            .set_visible(true)
+            .map_err(|e| format!("Failed to reveal Chrome WebView2: {e}"))?;
+        chrome_webview
+            .load_url(CHROME_UI_INITIAL_URL)
+            .map_err(|e| format!("Failed to navigate Chrome WebView2: {e}"))?;
+    }
     Ok(chrome_webview)
 }
 
@@ -382,6 +344,7 @@ impl WindowManagerState {
         proxy: EventLoopProxy<UserEvent>,
         startup_urls: Vec<String>,
     ) -> Self {
+        compositor::register_settings_storage(Arc::downgrade(&runtime.storage));
         let prune_data_dir = runtime.data_dir.clone();
         let prune_chrome_dir = chrome_profile_dir(&runtime.data_dir);
         std::thread::spawn(move || {
@@ -431,28 +394,33 @@ impl WindowManagerState {
         } else {
             "Aether Browser"
         };
-        let (mica_requested, initial_theme) = if is_private_window {
-            let mica = self
-                .runtime
-                .storage
-                .lock()
-                .map(|s| s.settings_ref().mica_backdrop)
-                .unwrap_or(false);
-            (mica, "dark".into())
-        } else {
-            self.runtime
-                .storage
-                .lock()
-                .map(|s| {
-                    let cfg = s.settings_ref();
-                    (
-                        cfg.mica_backdrop,
-                        resolve_initial_window_theme(cfg, detached_live.as_ref()),
-                    )
-                })
-                .unwrap_or_else(|_| (false, "dark".into()))
-        };
-        let mica_active = compositor::should_enable_mica_backdrop(mica_requested);
+        let (mica_requested, initial_theme, theme_modifiers) = self
+            .runtime
+            .storage
+            .lock()
+            .map(|s| {
+                let cfg = s.settings_ref();
+                let theme = if is_private_window {
+                    "dark".into()
+                } else {
+                    resolve_initial_window_theme(cfg, detached_live.as_ref())
+                };
+                (
+                    cfg.mica_backdrop,
+                    theme,
+                    compositor::theme_modifiers_from_settings(cfg, is_private_window),
+                )
+            })
+            .unwrap_or_else(|_| {
+                let default_cfg = aether_core::models::BrowserSettings::default();
+                (
+                    false,
+                    "dark".into(),
+                    compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
+                )
+            });
+        let mica_active =
+            compositor::should_enable_mica_backdrop_for_modifiers(mica_requested, theme_modifiers);
 
         let mut wb = WindowBuilder::new()
             .with_title(initial_title)
@@ -505,17 +473,18 @@ impl WindowManagerState {
             browser::clamp_window_to_monitor(&window);
         }
 
-        if mica_active {
-            compositor::apply_hwnd_mica_pre_webview(&window, &initial_theme, true);
-        } else {
-            compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
-        }
+        let (mica_active, bg_colorref) = compositor::apply_hwnd_mica_pre_webview_with_modifiers(
+            &window,
+            &initial_theme,
+            theme_modifiers,
+            mica_requested,
+        );
         window_subclass::install_frameless_subclasses(&window);
+        // Reveal the HWND immediately with the theme-matched GDI brush already painted so
+        // cold visibility stays well inside the UI E2E latency budget with zero white flash,
+        // and without forcing DWM Mica behind an opaque window when `mica_active == false`.
         window.set_visible(true);
         compositor::flush_initial_window_paint(&window);
-        if !mica_active {
-            compositor::apply_dwm_system_backdrop(&window);
-        }
         let initially_visible = window.is_visible();
 
         let window_id = window.id();
@@ -524,8 +493,12 @@ impl WindowManagerState {
             window_id,
             &self.runtime,
             self.proxy.clone(),
-            mica_active,
-            &initial_theme,
+            ChromeWebViewBootConfig {
+                mica_active,
+                initial_theme: &initial_theme,
+                bg_colorref,
+                is_private: is_private_window,
+            },
         ) {
             Ok(wv) => Rc::new(wv),
             Err(err) => {
@@ -535,10 +508,6 @@ impl WindowManagerState {
                 return Err(detached_live.map(Box::new));
             }
         };
-        if mica_active {
-            let _ =
-                compositor::apply_window_mica_policy(&window, &*chrome_wv, &initial_theme, true);
-        }
         window_subclass::subclass_tab_webview_child(&chrome_wv, &window);
         webview2_hooks::send_webview_to_bottom(&chrome_wv);
 
@@ -648,28 +617,38 @@ impl WindowManagerState {
         let Some(bw) = self.windows.get_mut(&window_id) else {
             return;
         };
-        let (mica_requested, initial_theme) = if bw.engine.is_private_window_context() {
-            let mica = self
-                .runtime
-                .storage
-                .lock()
-                .map(|s| s.settings_ref().mica_backdrop)
-                .unwrap_or(false);
-            (mica, "dark".to_string())
-        } else {
-            self.runtime
-                .storage
-                .lock()
-                .map(|s| {
-                    let cfg = s.settings_ref();
-                    (
-                        cfg.mica_backdrop,
-                        aether_core::models::effective_global_theme(cfg),
-                    )
-                })
-                .unwrap_or_else(|_| (false, "dark".to_string()))
-        };
-        let mica_active = compositor::should_enable_mica_backdrop(mica_requested);
+        let is_private_window = bw.engine.is_private_window_context();
+        let (mica_requested, initial_theme, theme_modifiers) = self
+            .runtime
+            .storage
+            .lock()
+            .map(|s| {
+                let cfg = s.settings_ref();
+                let theme = if is_private_window {
+                    "dark".to_string()
+                } else {
+                    aether_core::models::effective_global_theme(cfg)
+                };
+                (
+                    cfg.mica_backdrop,
+                    theme,
+                    compositor::theme_modifiers_from_settings(cfg, is_private_window),
+                )
+            })
+            .unwrap_or_else(|_| {
+                let default_cfg = aether_core::models::BrowserSettings::default();
+                (
+                    false,
+                    "dark".to_string(),
+                    compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
+                )
+            });
+        let (mica_active, bg_colorref) = compositor::apply_hwnd_mica_pre_webview_with_modifiers(
+            &bw.window,
+            &initial_theme,
+            theme_modifiers,
+            mica_requested,
+        );
 
         bw.chrome_webview.close();
         if self.runtime.has_tab_env_manager() {
@@ -685,8 +664,12 @@ impl WindowManagerState {
             window_id,
             &self.runtime,
             self.proxy.clone(),
-            mica_active,
-            &initial_theme,
+            ChromeWebViewBootConfig {
+                mica_active,
+                initial_theme: &initial_theme,
+                bg_colorref,
+                is_private: is_private_window,
+            },
         );
         if rebuilt.is_err() && self.runtime.has_tab_env_manager() {
             // BrowserProcessExited (kind == 0) may have killed the shared direct_env before its
@@ -703,22 +686,25 @@ impl WindowManagerState {
                 window_id,
                 &self.runtime,
                 self.proxy.clone(),
-                mica_active,
-                &initial_theme,
+                ChromeWebViewBootConfig {
+                    mica_active,
+                    initial_theme: &initial_theme,
+                    bg_colorref,
+                    is_private: is_private_window,
+                },
             );
         }
 
         match rebuilt {
             Ok(new_wv) => {
                 let rc = Rc::new(new_wv);
-                if mica_active {
-                    let _ = compositor::apply_window_mica_policy(
-                        &bw.window,
-                        &*rc,
-                        &initial_theme,
-                        true,
-                    );
-                }
+                let _ = compositor::apply_window_mica_policy_with_modifiers(
+                    &bw.window,
+                    &*rc,
+                    &initial_theme,
+                    theme_modifiers,
+                    mica_requested,
+                );
                 window_subclass::subclass_tab_webview_child(&rc, &bw.window);
                 webview2_hooks::send_webview_to_bottom(&rc);
                 bw.chrome_webview = Rc::clone(&rc);
@@ -847,6 +833,8 @@ impl WindowManagerState {
                 .wv_core()
                 .and_then(|core| {
                     let mut pid = 0u32;
+                    // SAFETY: `core` is a live COM `ICoreWebView2` interface pointer on the UI
+                    // thread and `&mut pid` is a valid stack `u32` out-parameter.
                     unsafe { core.BrowserProcessId(&mut pid).ok().map(|_| pid) }
                 })
                 .unwrap_or(0)
@@ -1229,62 +1217,42 @@ mod tests {
     }
 
     #[test]
-    fn chrome_ui_args_stay_lean_and_strip_proxy_quic_and_unsafe_external_flags() {
-        let accel_on = super::build_chrome_ui_args(true, None);
-        assert!(accel_on.contains("--enable-features=RemoveRedirectionBitmap"));
-        assert!(accel_on.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
-        assert!(!accel_on.contains("--proxy-server"));
-        assert!(!accel_on.contains("--disable-quic"));
-        assert!(!accel_on.contains("StrictOriginIsolation"));
-        assert!(!accel_on.contains("CalculateNativeWinOcclusion"));
-        assert!(!accel_on.contains("--disable-gpu"));
-
-        let accel_off = super::build_chrome_ui_args(false, None);
-        assert!(accel_off.contains("--disable-gpu"));
-        assert!(accel_off.contains("--disable-gpu-compositing"));
-
-        let merged = super::build_chrome_ui_args(
-            true,
-            Some("--proxy-server=http://127.0.0.1:9999 --disable-quic --no-sandbox --disable-web-security --remote-debugging-port=9222 --enable-features=StrictOriginIsolation --disable-features=CalculateNativeWinOcclusion,SomeSafeFeature --lang=en-US"),
-        );
-        assert!(merged.contains("--enable-features=RemoveRedirectionBitmap"));
-        assert!(merged.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
-        assert!(merged.contains("--lang=en-US"));
-        assert!(!merged.contains("--proxy-server"));
-        assert!(!merged.contains("--disable-quic"));
-        assert!(!merged.contains("--no-sandbox"));
-        assert!(!merged.contains("--disable-web-security"));
-        assert!(!merged.contains("--remote-debugging-port"));
-        assert!(!merged.contains("StrictOriginIsolation"));
-        assert!(!merged.contains("CalculateNativeWinOcclusion"));
-    }
-
-    #[test]
-    fn chrome_boot_script_sets_theme_mica_and_boot_payload() {
+    fn chrome_boot_script_sets_theme_mica_modifiers_and_boot_payload() {
         let mut settings = BrowserSettings {
             theme: "nord".into(),
             accent_id: "emerald".into(),
             chrome_style: "spatial".into(),
             tab_layout: "horizontal".into(),
+            high_contrast: true,
             ..Default::default()
         };
         settings.eco.mode = aether_core::models::EcoMode::UltraEco;
 
-        let script = super::build_chrome_boot_script("nord", &settings, true);
+        let script = super::build_chrome_boot_script("nord", &settings, true, false);
         assert!(script.contains("window.__AETHER_BOOT__="));
         assert!(script.contains("\"theme\":\"nord\""));
         assert!(script.contains("\"accentColor\":\"#10b981\""));
         assert!(script.contains("\"micaBackdrop\":true"));
+        assert!(script.contains("\"highContrast\":true"));
+        assert!(script.contains("\"isPrivate\":false"));
         assert!(script.contains("\"mode\":\"ultra-eco\""));
         // Normalized when tabLayout is horizontal + chromeStyle is spatial
         assert!(script.contains("\"chromeStyle\":\"island\""));
         assert!(script.contains("setAttribute('data-theme',b.theme)"));
         assert!(script.contains("classList.add('aether-mica')"));
+        assert!(script.contains("classList.add('high-contrast')"));
         assert!(script.contains("eco-reduced-motion"));
+
+        // Private mode sets Graphite-Plum accent and aether-private-mode class
+        let private_script =
+            super::build_chrome_boot_script("light", &BrowserSettings::default(), false, true);
+        assert!(private_script.contains("\"isPrivate\":true"));
+        assert!(private_script.contains("\"accentColor\":\"#a78bfa\""));
+        assert!(private_script.contains("aether-private-mode"));
     }
 
     #[test]
-    fn resolve_boot_accent_hex_defaults_to_cobalt_and_keeps_indigo_explicit() {
+    fn resolve_boot_accent_hex_defaults_to_cobalt_per_polarity_and_keeps_indigo_explicit() {
         assert_eq!(super::resolve_boot_accent_hex("cobalt", ""), "#5b8def");
         assert_eq!(super::resolve_boot_accent_hex("COBALT", ""), "#5b8def");
         assert_eq!(super::resolve_boot_accent_hex("", ""), "#5b8def");
@@ -1294,13 +1262,29 @@ mod tests {
             super::resolve_boot_accent_hex("custom", "#AABBCC"),
             "#aabbcc"
         );
+        assert_eq!(
+            super::resolve_boot_accent_hex_for_polarity("cobalt", "", false),
+            "#2563eb"
+        );
+        assert_eq!(
+            super::resolve_boot_accent_hex_for_polarity("cobalt", "", true),
+            "#5b8def"
+        );
 
-        let settings = BrowserSettings {
+        let dark_settings = BrowserSettings {
             theme: "dark".into(),
             accent_id: "cobalt".into(),
             ..Default::default()
         };
-        let script = super::build_chrome_boot_script("dark", &settings, false);
-        assert!(script.contains("\"accentColor\":\"#5b8def\""));
+        let dark_script = super::build_chrome_boot_script("dark", &dark_settings, false, false);
+        assert!(dark_script.contains("\"accentColor\":\"#5b8def\""));
+
+        let light_settings = BrowserSettings {
+            theme: "light".into(),
+            accent_id: "cobalt".into(),
+            ..Default::default()
+        };
+        let light_script = super::build_chrome_boot_script("light", &light_settings, false, false);
+        assert!(light_script.contains("\"accentColor\":\"#2563eb\""));
     }
 }

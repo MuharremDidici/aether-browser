@@ -72,7 +72,7 @@ pub fn parse_max_button_rect(val: Option<&Value>) -> Option<MaxButtonRect> {
 
 /// Hit-tests a client-relative physical point `(pt_x, pt_y)` against an optional logical `MaxButtonRect`
 /// via `aether_shell_native::ShellRect` as the single source of truth.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn hit_test_max_button_rect(
     pt_x: i32,
     pt_y: i32,
@@ -87,6 +87,17 @@ pub fn hit_test_max_button_rect(
     }
     aether_shell_native::ShellRect::new(r.x as f32, r.y as f32, r.width as f32, r.height as f32)
         .contains_physical(pt_x, pt_y, scale as f32)
+}
+
+/// Returns `true` when `HTMAXBUTTON` (Windows 11 Snap Layouts) is permitted for the window.
+/// Remains enabled in maximized mode so hovering the Restore button opens Snap Layouts.
+#[inline]
+pub(crate) const fn should_allow_max_button_hit_test(
+    is_fullscreen: bool,
+    overlay_visible: bool,
+    overlay_interactive: bool,
+) -> bool {
+    !is_fullscreen && !overlay_visible && !overlay_interactive
 }
 
 /// Window style mask stripped during borderless fullscreen (`WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`).
@@ -272,6 +283,8 @@ mod imp {
     }
 
     fn query_monitor_rect_from_hmonitor(hmon: HMONITOR) -> Option<FullscreenMonitorRect> {
+        // SAFETY: `mi` is stack-allocated with `cbSize` set to `size_of::<MONITORINFO>()`;
+        // `GetMonitorInfoW` handles invalid `HMONITOR` handles cleanly by returning `FALSE`.
         unsafe {
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -292,11 +305,13 @@ mod imp {
     }
 
     fn query_monitor_rect(hwnd: HWND) -> Option<FullscreenMonitorRect> {
+        // SAFETY: `MonitorFromWindow` accepts any `HWND` and returns the nearest monitor handle.
         let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         query_monitor_rect_from_hmonitor(hmon)
     }
 
     fn query_monitor_rect_for_rect(rect: &RECT) -> Option<FullscreenMonitorRect> {
+        // SAFETY: `rect` is a valid shared reference to a `RECT` for the duration of the call.
         let hmon = unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) };
         query_monitor_rect_from_hmonitor(hmon)
     }
@@ -305,6 +320,8 @@ mod imp {
         if hwnd.is_invalid() {
             return;
         }
+        // SAFETY: Initializes STA COM on the UI thread if needed, calls `ITaskbarList2` on a valid
+        // top-level `hwnd`, and balances `CoUninitialize` only when `CoInitializeEx` succeeded.
         unsafe {
             let hr_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let should_uninit = hr_init.is_ok();
@@ -326,9 +343,11 @@ mod imp {
         sy: i32,
         max_btn_rect: Option<MaxButtonRect>,
     ) -> Option<isize> {
+        // SAFETY: `hwnd` is a valid subclassed top-level window handle; `pt` and `rc` are live
+        // stack structs initialized before calling `ScreenToClient` and `GetClientRect`.
         unsafe {
             let is_maximized = IsZoomed(hwnd).as_bool();
-            if is_maximized {
+            if is_maximized && max_btn_rect.is_none() {
                 return None;
             }
             let mut pt = POINT { x: sx, y: sy };
@@ -399,11 +418,14 @@ mod imp {
                     return HBRUSH(cached_brush as *mut _);
                 }
                 if cached_brush != 0 {
+                    // SAFETY: `cached_brush` was created by `CreateSolidBrush` on this UI thread,
+                    // is owned exclusively by `WINDOW_BG_BRUSHES`, and is replaced immediately below.
                     unsafe {
                         let _ = DeleteObject(HBRUSH(cached_brush as *mut _).into());
                     }
                 }
             }
+            // SAFETY: `CreateSolidBrush` allocates a standalone GDI brush handle for `COLORREF`.
             let brush = unsafe { CreateSolidBrush(COLORREF(colorref)) };
             if !brush.is_invalid() {
                 guard.insert(raw, (colorref, brush.0 as isize));
@@ -416,6 +438,7 @@ mod imp {
         WINDOW_BG_BRUSHES.with(|map| {
             if let Some((_, cached_brush)) = map.borrow_mut().remove(&raw) {
                 if cached_brush != 0 {
+                    // SAFETY: `cached_brush` was removed from `WINDOW_BG_BRUSHES` and is deleted once.
                     unsafe {
                         let _ = DeleteObject(HBRUSH(cached_brush as *mut _).into());
                     }
@@ -449,6 +472,7 @@ mod imp {
         let Some(rc) = query_monitor_rect(hwnd) else {
             return;
         };
+        // SAFETY: `hwnd` is a valid top-level window owned by `window`.
         let pre_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
         FULLSCREEN_STATE.with(|map| {
             let mut guard = map.borrow_mut();
@@ -464,6 +488,8 @@ mod imp {
     }
 
     pub fn sync_borderless_fullscreen_bounds(window: &Window) {
+        // SAFETY: `hwnd` is a valid top-level window owned by `window`; style and position updates
+        // run on the owning UI thread with validated monitor coordinates.
         unsafe {
             let raw = window.hwnd();
             let hwnd = HWND(raw as *mut _);
@@ -519,6 +545,8 @@ mod imp {
     }
 
     pub fn exit_borderless_fullscreen_win32(window: &Window, restore_maximized: bool) {
+        // SAFETY: `hwnd` is a valid top-level window owned by `window` on the UI thread; restores
+        // saved `GWL_STYLE` bits and refreshes frame geometry safely.
         unsafe {
             let raw = window.hwnd();
             let hwnd = HWND(raw as *mut _);
@@ -550,6 +578,8 @@ mod imp {
     }
 
     pub fn refresh_window_frame_after_fullscreen_exit(window: &Window) {
+        // SAFETY: `hwnd` is a live top-level window owned by `window`; `mi` is stack-allocated with
+        // `cbSize` initialized before calling `GetMonitorInfoW` and `SetWindowPos`.
         unsafe {
             let hwnd = HWND(window.hwnd() as *mut _);
             if IsZoomed(hwnd).as_bool() {
@@ -604,10 +634,11 @@ mod imp {
                     let fs = bw.engine.f11_fullscreen
                         || bw.engine.html_fullscreen
                         || bw.window.fullscreen().is_some();
-                    let allow_max = !fs
-                        && !bw.engine.overlay_visible
-                        && !bw.engine.overlay_interactive
-                        && !bw.window.is_maximized();
+                    let allow_max = should_allow_max_button_hit_test(
+                        fs,
+                        bw.engine.overlay_visible,
+                        bw.engine.overlay_interactive,
+                    );
                     return (fs, if allow_max { max_btn_rect } else { None });
                 }
             }
@@ -615,6 +646,8 @@ mod imp {
         })
     }
 
+    // SAFETY: Win32 `SUBCLASSPROC` callback invoked by `ComCtl32` on the owning UI thread with a
+    // valid `hwnd` and message-specific `wparam`/`lparam` payloads; always chains `DefSubclassProc`.
     unsafe extern "system" fn parent_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -652,6 +685,8 @@ mod imp {
                 if let Some(rc) = get_fullscreen_rect(hwnd.0 as isize) {
                     let res = DefSubclassProc(hwnd, msg, wparam, lparam);
                     if lparam.0 != 0 {
+                        // SAFETY: For `WM_GETMINMAXINFO`, Win32 guarantees non-zero `lparam` points
+                        // to a writable, aligned `MINMAXINFO` struct for the duration of the message.
                         let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
                         let (max_x, max_y, max_w, max_h) = compute_fullscreen_minmaxinfo(rc);
                         mmi.ptMaxPosition = POINT { x: max_x, y: max_y };
@@ -665,6 +700,8 @@ mod imp {
             WM_WINDOWPOSCHANGING => {
                 if let Some(rc) = get_fullscreen_rect(hwnd.0 as isize) {
                     if lparam.0 != 0 {
+                        // SAFETY: For `WM_WINDOWPOSCHANGING`, Win32 guarantees non-zero `lparam`
+                        // points to a writable, aligned `WINDOWPOS` struct for the duration of the message.
                         let wp = &mut *(lparam.0 as *mut WINDOWPOS);
                         let probe_x = if (wp.flags.0 & FULLSCREEN_SWP_NOMOVE) != 0 {
                             rc.left
@@ -933,6 +970,7 @@ mod imp {
         if candidate.is_invalid() {
             return false;
         }
+        // SAFETY: `IsChild` and `GetAncestor` safely inspect window hierarchy handles.
         unsafe {
             candidate == parent
                 || IsChild(parent, candidate).as_bool()
@@ -988,6 +1026,8 @@ mod imp {
         }
     }
 
+    // SAFETY: Win32 `SUBCLASSPROC` callback invoked by `ComCtl32` on child WebView container HWNDs;
+    // validates `ref_data` parent `HWND` with `IsWindow` before use and chains `DefSubclassProc`.
     unsafe extern "system" fn child_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -1028,6 +1068,8 @@ mod imp {
     }
 
     pub fn install_frameless_subclasses(window: &Window) {
+        // SAFETY: `parent` is a live top-level window owned by `window` on the UI thread; both
+        // subclass callbacks are valid `extern "system"` functions that detach on `WM_NCDESTROY`.
         unsafe {
             let parent_raw = window.hwnd();
             let parent = HWND(parent_raw as *mut _);
@@ -1049,6 +1091,8 @@ mod imp {
         webview: &W,
         parent_window: &Window,
     ) {
+        // SAFETY: `controller` is a live COM `ICoreWebView2Controller` on the UI thread; `child`
+        // is verified non-null and distinct from `parent_window` before subclassing.
         unsafe {
             let Some(controller) = webview.wv_controller() else {
                 return;
@@ -1092,6 +1136,8 @@ mod imp {
             let new_y = (cy - 18).max(wy);
             window.set_outer_position(PhysicalPosition::new(new_x, new_y));
         }
+        // SAFETY: `hwnd` is a valid top-level window owned by `window`; `ReleaseCapture` and async
+        // `PostMessageW(WM_NCLBUTTONDOWN, HTCAPTION)` run on the UI thread without raw pointer aliasing.
         unsafe {
             let hwnd = HWND(raw_hwnd as *mut _);
             STARTING_NATIVE_DRAG.with(|flag| flag.set(true));
@@ -1357,15 +1403,59 @@ mod tests {
             hit_test_frameless_window(1205, 18, 1280, 800, 1.0, false, false, max_btn),
             Some(HitTestResult::MaximizeButton)
         );
-        // Maximized / fullscreen suppresses frameless border & HTMAXBUTTON hit-test
+
+        // Maximized suppresses all 8 resize borders while preserving HTMAXBUTTON (Windows 11 Snap Layouts)
+        for (px, py) in [
+            (2, 2),
+            (1278, 2),
+            (2, 798),
+            (1278, 798),
+            (2, 400),
+            (1278, 400),
+            (640, 2),
+            (640, 798),
+        ] {
+            assert_eq!(
+                hit_test_frameless_window(px, py, 1280, 800, 1.0, true, false, max_btn),
+                None,
+                "maximized resize border ({px}, {py}) must be disabled"
+            );
+        }
         assert_eq!(
-            hit_test_frameless_window(2, 2, 1280, 800, 1.0, true, false, max_btn),
+            hit_test_frameless_window(1205, 18, 1280, 800, 1.0, true, false, max_btn),
+            Some(HitTestResult::MaximizeButton)
+        );
+        // Even inside top 6px strip, maximized Restore button returns HTMAXBUTTON instead of HTTOP
+        assert_eq!(
+            hit_test_frameless_window(1205, 4, 1280, 800, 1.0, true, false, max_btn),
+            Some(HitTestResult::MaximizeButton)
+        );
+        // 150% DPI maximized HTMAXBUTTON hit-testing
+        assert_eq!(
+            hit_test_frameless_window(1800, 20, 1920, 1200, 1.5, true, false, max_btn),
+            Some(HitTestResult::MaximizeButton)
+        );
+        // Absent max_btn (e.g. modal overlay) disables HTMAXBUTTON while maximized
+        assert_eq!(
+            hit_test_frameless_window(1205, 18, 1280, 800, 1.0, true, false, None),
+            None
+        );
+
+        // Fullscreen suppresses both resize borders and HTMAXBUTTON
+        assert_eq!(
+            hit_test_frameless_window(2, 2, 1280, 800, 1.0, false, true, max_btn),
             None
         );
         assert_eq!(
             hit_test_frameless_window(1205, 18, 1280, 800, 1.0, false, true, max_btn),
             None
         );
+
+        // Window subclass gate keeps HTMAXBUTTON enabled when not fullscreen and no overlay is active
+        assert!(super::should_allow_max_button_hit_test(false, false, false));
+        assert!(!super::should_allow_max_button_hit_test(true, false, false));
+        assert!(!super::should_allow_max_button_hit_test(false, true, false));
+        assert!(!super::should_allow_max_button_hit_test(false, false, true));
 
         #[cfg(target_os = "windows")]
         {
