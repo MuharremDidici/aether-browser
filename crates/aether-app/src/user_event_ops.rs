@@ -257,6 +257,8 @@ pub(crate) fn handle_user_event_ops(
             tab_id,
             origin,
             permission,
+            protocol_scheme,
+            target_app_name,
         } => {
             if let Some(bw) = state
                 .windows
@@ -268,6 +270,8 @@ pub(crate) fn handle_user_event_ops(
                     &tab_id,
                     &origin,
                     &permission,
+                    protocol_scheme.as_deref(),
+                    target_app_name.as_deref(),
                 );
             }
         }

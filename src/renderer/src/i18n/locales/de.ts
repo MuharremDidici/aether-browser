@@ -609,6 +609,7 @@ const de: TranslationDictionary = {
   "permissions.hid": "HID-Geräte",
   "permissions.pointerLock": "Zeigersperre",
   "permissions.fullscreen": "Vollbild",
+  "permissions.openExternalApp": "{app} öffnen",
   "settings.browseFolder": "Durchsuchen...",
   "privacy.forgetfulTitle": "Vergessliches Surfen (Auto-Lösch-Domains)",
   "privacy.forgetfulDesc": "Löscht Cookies und Website-Daten für eingetragene Domains automatisch, sobald alle Tabs dieser Domain geschlossen oder verlassen werden.",

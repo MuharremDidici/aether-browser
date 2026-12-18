@@ -255,10 +255,12 @@ mod imp {
                 return;
             };
 
+            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
             permissions::register_tab_context(
                 core.as_raw() as usize,
                 tab_id.clone(),
                 proxy.clone(),
+                current_top_url.clone(),
             );
 
             {
@@ -323,7 +325,6 @@ mod imp {
                 .unwrap_or_else(|_| LocaleStrings::for_language("en"));
             ipc_bridge::attach_page_webmessage_bridge(&core, &tab_id, &locale_snap, proxy.clone());
 
-            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
             let pending_main_nav =
                 Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
             let https_loop_guard =

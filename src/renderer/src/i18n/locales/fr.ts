@@ -609,6 +609,7 @@ const fr: TranslationDictionary = {
   "permissions.hid": "Appareils HID",
   "permissions.pointerLock": "Verrouillage du pointeur",
   "permissions.fullscreen": "Plein écran",
+  "permissions.openExternalApp": "Ouvrir {app}",
   "settings.browseFolder": "Parcourir...",
   "privacy.forgetfulTitle": "Navigation amnésique (Domaines auto-effacés)",
   "privacy.forgetfulDesc": "Efface automatiquement les cookies et le stockage des domaines listés lorsque tous les onglets correspondants sont fermés ou quittés.",

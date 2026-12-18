@@ -466,16 +466,24 @@ impl BrowserEngine {
         tab_id: &str,
         origin: &str,
         permission: &str,
+        protocol_scheme: Option<&str>,
+        target_app_name: Option<&str>,
     ) {
-        self.emit(
-            "event:permission-prompt",
-            json!({
-                "requestId": request_id,
-                "tabId": tab_id,
-                "origin": origin,
-                "permission": permission,
-            }),
-        );
+        let mut payload = json!({
+            "requestId": request_id,
+            "tabId": tab_id,
+            "origin": origin,
+            "permission": permission,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(scheme) = protocol_scheme.filter(|s| !s.is_empty()) {
+                obj.insert("protocolScheme".to_string(), json!(scheme));
+            }
+            if let Some(app_name) = target_app_name.filter(|s| !s.is_empty()) {
+                obj.insert("targetAppName".to_string(), json!(app_name));
+            }
+        }
+        self.emit("event:permission-prompt", payload);
     }
 
     pub(super) fn handle_ipc_security_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {

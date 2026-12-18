@@ -609,6 +609,7 @@ const es: TranslationDictionary = {
   "permissions.hid": "Dispositivos HID",
   "permissions.pointerLock": "Bloqueo de puntero",
   "permissions.fullscreen": "Pantalla completa",
+  "permissions.openExternalApp": "Abrir {app}",
   "settings.browseFolder": "Examinar...",
   "privacy.forgetfulTitle": "Navegación desmemoriada (Dominios de borrado automático)",
   "privacy.forgetfulDesc": "Borra automáticamente las cookies y el almacenamiento del sitio para los dominios listados cuando se cierran o abandonan todas sus pestañas.",

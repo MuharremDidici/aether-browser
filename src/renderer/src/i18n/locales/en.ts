@@ -609,6 +609,7 @@ const en: TranslationDictionary = {
   "permissions.hid": "HID Devices",
   "permissions.pointerLock": "Pointer Lock",
   "permissions.fullscreen": "Fullscreen",
+  "permissions.openExternalApp": "Open {app}",
   "settings.browseFolder": "Browse...",
   "privacy.forgetfulTitle": "Forgetful Browsing (Auto-Burn Domains)",
   "privacy.forgetfulDesc": "Automatically clear cookies and site storage for listed domains when all tabs on that domain close or navigate away.",

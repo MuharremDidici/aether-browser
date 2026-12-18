@@ -72,6 +72,8 @@ export interface PermissionPromptPayload {
   tabId: string;
   origin: string;
   permission: PermissionType;
+  protocolScheme?: string;
+  targetAppName?: string;
 }
 
 export interface PermissionPromptResponsePayload {

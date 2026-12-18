@@ -609,6 +609,7 @@ const tr: TranslationDictionary = {
   "permissions.hid": "HID Cihazları",
   "permissions.pointerLock": "İmleç Kilidi",
   "permissions.fullscreen": "Tam Ekran",
+  "permissions.openExternalApp": "{app} uygulamasını aç",
   "settings.browseFolder": "Gözat...",
   "privacy.forgetfulTitle": "Unutkan Gezinme (Otomatik Temizlenen Alan Adları)",
   "privacy.forgetfulDesc": "Listelenen alan adlarındaki tüm sekmeler kapatıldığında veya başka siteye geçildiğinde çerezler ve site verileri otomatik olarak silinir.",

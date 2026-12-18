@@ -208,6 +208,8 @@ pub enum UserEvent {
         tab_id: String,
         origin: String,
         permission: String,
+        protocol_scheme: Option<String>,
+        target_app_name: Option<String>,
     },
     AppUpdateStateChanged(AppUpdateState),
     TunnelStatusChanged(TunnelStatus),

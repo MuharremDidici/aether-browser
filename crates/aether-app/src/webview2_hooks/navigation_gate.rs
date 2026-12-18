@@ -366,6 +366,13 @@ pub(crate) fn decide_new_window_policy(
     }
 }
 
+/// Returns `true` when `uri` is a safe external OS protocol URI (such as `sslauncher://`,
+/// `zoommtg://`, `mailto:`) that should pass through `NavigationStarting` / `NewWindowRequested`
+/// without triggering `aether://error` or opening a blank tab.
+pub(crate) fn should_passthrough_external_navigation(uri: &str) -> bool {
+    super::permissions::is_launchable_external_protocol_uri(uri)
+}
+
 #[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn attach_navigation_handlers(
@@ -439,6 +446,14 @@ pub(super) unsafe fn attach_navigation_handlers(
                 return Ok(());
             }
             if uri.is_empty() || uri.eq_ignore_ascii_case("about:blank") {
+                return Ok(());
+            }
+            if should_passthrough_external_navigation(&uri) {
+                let mut nav_id = 0u64;
+                let _ = args.NavigationId(&mut nav_id);
+                if let Ok(mut pending) = pending_nav_start.lock() {
+                    *pending = (nav_id, uri);
+                }
                 return Ok(());
             }
 
@@ -674,6 +689,9 @@ pub(super) unsafe fn attach_navigation_handlers(
                 if let Ok(mut pending_main) = pending_main_done.lock() {
                     pending_main.clear();
                 }
+                if should_passthrough_external_navigation(&pending_url) {
+                    return Ok(());
+                }
                 if is_success.as_bool() {
                     let completed_url = if !pending_url.is_empty() {
                         pending_url
@@ -728,6 +746,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 if failed_url.is_empty()
                     || failed_url.eq_ignore_ascii_case("about:blank")
                     || failed_url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
+                    || should_passthrough_external_navigation(&failed_url)
                 {
                     return Ok(());
                 }
@@ -839,7 +858,7 @@ pub(super) unsafe fn attach_navigation_handlers(
         let tab_id_nw = tab_id.to_string();
         let proxy_nw = proxy;
         let shield_nw = shield;
-        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+        let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else {
                 return Ok(());
             };
@@ -852,6 +871,24 @@ pub(super) unsafe fn attach_navigation_handlers(
                 }
                 if raw_url.is_empty() {
                     let _ = args.SetHandled(true);
+                    return Ok(());
+                }
+                if should_passthrough_external_navigation(&raw_url) {
+                    let _ = args.SetHandled(true);
+                    if let Some(ref core_sender) = sender {
+                        let mut src_raw = PWSTR::null();
+                        let source_url = if core_sender.Source(&mut src_raw).is_ok() {
+                            take_pwstr(src_raw)
+                        } else {
+                            String::new()
+                        };
+                        super::permissions::handle_external_uri_from_new_window(
+                            core_sender.as_raw() as usize,
+                            &source_url,
+                            &raw_url,
+                            is_private,
+                        );
+                    }
                     return Ok(());
                 }
 
@@ -1169,5 +1206,35 @@ mod tests {
         assert!(!is_chrome_scheme_uri("aether://newtab"));
         assert!(!is_chrome_scheme_uri("about:blank"));
         assert!(!is_chrome_scheme_uri(""));
+    }
+
+    #[test]
+    fn external_navigation_passthrough_allows_safe_protocols_and_rejects_web_or_blocked() {
+        assert!(should_passthrough_external_navigation(
+            "sslauncher://launch?token=abc"
+        ));
+        assert!(should_passthrough_external_navigation(
+            "zoommtg://zoom.us/join?confno=123"
+        ));
+        assert!(should_passthrough_external_navigation(
+            "mailto:user@example.com"
+        ));
+
+        assert!(!should_passthrough_external_navigation(
+            "https://example.com"
+        ));
+        assert!(!should_passthrough_external_navigation(
+            "http://localhost:8080"
+        ));
+        assert!(!should_passthrough_external_navigation(
+            "file:///C:/Windows/win.ini"
+        ));
+        assert!(!should_passthrough_external_navigation("ms-msdt:/id"));
+        assert!(!should_passthrough_external_navigation(
+            "javascript:alert(1)"
+        ));
+        assert!(!should_passthrough_external_navigation(
+            "aether-chrome://localhost/index.html"
+        ));
     }
 }

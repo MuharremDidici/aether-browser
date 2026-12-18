@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "aether-app"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aether-core",
  "aether-shell-native",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "aether-core"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shell-native"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aether-core",
  "serde",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shield"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "adblock",
  "aether-core",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "aether-tunnel"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aether-core",
  "arti-client",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "aether-vault"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aes-gcm",
  "aether-core",
