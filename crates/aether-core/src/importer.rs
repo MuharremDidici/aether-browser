@@ -3736,8 +3736,7 @@ mod tests {
         fs::write(chrome_dir.join("AccountBookmarks.bak"), account_json).unwrap();
         let detected_bak = detect_browsers_in_roots(Some(&local), None);
         assert_eq!(detected_bak[0].bookmark_count_estimate, 2);
-        let bms_bak =
-            import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        let bms_bak = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
         assert_eq!(bms_bak.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
@@ -3834,7 +3833,11 @@ mod tests {
             passwords_csv: None,
         };
         let bundle = import_from_browser_in_roots("chrome", &opts, Some(&local), None);
-        assert!(bundle.errors.is_empty(), "unexpected errors: {:?}", bundle.errors);
+        assert!(
+            bundle.errors.is_empty(),
+            "unexpected errors: {:?}",
+            bundle.errors
+        );
         assert!(bundle.bookmarks.is_empty());
         assert_eq!(bundle.history.len(), 1);
         assert_eq!(bundle.history[0].url, "https://example.org/history-only");
