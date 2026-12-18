@@ -35,7 +35,12 @@ import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ThemeAppearanceSection } from '../settings/ThemeAppearanceSection';
-import { SectionTitle, SettingCard, SettingRow } from '../settings/SettingsPrimitives';
+import {
+  SectionTitle,
+  SettingCard,
+  SettingRow,
+  SettingsSearchContext,
+} from '../settings/SettingsPrimitives';
 
 const PrivacySecuritySection = lazy(() =>
   import('../settings/PrivacySecuritySection').then((m) => ({
@@ -73,9 +78,17 @@ const SyncSection = lazy(() =>
   }))
 );
 
-const SectionFallback: React.FC = () => (
-  <div className="py-12 flex items-center justify-center">
-    <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
+const SectionFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
+  <div
+    role="status"
+    aria-live="polite"
+    className="py-12 flex items-center justify-center"
+  >
+    <div
+      aria-hidden="true"
+      className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
+    />
+    <span className="sr-only">{label}</span>
   </div>
 );
 
@@ -121,6 +134,8 @@ export const SettingsPage: React.FC<{
 
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'appearance');
   const [settingsSearch, setSettingsSearch] = useState('');
+  const [focusedSettingLabel, setFocusedSettingLabel] = useState('');
+  const [focusSettingSeq, setFocusSettingSeq] = useState(0);
   const [engName, setEngName] = useState('');
   const [engKeyword, setEngKeyword] = useState('');
   const [engUrl, setEngUrl] = useState('');
@@ -350,27 +365,149 @@ export const SettingsPage: React.FC<{
     [t]
   );
 
+  const searchableSettings = useMemo(
+    () => [
+      { id: 'appearance-language', section: 'appearance' as SettingsSection, label: t('settings.languageTitle'), description: t('settings.appearanceDesc'), keywords: 'language locale i18n english turkish deutsch francais espanol' },
+      { id: 'appearance-theme', section: 'appearance' as SettingsSection, label: t('settings.theme'), description: t('settings.appearanceDesc'), keywords: 'theme dark light midnight nord rose pine forest paper system' },
+      { id: 'appearance-accent', section: 'appearance' as SettingsSection, label: t('settings.accentColor'), description: t('settings.appearanceDesc'), keywords: 'accent color cobalt indigo emerald rose amber cyan violet teal custom hex' },
+      { id: 'appearance-schedule', section: 'appearance' as SettingsSection, label: t('settings.themeSchedule'), description: t('settings.appearanceDesc'), keywords: 'schedule auto day night sunrise sunset' },
+      { id: 'appearance-contrast', section: 'appearance' as SettingsSection, label: t('settings.highContrast'), description: t('settings.appearanceDesc'), keywords: 'high contrast aaa accessibility' },
+      { id: 'appearance-compact', section: 'appearance' as SettingsSection, label: t('settings.compactMode'), description: t('settings.appearanceDesc'), keywords: 'compact density toolbar height' },
+      { id: 'appearance-layout', section: 'appearance' as SettingsSection, label: t('settings.tabBarLayout'), description: t('settings.appearanceDesc'), keywords: 'tab layout horizontal vertical island aura sidebar' },
+      { id: 'appearance-bookmarks-bar', section: 'appearance' as SettingsSection, label: t('settings.showBookmarksBar'), description: t('settings.appearanceDesc'), keywords: 'bookmarks bar favorites' },
+      { id: 'appearance-zoom', section: 'appearance' as SettingsSection, label: t('settings.defaultZoom'), description: t('settings.appearanceDesc'), keywords: 'zoom scale font size' },
+      { id: 'appearance-backdrop', section: 'appearance' as SettingsSection, label: t('settings.ntpBackdrop'), description: t('ntp.customWallpaper'), keywords: 'new tab backdrop wallpaper aurora ocean emerald dusk minimal' },
+
+      { id: 'perf-limiter', section: 'performance' as SettingsSection, label: t('limiter.title'), description: t('limiter.subtitle'), keywords: 'cpu ram memory limiter task manager' },
+      { id: 'perf-eco', section: 'performance' as SettingsSection, label: t('settings.activeEcoProfile'), description: t('settings.perfDesc'), keywords: 'eco mode performance balanced ultra-eco gpu battery' },
+      { id: 'perf-hibernate', section: 'performance' as SettingsSection, label: t('settings.hibernateAfter'), description: t('settings.fineGovernance'), keywords: 'hibernate sleep suspend tabs memory' },
+      { id: 'perf-throttle', section: 'performance' as SettingsSection, label: t('perf.throttleBg'), description: t('settings.fineGovernance'), keywords: 'throttle background tabs cpu' },
+      { id: 'perf-heavy-media', section: 'performance' as SettingsSection, label: t('perf.blockHeavyMedia'), description: t('settings.fineGovernance'), keywords: 'block heavy media autoplay video' },
+      { id: 'perf-gc', section: 'performance' as SettingsSection, label: t('perf.aggressiveGc'), description: t('settings.fineGovernance'), keywords: 'garbage collection gc ram cleanup' },
+      { id: 'perf-hwaccel', section: 'performance' as SettingsSection, label: t('settings.hwAccel'), description: t('settings.restartRequired'), keywords: 'hardware acceleration gpu restart' },
+      { id: 'perf-suspend-media', section: 'performance' as SettingsSection, label: t('settings.suspendMedia'), description: t('settings.fineGovernance'), keywords: 'suspend background media' },
+
+      { id: 'privacy-tunnel', section: 'privacy' as SettingsSection, label: t('tunnel.settingsTitle'), description: t('settings.privacyDesc'), keywords: 'tunnel tor dpi proxy vpn censorship' },
+      { id: 'privacy-doh', section: 'privacy' as SettingsSection, label: t('doh.title'), description: t('settings.privacyDesc'), keywords: 'dns doh cloudflare quad9 encrypted' },
+      { id: 'privacy-shield', section: 'privacy' as SettingsSection, label: t('settings.shieldProtections'), description: t('settings.privacyDesc'), keywords: 'shield ads trackers fingerprint cookies smartscreen strict isolation' },
+      { id: 'privacy-filters', section: 'privacy' as SettingsSection, label: t('filters.title'), description: t('settings.customBlocklist'), keywords: 'easylist ublock filter lists blocklist' },
+      { id: 'privacy-ua', section: 'privacy' as SettingsSection, label: t('settings.userAgent'), description: t('settings.privacyDesc'), keywords: 'user agent spoofing' },
+      { id: 'privacy-forgetful', section: 'privacy' as SettingsSection, label: t('privacy.forgetfulTitle'), description: t('settings.privacyDesc'), keywords: 'forgetful domains auto clear cookies' },
+      { id: 'privacy-clear', section: 'privacy' as SettingsSection, label: t('settings.clearDataTitle'), description: t('panic.title'), keywords: 'clear browsing data history cache cookies panic burn' },
+
+      { id: 'sync-main', section: 'sync' as SettingsSection, label: t('sync.title'), description: t('sync.desc'), keywords: 'sync e2ee zero-knowledge passphrase recovery' },
+      { id: 'sync-bundle', section: 'sync' as SettingsSection, label: t('sync.bundleCardTitle'), description: t('sync.desc'), keywords: 'export import encrypted bundle backup' },
+      { id: 'sync-byos', section: 'sync' as SettingsSection, label: t('sync.byosCardTitle'), description: t('sync.desc'), keywords: 'byos custom sync server endpoint' },
+
+      { id: 'search-default', section: 'search' as SettingsSection, label: t('settings.defaultSearch'), description: t('settings.searchDesc'), keywords: 'duckduckgo google brave startpage kagi wikipedia search engine' },
+      { id: 'search-custom', section: 'search' as SettingsSection, label: t('settings.customSearch'), description: t('settings.addSearchEngine'), keywords: 'custom search engine keyword bang shortcut' },
+
+      { id: 'ai-provider', section: 'ai' as SettingsSection, label: t('ai.provider'), description: t('settings.aiSubtitle'), keywords: 'ai assistant ollama openai anthropic claude llm api key model endpoint' },
+      { id: 'ai-sidebar-apps', section: 'ai' as SettingsSection, label: t('sidebarApps.title'), description: t('settings.aiSubtitle'), keywords: 'sidebar apps whatsapp telegram discord chatgpt docked' },
+
+      { id: 'import-browser', section: 'import' as SettingsSection, label: t('importer.title'), description: t('importer.desc'), keywords: 'import chrome edge firefox bookmarks history passwords csv bitwarden' },
+
+      { id: 'startup-session', section: 'startup' as SettingsSection, label: t('settings.restoreSession'), description: t('settings.startupDesc'), keywords: 'restore previous session startup tabs' },
+      { id: 'startup-ntp', section: 'startup' as SettingsSection, label: t('settings.newTabPage'), description: t('settings.homepageUrl'), keywords: 'new tab homepage startup url' },
+      { id: 'startup-downloads', section: 'startup' as SettingsSection, label: t('settings.downloadDirectory'), description: t('settings.askDownload'), keywords: 'downloads folder ask save location' },
+      { id: 'startup-islands', section: 'startup' as SettingsSection, label: t('islands.title'), description: t('settings.startupDesc'), keywords: 'tab islands auto group domains' },
+      { id: 'startup-gestures', section: 'startup' as SettingsSection, label: t('gestures.title'), description: t('settings.startupDesc'), keywords: 'mouse gestures right drag' },
+      { id: 'startup-sessions', section: 'startup' as SettingsSection, label: t('sessions.title'), description: t('settings.startupDesc'), keywords: 'saved sessions snapshots' },
+
+      { id: 'shortcuts-main', section: 'shortcuts' as SettingsSection, label: t('settings.shortcuts'), description: t('settings.shortcutsDesc'), keywords: 'keyboard shortcuts keybinding ctrl alt shift tabs navigation' },
+
+      { id: 'about-updater', section: 'about' as SettingsSection, label: t('updater.cardTitle'), description: t('updater.sectionDesc'), keywords: 'version update release notes ed25519 sha256' },
+      { id: 'about-installer', section: 'about' as SettingsSection, label: t('installer.title'), description: t('updater.sectionDesc'), keywords: 'windows default browser install protocol handler' },
+    ],
+    [t]
+  );
+
+  const navLabelMap = useMemo(() => {
+    const map = new Map<SettingsSection, string>();
+    for (const item of navItems) map.set(item.id, item.label);
+    return map;
+  }, [navItems]);
+
+  const matchedSettings = useMemo(() => {
+    const q = settingsSearch.trim();
+    if (!q) return [];
+    const qLower = q.toLowerCase();
+    return searchableSettings
+      .map((entry) => {
+        const sectionLabel = navLabelMap.get(entry.section) ?? '';
+        const exactBonus =
+          entry.label.toLowerCase().includes(qLower)
+            ? 200
+            : entry.description.toLowerCase().includes(qLower)
+              ? 120
+              : entry.keywords.toLowerCase().includes(qLower)
+                ? 90
+                : 0;
+        const fuzzy = Math.max(
+          fuzzyMatch(q, entry.label) * 3,
+          fuzzyMatch(q, entry.description) * 1.5,
+          fuzzyMatch(q, entry.keywords),
+          fuzzyMatch(q, sectionLabel)
+        );
+        return { entry, score: exactBonus + fuzzy };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.entry);
+  }, [searchableSettings, settingsSearch, navLabelMap]);
+
+  const sectionMatchCounts = useMemo(() => {
+    const counts = new Map<SettingsSection, number>();
+    for (const item of matchedSettings) {
+      counts.set(item.section, (counts.get(item.section) ?? 0) + 1);
+    }
+    return counts;
+  }, [matchedSettings]);
+
   const filteredNavItems = useMemo(() => {
     const q = settingsSearch.trim();
     if (!q) return navItems;
     return navItems
       .map((item) => ({
         item,
-        score: Math.max(fuzzyMatch(q, item.label) * 2, fuzzyMatch(q, item.keywords)),
+        score: Math.max(
+          fuzzyMatch(q, item.label) * 2,
+          fuzzyMatch(q, item.keywords),
+          (sectionMatchCounts.get(item.id) ?? 0) * 50
+        ),
       }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.item);
-  }, [navItems, settingsSearch]);
+  }, [navItems, settingsSearch, sectionMatchCounts]);
+
+  const jumpToSettingMatch = (targetSection: SettingsSection, targetLabel: string) => {
+    lastHandledUrlRef.current = null;
+    setSection(targetSection);
+    setFocusedSettingLabel(targetLabel);
+    setFocusSettingSeq((seq) => seq + 1);
+  };
 
   // When searching, auto-focus the top matching section if current section is filtered out
   useEffect(() => {
-    if (!settingsSearch.trim()) return;
+    if (!settingsSearch.trim()) {
+      setFocusedSettingLabel('');
+      return;
+    }
     if (filteredNavItems.length > 0 && !filteredNavItems.some((item) => item.id === section)) {
       const first = filteredNavItems[0];
       if (first) setSection(first.id);
     }
   }, [settingsSearch, filteredNavItems, section]);
+
+  const settingsSearchCtxValue = useMemo(
+    () => ({
+      query: settingsSearch,
+      focusedLabel: focusedSettingLabel,
+      focusSeq: focusSettingSeq,
+    }),
+    [settingsSearch, focusedSettingLabel, focusSettingSeq]
+  );
 
   const hasPendingUpdate =
     updateState.status === 'available' || updateState.status === 'ready';
@@ -475,7 +612,7 @@ export const SettingsPage: React.FC<{
               </span>
             </div>
             {justSaved && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold shrink-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold shrink-0">
                 <Check className="w-3 h-3" />
                 {t('notes.saved')}
               </span>
@@ -490,6 +627,13 @@ export const SettingsPage: React.FC<{
             type="text"
             value={settingsSearch}
             onChange={(e) => setSettingsSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && matchedSettings.length > 0) {
+                e.preventDefault();
+                const top = matchedSettings[0]!;
+                jumpToSettingMatch(top.section, top.label);
+              }
+            }}
             placeholder={t('settings.searchPlaceholder')}
             aria-label={t('settings.searchPlaceholder')}
             className="flex-1 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
@@ -558,6 +702,11 @@ export const SettingsPage: React.FC<{
                   >
                     {item.label}
                   </span>
+                  {settingsSearch.trim().length > 0 && (sectionMatchCounts.get(item.id) ?? 0) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold tabular-nums shrink-0">
+                      {sectionMatchCounts.get(item.id)}
+                    </span>
+                  )}
                   {item.id === 'about' && hasPendingUpdate && (
                     <span className="w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] shrink-0" />
                   )}
@@ -573,7 +722,58 @@ export const SettingsPage: React.FC<{
         ref={contentScrollRef}
         className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-6 py-6 sm:px-8 sm:py-8'}`}
       >
+        <SettingsSearchContext.Provider value={settingsSearchCtxValue}>
         <div className="max-w-[740px] mx-auto space-y-5 pb-8">
+          {settingsSearch.trim().length > 0 && (
+            <div
+              role="region"
+              aria-label={t('settings.searchPlaceholder')}
+              className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                  {matchedSettings.length > 0
+                    ? t('settings.searchMatchCount', { count: matchedSettings.length })
+                    : t('settings.searchNoMatches')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSettingsSearch('')}
+                  className="text-[11px] font-medium text-chrome-muted hover:text-chrome transition-colors"
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
+              {matchedSettings.length > 0 && (
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  {matchedSettings.slice(0, 8).map((match) => (
+                    <button
+                      key={match.id}
+                      type="button"
+                      onClick={() => jumpToSettingMatch(match.section, match.label)}
+                      className={`flex items-start justify-between gap-2 px-3 py-2 rounded-[12px] text-left transition-colors ${
+                        section === match.section && focusedSettingLabel === match.label
+                          ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-2 ring-[var(--aether-tonal-indigo)]'
+                          : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-semibold text-chrome truncate">
+                          {match.label}
+                        </div>
+                        <div className="text-[11px] text-chrome-muted truncate">
+                          {match.description}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium shrink-0">
+                        {navLabelMap.get(match.section)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {section === 'appearance' && (
             <ThemeAppearanceSection
               compact={compact}
@@ -680,7 +880,7 @@ export const SettingsPage: React.FC<{
                   <div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
                     <span className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium">{t('settings.hwAccel')}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-semibold">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-semibold">
                         {t('settings.restartRequired')}
                       </span>
                     </span>
@@ -713,7 +913,7 @@ export const SettingsPage: React.FC<{
           )}
 
           {section === 'privacy' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <PrivacySecuritySection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
@@ -847,41 +1047,42 @@ export const SettingsPage: React.FC<{
           )}
 
           {section === 'ai' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <AiAssistantSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'sync' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <SyncSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'import' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <BrowserImporterSection />
             </Suspense>
           )}
 
           {section === 'startup' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <StartupSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'shortcuts' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <ShortcutsSection onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'about' && (
-            <Suspense fallback={<SectionFallback />}>
+            <Suspense fallback={<SectionFallback label={t('common.loading')} />}>
               <UpdaterAboutSection onSettingSaved={flashSaved} />
             </Suspense>
           )}
         </div>
+        </SettingsSearchContext.Provider>
       </div>
     </div>
   );

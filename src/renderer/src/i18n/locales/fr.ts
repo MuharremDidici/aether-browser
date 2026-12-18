@@ -1113,7 +1113,7 @@ const fr: TranslationDictionary = {
   "controlCenter.title": "Centre de contrôle",
   "controlCenter.subtitle": "Bouclier, tunnel, éco, média et disposition",
   "controlCenter.layoutLabel": "Disposition",
-  "controlCenter.layoutVertical": "Vertical (Aura)",
+  "controlCenter.layoutVertical": "Verticale (Aura)",
   "controlCenter.layoutTopGlass": "Barre Verre",
   "controlCenter.layoutIsland": "Îlot",
   "controlCenter.layoutSpatial": "Spatial",
@@ -1497,6 +1497,13 @@ const fr: TranslationDictionary = {
   "split.rightPane": "Volet droit",
   "split.synthesize": "Synthétiser",
   "split.synthesizePrompt": "Comparez le volet gauche ({leftTitle} - {leftUrl}) et le volet droit ({rightTitle} - {rightUrl}) côte à côte, en soulignant les similitudes, les différences et une synthèse concise.",
+  "common.loading": "Chargement...",
+  "tabs.previousTab": "Onglet précédent",
+  "tabs.nextTab": "Onglet suivant",
+  "tabs.tabListLabel": "Onglets ouverts",
+  "switcher.autoGroupNone": "Aucun domaine correspondant à grouper",
+  "settings.searchMatchCount": "{count} paramètres correspondants",
+  "settings.searchNoMatches": "Aucun paramètre ne correspond à votre recherche.",
 };
 
 export default fr;

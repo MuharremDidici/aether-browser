@@ -456,7 +456,7 @@ export const ControlCenterPopover: React.FC = () => {
                 {t('shield.title')}
               </div>
               <div
-                className={`text-[10.5px] truncate mt-0.5 font-mono tabular-nums ${
+                className={`text-[11px] truncate mt-0.5 font-mono tabular-nums ${
                   shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]/85' : 'text-chrome-muted'
                 }`}
               >
@@ -507,7 +507,7 @@ export const ControlCenterPopover: React.FC = () => {
                 {t('tunnel.title')}
               </div>
               <div
-                className={`text-[10.5px] truncate mt-0.5 font-mono tabular-nums ${
+                className={`text-[11px] truncate mt-0.5 font-mono tabular-nums ${
                   tunnelStatus.mode !== 'off'
                     ? 'text-[var(--aether-tonal-on-indigo)]/85'
                     : 'text-chrome-muted'
@@ -557,7 +557,7 @@ export const ControlCenterPopover: React.FC = () => {
                 {t('eco.title')}
               </div>
               <div
-                className={`text-[10.5px] truncate mt-0.5 font-mono tabular-nums ${
+                className={`text-[11px] truncate mt-0.5 font-mono tabular-nums ${
                   settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
                     ? 'text-[var(--aether-tonal-on-teal-soft)]/85'
                     : 'text-chrome-muted'
@@ -620,7 +620,7 @@ export const ControlCenterPopover: React.FC = () => {
                 {t('reader.title')}
               </div>
               <div
-                className={`text-[10.5px] truncate mt-0.5 ${
+                className={`text-[11px] truncate mt-0.5 ${
                   readerActive || splitView.enabled
                     ? 'text-[var(--aether-tonal-on-indigo)]/85'
                     : 'text-chrome-muted'
@@ -676,7 +676,7 @@ export const ControlCenterPopover: React.FC = () => {
                 <div className="text-[12px] font-semibold text-chrome truncate">
                   {primaryMedia.title}
                 </div>
-                <div className="text-[10.5px] text-chrome-muted truncate">
+                <div className="text-[11px] text-chrome-muted truncate">
                   {primaryMedia.isPaused
                     ? t('controlCenter.mediaPaused')
                     : t('controlCenter.mediaPlaying')}{' '}

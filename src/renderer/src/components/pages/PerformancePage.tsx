@@ -184,7 +184,7 @@ const LiveMetricsSummary: React.FC<{
             <div className="text-[11px] text-chrome-muted">{t('perf.gpuVram')}</div>
             <div className="font-display text-[17px] font-bold tabular-nums text-[var(--aether-tonal-indigo)]">{gpuVramDisplay}</div>
             {metrics && gpuVramMB !== null && metrics.gpuMemoryMB > 0 && (
-              <div className="text-[10.5px] font-mono text-chrome-muted tabular-nums">
+              <div className="text-[11px] font-mono text-chrome-muted tabular-nums">
                 GPU: {formatMB(metrics.gpuMemoryMB)}
               </div>
             )}
@@ -431,7 +431,7 @@ const TabTaskRow: React.FC<{
                     type="button"
                     aria-label={`${t('common.confirm')} ${t('limiter.killTab')}: ${tabLabel}`}
                     onClick={() => onConfirmKill(tabId, tabLabel)}
-                    className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[10.5px] font-semibold"
+                    className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                   >
                     {t('common.confirm')}
                   </button>
@@ -439,7 +439,7 @@ const TabTaskRow: React.FC<{
                     type="button"
                     aria-label={t('common.cancel')}
                     onClick={onCancelKill}
-                    className="px-1.5 py-0.5 rounded bg-chrome-surface border border-chrome text-[10.5px]"
+                    className="px-1.5 py-0.5 rounded bg-chrome-surface border border-chrome text-[11px]"
                   >
                     {t('common.cancel')}
                   </button>
@@ -701,7 +701,7 @@ const LiveTaskManager: React.FC<{
         className="overflow-x-auto overflow-y-auto max-h-[420px]"
       >
         <table className="w-full text-left text-[12px]">
-          <thead className="bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] uppercase sticky top-0 z-10">
+          <thead className="bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[11px] uppercase sticky top-0 z-10">
             <tr>
               <th aria-sort={getAriaSort('name')} className="px-4 py-2">
                 <button
@@ -1026,7 +1026,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <Sliders className="w-3.5 h-3.5" />
                 {t('limiter.title')}
                 {anyLimiterActive && (
-                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-semibold normal-case">
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold normal-case">
                     {t('limiter.activeBadge')}
                   </span>
                 )}
@@ -1073,7 +1073,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   }
                   className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
                 />
-                <div className="flex justify-between font-mono text-[10.5px] text-chrome-muted tabular-nums">
+                <div className="flex justify-between font-mono text-[11px] text-chrome-muted tabular-nums">
                   <span>10%</span>
                   <span>50%</span>
                   <span>100%</span>
@@ -1344,7 +1344,7 @@ const MetricCard: React.FC<{
   badge?: string;
 }> = ({ icon, label, value, sub, badge }) => (
   <div className="p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-1.5">
-    <div className="flex items-center justify-between font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+    <div className="flex items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
       <span className="truncate">{label}</span>
       {icon}
     </div>
@@ -1353,7 +1353,7 @@ const MetricCard: React.FC<{
         {value}
       </div>
       {badge && (
-        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold shrink-0">
+        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold shrink-0">
           {badge}
         </span>
       )}

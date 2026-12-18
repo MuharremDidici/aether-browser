@@ -136,7 +136,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 {entry.title}
               </span>
               {entry.hasTotp && (
-                <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10px] font-semibold shrink-0">
+                <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
                   {t('vault.totpBadge')}
                 </span>
               )}
@@ -192,7 +192,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             {entry.title}
           </span>
           {entry.hasTotp && (
-            <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-semibold shrink-0">
+            <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
               {t('vault.totpBadge')}
             </span>
           )}
@@ -338,7 +338,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               size={26}
             />
             <div className="min-w-0">
-              <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--aether-tonal-teal)] leading-none mb-0.5">
+              <div className="font-mono text-[11px] uppercase tracking-wider text-[var(--aether-tonal-teal)] leading-none mb-0.5">
                 {t('vault.totpCode')}
               </div>
               <div className="font-mono text-[15px] font-bold tracking-[0.16em] text-[var(--aether-tonal-indigo)] tabular-nums leading-tight">

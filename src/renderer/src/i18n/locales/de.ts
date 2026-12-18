@@ -1497,6 +1497,13 @@ const de: TranslationDictionary = {
   "split.rightPane": "Rechtes Fenster",
   "split.synthesize": "Synthetisieren",
   "split.synthesizePrompt": "Vergleiche das linke Fenster ({leftTitle} - {leftUrl}) und das rechte Fenster ({rightTitle} - {rightUrl}) Seite an Seite und fasse Gemeinsamkeiten, Unterschiede und das Fazit zusammen.",
+  "common.loading": "Wird geladen...",
+  "tabs.previousTab": "Vorheriger Tab",
+  "tabs.nextTab": "Nächster Tab",
+  "tabs.tabListLabel": "Geöffnete Tabs",
+  "switcher.autoGroupNone": "Keine passenden Domains zum Gruppieren",
+  "settings.searchMatchCount": "{count} passende Einstellungen",
+  "settings.searchNoMatches": "Keine Einstellungen passen zu Ihrer Suche.",
 };
 
 export default de;

@@ -154,7 +154,7 @@ export function renderProfileAvatar(
       parts.length >= 2
         ? `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}`.toUpperCase()
         : trimmed.slice(0, 2).toUpperCase();
-    return <span className="text-[10.5px] font-semibold tracking-tight leading-none">{monogram}</span>;
+    return <span className="text-[11px] font-semibold tracking-tight leading-none">{monogram}</span>;
   }
   return <User className="w-3.5 h-3.5" />;
 }
@@ -349,7 +349,7 @@ export const DownloadsBadgeButton: React.FC<{
         <Download className={`w-4 h-4 ${hasActive ? `${ecoReducedMotion ? '' : 'download-pulse '}text-accent` : ''}`} />
       </span>
       {hasActive && (
-        <span className="text-[10px] font-mono font-semibold tabular-nums text-accent">
+        <span className="text-[11px] font-mono font-semibold tabular-nums text-accent">
           {isIndeterminate ? activeCount : `${percent}%`}
         </span>
       )}
@@ -441,3 +441,22 @@ export const NavButton: React.FC<{
     {children}
   </button>
 );
+
+export function getControlCenterDotClass(
+  shieldEnabled: boolean,
+  tunnelMode: string,
+  tunnelState: string,
+  ecoMode: string | undefined,
+  reducedMotion: boolean
+): string {
+  if (tunnelState === 'error') return 'bg-[var(--aether-danger-fg)]';
+  if (!shieldEnabled) return 'bg-[var(--aether-warning-fg)]';
+  if (tunnelMode !== 'off') {
+    if (tunnelState === 'connecting') {
+      return `bg-[var(--aether-warning-fg)] ${reducedMotion ? '' : 'animate-pulse'}`;
+    }
+    return 'bg-[var(--aether-info-fg)]';
+  }
+  if (ecoMode === 'ultra-eco') return 'bg-[var(--aether-warning-fg)]';
+  return 'bg-[var(--aether-tonal-teal)]';
+}

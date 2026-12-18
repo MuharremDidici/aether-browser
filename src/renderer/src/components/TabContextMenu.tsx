@@ -281,7 +281,7 @@ export const TabContextMenu: React.FC = () => {
                 clearTabSelection();
                 close();
               }}
-              className="text-[10px] font-sans text-chrome-muted hover:text-chrome"
+              className="text-[11px] font-sans text-chrome-muted hover:text-chrome"
             >
               {t('common.clear')}
             </button>
@@ -439,7 +439,7 @@ export const TabContextMenu: React.FC = () => {
                 <Layers className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                 <span>{t('containers.title')}</span>
               </span>
-              <span className="text-[10px] text-chrome-muted">
+              <span className="text-[11px] text-chrome-muted">
                 {showContainers ? '▾' : '▸'}
               </span>
             </button>
@@ -511,7 +511,7 @@ export const TabContextMenu: React.FC = () => {
         <div className="my-1 h-px mx-1.5 bg-[var(--aether-tonal-surface-high)]" />
 
         {/* Tab Group section */}
-        <div className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--aether-tonal-teal)] font-semibold">
+        <div className="px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider text-[var(--aether-tonal-teal)] font-semibold">
           {t('tabs.tabGroup')}
         </div>
         {workspaceGroups.map((g) => (
@@ -535,7 +535,7 @@ export const TabContextMenu: React.FC = () => {
             />
             <span className="truncate flex-1">{g.name}</span>
             {tab.groupId === g.id && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
                 {t('common.active')}
               </span>
             )}

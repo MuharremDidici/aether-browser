@@ -319,7 +319,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       const badge = getDeterministicBadge(tab.url, title);
       return (
         <span
-          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[9px] font-bold leading-none"
+          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[11px] font-bold leading-none"
           style={{ backgroundColor: badge.color, color: getContrastTextColor(badge.color) }}
         >
           {badge.letter}
@@ -359,13 +359,15 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             e.stopPropagation();
             onToggleMute(tab.id);
           }}
-          className={`tab-action-btn absolute ${posClass} w-4 h-4 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center shadow-sm hover:border-accent z-10`}
+          className={`tab-action-btn absolute ${posClass} w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center z-10 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)]`}
         >
-          {tab.isMuted ? (
-            <VolumeX className="w-2.5 h-2.5 text-[var(--aether-danger-fg)]" />
-          ) : (
-            <Volume2 className="w-2.5 h-2.5 text-[var(--aether-success-fg)]" />
-          )}
+          <span className="w-4 h-4 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center shadow-sm hover:border-accent">
+            {tab.isMuted ? (
+              <VolumeX className="w-2.5 h-2.5 text-[var(--aether-danger-fg)]" />
+            ) : (
+              <Volume2 className="w-2.5 h-2.5 text-[var(--aether-success-fg)]" />
+            )}
+          </span>
         </button>
       );
     };
@@ -388,7 +390,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 ? 'w-8 justify-center px-0'
                 : 'w-9 justify-center px-0'
               : capsule
-                ? 'px-2 min-w-[104px] max-w-[216px] flex-1'
+                ? 'px-1.5 min-w-[76px] max-w-[184px] flex-1'
                 : 'px-2.5 min-w-[108px] max-w-[232px] flex-1'
           } ${
             capsule
@@ -505,7 +507,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             </span>
           )}
 
-          {tab.isPinned && renderCornerAudioBadge('bottom-0.5 right-0.5')}
+          {tab.isPinned && renderCornerAudioBadge('-bottom-0.5 -right-0.5')}
 
           {/* Non-overlapping inline action slot for Mute & Close */}
           {!tab.isPinned && (
@@ -533,7 +535,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
 
               <button
                 type="button"
-                tabIndex={0}
+                tabIndex={isActive ? 0 : -1}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -757,7 +759,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {!tab.isPinned && (
               <button
                 type="button"
-                tabIndex={0}
+                tabIndex={isActive ? 0 : -1}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}

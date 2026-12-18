@@ -483,7 +483,7 @@ export const PrivacySecuritySection: React.FC<{
   const tunnelStatusBadge = (() => {
     if (tunnelStatus.state === 'connected') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)]" />
           {t('tunnel.statusConnected')}
         </span>
@@ -491,7 +491,7 @@ export const PrivacySecuritySection: React.FC<{
     }
     if (tunnelStatus.state === 'connecting') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] font-mono text-[10.5px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] font-mono text-[11px] font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)] animate-pulse" />
           {t('tunnel.statusConnecting')}
         </span>
@@ -499,14 +499,14 @@ export const PrivacySecuritySection: React.FC<{
     }
     if (tunnelStatus.state === 'error') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] font-mono text-[10.5px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] font-mono text-[11px] font-semibold">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-danger-fg)]" />
           {t('tunnel.statusError')}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] font-medium">
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[11px] font-medium">
         {t('tunnel.statusOff')}
       </span>
     );
@@ -607,7 +607,7 @@ export const PrivacySecuritySection: React.FC<{
                     <span>{opt.label}</span>
                   </span>
                   {opt.recommended && (
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10px] font-semibold shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
                       {t('tunnel.recommendedBadge')}
                     </span>
                   )}
@@ -624,12 +624,12 @@ export const PrivacySecuritySection: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11.5px] flex-wrap">
                 <span className="font-semibold text-chrome">{t('tunnel.torProgressLabel')}</span>
-                <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-[10.5px] font-mono">
+                <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px] font-mono">
                   {t('tunnel.torEngineLabel')}
                 </span>
                 {typeof tunnelStatus.torCircuitGeneration === 'number' &&
                   tunnelStatus.torCircuitGeneration > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-mono tabular-nums">
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono tabular-nums">
                       {t('tunnel.circuitGen', { gen: tunnelStatus.torCircuitGeneration })}
                     </span>
                   )}
@@ -778,7 +778,7 @@ export const PrivacySecuritySection: React.FC<{
                 <strong className="font-mono text-chrome tabular-nums">{chunkSizeDraft} B</strong>
               </span>
               <div className="flex items-center gap-2">
-                <span className="text-[10.5px] text-chrome-muted tabular-nums">1</span>
+                <span className="text-[11px] text-chrome-muted tabular-nums">1</span>
                 <input
                   type="range"
                   min={1}
@@ -801,7 +801,7 @@ export const PrivacySecuritySection: React.FC<{
                   }}
                   className="w-32 accent-[var(--aether-accent)]"
                 />
-                <span className="text-[10.5px] text-chrome-muted tabular-nums">32</span>
+                <span className="text-[11px] text-chrome-muted tabular-nums">32</span>
               </div>
             </div>
           )}
@@ -913,7 +913,7 @@ export const PrivacySecuritySection: React.FC<{
                 <span className="text-[11px] text-[var(--aether-danger-fg)]">{customProxyError}</span>
               )}
               {tunnelStatus.customProxyDisplay && (
-                <span className="text-[10.5px] font-mono text-chrome-muted">
+                <span className="text-[11px] font-mono text-chrome-muted">
                   {tunnelStatus.customProxyDisplay}
                 </span>
               )}

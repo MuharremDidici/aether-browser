@@ -110,7 +110,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               {t('vault.desc')}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-mono text-chrome-muted">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-chrome-muted">
             <Lock className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
             AES-256-GCM · scrypt
           </span>

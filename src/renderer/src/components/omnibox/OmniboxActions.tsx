@@ -69,7 +69,7 @@ const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPag
         <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
       )}
       {blockedOnPage > 0 && (
-        <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
+        <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--aether-tonal-on-teal-soft)]">
           {blockedOnPage}
         </span>
       )}
@@ -175,7 +175,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-expanded={activePopover === 'workspace'}
           data-popover-trigger="workspace"
           onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
-          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[10px] font-semibold border shrink-0"
+          className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[11px] font-semibold border shrink-0"
           style={{
             borderColor: `${activeWorkspaceHex}66`,
             backgroundColor: `${activeWorkspaceHex}1c`,
@@ -200,12 +200,12 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }}
             title={`${t('menu.zoom')} 100%`}
-            className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
+            className="inline-flex items-center h-6 px-2 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
           >
             {Math.round(activeTab.zoomFactor * 100)}%
           </button>
         ) : (
-          <div className="inline-flex items-center h-6 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
+          <div className="inline-flex items-center h-6 rounded-full bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono tabular-nums shrink-0 overflow-hidden">
             <button
               type="button"
               aria-label={`${t('menu.zoom')} -`}

@@ -128,7 +128,7 @@ export const TabGroupContextMenu: React.FC<{
         className="surface-popover fixed w-56 rounded-2xl bg-[var(--aether-tonal-surface-low)] p-3 text-[12px] text-chrome space-y-2.5"
       >
         <form onSubmit={(e) => void handleRename(e)} className="space-y-1.5">
-          <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('tabs.tabGroup')}
           </div>
           <div className="flex items-center gap-1.5">

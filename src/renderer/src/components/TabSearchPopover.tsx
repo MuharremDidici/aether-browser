@@ -241,7 +241,7 @@ export const TabSearchPopover: React.FC = () => {
         >
           {/* Open Tabs */}
           <div role="group" aria-label={t('tabs.openTabs')} className="space-y-1">
-            <div role="presentation" className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div role="presentation" className="px-2 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.openTabs')} ({filteredOpen.length})
             </div>
             {filteredOpen.length === 0 ? (
@@ -291,7 +291,7 @@ export const TabSearchPopover: React.FC = () => {
                         <span className="block text-[12px] font-medium truncate">
                           {tab.title || tab.url}
                         </span>
-                        <span className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
+                        <span className="text-[11px] text-chrome-muted truncate flex items-center gap-1.5">
                           <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
                           <span>•</span>
                           <span className="truncate">{tab.url}</span>
@@ -375,7 +375,7 @@ export const TabSearchPopover: React.FC = () => {
 
           {/* Recently Closed Tabs */}
           <div role="group" aria-label={t('tabs.recentlyClosed')} className="space-y-1 pt-2 border-t border-[var(--aether-border)]/60">
-            <div role="presentation" className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <div role="presentation" className="px-2 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.recentlyClosed')} ({filteredClosed.length})
             </div>
             {filteredClosed.length === 0 ? (
@@ -414,7 +414,7 @@ export const TabSearchPopover: React.FC = () => {
                     />
                     <div className="flex-1 min-w-0">
                       <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
-                      <div className="text-[10px] text-chrome-muted truncate">
+                      <div className="text-[11px] text-chrome-muted truncate">
                         {formatRelativeTime(entry.closedAt, {
                           justNow: t('time.justNow'),
                           minutesAgo: (count) => t('time.minutesAgo', { count }),

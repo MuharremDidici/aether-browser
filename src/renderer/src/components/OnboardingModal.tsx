@@ -277,7 +277,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         {step === 0 && (
           <>
             <div className="space-y-2">
-              <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.languageLabel')}</div>
+              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.languageLabel')}</div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {languages.map((l) => {
                   const active = lang === l.code;
@@ -302,7 +302,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             </div>
 
             <div className="space-y-2">
-              <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.themeLabel')}</div>
+              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">{t('onboarding.themeLabel')}</div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {THEME_DEFINITIONS.map((th) => {
                   const active = settings.theme === th.id;

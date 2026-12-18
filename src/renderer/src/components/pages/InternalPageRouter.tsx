@@ -1,4 +1,5 @@
 import React, { Suspense, lazy } from 'react';
+import { useI18n } from '../../i18n';
 import type { SettingsSection } from './SettingsPage';
 
 const NewTabPage = lazy(() => import('./NewTabPage').then((m) => ({ default: m.NewTabPage })));
@@ -46,11 +47,28 @@ function parseSettingsSection(url: string): SettingsSection | undefined {
   return undefined;
 }
 
-const PageFallback: React.FC = () => (
-  <div className="flex items-center justify-center w-full h-full bg-chrome-bg">
-    <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
-  </div>
-);
+const PageFallback: React.FC = () => {
+  let label = 'Loading...';
+  try {
+    const { t } = useI18n();
+    label = t('common.loading');
+  } catch {
+    // Fallback cleanly if rendered outside I18nProvider in isolated tests
+  }
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center justify-center w-full h-full bg-chrome-bg"
+    >
+      <div
+        aria-hidden="true"
+        className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
+      />
+      <span className="sr-only">{label}</span>
+    </div>
+  );
+};
 
 export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }> = React.memo(
   ({ url, tabId }) => {

@@ -29,7 +29,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           aria-label={t('titlebar.minimize')}
           title={t('titlebar.minimize')}
           onClick={() => void api.window.minimize()}
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-active transition-colors`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors`}
         >
           <svg
             aria-hidden="true"
@@ -48,7 +48,7 @@ export const WindowControls: React.FC<WindowControlsProps> = React.memo(
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => void api.window.toggleMaximize()}
-          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-chrome-active transition-colors`}
+          className={`flex items-center justify-center ${buttonClassName} ${iconColorClassName} hover:text-chrome hover:bg-chrome-hover active:bg-[var(--aether-tonal-surface-highest)] transition-colors`}
         >
           {windowState.isMaximized ? (
             <svg

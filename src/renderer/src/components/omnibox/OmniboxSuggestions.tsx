@@ -166,7 +166,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               </div>
 
               {ws && wsColor && (
-                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted shrink-0">
+                <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-muted shrink-0">
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{ backgroundColor: wsColor }}
@@ -176,19 +176,19 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               )}
 
               {item.type === 'calculator' && (
-                <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
+                <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
                   <Copy className="w-3 h-3" /> {t('omnibox.copy')}
                 </span>
               )}
 
               {item.type === 'tab' && (
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium shrink-0">
                   {t('omnibox.switchTab')}
                 </span>
               )}
 
               {item.type === 'bang' && (
-                <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
                   {item.subtitle}
                 </span>
               )}
@@ -197,7 +197,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]/75 text-[10.5px] font-mono text-chrome-muted select-none">
+      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-t border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]/75 text-[11px] font-mono text-chrome-muted select-none">
         <div className="flex items-center gap-3 min-w-0 truncate">
           <span className="inline-flex items-center gap-1">
             <kbd className="aether-kbd">↑↓</kbd>

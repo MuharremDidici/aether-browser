@@ -90,7 +90,7 @@ const VerticalRailShieldStrip: React.FC = React.memo(() => {
         <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
         <span className="truncate font-medium text-chrome">{t('shell.shieldActive')}</span>
       </div>
-      <span className="font-mono text-[10.5px] tabular-nums text-[var(--aether-tonal-teal)] shrink-0">
+      <span className="font-mono text-[11px] tabular-nums text-[var(--aether-tonal-teal)] shrink-0">
         {t('shell.blockedCount', { count: String(totalBlocked) })}
       </span>
     </div>
@@ -792,7 +792,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       if (!isSelectedWs) void api.workspaces.switch(ws.id);
                     }}
                     title={getLocalizedWorkspaceName(ws, t)}
-                    className={`px-1.5 py-1 rounded-md text-[10.5px] font-semibold truncate text-center transition-[background-color,color] ${
+                    className={`px-1.5 py-1 rounded-md text-[11px] font-semibold truncate text-center transition-[background-color,color] ${
                       isSelectedWs
                         ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
                         : 'text-chrome-muted hover:text-chrome'
@@ -869,7 +869,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             <button
               type="button"
               onClick={regroupAllIslands}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-accent hover:bg-accent-soft transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-accent hover:bg-accent-soft transition-colors"
             >
               <Layers className="w-3 h-3" />
               <span>{t('islands.regroupAll')}</span>
@@ -883,7 +883,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           if (!leftTab || !rightTab) return null;
           return (
             <div className="mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
-              <div className="flex items-center justify-between gap-1.5 text-[10px]">
+              <div className="flex items-center justify-between gap-1.5 text-[11px]">
                 <span className="inline-flex items-center gap-1 font-semibold text-chrome truncate">
                   <SplitSquareHorizontal className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
                   <span className="truncate">{t('shell.pairedSplitTitle')}</span>
@@ -918,10 +918,10 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
         {!verticalTabsCollapsed && (
           <div className="flex items-center justify-between px-1.5 pb-1">
-            <span className="text-[10px] font-semibold tracking-wider text-chrome-muted">
+            <span className="text-[11px] font-semibold tracking-wider text-chrome-muted">
               {t('shell.openTabsHeading')}
             </span>
-            <span className="font-mono text-[10.5px] tabular-nums text-chrome-muted">
+            <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
               {workspaceTabs.length}
             </span>
           </div>
@@ -1053,7 +1053,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       className="w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: hex }}
                     />
-                    <span className="text-[9px] font-bold text-chrome-muted tabular-nums">
+                    <span className="text-[11px] font-bold text-chrome-muted tabular-nums">
                       {entry.totalCount}
                     </span>
                   </button>
@@ -1082,7 +1082,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     )}
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: hex }} />
                     <span className="truncate flex-1 text-left">{group.name}</span>
-                    <span className="text-[10px] text-chrome-muted tabular-nums">{entry.totalCount}</span>
+                    <span className="text-[11px] text-chrome-muted tabular-nums">{entry.totalCount}</span>
                   </button>
                 )}
                 {!isGroupCollapsed &&
@@ -1237,7 +1237,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       style={{ backgroundColor: entry.colorHex }}
                     />
                     <span className="truncate capitalize">{shortLabel}</span>
-                    <span className="text-[10px] text-chrome-muted tabular-nums shrink-0">
+                    <span className="text-[11px] text-chrome-muted tabular-nums shrink-0">
                       {entry.tabs.length}
                     </span>
                   </button>
@@ -1323,7 +1323,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           {!verticalTabsCollapsed && (
             <>
               <span className="truncate">{t('tabs.newTab')}</span>
-              <span className="ml-auto font-mono text-[10px] text-chrome-muted bg-[var(--aether-tonal-surface)] px-1.5 py-0.5 rounded shrink-0">
+              <span className="ml-auto font-mono text-[11px] text-chrome-muted bg-[var(--aether-tonal-surface)] px-1.5 py-0.5 rounded shrink-0">
                 Ctrl+T
               </span>
             </>
@@ -1367,7 +1367,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   <div className="text-[11px] font-semibold text-chrome truncate">
                     {nowPlayingTab.title || nowPlayingTab.url}
                   </div>
-                  <div className="text-[10px] text-chrome-muted truncate">
+                  <div className="text-[11px] text-chrome-muted truncate">
                     {nowPlayingTab.mediaPaused
                       ? t('controlCenter.mediaPaused')
                       : t('controlCenter.mediaPlaying')}{' '}

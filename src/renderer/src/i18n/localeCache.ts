@@ -11,7 +11,7 @@ export function normalizeLang(raw?: unknown): LanguageCode {
       return code;
     }
   }
-  return 'tr';
+  return 'en';
 }
 
 export function getCachedLocale(code: LanguageCode): TranslationDictionary | undefined {

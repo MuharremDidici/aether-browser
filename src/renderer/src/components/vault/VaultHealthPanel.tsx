@@ -124,7 +124,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
       <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {t('vault.healthScore')}
             </div>
             <div className={`text-4xl font-bold tabular-nums ${entries.length === 0 ? 'text-chrome-muted' : scoreColor}`}>

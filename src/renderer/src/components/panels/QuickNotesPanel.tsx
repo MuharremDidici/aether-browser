@@ -320,7 +320,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         <div className="flex items-center gap-1 shrink-0">
           {savedIndicator && (
-            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] mr-0.5">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] mr-0.5">
               {t('notes.saved')}
             </span>
           )}

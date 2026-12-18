@@ -143,7 +143,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
                 key={mins}
                 type="button"
                 onClick={() => setFocusTimerPreset(mins)}
-                className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums transition-colors ${
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
                   focusTimer.presetMinutes === mins
                     ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
                     : 'text-chrome-muted hover:text-chrome'
@@ -245,7 +245,7 @@ const DailyBriefCard: React.FC<{
 
       <div className="space-y-2">
         <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
-          <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--aether-tonal-teal)] uppercase">
+          <div className="font-mono text-[11px] font-semibold tracking-wider text-[var(--aether-tonal-teal)] uppercase">
             {t('bento.briefWorkspaceEyebrow')}
           </div>
           <p className="text-[12px] text-chrome-secondary leading-snug truncate">
@@ -257,7 +257,7 @@ const DailyBriefCard: React.FC<{
         </div>
 
         <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
-          <div className="font-mono text-[10px] font-semibold tracking-wider text-chrome-muted uppercase">
+          <div className="font-mono text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
             {t('bento.briefReadingEyebrow')}
           </div>
           <p className="text-[12px] text-chrome-secondary leading-snug line-clamp-2">
@@ -270,7 +270,7 @@ const DailyBriefCard: React.FC<{
           onClick={() => onOpenAi(t('palette.aiSynthesizeTabs'))}
           className="w-full text-left rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)] transition-colors"
         >
-          <div className="font-mono text-[10px] font-semibold tracking-wider text-[var(--aether-tonal-indigo)] uppercase">
+          <div className="font-mono text-[11px] font-semibold tracking-wider text-[var(--aether-tonal-indigo)] uppercase">
             {t('bento.briefAiEyebrow')}
           </div>
           <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-chrome">
@@ -551,7 +551,7 @@ const PrivacyPerfCard: React.FC<{
         <button
           type="button"
           onClick={onOpenTunnel}
-          className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0 transition-colors ${
+          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 transition-colors ${
             tunnelConnected
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'

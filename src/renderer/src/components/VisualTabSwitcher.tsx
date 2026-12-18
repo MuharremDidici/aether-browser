@@ -364,7 +364,7 @@ export const VisualTabSwitcher: React.FC = () => {
       showToast(
         created > 0
           ? `${t('tabsBoard.autoGroup')}: ${created}`
-          : t('switcher.allWorkspaces'),
+          : t('switcher.autoGroupNone'),
         created > 0 ? 'success' : 'info'
       );
     } catch {
@@ -390,7 +390,7 @@ export const VisualTabSwitcher: React.FC = () => {
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
+        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-[18px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-b border-chrome shrink-0">
@@ -607,7 +607,7 @@ export const VisualTabSwitcher: React.FC = () => {
                           {col.title}
                         </h3>
                       </div>
-                      <span className="font-mono text-[10.5px] tabular-nums px-2 py-0.5 rounded bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
+                      <span className="font-mono text-[11px] tabular-nums px-2 py-0.5 rounded bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted shrink-0">
                         {t('tabsBoard.tabCount', { count: String(col.tabs.length) })}
                       </span>
                     </header>
@@ -644,13 +644,13 @@ export const VisualTabSwitcher: React.FC = () => {
                               <div className="text-[12.5px] font-semibold text-chrome truncate">
                                 {featuredTab.title || featuredTab.url}
                               </div>
-                              <div className="font-mono text-[10.5px] text-chrome-muted truncate">
+                              <div className="font-mono text-[11px] text-chrome-muted truncate">
                                 {featuredHost || featuredTab.url}
                               </div>
                             </div>
                           </div>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0 ${
                               featuredTab.id === activeTabId
                                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                                 : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
@@ -665,7 +665,7 @@ export const VisualTabSwitcher: React.FC = () => {
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-[10px] text-chrome-muted">
+                      <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-[11px] text-chrome-muted">
                         <span className="font-mono tabular-nums">
                           {featuredTab.isHibernated
                             ? t('tabs.hibernated')
@@ -773,7 +773,7 @@ export const VisualTabSwitcher: React.FC = () => {
                                   <div className="text-[12px] font-medium text-chrome truncate">
                                     {tab.title || tab.url}
                                   </div>
-                                  <div className="font-mono text-[10px] text-chrome-muted truncate">
+                                  <div className="font-mono text-[11px] text-chrome-muted truncate">
                                     {host || tab.url} ·{' '}
                                     {tab.isHibernated
                                       ? t('tabsBoard.sleepingLabel')
@@ -903,7 +903,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     </div>
                   </button>
 
-                  <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-[10px] text-chrome-muted gap-1">
+                  <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-[11px] text-chrome-muted gap-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: wsColor }} />
                       <span className="truncate">{getLocalizedWorkspaceName(ws, t)}</span>

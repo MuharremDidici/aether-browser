@@ -205,7 +205,7 @@ export const BrowserMenuPopover: React.FC = () => {
             </span>
             <div className="min-w-0">
               <div className="text-[12px] font-semibold text-chrome truncate">{profileName}</div>
-              <div className="text-[10.5px] text-chrome-muted truncate">{t('profiles.title')}</div>
+              <div className="text-[11px] text-chrome-muted truncate">{t('profiles.title')}</div>
             </div>
           </div>
           <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />

@@ -212,7 +212,7 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                 <div className="text-[12px] font-semibold text-chrome">
                   {t('shell.framedCanvas')}
                 </div>
-                <p className="text-[10.5px] text-chrome-muted leading-snug">
+                <p className="text-[11px] text-chrome-muted leading-snug">
                   {t('shell.framedCanvasDesc')}
                 </p>
               </div>

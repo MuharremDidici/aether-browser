@@ -29,6 +29,8 @@ export default {
           'surface-highest': 'var(--aether-tonal-surface-highest)',
           'surface-lowest': 'var(--aether-tonal-surface-lowest)',
           indigo: 'var(--aether-tonal-indigo)',
+          'indigo-hover': 'var(--aether-tonal-indigo-hover)',
+          'indigo-fg': 'var(--aether-tonal-indigo-fg)',
           'on-indigo': 'var(--aether-tonal-on-indigo)',
           teal: 'var(--aether-tonal-teal)',
           'teal-soft': 'var(--aether-tonal-teal-soft)',
@@ -47,9 +49,9 @@ export default {
         },
       },
       fontFamily: {
-        display: ['"Space Grotesk"', 'Segoe UI Variable Display', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
-        sans: ['"Instrument Sans"', 'Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['"Space Mono"', 'Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
+        display: ['"Segoe UI Variable Display"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Segoe UI Variable Text"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"Cascadia Code"', 'Consolas', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
         'r-xs': 'var(--r-xs, 4px)',

@@ -36,6 +36,7 @@ export {
   loadLocale,
   normalizeLang,
   resetLocaleCache,
+  translateCached,
   type LanguageCode,
   type LanguageOption,
 };
@@ -54,7 +55,7 @@ function getSavedLang(): LanguageCode {
 
 export interface I18nContextValue {
   lang: LanguageCode;
-  setLang: (code: LanguageCode) => void;
+  setLang: (code: LanguageCode) => Promise<void>;
   t: (key: string, vars?: Record<string, string | number>) => string;
   languages: LanguageOption[];
 }
@@ -81,16 +82,32 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (hasLoadedSettings && settingsLang) {
       const normalized = normalizeLang(settingsLang);
-      langSeqRef.current += 1;
+      const seq = ++langSeqRef.current;
       localLangRef.current = normalized;
       if (settingsDispatch?.langRef) {
         settingsDispatch.langRef.current = normalized;
       }
-      setLangState(normalized);
       try {
         localStorage.setItem(LANG_STORAGE_KEY, normalized);
       } catch {
         // ignore
+      }
+      if (getCachedLocale(normalized)) {
+        setLangState(normalized);
+      } else {
+        void loadLocale(normalized)
+          .catch(() => {
+            if (normalized !== 'en' && !getCachedLocale('en')) {
+              return loadLocale('en').catch(() => undefined);
+            }
+            return undefined;
+          })
+          .finally(() => {
+            if (langSeqRef.current === seq) {
+              setLangState(normalized);
+              setLocaleRevision((v) => v + 1);
+            }
+          });
       }
     }
   }, [hasLoadedSettings, settingsLang, settingsDispatch]);
@@ -125,18 +142,30 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [lang]);
 
   const setLang = useCallback(
-    (code: LanguageCode) => {
+    async (code: LanguageCode): Promise<void> => {
       const seq = ++langSeqRef.current;
       const prevLang = localLangRef.current;
       localLangRef.current = code;
       if (settingsDispatch?.langRef) {
         settingsDispatch.langRef.current = code;
       }
-      setLangState(code);
       try {
         localStorage.setItem(LANG_STORAGE_KEY, code);
       } catch {
         // ignore
+      }
+      if (!getCachedLocale(code)) {
+        try {
+          await loadLocale(code);
+        } catch {
+          if (code !== 'en' && !getCachedLocale('en')) {
+            await loadLocale('en').catch(() => {});
+          }
+        }
+      }
+      if (langSeqRef.current === seq) {
+        setLangState(code);
+        setLocaleRevision((v) => v + 1);
       }
       api.settings.update({ language: code }).catch((err) => {
         console.warn('[i18n] Failed to persist language setting:', err);

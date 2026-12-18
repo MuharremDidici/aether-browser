@@ -3,7 +3,7 @@ import { ArrowLeftRight, Bot, Columns2, X } from 'lucide-react';
 import { useApi, useOverlayCore, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { getDisplayTabTitle } from '../utils/format';
-import { setPrivatePendingAiPrompt } from './panels/AiAssistantPanel';
+import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
 
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
@@ -94,7 +94,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
                 type="button"
                 aria-pressed={Math.abs(splitView.ratio - r) < 0.05}
                 onClick={() => api.splitView.setRatio(r)}
-                className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[10.5px] tabular-nums transition-colors ${
+                className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[11px] tabular-nums transition-colors ${
                   Math.abs(splitView.ratio - r) < 0.05
                     ? 'bg-accent-soft text-accent font-semibold'
                     : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'

@@ -446,7 +446,7 @@ export const PasswordPopover: React.FC = () => {
         </button>
         {helloBadgeText && (
           <div className="flex justify-center">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10px] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
               <ShieldCheck className="w-3 h-3 shrink-0" />
               <span>{helloBadgeText}</span>
             </span>
@@ -752,7 +752,7 @@ export const PasswordPopover: React.FC = () => {
 
             {generatedPreview && (
               <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-teal)]/45 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[var(--aether-tonal-teal)]">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--aether-tonal-teal)]">
                   <span>{t('vault.generatedPreview')}</span>
                   <button
                     type="button"

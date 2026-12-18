@@ -353,7 +353,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                       </span>
                     )}
                   </div>
-                  <div className="text-[10.5px] text-chrome-muted truncate flex items-center gap-1 mt-0.5">
+                  <div className="text-[11px] text-chrome-muted truncate flex items-center gap-1 mt-0.5">
                     <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                     <span>{t('profiles.launchWindow')}</span>
                   </div>

@@ -16,7 +16,7 @@ import type {
   NtpWidgetConfig,
   ThemeMode,
 } from '@shared/types';
-import { useI18n } from '../../i18n';
+import { translateCached, useI18n } from '../../i18n';
 import {
   BACKDROP_KEY,
   BACKDROPS,
@@ -33,6 +33,7 @@ import {
   applyThemeToDocument,
   getContrastTextColor,
   getSavedCustomAccentHex,
+  isDarkTheme,
   normalizeHexColor,
   resolveActiveAccent,
   resolveScheduledTheme,
@@ -69,7 +70,16 @@ export const ThemeAppearanceSection: React.FC<{
     : wsAccentOverride
       ? ''
       : effectiveCustomHex;
-  const globalAccent = resolveActiveAccent(accentId, effectiveCustomHex);
+  const ecoReduced = shouldReduceMotionForEco(settings.eco.mode);
+  const highContrast = Boolean(settings.highContrast);
+  const wsThemeOverride = activeWorkspace?.themeOverride;
+  const displayedTheme = wsThemeOverride
+    ? wsThemeOverride
+    : settings.themeScheduleEnabled
+      ? resolveScheduledTheme(settings)
+      : settings.theme;
+  const darkPolarity = isDarkTheme(displayedTheme);
+  const globalAccent = resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
   const [hexInput, setHexInput] = useState(globalAccent.hex);
   const [hexError, setHexError] = useState('');
   const [wallpaperInput, setWallpaperInput] = useState(ntpWidgets.customWallpaperUrl ?? '');
@@ -128,15 +138,6 @@ export const ThemeAppearanceSection: React.FC<{
       window.removeEventListener('storage', onStorage);
     };
   }, []);
-
-  const ecoReduced = shouldReduceMotionForEco(settings.eco.mode);
-  const highContrast = Boolean(settings.highContrast);
-  const wsThemeOverride = activeWorkspace?.themeOverride;
-  const displayedTheme = wsThemeOverride
-    ? wsThemeOverride
-    : settings.themeScheduleEnabled
-      ? resolveScheduledTheme(settings)
-      : settings.theme;
 
   const updateSetting = (patch: Partial<BrowserSettings>, onRollback?: () => void) => {
     void api.settings
@@ -226,7 +227,7 @@ export const ThemeAppearanceSection: React.FC<{
       saveCustomAccentHex(prevCustomHex);
       setAccentId(prevAccentId);
       setCustomAccentHex(prevCustomHex);
-      setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex).hex);
+      setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex, darkPolarity).hex);
       if (!wsAccentOverride) {
         applyThemeToDocument(
           displayedTheme,
@@ -299,9 +300,10 @@ export const ThemeAppearanceSection: React.FC<{
               type="button"
               aria-pressed={lang === l.code}
               onClick={() => {
-                setLang(l.code);
-                onSettingSaved?.();
-                showToast(`${t('common.language')}: ${l.nativeName}`, 'success');
+                void setLang(l.code).then(() => {
+                  onSettingSaved?.();
+                  showToast(`${translateCached(l.code, 'common.language')}: ${l.nativeName}`, 'success');
+                });
               }}
               className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium transition-colors ${
                 lang === l.code
@@ -355,7 +357,7 @@ export const ThemeAppearanceSection: React.FC<{
                   className="w-full h-11 rounded-[8px] overflow-hidden flex border"
                   style={{
                     background: isSystem
-                      ? 'linear-gradient(135deg, #111216 50%, #f3f4f6 50%)'
+                      ? 'linear-gradient(135deg, #111416 50%, #f2f3f7 50%)'
                       : th.swatches.bg,
                     borderColor: th.swatches.border,
                   }}
@@ -385,7 +387,7 @@ export const ThemeAppearanceSection: React.FC<{
                     >
                       {t(th.labelKey)}
                     </div>
-                    <div className="text-[10.5px] text-chrome-muted leading-tight mt-0.5 truncate">
+                    <div className="text-[11px] text-chrome-muted leading-tight mt-0.5 truncate">
                       {getPolarityLabel(th.polarity)}
                     </div>
                   </div>
