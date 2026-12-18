@@ -6,6 +6,7 @@ pub(super) use super::tab_ops::prepare_adopted_live_tab;
 pub(super) use super::tab_ops::select_next_tab_in_workspace;
 use super::tab_ops::{
     close_tabs_to_right_in_list, compute_tab_insert_index, internal_page_default_title,
+    prune_tab_activation_history, record_tab_activation_in_history, select_next_tab_on_close,
     stamp_outgoing_active_tab,
 };
 use super::{ipc_vault, BrowserEngine};
@@ -215,6 +216,9 @@ impl BrowserEngine {
             }
             if let Some(ref prev_id) = outgoing_id {
                 self.maybe_capture_outgoing_tab_thumbnail(prev_id);
+                if self.tabs.iter().any(|t| t.id == *prev_id) {
+                    record_tab_activation_in_history(&mut self.tab_activation_history, prev_id);
+                }
             }
             stamp_outgoing_active_tab(
                 &mut self.tabs,
@@ -225,8 +229,12 @@ impl BrowserEngine {
             self.active_tab_id = Some(id.clone());
             self.active_workspace_id = ws;
             self.sync_scheduled_themes_if_changed();
+            record_tab_activation_in_history(&mut self.tab_activation_history, &id);
         }
         self.tabs.insert(insert_idx, tab.clone());
+        if activate {
+            prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
+        }
         if !is_internal {
             self.ensure_tab_webview(&id, &clean_url, window);
         }
@@ -345,6 +353,11 @@ impl BrowserEngine {
         if self.html_fullscreen {
             self.exit_html_fullscreen_if_active(window);
         }
+        if let Some(ref prev_id) = self.active_tab_id {
+            if self.tabs.iter().any(|t| t.id == *prev_id) {
+                record_tab_activation_in_history(&mut self.tab_activation_history, prev_id);
+            }
+        }
         stamp_outgoing_active_tab(
             &mut self.tabs,
             self.active_tab_id.as_deref(),
@@ -355,6 +368,8 @@ impl BrowserEngine {
         self.active_workspace_id = ws;
         self.sync_scheduled_themes_if_changed();
         self.tabs.insert(insert_idx, tab);
+        record_tab_activation_in_history(&mut self.tab_activation_history, &id);
+        prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
         self.ensure_tab_webview_deferred_for_oauth(&id, &clean_url, window);
 
         let attached = {
@@ -461,6 +476,9 @@ impl BrowserEngine {
         if prev_active.as_deref() != Some(tab_id) {
             if let Some(ref prev_id) = prev_active {
                 self.maybe_capture_outgoing_tab_thumbnail(prev_id);
+                if self.tabs.iter().any(|t| t.id == *prev_id) {
+                    record_tab_activation_in_history(&mut self.tab_activation_history, prev_id);
+                }
             }
             if self.html_fullscreen {
                 self.exit_html_fullscreen_if_active(window);
@@ -469,6 +487,8 @@ impl BrowserEngine {
         let now = now_millis();
         stamp_outgoing_active_tab(&mut self.tabs, self.active_tab_id.as_deref(), tab_id, now);
         self.active_tab_id = Some(tab_id.to_string());
+        record_tab_activation_in_history(&mut self.tab_activation_history, tab_id);
+        prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
 
         let ws_changed = self.active_workspace_id != self.tabs[idx].workspace_id;
         if ws_changed {
@@ -561,6 +581,7 @@ impl BrowserEngine {
         crate::assets::remove_tab_thumbnail(tab_id);
         self.remove_tab_webview(tab_id);
         self.tabs.remove(idx);
+        prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
 
         if self.split_view.enabled
             && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
@@ -574,9 +595,12 @@ impl BrowserEngine {
 
         let was_active = self.active_tab_id.as_deref() == Some(tab_id);
         if was_active {
-            if let Some(next_id) =
-                select_next_tab_in_workspace(&self.tabs, idx, &closing_tab.workspace_id)
-            {
+            if let Some(next_id) = select_next_tab_on_close(
+                &self.tabs,
+                idx,
+                &closing_tab,
+                &self.tab_activation_history,
+            ) {
                 self.activate_tab(&next_id, window);
             } else {
                 self.active_tab_id = None;
@@ -626,6 +650,7 @@ impl BrowserEngine {
         if count == 0 {
             return 0;
         }
+        prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
         let active_removed = self
             .active_tab_id
             .as_deref()

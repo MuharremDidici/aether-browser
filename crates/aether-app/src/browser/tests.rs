@@ -8,9 +8,10 @@ use super::ipc_workspaces::{
 };
 use super::{
     check_chrome_theme_transition, classify_password_prompt, close_tabs_to_right_in_list,
-    compile_boost_css, extract_origin_strict, parse_limiter_update, parse_shield_config_update,
-    parse_site_boost_payload, resolve_split_fallback_right, should_auto_show_autofill_picker,
-    stamp_outgoing_active_tab,
+    compile_boost_css, compute_tab_insert_index, extract_origin_strict, parse_limiter_update,
+    parse_shield_config_update, parse_site_boost_payload, prune_tab_activation_history,
+    record_tab_activation_in_history, resolve_split_fallback_right, select_next_tab_on_close,
+    should_auto_show_autofill_picker, stamp_outgoing_active_tab,
 };
 use crate::webview2_hooks::{self, PermissionsStore};
 use aether_core::models::{
@@ -1376,4 +1377,115 @@ fn tab_transfer_preserves_nav_history_and_bounds_side_table_to_32() {
         .filter(|id| take_nav_history(id).is_some())
         .count();
     assert!(remaining <= 32, "expected <= 32 entries, got {remaining}");
+}
+
+#[test]
+fn select_next_tab_on_close_follows_sibling_opener_history_and_neighbor_priorities() {
+    let ws = "ws-default";
+
+    // Priority 1: Closing a child tab with a next sibling sharing the same opener picks that sibling.
+    let mut opener = dummy_tab("opener", ws, false, 100);
+    let mut child1 = dummy_tab("child-1", ws, false, 200);
+    child1.parent_tab_id = Some("opener".into());
+    let mut child2 = dummy_tab("child-2", ws, false, 300);
+    child2.parent_tab_id = Some("opener".into());
+    let unrelated = dummy_tab("unrelated", ws, false, 400);
+    let other_ws = dummy_tab("other-ws", "ws-other", false, 999);
+
+    let remaining_p1 = vec![
+        opener.clone(),
+        other_ws.clone(),
+        child2.clone(),
+        unrelated.clone(),
+    ];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p1, 1, &child1, &["unrelated".into()]).as_deref(),
+        Some("child-2")
+    );
+
+    // Priority 2: Closing the last child returns to its opener in the same workspace, even when a right neighbor exists.
+    let remaining_p2 = vec![opener.clone(), unrelated.clone()];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p2, 1, &child2, &["unrelated".into()]).as_deref(),
+        Some("opener")
+    );
+
+    // Priority 2b: If opener was closed or moved to another workspace, fall through to Priority 3 (history).
+    opener.workspace_id = "ws-other".into();
+    let remaining_p2_missing = vec![opener, unrelated.clone(), dummy_tab("older", ws, false, 50)];
+    assert_eq!(
+        select_next_tab_on_close(
+            &remaining_p2_missing,
+            1,
+            &child2,
+            &["older".into(), "unrelated".into()]
+        )
+        .as_deref(),
+        Some("unrelated")
+    );
+
+    // Priority 3a: Activation history picks the most recently active surviving tab in the same workspace
+    // (skipping cross-workspace and already-closed entries).
+    let t1 = dummy_tab("t1", ws, false, 500);
+    let t2 = dummy_tab("t2", ws, false, 100);
+    let t3_closing = dummy_tab("t3", ws, false, 900);
+    let t4_other_ws = dummy_tab("t4-ws2", "ws-other", false, 1000);
+    let remaining_p3 = vec![t1.clone(), t2.clone(), t4_other_ws];
+    let history = vec![
+        "t1".into(),
+        "t2".into(),
+        "t4-ws2".into(),
+        "t3".into(), // already closed, not in remaining_p3
+    ];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p3, 2, &t3_closing, &history).as_deref(),
+        Some("t2")
+    );
+
+    // Priority 3b: Empty activation history falls back to max non-zero last_active_at in same workspace.
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p3, 2, &t3_closing, &[]).as_deref(),
+        Some("t1")
+    );
+
+    // Priority 4: Empty history and zero last_active_at falls back to right-then-left neighbor in workspace.
+    let z1 = dummy_tab("z1", ws, false, 0);
+    let z2_closing = dummy_tab("z2", ws, false, 0);
+    let z3 = dummy_tab("z3", ws, false, 0);
+    let remaining_p4_mid = vec![z1.clone(), z3];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p4_mid, 1, &z2_closing, &[]).as_deref(),
+        Some("z3")
+    );
+    let remaining_p4_end = vec![z1, z2_closing.clone()];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p4_end, 2, &z2_closing, &[]).as_deref(),
+        Some("z2")
+    );
+}
+
+#[test]
+fn tab_activation_history_deduplicates_prunes_and_child_tabs_insert_next_to_opener() {
+    let mut history = Vec::new();
+    record_tab_activation_in_history(&mut history, "t1");
+    record_tab_activation_in_history(&mut history, "t2");
+    record_tab_activation_in_history(&mut history, "t1");
+    assert_eq!(history, vec!["t2".to_string(), "t1".to_string()]);
+
+    let mut opener = dummy_tab("t1", "ws-default", false, 10);
+    let tail = dummy_tab("t3", "ws-default", false, 20);
+    let mut child1 = dummy_tab("c1", "ws-default", false, 30);
+    child1.parent_tab_id = Some("t1".into());
+    opener.is_pinned = false;
+
+    let mut tabs = vec![opener, tail];
+    let idx1 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    assert_eq!(idx1, 1);
+    tabs.insert(idx1, child1);
+
+    let idx2 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    assert_eq!(idx2, 2);
+
+    prune_tab_activation_history(&mut history, &tabs);
+    assert_eq!(history, vec!["t1".to_string()]);
 }

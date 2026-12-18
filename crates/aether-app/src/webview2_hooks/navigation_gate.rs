@@ -7,15 +7,64 @@ use crate::events::UserEvent;
 use aether_core::models::INTERNAL_ERROR_URL;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
 
 type LocalFileSlot = Arc<Mutex<Option<String>>>;
 
+const RECENT_BACKGROUND_CLICK_TTL: Duration = Duration::from_millis(900);
+
 static TAB_WORKSPACE_IDS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAB_LOCAL_FILE_SLOTS: LazyLock<Mutex<HashMap<String, LocalFileSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static RECENT_BACKGROUND_LINK_CLICKS: LazyLock<Mutex<HashMap<String, (bool, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn record_recent_background_link_click(tab_id: &str, shift_held: bool) {
+    record_recent_background_link_click_at(tab_id, shift_held, Instant::now());
+}
+
+pub(crate) fn record_recent_background_link_click_at(tab_id: &str, shift_held: bool, now: Instant) {
+    if tab_id.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = RECENT_BACKGROUND_LINK_CLICKS.lock() {
+        map.retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= RECENT_BACKGROUND_CLICK_TTL);
+        map.insert(tab_id.to_string(), (shift_held, now));
+    }
+}
+
+pub fn take_recent_background_link_click(tab_id: &str) -> Option<bool> {
+    take_recent_background_link_click_at(tab_id, Instant::now())
+}
+
+pub(crate) fn take_recent_background_link_click_at(tab_id: &str, now: Instant) -> Option<bool> {
+    if tab_id.is_empty() {
+        return None;
+    }
+    let entry = RECENT_BACKGROUND_LINK_CLICKS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(tab_id));
+    entry.and_then(|(shift_held, recorded_at)| {
+        if now.saturating_duration_since(recorded_at) <= RECENT_BACKGROUND_CLICK_TTL {
+            Some(shift_held)
+        } else {
+            None
+        }
+    })
+}
+
+pub fn clear_recent_background_link_click(tab_id: &str) {
+    if tab_id.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = RECENT_BACKGROUND_LINK_CLICKS.lock() {
+        map.remove(tab_id);
+    }
+}
 
 pub fn register_tab_workspace_id(tab_id: &str, workspace_id: &str) {
     if let Ok(mut map) = TAB_WORKSPACE_IDS.lock() {
@@ -338,6 +387,17 @@ pub(crate) enum NewWindowPolicy {
     },
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_open_new_window_in_background(
+    recent_shift_at_click: Option<bool>,
+    ctrl: bool,
+    middle: bool,
+    shift: bool,
+) -> bool {
+    recent_shift_at_click.is_some_and(|shift_at_click| !shift_at_click)
+        || ((ctrl || middle) && !shift)
+}
+
 pub(crate) fn decide_new_window_policy(
     raw_url: &str,
     is_popup: bool,
@@ -346,11 +406,17 @@ pub(crate) fn decide_new_window_policy(
     open_in_background: bool,
     user_initiated: bool,
 ) -> NewWindowPolicy {
-    if user_initiated && is_trusted_oauth_popup_url(raw_url) {
-        return NewWindowPolicy::AllowOAuthOpener;
-    }
     if raw_url.eq_ignore_ascii_case("about:blank") || raw_url.trim().is_empty() {
         return NewWindowPolicy::Block;
+    }
+    if open_in_background {
+        return NewWindowPolicy::OpenInManagedTab {
+            url: raw_url.to_string(),
+            activate: false,
+        };
+    }
+    if user_initiated && is_trusted_oauth_popup_url(raw_url) {
+        return NewWindowPolicy::AllowOAuthOpener;
     }
     if is_popup {
         NewWindowPolicy::OpenInManagedWindow {
@@ -361,7 +427,7 @@ pub(crate) fn decide_new_window_policy(
     } else {
         NewWindowPolicy::OpenInManagedTab {
             url: raw_url.to_string(),
-            activate: !open_in_background,
+            activate: true,
         }
     }
 }
@@ -968,7 +1034,9 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 let middle = (GetKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0;
-                let open_in_background = (ctrl || middle) && !shift;
+                let recent = take_recent_background_link_click(&tab_id_nw);
+                let open_in_background =
+                    should_open_new_window_in_background(recent, ctrl, middle, shift);
 
                 match decide_new_window_policy(
                     &clean_url,
@@ -1236,5 +1304,103 @@ mod tests {
         assert!(!should_passthrough_external_navigation(
             "aether-chrome://localhost/index.html"
         ));
+    }
+
+    #[test]
+    fn recent_background_link_click_tracks_shift_consumes_once_expires_and_clears() {
+        let tab_id = format!("tab-bg-click-{}", uuid::Uuid::new_v4());
+        let t0 = Instant::now();
+
+        // Record middle-click without shift, then consume within 900ms TTL.
+        super::record_recent_background_link_click_at(&tab_id, false, t0);
+        assert_eq!(
+            super::take_recent_background_link_click_at(&tab_id, t0 + Duration::from_millis(120)),
+            Some(false)
+        );
+        // Consumed once -> second take returns None.
+        assert_eq!(
+            super::take_recent_background_link_click_at(&tab_id, t0 + Duration::from_millis(130)),
+            None
+        );
+
+        // Shift+middle-click records shift_held = true.
+        super::record_recent_background_link_click_at(&tab_id, true, t0);
+        assert_eq!(
+            super::take_recent_background_link_click_at(&tab_id, t0 + Duration::from_millis(900)),
+            Some(true)
+        );
+
+        // Expired after >900ms returns None.
+        super::record_recent_background_link_click_at(&tab_id, false, t0);
+        assert_eq!(
+            super::take_recent_background_link_click_at(&tab_id, t0 + Duration::from_millis(901)),
+            None
+        );
+
+        // clear_recent_background_link_click removes pending click immediately.
+        super::record_recent_background_link_click_at(&tab_id, false, t0);
+        super::clear_recent_background_link_click(&tab_id);
+        assert_eq!(
+            super::take_recent_background_link_click_at(&tab_id, t0 + Duration::from_millis(10)),
+            None
+        );
+    }
+
+    #[test]
+    fn background_link_click_and_policy_force_background_tab_even_for_oauth_or_popup() {
+        // Middle-click released before NewWindowRequested: VK_MBUTTON is false, recent is Some(false).
+        assert!(super::should_open_new_window_in_background(
+            Some(false),
+            false,
+            false,
+            false
+        ));
+        // Shift+middle-click opens in foreground even after button release.
+        assert!(!super::should_open_new_window_in_background(
+            Some(true),
+            false,
+            false,
+            false
+        ));
+        // Normal left click without modifiers opens in foreground.
+        assert!(!super::should_open_new_window_in_background(
+            None, false, false, false
+        ));
+        // Direct Ctrl+click fallback still works.
+        assert!(super::should_open_new_window_in_background(
+            None, true, false, false
+        ));
+
+        // OAuth-looking URL opened in background must NOT hijack focus via AllowOAuthOpener.
+        assert_eq!(
+            decide_new_window_policy(
+                "https://accounts.google.com/o/oauth2/v2/auth",
+                true,
+                Some(500),
+                Some(600),
+                true,
+                true
+            ),
+            NewWindowPolicy::OpenInManagedTab {
+                url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+                activate: false,
+            }
+        );
+
+        // Popup window request with open_in_background=true also opens as a background tab.
+        assert_eq!(
+            decide_new_window_policy(
+                "https://example.com/article",
+                true,
+                Some(640),
+                Some(480),
+                true,
+                true
+            ),
+            NewWindowPolicy::OpenInManagedTab {
+                url: "https://example.com/article".into(),
+                activate: false,
+            }
+        );
     }
 }

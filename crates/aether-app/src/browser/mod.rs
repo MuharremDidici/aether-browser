@@ -99,7 +99,8 @@ pub use proxy_record::{
 #[allow(unused_imports)]
 pub use tab_ops::{
     close_tabs_to_right_in_list, compute_redock_insert_index, compute_tab_insert_index,
-    select_next_tab_in_workspace, stamp_outgoing_active_tab,
+    prune_tab_activation_history, record_tab_activation_in_history, select_next_tab_in_workspace,
+    select_next_tab_on_close, stamp_outgoing_active_tab,
 };
 pub use tab_webview_factory::TabWebView;
 pub use telemetry_worker::{spawn_telemetry_worker, TelemetryJob};
@@ -405,6 +406,7 @@ pub struct BrowserEngine {
     pub(super) local_coalesced_dirty: bool,
     pub(super) coalesced_dirty: Arc<AtomicBool>,
     pub(super) tab_nav_history: HashMap<String, TabNavStack>,
+    pub(super) tab_activation_history: Vec<String>,
     pub(super) last_selection_open: Instant,
     pub(super) last_ram_enforce: Instant,
     pub(super) last_aggressive_gc_ms: u64,
@@ -562,6 +564,7 @@ impl BrowserEngine {
             session_dirty: false,
             local_coalesced_dirty: false,
             tab_nav_history: HashMap::new(),
+            tab_activation_history: Vec::new(),
             last_selection_open: now - SELECTION_OPEN_COOLDOWN,
             last_ram_enforce: now,
             last_aggressive_gc_ms: 0,

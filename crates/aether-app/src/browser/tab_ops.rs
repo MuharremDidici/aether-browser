@@ -72,6 +72,73 @@ pub fn select_next_tab_in_workspace(
         .map(|t| t.id.clone())
 }
 
+/// Records `tab_id` as the most recently activated tab in `history`, deduplicating prior entries.
+pub fn record_tab_activation_in_history(history: &mut Vec<String>, tab_id: &str) {
+    if tab_id.is_empty() {
+        return;
+    }
+    history.retain(|id| id != tab_id);
+    history.push(tab_id.to_string());
+}
+
+/// Prunes closed or missing tab IDs from `history` against `surviving_tabs`.
+pub fn prune_tab_activation_history(history: &mut Vec<String>, surviving_tabs: &[Tab]) {
+    history.retain(|id| surviving_tabs.iter().any(|t| t.id == *id));
+}
+
+/// Selects the next active tab in `closing_tab.workspace_id` after removing `closing_tab` at
+/// `removed_idx`:
+/// 1. Next sibling tab immediately at/after `removed_idx` in the same workspace sharing `parent_tab_id`.
+/// 2. Opener tab (`parent_tab_id`) if still present in `remaining_tabs` within the same workspace.
+/// 3. Most recently active surviving tab in the same workspace via `activation_history` (from end),
+///    or max non-zero `last_active_at` if history yields no surviving match.
+/// 4. Fallback to `select_next_tab_in_workspace`.
+pub fn select_next_tab_on_close(
+    remaining_tabs: &[Tab],
+    removed_idx: usize,
+    closing_tab: &Tab,
+    activation_history: &[String],
+) -> Option<String> {
+    let ws = &closing_tab.workspace_id;
+
+    if let Some(ref parent_id) = closing_tab.parent_tab_id {
+        if let Some(next_sibling) = remaining_tabs
+            .iter()
+            .skip(removed_idx)
+            .find(|t| t.workspace_id == *ws)
+        {
+            if next_sibling.parent_tab_id.as_deref() == Some(parent_id.as_str()) {
+                return Some(next_sibling.id.clone());
+            }
+        }
+        if remaining_tabs
+            .iter()
+            .any(|t| t.id == *parent_id && t.workspace_id == *ws)
+        {
+            return Some(parent_id.clone());
+        }
+    }
+
+    for hist_id in activation_history.iter().rev() {
+        if remaining_tabs
+            .iter()
+            .any(|t| t.id == *hist_id && t.workspace_id == *ws)
+        {
+            return Some(hist_id.clone());
+        }
+    }
+
+    if let Some(mru_tab) = remaining_tabs
+        .iter()
+        .filter(|t| t.workspace_id == *ws && t.last_active_at > 0)
+        .max_by_key(|t| t.last_active_at)
+    {
+        return Some(mru_tab.id.clone());
+    }
+
+    select_next_tab_in_workspace(remaining_tabs, removed_idx, ws)
+}
+
 /// Computes the insertion index for a new tab inside `workspace_id`, grouping pinned tabs at the
 /// front and opening child links immediately adjacent to `opener_tab_id` (after consecutive kids).
 pub fn compute_tab_insert_index(
