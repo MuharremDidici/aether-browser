@@ -1,0 +1,588 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use uuid::Uuid;
+
+use aether_core::sync::{
+    derive_sync_pairing_keys, seal_delta_v2, unseal_delta_v2, validate_pairing_code, BookmarkNode,
+    BookmarkNodeKind, HlcTimestamp, SyncDeltaV2, SyncedNote, SYNC_DELTA_V2_VERSION, SYNC_KEY_LEN,
+};
+use aether_sync_server::{
+    derive_capability_token, spawn_server, spawn_server_with_state, SyncServerConfig,
+};
+
+fn temp_server_dir(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("aether-sync-srv-{label}-{}", Uuid::new_v4()))
+}
+
+struct TestResp {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl TestResp {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).expect("response body should be valid JSON")
+    }
+}
+
+async fn http_call(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> TestResp {
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .expect("connect timeout")
+        .expect("connect to live 127.0.0.1:0 sync server");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    if !body.is_empty() {
+        // Server may close early with 413 Payload Too Large before draining oversized bodies.
+        let _ = stream.write_all(body).await;
+    }
+    let _ = stream.flush().await;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut status_line))
+        .await
+        .expect("status read timeout")
+        .unwrap();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("valid HTTP status code");
+
+    let mut resp_headers = HashMap::new();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let clean = line.trim_end_matches(['\r', '\n']);
+        if clean.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = clean.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            }
+            resp_headers.insert(key, val);
+        }
+    }
+    let mut resp_body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut resp_body).await.unwrap();
+    }
+    TestResp {
+        status,
+        headers: resp_headers,
+        body: resp_body,
+    }
+}
+
+#[tokio::test]
+async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
+    let dir = temp_server_dir("pair");
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    cfg.pair_ttl_secs = 180;
+    cfg.pair_max_attempts = 3;
+
+    let (handle, state) = spawn_server_with_state(cfg).await.unwrap();
+    let addr = handle.local_addr();
+    state.set_test_clock_ms(1_000_000);
+
+    // 1. Health check
+    let health = http_call(addr, "GET", "/health", &[], b"").await;
+    assert_eq!(health.status, 200);
+    assert_eq!(health.json()["status"], "ok");
+
+    // 2. Device A creates pairing room with initial 1-RTT SPAKE2 opaque message
+    let create_body = serde_json::to_vec(&serde_json::json!({
+        "senderRole": "initiator",
+        "payloadB64": B64.encode(b"spake2-msg-A-opaque-bytes")
+    }))
+    .unwrap();
+    let created = http_call(
+        addr,
+        "POST",
+        "/v2/pair/create",
+        &[("Content-Type", "application/json")],
+        &create_body,
+    )
+    .await;
+    assert_eq!(created.status, 201);
+    let cjson = created.json();
+    let room_id = cjson["roomId"].as_str().unwrap().to_string();
+    let pairing_code = cjson["pairingCode"].as_str().unwrap().to_string();
+    assert_eq!(pairing_code.len(), 6);
+    assert!(validate_pairing_code(&pairing_code).is_ok());
+    assert_eq!(cjson["ttlSecs"], 180);
+    assert_eq!(cjson["maxAttempts"], 3);
+
+    // 3. Device B reads initiator's opaque SPAKE2 message & posts responder message using Crockford code
+    let pull_init = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(pull_init.status, 200);
+    assert_eq!(pull_init.json()["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pull_init.json()["messages"][0]["payloadB64"],
+        B64.encode(b"spake2-msg-A-opaque-bytes")
+    );
+
+    let post_resp = http_call(
+        addr,
+        "POST",
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&serde_json::json!({
+            "pairingCode": pairing_code,
+            "senderRole": "responder",
+            "payloadB64": B64.encode(b"spake2-msg-B-opaque-bytes"),
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .await;
+    assert_eq!(post_resp.status, 201);
+
+    let pull_both = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg?since_seq=1"),
+        &[("X-Pairing-Code", &pairing_code)],
+        b"",
+    )
+    .await;
+    assert_eq!(pull_both.status, 200);
+    let msgs = pull_both.json()["messages"].as_array().unwrap().clone();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["senderRole"], "responder");
+
+    // 4. Separate room: 3 wrong pairing code guesses -> 403 (2 left), 403 (1 left), 429 (locked!)
+    let room2 = http_call(addr, "POST", "/v2/pair/create", &[], b"{}")
+        .await
+        .json();
+    let r2_id = room2["roomId"].as_str().unwrap();
+    for (attempt, expected_status) in [(1, 403), (2, 403), (3, 429)] {
+        let bad = http_call(
+            addr,
+            "GET",
+            &format!("/v2/pair/{r2_id}/msg?code=000000"),
+            &[],
+            b"",
+        )
+        .await;
+        if bad.status == 200 {
+            let bad2 = http_call(
+                addr,
+                "GET",
+                &format!("/v2/pair/{r2_id}/msg?code=111111"),
+                &[],
+                b"",
+            )
+            .await;
+            assert_eq!(bad2.status, expected_status, "attempt {attempt}");
+        } else {
+            assert_eq!(bad.status, expected_status, "attempt {attempt}");
+        }
+    }
+    let r2_real = room2["pairingCode"].as_str().unwrap();
+    let locked_resp = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{r2_id}/msg?code={r2_real}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(locked_resp.status, 429);
+
+    // 5. TTL expiration after 180s -> 410 Gone
+    state.set_test_clock_ms(1_000_000 + 181_000);
+    let expired = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(expired.status, 410);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_e2ee_deltas_cas_compaction_constant_time_auth_and_send_tab() {
+    let dir = temp_server_dir("full");
+    let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    cfg.max_delta_bytes = 64 * 1024;
+    let cap_secret = b"operator-hmac-capability-secret".to_vec();
+    cfg.capability_secret = Some(cap_secret.clone());
+
+    let handle = spawn_server(cfg.clone()).await.unwrap();
+    let addr = handle.local_addr();
+
+    let (_kdf, root_key, ns) =
+        derive_sync_pairing_keys("zero-knowledge-sync-passphrase-v2", false).unwrap();
+    let enc_key: [u8; SYNC_KEY_LEN] = *root_key;
+    let valid_token = derive_capability_token(&cap_secret, &ns);
+    let auth_hdr = format!("Bearer {valid_token}");
+
+    // 1. Auth rejection: missing bearer -> 401; forged/wrong bearer -> 403
+    let no_auth = http_call(addr, "GET", &format!("/v2/ns/{ns}/deltas"), &[], b"").await;
+    assert_eq!(no_auth.status, 401);
+
+    let bad_auth = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", "Bearer deadbeef-wrong-capability-token")],
+        b"",
+    )
+    .await;
+    assert_eq!(bad_auth.status, 403);
+
+    // 2. Push two E2EE AED2 deltas
+    let delta1 = SyncDeltaV2 {
+        version: SYNC_DELTA_V2_VERSION,
+        namespace_id: ns.clone(),
+        device_id: "dev-laptop".into(),
+        seq: 1,
+        hlc: HlcTimestamp::new(10_000, 0, "dev-laptop"),
+        bookmark_nodes: vec![BookmarkNode {
+            id: "bm-1".into(),
+            parent_id: None,
+            kind: BookmarkNodeKind::Bookmark,
+            title: "Aether".into(),
+            url: Some("https://aetherbrowser.org".into()),
+            favicon: None,
+            fractional_index: "0001".into(),
+            created_at: 10_000,
+            updated_at: HlcTimestamp::new(10_000, 0, "dev-laptop"),
+            move_ts: HlcTimestamp::new(10_000, 0, "dev-laptop"),
+            deleted: false,
+        }],
+        ..Default::default()
+    };
+    let sealed1 = seal_delta_v2(&delta1, &enc_key).unwrap();
+    let push1 = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[
+            ("Authorization", &auth_hdr),
+            ("Content-Type", "application/octet-stream"),
+        ],
+        &sealed1,
+    )
+    .await;
+    assert_eq!(push1.status, 201);
+    assert_eq!(push1.json()["seq"], 1);
+
+    let delta2 = SyncDeltaV2 {
+        version: SYNC_DELTA_V2_VERSION,
+        namespace_id: ns.clone(),
+        device_id: "dev-phone".into(),
+        seq: 1,
+        hlc: HlcTimestamp::new(20_000, 0, "dev-phone"),
+        notes: vec![SyncedNote {
+            id: "note-1".into(),
+            title: "Sync Test".into(),
+            body_markdown: "Hello E2EE".into(),
+            workspace_id: None,
+            pinned: true,
+            tags: vec![],
+            created_at: 20_000,
+            updated_at: HlcTimestamp::new(20_000, 0, "dev-phone"),
+            deleted: false,
+        }],
+        ..Default::default()
+    };
+    let sealed2 = seal_delta_v2(&delta2, &enc_key).unwrap();
+    let push2 = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[
+            ("Authorization", &auth_hdr),
+            ("Content-Type", "application/octet-stream"),
+        ],
+        &sealed2,
+    )
+    .await;
+    assert_eq!(push2.status, 201);
+    assert_eq!(push2.json()["seq"], 2);
+
+    // 3. Size cap enforcement (> 64 KiB rejected with 413)
+    let oversized = vec![0xAAu8; 65 * 1024];
+    let too_big = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", &auth_hdr)],
+        &oversized,
+    )
+    .await;
+    assert_eq!(too_big.status, 413);
+
+    // 4. Pull deltas since_seq=0 and verify E2EE decryption
+    let pull_all = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas?since_seq=0"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(pull_all.status, 200);
+    let pjson = pull_all.json();
+    assert_eq!(pjson["headSeq"], 2);
+    let arr = pjson["deltas"].as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    let decoded1 = B64.decode(arr[0]["payloadB64"].as_str().unwrap()).unwrap();
+    let decoded2 = B64.decode(arr[1]["payloadB64"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        unseal_delta_v2(&decoded1, &enc_key).unwrap().bookmark_nodes[0].title,
+        "Aether"
+    );
+    assert_eq!(
+        unseal_delta_v2(&decoded2, &enc_key).unwrap().notes[0].title,
+        "Sync Test"
+    );
+
+    // 5. If-Match CAS checkpoint compaction + delta pruning
+    assert_eq!(
+        http_call(
+            addr,
+            "GET",
+            &format!("/v2/ns/{ns}/checkpoint"),
+            &[("Authorization", &auth_hdr)],
+            b""
+        )
+        .await
+        .status,
+        404
+    );
+
+    let ckpt_v1 = b"encrypted-checkpoint-v1-blob";
+    let put1 = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint?through_seq=1"),
+        &[("Authorization", &auth_hdr)],
+        ckpt_v1,
+    )
+    .await;
+    assert_eq!(put1.status, 200);
+    let etag1 = put1.headers.get("etag").unwrap().clone();
+    assert_eq!(put1.json()["prunedDeltas"], 1);
+
+    let put_no_if = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &auth_hdr)],
+        b"overwrite-attempt",
+    )
+    .await;
+    assert_eq!(put_no_if.status, 412);
+
+    let put_stale_if = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &auth_hdr), ("If-Match", "\"stale-etag\"")],
+        b"overwrite-attempt",
+    )
+    .await;
+    assert_eq!(put_stale_if.status, 412);
+
+    let ckpt_v2 = b"encrypted-checkpoint-v2-blob";
+    let put2 = http_call(
+        addr,
+        "PUT",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[
+            ("Authorization", &auth_hdr),
+            ("If-Match", &etag1),
+            ("X-Compacted-Through-Seq", "2"),
+        ],
+        ckpt_v2,
+    )
+    .await;
+    assert_eq!(put2.status, 200);
+    let etag2 = put2.headers.get("etag").unwrap().clone();
+    assert_ne!(etag1, etag2);
+    assert_eq!(put2.json()["prunedDeltas"], 1);
+
+    let get_ckpt = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(get_ckpt.status, 200);
+    assert_eq!(get_ckpt.body, ckpt_v2);
+    assert_eq!(get_ckpt.headers.get("etag").unwrap(), &etag2);
+
+    let after_prune = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas?since_seq=0"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(after_prune.json()["deltas"].as_array().unwrap().len(), 0);
+    assert_eq!(after_prune.json()["compactedBeforeSeq"], 2);
+
+    // 6. Send-Tab continuity inbox (push + targeted pull + consume)
+    let st_post = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/send-tab"),
+        &[
+            ("Authorization", &auth_hdr),
+            ("Content-Type", "application/json"),
+        ],
+        serde_json::to_vec(&serde_json::json!({
+            "id": "st-99",
+            "targetDeviceId": "dev-phone",
+            "encryptedPayloadB64": B64.encode(b"encrypted-tab-url"),
+            "nonceB64": "bm9uY2U="
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .await;
+    assert_eq!(st_post.status, 201);
+
+    let st_other = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/send-tab?target_device_id=dev-desktop"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(st_other.status, 200);
+    assert_eq!(st_other.json()["items"].as_array().unwrap().len(), 0);
+
+    let st_phone = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/send-tab?target_device_id=dev-phone&consume=true"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(st_phone.status, 200);
+    assert_eq!(st_phone.json()["items"].as_array().unwrap().len(), 1);
+    assert_eq!(st_phone.json()["items"][0]["id"], "st-99");
+
+    // Verify restart persistence on data_dir
+    handle.shutdown().await;
+    let handle2 = spawn_server(cfg).await.unwrap();
+    let addr2 = handle2.local_addr();
+    let ckpt_after_restart = http_call(
+        addr2,
+        "GET",
+        &format!("/v2/ns/{ns}/checkpoint"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(ckpt_after_restart.status, 200);
+    assert_eq!(ckpt_after_restart.body, ckpt_v2);
+    let st_after_restart = http_call(
+        addr2,
+        "GET",
+        &format!("/v2/ns/{ns}/send-tab?target_device_id=dev-phone"),
+        &[("Authorization", &auth_hdr)],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        st_after_restart.json()["items"].as_array().unwrap().len(),
+        0
+    );
+
+    handle2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_open_tofu_namespace_constant_time_bearer_binding() {
+    let dir = temp_server_dir("tofu");
+    let cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    let handle = spawn_server(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    let ns = "ns_open_tofu_1234";
+    // First POST binds the namespace to HMAC(server_pepper, token_a)
+    let ok_push = http_call(
+        addr,
+        "POST",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", "Bearer client-derived-cap-token-A")],
+        b"AED2-opaque-delta",
+    )
+    .await;
+    assert_eq!(ok_push.status, 201);
+
+    // Different bearer token on same namespace is rejected with 403
+    let wrong = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", "Bearer client-derived-cap-token-B")],
+        b"",
+    )
+    .await;
+    assert_eq!(wrong.status, 403);
+
+    // Same bearer token succeeds
+    let right = http_call(
+        addr,
+        "GET",
+        &format!("/v2/ns/{ns}/deltas"),
+        &[("Authorization", "Bearer client-derived-cap-token-A")],
+        b"",
+    )
+    .await;
+    assert_eq!(right.status, 200);
+    assert_eq!(right.json()["deltas"].as_array().unwrap().len(), 1);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

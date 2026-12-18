@@ -1,0 +1,27 @@
+name = "aether-sync-relay"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+workers_dev = true
+
+[vars]
+PAIR_TTL_SECS = "180"
+PAIR_MAX_ATTEMPTS = "3"
+MAX_PAIR_MSG_BYTES = "16384"
+MAX_DELTA_BYTES = "4194304"
+MAX_CHECKPOINT_BYTES = "33554432"
+MAX_SEND_TAB_BYTES = "65536"
+MAX_SEND_TAB_INBOX = "100"
+
+[[r2_buckets]]
+binding = "SYNC_BUCKET"
+bucket_name = "aether-sync-v2"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "aether-sync-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Configure required HMAC pepper secret before deploying:
+#   wrangler secret put SYNC_HMAC_PEPPER
+# Optional closed-instance capability secret (enforces server-signed bearer caps):
+#   wrangler secret put SYNC_CAPABILITY_SECRET

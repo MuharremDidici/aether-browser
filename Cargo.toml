@@ -12,6 +12,10 @@ members = [
   "crates/aether-engine-cef",
   "crates/aether-pilot",
   "crates/aether-chrome-gpui",
+  "crates/aether-sync-server",
+  "crates/aether-cli",
+  "crates/aether-platform-win",
+  "crates/aether-platform-linux",
 ]
 
 [workspace.package]

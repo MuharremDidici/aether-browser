@@ -1,3 +1,4 @@
+pub mod byoc_sync;
 pub mod hibernation;
 pub mod importer;
 pub mod layout;
