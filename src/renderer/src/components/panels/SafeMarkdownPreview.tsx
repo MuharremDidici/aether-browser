@@ -270,7 +270,7 @@ const FencedCodeBlock: React.FC<{
 
   return (
     <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-chrome bg-chrome-elevated/60 text-[10.5px] text-chrome-muted">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1 border-b border-chrome bg-chrome-elevated/60 text-[11px] text-chrome-muted">
         <span className="font-mono font-medium truncate">{language || 'code'}</span>
         <button
           type="button"
@@ -282,12 +282,12 @@ const FencedCodeBlock: React.FC<{
           {copied ? (
             <>
               <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
-              <span className="text-[10.5px] text-[var(--aether-success-fg)]">{copiedLabel}</span>
+              <span className="text-[11px] text-[var(--aether-success-fg)]">{copiedLabel}</span>
             </>
           ) : (
             <>
               <Copy className="w-3 h-3" />
-              <span className="text-[10.5px]">{copyLabel}</span>
+              <span className="text-[11px]">{copyLabel}</span>
             </>
           )}
         </button>

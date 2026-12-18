@@ -1497,6 +1497,13 @@ const es: TranslationDictionary = {
   "split.rightPane": "Panel derecho",
   "split.synthesize": "Sintetizar",
   "split.synthesizePrompt": "Compara el panel izquierdo ({leftTitle} - {leftUrl}) y el panel derecho ({rightTitle} - {rightUrl}) lado a lado, destacando similitudes, diferencias y una síntesis concisa.",
+  "common.loading": "Cargando...",
+  "tabs.previousTab": "Pestaña anterior",
+  "tabs.nextTab": "Pestaña siguiente",
+  "tabs.tabListLabel": "Pestañas abiertas",
+  "switcher.autoGroupNone": "No hay dominios coincidentes para agrupar",
+  "settings.searchMatchCount": "{count} ajustes coincidentes",
+  "settings.searchNoMatches": "Ningún ajuste coincide con tu búsqueda.",
 };
 
 export default es;

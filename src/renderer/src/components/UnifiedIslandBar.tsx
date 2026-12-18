@@ -25,6 +25,7 @@ import {
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
+  getContrastTextColor,
   getGroupColorHex,
   normalizeHexColor,
   shouldReduceMotionForEco,
@@ -38,6 +39,7 @@ import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
   DownloadsBadgeButton,
   FocusTimerPill,
+  getControlCenterDotClass,
   NavButton,
   OverflowItem,
   renderProfileAvatar,
@@ -140,6 +142,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const moreToolsLabel = t('toolbar.moreTools');
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
+  const controlDotClass = getControlCenterDotClass(
+    settings.shield.enabled,
+    tunnelStatus.mode,
+    tunnelStatus.state,
+    settings.eco?.mode,
+    isEcoSurface
+  );
+  const avatarBg = activeProfile?.avatarColor || '#2563eb';
 
   return (
     <header
@@ -183,8 +193,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
       {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
-      {/* Steady-Width Address Capsule */}
-      <div className="flex-1 min-w-[180px] sm:min-w-[200px] max-w-[380px]">
+      {/* Steady-Width Address Capsule (calibrated for 1280–1366px Island tab headroom) */}
+      <div className="w-[clamp(160px,21vw,320px)] shrink-0">
         <Omnibox compactIsland />
       </div>
 
@@ -211,7 +221,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-tonal-teal)] text-[9px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -258,9 +268,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         >
           <span
             aria-hidden="true"
-            className={`w-1.5 h-1.5 rounded-full ${
-              settings.shield.enabled ? 'bg-[var(--aether-tonal-teal)]' : 'bg-[var(--aether-warning-fg)]'
-            }`}
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`}
           />
           <SlidersHorizontal className="w-3.5 h-3.5" />
           <span className="hidden 2xl:inline">{t('controlCenter.title')}</span>
@@ -297,8 +305,8 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
                 : 'hover:border-chrome-strong'
             }`}
             style={{
-              backgroundColor: activeProfile?.avatarColor || '#2563eb',
-              color: '#ffffff',
+              backgroundColor: avatarBg,
+              color: getContrastTextColor(avatarBg),
             }}
           >
             {renderProfileAvatar(activeProfile)}

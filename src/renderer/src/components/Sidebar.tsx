@@ -107,9 +107,17 @@ function saveBoolPref(key: string, value: boolean): void {
   }
 }
 
-const SidebarFallback: React.FC = () => (
-  <div className="flex items-center justify-center w-full h-full">
-    <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
+const SidebarFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
+  <div
+    role="status"
+    aria-live="polite"
+    className="flex items-center justify-center w-full h-full"
+  >
+    <div
+      aria-hidden="true"
+      className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin"
+    />
+    <span className="sr-only">{label}</span>
   </div>
 );
 
@@ -285,6 +293,7 @@ export const Sidebar: React.FC = React.memo(() => {
       // ignore
     }
     let latestW = startW;
+    let lastSentW = startW;
     let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
       const next = clampDockedAppWidth(startW + (startX - ev.clientX));
@@ -293,6 +302,10 @@ export const Sidebar: React.FC = React.memo(() => {
         rafId = window.requestAnimationFrame(() => {
           rafId = null;
           setDockedDragWidth(latestW);
+          if (latestW !== lastSentW) {
+            lastSentW = latestW;
+            void resizeSidebarApp(latestW);
+          }
         });
       }
     };
@@ -554,7 +567,7 @@ export const Sidebar: React.FC = React.memo(() => {
             aria-label={!hasActivePanelTab ? t('toolbar.sidebar') : undefined}
             className="flex-1 min-h-0 flex flex-col overflow-hidden"
           >
-            <Suspense fallback={<SidebarFallback />}>
+            <Suspense fallback={<SidebarFallback label={t('common.loading')} />}>
               {sidebarPanel === 'ai' && <AiAssistantPanel />}
               {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
               {sidebarPanel === 'reading-list' && <ReadingListPanel />}

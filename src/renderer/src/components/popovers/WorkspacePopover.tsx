@@ -214,7 +214,7 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
                 />
                 {normalizedHex && (
                   <span
-                    className="px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-semibold shrink-0"
+                    className="px-1.5 py-0.5 rounded-md text-[11px] font-mono font-semibold shrink-0"
                     style={{
                       backgroundColor: normalizedHex,
                       color: getContrastTextColor(normalizedHex),
@@ -671,7 +671,7 @@ export const WorkspacePopover: React.FC = () => {
                               {t('containers.strictBadge')}
                             </span>
                           ) : (
-                            <span className="text-[10.5px] text-chrome-muted">
+                            <span className="text-[11px] text-chrome-muted">
                               {t('containers.isolatedBadge')}
                             </span>
                           )}

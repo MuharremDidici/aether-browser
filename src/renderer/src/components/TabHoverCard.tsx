@@ -1,11 +1,20 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, Globe, Moon, Shield, Volume2, VolumeX } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
+import { TabMetricsContext, type TabMetricsMap } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { getLocalizedWorkspaceName, renderInternalPageIcon } from './TabItem';
+
+const EMPTY_TAB_METRICS: TabMetricsMap = {};
+
+function useLiveTabMemoryKB(tab: Tab): number {
+  const metrics = useContext(TabMetricsContext) ?? EMPTY_TAB_METRICS;
+  const live = metrics[tab.id]?.memoryKb;
+  return live !== undefined && live > 0 ? live : (tab.memoryKB ?? 0);
+}
 
 function isSafeTabThumbnailSrc(src?: string | null): src is string {
   if (typeof src !== 'string') return false;
@@ -106,7 +115,8 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
   const isInternalPage = tab.url.startsWith('aether://');
-  const showRam = !isInternalPage && !tab.isHibernated && !tab.isSuspended && (tab.memoryKB ?? 0) > 0;
+  const liveMemoryKB = useLiveTabMemoryKB(tab);
+  const showRam = !isInternalPage && !tab.isHibernated && !tab.isSuspended && liveMemoryKB > 0;
   const hasFooterMeta =
     tab.isPrivate ||
     tab.isHibernated ||
@@ -151,7 +161,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
           </div>
 
           {hasFooterMeta && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--aether-tonal-surface-high)] text-[10px] text-chrome-muted">
+            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted">
               {tab.isPrivate && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
                   <Shield className="w-2.5 h-2.5" />
@@ -170,7 +180,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
                 </span>
               ) : showRam ? (
                 <span className="font-mono tabular-nums">
-                  {t('tabs.ramUsage', { size: formatKB(tab.memoryKB) })}
+                  {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
                 </span>
               ) : null}
 
@@ -219,6 +229,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
   isDetaching,
 }) => {
   const { t } = useI18n();
+  const liveMemoryKB = useLiveTabMemoryKB(tab);
   if (!isDetaching) return null;
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -247,7 +258,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
               {title}
             </div>
             {host && (
-              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-[10px] text-[var(--aether-tonal-teal)]">
+              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
                 <Globe className="w-2.5 h-2.5 shrink-0 text-[var(--aether-tonal-teal)]" />
                 <span className="truncate">{host}</span>
               </div>
@@ -256,7 +267,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
         </div>
 
         {/* Real Tab Metadata Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-tonal-surface-high)] text-[10px] text-chrome-muted">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {tab.isPrivate && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
@@ -286,9 +297,9 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
                 <Moon className="w-2.5 h-2.5" />
                 {t('eco.sleeping')}
               </span>
-            ) : !tab.url.startsWith('aether://') && (tab.memoryKB ?? 0) > 0 ? (
+            ) : !tab.url.startsWith('aether://') && liveMemoryKB > 0 ? (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono tabular-nums">
-                {t('tabs.ramUsage', { size: formatKB(tab.memoryKB) })}
+                {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
               </span>
             ) : null}
           </div>

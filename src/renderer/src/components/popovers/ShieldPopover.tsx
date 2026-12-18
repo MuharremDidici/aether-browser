@@ -204,7 +204,10 @@ export const ShieldPopover: React.FC = () => {
     <div className="grid grid-cols-2 gap-2">
       <button
         type="button"
-        onClick={() => void openInternalPage('settings?section=privacy')}
+        onClick={() => {
+          setActivePopover('none');
+          void openInternalPage('settings?section=privacy');
+        }}
         className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-chrome-muted" />
@@ -630,7 +633,7 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
     </span>
     <div className="min-w-0 flex-1">
       <div className="text-[14px] font-mono font-bold leading-tight tabular-nums text-chrome">{value}</div>
-      <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{label}</div>
+      <div className="text-[11px] text-chrome-muted truncate mt-0.5">{label}</div>
     </div>
   </div>
 );

@@ -106,7 +106,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               {privateTabCount > 1 && (
                 <span
                   data-private-tab-count="true"
-                  className="px-1.5 py-0.5 rounded-full bg-[var(--aether-private-badge-bg)] text-[var(--aether-private-fg)] text-[10px] font-bold tabular-nums leading-none"
+                  className="px-1.5 py-0.5 rounded-full bg-[var(--aether-private-badge-bg)] text-[var(--aether-private-fg)] text-[11px] font-bold tabular-nums leading-none"
                 >
                   {privateTabCount}
                 </span>
@@ -134,7 +134,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
                 <div className="text-[13.5px] font-semibold text-chrome leading-tight">
                   {t('newtab.privateBannerTitle')}
                 </div>
-                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] text-[10.5px] font-semibold tabular-nums">
+                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] text-[11px] font-semibold tabular-nums">
                   {t('private.tabsCount', { count: displayTabCount })}
                 </div>
               </div>

@@ -265,19 +265,19 @@ export const EcoPopover: React.FC = () => {
             <div className="text-[13.5px] font-mono font-bold text-chrome tabular-nums">
               {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
             </div>
-            <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
+            <div className="text-[11px] text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
           </div>
           <div className="py-2.5 px-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
             <div className="text-[13.5px] font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
               {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
-            <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
+            <div className="text-[11px] text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
           </div>
           <div className="py-2.5 px-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
             <div className="text-[13.5px] font-mono font-bold text-chrome tabular-nums">
               {metrics?.hibernatedTabCount ?? 0}
             </div>
-            <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.sleeping')}</div>
+            <div className="text-[11px] text-chrome-muted truncate mt-0.5">{t('eco.sleeping')}</div>
           </div>
         </div>
 
@@ -302,7 +302,7 @@ export const EcoPopover: React.FC = () => {
                   <div className="text-[12px] font-semibold truncate text-chrome">
                     {ecoLabels[p.mode].label}
                   </div>
-                  <div className="text-[10.5px] text-chrome-muted line-clamp-2 leading-snug mt-0.5">
+                  <div className="text-[11px] text-chrome-muted line-clamp-2 leading-snug mt-0.5">
                     {ecoLabels[p.mode].desc}
                   </div>
                 </div>
@@ -433,7 +433,7 @@ export const EcoPopover: React.FC = () => {
                         networkUploadKbps: preset.upKbps,
                       })
                     }
-                    className={`py-1.5 rounded-[10px] text-[10.5px] font-mono font-semibold transition-colors tabular-nums ${
+                    className={`py-1.5 rounded-[10px] text-[11px] font-mono font-semibold transition-colors tabular-nums ${
                       isSelected
                         ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
                         : 'bg-chrome-surface text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'

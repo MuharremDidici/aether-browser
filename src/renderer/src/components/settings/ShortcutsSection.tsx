@@ -358,7 +358,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                         {isCustomized && (
                           <span
                             title={DEFAULT_SHORTCUT_BINDINGS[sc.id]}
-                            className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10px] font-semibold shrink-0"
+                            className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold shrink-0"
                           >
                             {t('settings.scModified')}
                           </span>
@@ -402,7 +402,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                               {splitShortcutCombo(currentCombo).map((part, idx) => (
                                 <React.Fragment key={`${part}-${idx}`}>
                                   {idx > 0 && (
-                                    <span className="text-[10px] text-chrome-muted">+</span>
+                                    <span className="text-[11px] text-chrome-muted">+</span>
                                   )}
                                   <kbd
                                     className={`aether-kbd ${

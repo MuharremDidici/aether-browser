@@ -59,7 +59,7 @@ import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
-import { setPrivatePendingAiPrompt } from './panels/AiAssistantPanel';
+import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
 
 type PaletteFilterKind = 'all' | 'ai' | 'tabs' | 'actions';
 
@@ -975,7 +975,7 @@ export const CommandPalette: React.FC = () => {
               return (
                 <React.Fragment key={action.id}>
                   {showSectionHeader && (
-                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-chrome-muted uppercase">
+                    <div className="px-3 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
                       {action.category}
                     </div>
                   )}
@@ -1011,7 +1011,7 @@ export const CommandPalette: React.FC = () => {
                       )}
                     </div>
                     {action.category && action.category !== t('menu.commandPalette') && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
                         {action.category}
                       </span>
                     )}
@@ -1028,7 +1028,7 @@ export const CommandPalette: React.FC = () => {
         </div>
 
         {/* Keyboard Hint Footer */}
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-[10.5px] text-chrome-muted">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-chrome bg-[var(--aether-tonal-surface)]/45 text-[11px] text-chrome-muted">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <kbd className="aether-kbd">↑↓</kbd>

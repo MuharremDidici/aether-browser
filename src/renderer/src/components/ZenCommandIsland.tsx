@@ -130,7 +130,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
 
   const wsColorHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
-    : '#6366f1';
+    : '#2563eb';
   const host = activeTab ? getHostname(activeTab.url) : '';
   const displayLabel = host || (activeTab ? getDisplayTabTitle(activeTab, t) : 'Aether');
   const blockedCount = activeTab?.blockedCount ?? 0;
@@ -192,7 +192,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             />
             <span className="truncate">{displayLabel}</span>
             {blockedCount > 0 && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[9.5px] font-semibold tabular-nums shrink-0">
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold tabular-nums shrink-0">
                 <Shield className="w-2.5 h-2.5" />
                 {blockedCount}
               </span>
@@ -280,18 +280,20 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] h-7 shrink-0">
               <button
                 type="button"
-                aria-label={t('tabs.scrollLeft')}
+                aria-label={t('tabs.previousTab')}
+                title={t('tabs.previousTab')}
                 onClick={() => switchRelativeTab(-1)}
                 className="btn-ghost w-5 h-5"
               >
                 <ChevronLeft className="w-3 h-3" />
               </button>
-              <span className="text-[10.5px] font-mono tabular-nums text-chrome-muted px-1">
+              <span className="text-[11px] font-mono tabular-nums text-chrome-muted px-1">
                 {activeIdx + 1}/{workspaceTabs.length}
               </span>
               <button
                 type="button"
-                aria-label={t('tabs.scrollRight')}
+                aria-label={t('tabs.nextTab')}
+                title={t('tabs.nextTab')}
                 onClick={() => switchRelativeTab(1)}
                 className="btn-ghost w-5 h-5"
               >

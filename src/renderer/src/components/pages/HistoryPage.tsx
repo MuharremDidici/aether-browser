@@ -635,7 +635,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                             );
                           })()}
                         {item.visitCount > 1 && !compact && (
-                          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-mono text-[var(--aether-tonal-teal)] tabular-nums shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono text-[var(--aether-tonal-teal)] tabular-nums shrink-0">
                             {item.visitCount}×
                           </span>
                         )}

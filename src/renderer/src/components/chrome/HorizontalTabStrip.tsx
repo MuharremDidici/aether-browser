@@ -459,7 +459,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
                     {grp.name}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[10px] tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[11px] tabular-nums">
                     {count}
                   </span>
                 </button>
@@ -522,7 +522,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 {grp.name}
               </span>
               {isContinuation && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[10px] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/85 text-chrome-muted font-mono text-[11px] tabular-nums">
                   {segmentTabs.length}
                 </span>
               )}
@@ -609,6 +609,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             nodes.push(
               <div
                 key={islandId}
+                role="group"
+                aria-label={islandKey}
                 className={`relative flex gap-0.5 px-1 shrink-0 ${
                   capsule
                     ? 'items-center py-0.5 rounded-xl border'
@@ -627,7 +629,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   />
                 )}
                 <div
-                  className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] pl-1.5 pr-1 rounded-[8px] text-[10.5px] font-semibold shrink-0 border text-chrome ${
+                  className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] pl-1.5 pr-1 rounded-[8px] text-[11px] font-semibold shrink-0 border text-chrome ${
                     capsule ? '' : 'mb-[4px]'
                   }`}
                   style={{
@@ -946,6 +948,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             <div
               role="tablist"
               aria-orientation="horizontal"
+              aria-label={t('tabs.tabListLabel')}
               onKeyDown={(e) => {
                 if (
                   e.key !== 'ArrowLeft' &&
@@ -993,7 +996,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 aria-label={t('islands.regroupAll')}
                 title={t('islands.regroupAll')}
                 onClick={regroupAllIslands}
-                className={`app-no-drag btn-ghost px-1.5 rounded-lg text-[10px] gap-1 shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+                className={`app-no-drag btn-ghost px-1.5 rounded-lg text-[11px] gap-1 shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
                   capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-7px)] mb-[3px]'
                 }`}
               >

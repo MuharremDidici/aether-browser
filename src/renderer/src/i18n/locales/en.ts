@@ -1497,6 +1497,13 @@ const en: TranslationDictionary = {
   "split.rightPane": "Right pane",
   "split.synthesize": "Synthesize",
   "split.synthesizePrompt": "Compare the left pane ({leftTitle} - {leftUrl}) and right pane ({rightTitle} - {rightUrl}) side by side, highlighting similarities, differences, and a concise synthesis.",
+  "common.loading": "Loading...",
+  "tabs.previousTab": "Previous tab",
+  "tabs.nextTab": "Next tab",
+  "tabs.tabListLabel": "Open tabs",
+  "switcher.autoGroupNone": "No matching domains to group",
+  "settings.searchMatchCount": "{count} matching settings",
+  "settings.searchNoMatches": "No settings match your search.",
 };
 
 export default en;

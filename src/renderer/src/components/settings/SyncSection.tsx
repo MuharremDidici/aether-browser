@@ -449,7 +449,7 @@ export const SyncSection: React.FC<{
         description={t('sync.keyCardDesc')}
         badge={
           <span
-            className={`inline-flex items-center gap-1 text-[10.5px] font-mono font-semibold px-2 py-0.5 rounded-full ${
+            className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full ${
               status.configured
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                 : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
@@ -576,7 +576,7 @@ export const SyncSection: React.FC<{
         description={t('sync.byosCardDesc')}
         badge={
           <span
-            className={`inline-flex items-center gap-1 text-[10.5px] font-mono font-semibold px-2 py-0.5 rounded-full ${
+            className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full ${
               hasSavedEndpoint
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                 : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
@@ -692,7 +692,7 @@ export const SyncSection: React.FC<{
               title={t('sync.collectionsCardTitle')}
               description={t('sync.collectionsCardDesc')}
               badge={
-                <span className="text-[10.5px] font-mono px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]">
                   {t('sync.privacyBadge')}
                 </span>
               }

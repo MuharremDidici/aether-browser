@@ -28,8 +28,15 @@ import {
 import { useI18n } from '../../i18n';
 import { getHostname, isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
+import {
+  clearPrivatePendingAiPrompt,
+  consumePrivatePendingAiPrompt,
+  setPrivatePendingAiPrompt,
+} from '../../utils/pendingAiPrompt';
 import { Checkbox } from '../Checkbox';
 import { SafeMarkdownPreview } from './SafeMarkdownPreview';
+
+export { setPrivatePendingAiPrompt };
 
 const AI_CHAT_STORAGE_KEY = 'aether:ai-chat-history:v1';
 const LEGACY_AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
@@ -47,27 +54,6 @@ const QUICK_PROVIDER_MODELS: Record<string, string[]> = {
   openai: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],
   anthropic: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
 };
-
-let privatePendingPrompt: { text: string; tabId?: string | null } | null = null;
-
-export function setPrivatePendingAiPrompt(prompt: string, tabId?: string | null): void {
-  const trimmed = prompt.trim();
-  privatePendingPrompt = trimmed ? { text: trimmed, tabId } : null;
-}
-
-function consumePrivatePendingAiPrompt(currentTabId?: string | null): string {
-  if (!privatePendingPrompt) return '';
-  if (
-    privatePendingPrompt.tabId != null &&
-    currentTabId != null &&
-    privatePendingPrompt.tabId !== currentTabId
-  ) {
-    return '';
-  }
-  const val = privatePendingPrompt.text;
-  privatePendingPrompt = null;
-  return val;
-}
 
 interface PanelChatMessage extends AiChatMessage {
   kind?: 'chat' | 'summarize';
@@ -366,7 +352,7 @@ export const AiAssistantPanel: React.FC = () => {
     window.addEventListener('aether:ai-prefill', onPrefill);
     return () => {
       window.removeEventListener('aether:ai-prefill', onPrefill);
-      privatePendingPrompt = null;
+      clearPrivatePendingAiPrompt();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -1096,7 +1082,7 @@ export const AiAssistantPanel: React.FC = () => {
                 className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-[16px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-flyout)] p-2.5 space-y-2 text-[11px]"
               >
                 <div className="space-y-1">
-                  <div className="px-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                  <div className="px-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                     {t('ai.provider')}
                   </div>
                   <div className="grid grid-cols-2 gap-1">
@@ -1134,7 +1120,7 @@ export const AiAssistantPanel: React.FC = () => {
                 {provider === 'ollama' && (
                   <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
                     <div className="flex items-center justify-between gap-2 px-1.5">
-                      <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                         {t('ai.localModels')}
                       </span>
                       <button
@@ -1173,7 +1159,7 @@ export const AiAssistantPanel: React.FC = () => {
                         })}
                       </div>
                     ) : (
-                      <div className="px-2 py-1 text-[10.5px] text-chrome-muted">
+                      <div className="px-2 py-1 text-[11px] text-chrome-muted">
                         {loadingModels
                           ? `${t('ai.model')}...`
                           : modelsError || t('ai.noLocalModels')}
@@ -1184,7 +1170,7 @@ export const AiAssistantPanel: React.FC = () => {
 
                 {QUICK_PROVIDER_MODELS[provider] && (
                   <div className="space-y-1 pt-1.5 border-t border-[var(--aether-border)]">
-                    <div className="px-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                    <div className="px-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
                       {t('ai.model')}
                     </div>
                     <div className="space-y-1">
@@ -1245,7 +1231,7 @@ export const AiAssistantPanel: React.FC = () => {
         <div className="flex items-center">
           <span
             data-testid="ai-persistence-indicator"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-medium ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
               isPrivateMode
                 ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]'
                 : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)]'
@@ -1461,7 +1447,7 @@ export const AiAssistantPanel: React.FC = () => {
               }
             />
             {includeContext && activeHost && (
-              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] text-[var(--aether-tonal-teal)] font-mono truncate max-w-[130px] shrink-0">
+              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] text-[var(--aether-tonal-teal)] font-mono truncate max-w-[130px] shrink-0">
                 {t('ai.contextAttached', { host: activeHost })}
               </span>
             )}

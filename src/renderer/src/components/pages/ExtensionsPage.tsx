@@ -106,7 +106,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(({ ext, onToggle,
           ext.permissions.map((perm) => (
             <span
               key={perm}
-              className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[10.5px]"
+              className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[11px]"
             >
               {perm}
             </span>

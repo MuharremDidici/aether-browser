@@ -210,7 +210,7 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
                   <SiteFavicon src={entry.favicon} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{entry.title || entry.url}</div>
-                    <div className="truncate font-mono text-[10px] text-chrome-muted">{entry.url}</div>
+                    <div className="truncate font-mono text-[11px] text-chrome-muted">{entry.url}</div>
                   </div>
                 </button>
               ))

@@ -659,14 +659,14 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         <button
                           type="button"
                           onClick={() => void handleDeleteFolder(f)}
-                          className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[10px] font-semibold"
+                          className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                         >
                           {t('common.confirm')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteFolder(null)}
-                          className="px-1 py-0.5 rounded bg-chrome-elevated text-[10px]"
+                          className="px-1 py-0.5 rounded bg-chrome-elevated text-[11px]"
                         >
                           {t('common.cancel')}
                         </button>

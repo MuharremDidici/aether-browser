@@ -138,7 +138,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
           <div className="font-display text-[11.5px] font-semibold text-chrome truncate">
             {t('vault.inlineTitle')}
           </div>
-          <div className="font-mono text-[10.5px] text-chrome-muted truncate">
+          <div className="font-mono text-[11px] text-chrome-muted truncate">
             {inlineAutofillPrompt.locked ? t('vault.inlineLocked') : inlineAutofillPrompt.origin}
           </div>
         </div>

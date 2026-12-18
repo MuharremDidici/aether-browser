@@ -277,7 +277,7 @@ export const TranslatePopover: React.FC = () => {
           )}
         </form>
 
-        <div className="flex items-start gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[10.5px] text-chrome-muted leading-snug">
+        <div className="flex items-start gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted leading-snug">
           <Info className="w-3.5 h-3.5 text-chrome-muted shrink-0 mt-0.5" />
           <span>{t('translate.externalDisclosure')}</span>
         </div>

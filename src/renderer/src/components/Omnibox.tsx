@@ -41,10 +41,12 @@ import {
   splitUrlForDisplay,
 } from './omnibox/omniboxUtils';
 
+const EMPTY_OMNIBOX_SUGGESTIONS: OmniboxSuggestion[] = [];
+
 export const Omnibox: React.FC<{
   compactIsland?: boolean;
   captionInline?: boolean;
-}> = ({
+}> = React.memo(({
   compactIsland = false,
   captionInline = false,
 }) => {
@@ -312,22 +314,12 @@ export const Omnibox: React.FC<{
     );
   }, [inputValue, settings.customSearchEngines]);
 
-  const suggestions = useMemo(
-    () =>
-      buildOmniboxSuggestions({
-        query: inputValue,
-        bookmarks,
-        tabs,
-        activeTabId,
-        activeWorkspaceId,
-        activeWorkspace,
-        workspaceMap,
-        remoteSuggestions,
-        defaultSearchEngineId: settings.defaultSearchEngineId,
-        customSearchEngines: settings.customSearchEngines,
-      }),
-    [
-      inputValue,
+  const suggestions = useMemo(() => {
+    if (!omniboxDropdownOpen && !isEditing) {
+      return EMPTY_OMNIBOX_SUGGESTIONS;
+    }
+    return buildOmniboxSuggestions({
+      query: inputValue,
       bookmarks,
       tabs,
       activeTabId,
@@ -335,10 +327,23 @@ export const Omnibox: React.FC<{
       activeWorkspace,
       workspaceMap,
       remoteSuggestions,
-      settings.defaultSearchEngineId,
-      settings.customSearchEngines,
-    ]
-  );
+      defaultSearchEngineId: settings.defaultSearchEngineId,
+      customSearchEngines: settings.customSearchEngines,
+    });
+  }, [
+    omniboxDropdownOpen,
+    isEditing,
+    inputValue,
+    bookmarks,
+    tabs,
+    activeTabId,
+    activeWorkspaceId,
+    activeWorkspace,
+    workspaceMap,
+    remoteSuggestions,
+    settings.defaultSearchEngineId,
+    settings.customSearchEngines,
+  ]);
 
   const inlineAutofill = useMemo(() => {
     const q = inputValue;
@@ -930,7 +935,7 @@ export const Omnibox: React.FC<{
             className={`inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] shrink-0 ${
               captionInline || compactIsland
                 ? 'w-5 h-5'
-                : 'gap-1 h-5 px-2 text-[10.5px] font-semibold'
+                : 'gap-1 h-5 px-2 text-[11px] font-semibold'
             }`}
           >
             <EyeOff className="w-3 h-3 text-[var(--aether-private-fg)] shrink-0" />
@@ -1174,4 +1179,6 @@ export const Omnibox: React.FC<{
       )}
     </div>
   );
-};
+});
+
+Omnibox.displayName = 'Omnibox';

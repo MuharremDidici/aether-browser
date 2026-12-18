@@ -109,7 +109,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
 
       <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-4">
         <section>
-          <div className="px-1 mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="px-1 mb-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('shell.workspaceDock')}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -141,7 +141,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                     <div className="text-[11.5px] font-medium truncate">
                       {getLocalizedWorkspaceName(ws, t)}
                     </div>
-                    <div className="font-mono tabular-nums text-[10px] text-chrome-muted">{count}</div>
+                    <div className="font-mono tabular-nums text-[11px] text-chrome-muted">{count}</div>
                   </div>
                 </button>
               );
@@ -151,7 +151,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
 
         <section>
           <div className="flex items-center justify-between px-1 mb-1.5">
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {t('glassDrawer.openTabs')} (<span className="tabular-nums">{workspaceTabs.length}</span>)
             </span>
             <button
@@ -209,7 +209,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                         {displayTitle}
                       </span>
                       {subtitle && subtitle !== displayTitle && (
-                        <span className="block font-mono text-[10px] text-chrome-muted truncate">
+                        <span className="block font-mono text-[11px] text-chrome-muted truncate">
                           {subtitle}
                         </span>
                       )}
@@ -235,7 +235,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
         </section>
 
         <section>
-          <div className="flex items-center gap-1.5 px-1 mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="flex items-center gap-1.5 px-1 mb-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             <BookOpen className="w-3 h-3" />
             <span>{t('glassDrawer.readingList')}</span>
           </div>
@@ -259,14 +259,14 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   }}
                   className="w-full flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
                 >
-                  <span className="mt-0.5 text-[10px] text-[var(--aether-tonal-teal)] shrink-0">
+                  <span className="mt-0.5 text-[11px] text-[var(--aether-tonal-teal)] shrink-0">
                     {item.isRead ? '✓' : '•'}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[11.5px] font-medium text-chrome truncate">
                       {item.title || getHostname(item.url)}
                     </span>
-                    <span className="block font-mono text-[10px] text-chrome-muted truncate">
+                    <span className="block font-mono text-[11px] text-chrome-muted truncate">
                       {getHostname(item.url)}
                     </span>
                   </span>

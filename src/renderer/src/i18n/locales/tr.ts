@@ -1497,6 +1497,13 @@ const tr: TranslationDictionary = {
   "split.rightPane": "Sağ bölme",
   "split.synthesize": "Sentezle",
   "split.synthesizePrompt": "Sol bölmedeki ({leftTitle} - {leftUrl}) ve sağ bölmedeki ({rightTitle} - {rightUrl}) sayfaları yan yana karşılaştır; ortak noktaları, farkları ve temel çıkarımı özetle.",
+  "common.loading": "Yükleniyor...",
+  "tabs.previousTab": "Önceki sekme",
+  "tabs.nextTab": "Sonraki sekme",
+  "tabs.tabListLabel": "Açık sekmeler",
+  "switcher.autoGroupNone": "Gruplanacak eşleşen alan adı yok",
+  "settings.searchMatchCount": "{count} eşleşen ayar",
+  "settings.searchNoMatches": "Aramanızla eşleşen ayar bulunamadı.",
 };
 
 export default tr;

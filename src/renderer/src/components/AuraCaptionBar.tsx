@@ -14,6 +14,7 @@ import { Omnibox } from './Omnibox';
 import {
   DownloadsBadgeButton,
   FocusTimerPill,
+  getControlCenterDotClass,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -50,20 +51,14 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const isControlOpen = activePopover === 'control-center';
   const isWorkspaceOpen = activePopover === 'workspace';
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
-  const isEcoSurface = ecoReducedMotion;
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
-  const controlDotClass =
-    tunnelStatus.state === 'error'
-      ? 'bg-[var(--aether-danger-fg)]'
-      : !settings.shield.enabled
-        ? 'bg-[var(--aether-warning-fg)]'
-        : tunnelStatus.mode !== 'off'
-          ? tunnelStatus.state === 'connecting'
-            ? `bg-[var(--aether-warning-fg)] ${ecoReducedMotion ? '' : 'animate-pulse'}`
-            : 'bg-[var(--aether-info-fg)]'
-          : settings.eco.mode === 'ultra-eco'
-            ? 'bg-[var(--aether-warning-fg)]'
-            : 'bg-[var(--aether-success-fg)]';
+  const controlDotClass = getControlCenterDotClass(
+    settings.shield.enabled,
+    tunnelStatus.mode,
+    tunnelStatus.state,
+    settings.eco?.mode,
+    ecoReducedMotion
+  );
 
   return (
     <header
@@ -119,7 +114,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             aria-selected={!visualSwitcherOpen}
             onClick={() => setVisualSwitcherOpen(false)}
             title={t('shell.viewActivePage')}
-            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
+            className={`h-5 px-2 rounded-[5px] text-[11px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
               !visualSwitcherOpen
                 ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
                 : 'text-chrome-muted hover:text-chrome'
@@ -134,7 +129,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             aria-selected={visualSwitcherOpen}
             onClick={() => setVisualSwitcherOpen(true)}
             title={t('shell.viewTabManagement')}
-            className={`h-5 px-2 rounded-[5px] text-[10.5px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
+            className={`h-5 px-2 rounded-[5px] text-[11px] font-medium inline-flex items-center gap-1 leading-none transition-[background-color,color] ${
               visualSwitcherOpen
                 ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
                 : 'text-chrome-muted hover:text-chrome'
@@ -155,10 +150,10 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
           aria-label={t('controlCenter.title')}
           title={t('controlCenter.title')}
           aria-expanded={isControlOpen}
-          className={`h-6 px-2 md:px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 leading-none transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+          className={`h-6 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 leading-none transition-[background-color,color,transform] active:scale-[0.97] ${
             isControlOpen
-              ? 'bg-accent-soft border-accent/50 text-accent'
-              : `${isEcoSurface ? 'bg-chrome-surface' : 'aether-glass'} border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong`
+              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
+              : `${ecoReducedMotion ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]' : 'aether-glass'} text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]`
           }`}
         >
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`} />

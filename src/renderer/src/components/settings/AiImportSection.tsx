@@ -406,7 +406,7 @@ export const AiAssistantSection: React.FC<{
                 <div className="pt-1 space-y-1">
                   {ollamaModels.length > 0 ? (
                     <>
-                      <span className="block text-[10px] text-chrome-muted">
+                      <span className="block text-[11px] text-chrome-muted">
                         {t('ai.localModels')}
                       </span>
                       <div className="flex flex-wrap gap-1.5">

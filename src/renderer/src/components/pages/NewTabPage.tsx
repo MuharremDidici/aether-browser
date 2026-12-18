@@ -66,7 +66,7 @@ import { NtpCustomizer } from './newtab/NtpCustomizer';
 import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
 import { NtpBentoGrid } from './newtab/NtpBentoGrid';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
-import { setPrivatePendingAiPrompt } from '../panels/AiAssistantPanel';
+import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
 import {
   BACKDROP_KEY,
   BACKDROPS,
@@ -780,7 +780,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                 className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-full border transition-[border-color,box-shadow,background-color] ${
                   isPrivateMode
                     ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
-                    : '!bg-[var(--aether-tonal-surface-low)] !bg-none border-transparent focus-within:!bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
+                    : 'border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
                 }`}
               >
                 <div ref={enginePickerRef} className="relative shrink-0">
@@ -822,7 +822,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                             }`}
                           >
                             <span className="truncate">{eng.name}</span>
-                            <span className="text-[10.5px] font-mono text-chrome-muted">
+                            <span className="text-[11px] font-mono text-chrome-muted">
                               !{eng.keyword}
                             </span>
                           </button>
@@ -1111,7 +1111,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
                         </select>
                       )}
                       {noteSaved && (
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-medium">
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-medium">
                           {t('notes.saved')}
                         </span>
                       )}

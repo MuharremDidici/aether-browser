@@ -569,7 +569,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
         ariaLabel={openFolder ?? t('bookmarks.folder')}
       >
         <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
-          <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {openFolder} ({folderBookmarks.length})
           </div>
           {folderBookmarks.length === 0 ? (
@@ -619,7 +619,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
         ariaLabel={t('bookmarks.more')}
       >
         <div className="p-1.5 space-y-0.5 text-[12px] text-chrome">
-          <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+          <div className="px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
             {t('bookmarks.more')} ({totalOverflowCount})
           </div>
           {overflowBookmarks.map((bm) => (

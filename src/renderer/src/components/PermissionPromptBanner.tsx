@@ -104,6 +104,8 @@ export const PermissionPromptBanner: React.FC = () => {
   return (
     <div
       role="alertdialog"
+      aria-live="polite"
+      aria-atomic="true"
       aria-labelledby={titleId}
       aria-describedby={descId}
       data-aether-permission-banner="true"
@@ -123,7 +125,7 @@ export const PermissionPromptBanner: React.FC = () => {
             {pendingCount > 1 && (
               <span
                 title={t('permissions.pendingCount', { count: pendingCount })}
-                className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10px] font-semibold tabular-nums shrink-0"
+                className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold tabular-nums shrink-0"
               >
                 1 / {pendingCount}
               </span>

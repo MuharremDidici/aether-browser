@@ -319,7 +319,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
               <div className="flex items-center gap-2 font-semibold text-chrome">
                 <Shield className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                 <span>{t('tunnel.title')}</span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[10.5px] font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold">
                   {activeTunnelModeLabel}
                 </span>
               </div>
