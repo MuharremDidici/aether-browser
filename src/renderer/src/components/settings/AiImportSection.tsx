@@ -3,6 +3,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Cpu,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -15,7 +16,6 @@ import {
   RefreshCw,
   Save,
   ShieldOff,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { DEFAULT_SIDEBAR_APPS } from '@shared/constants';
@@ -398,7 +398,7 @@ export const AiAssistantSection: React.FC<{
                 id: 'pilot' as AiPosture,
                 title: t('pilot.posturePilot'),
                 desc: t('pilot.posturePilotDesc'),
-                icon: <Sparkles className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />,
+                icon: <Cpu className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />,
               },
             ] as const
           ).map((opt) => {

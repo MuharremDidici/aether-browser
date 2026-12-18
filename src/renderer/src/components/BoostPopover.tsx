@@ -9,7 +9,6 @@ import {
   Moon,
   Plus,
   RotateCcw,
-  Sparkles,
   Sun,
   Type,
   Undo2,
@@ -579,7 +578,7 @@ export const BoostPopover: React.FC = () => {
             }`}
           >
             <div className="aether-section-label flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
+              <Wand2 className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
               <span>{t('boost.generateAi')}</span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -608,7 +607,7 @@ export const BoostPopover: React.FC = () => {
                 {generatingAi ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Wand2 className="w-3.5 h-3.5" />
                 )}
                 <span>{t('boost.generateAi')}</span>
               </button>

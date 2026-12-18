@@ -10,7 +10,6 @@ import {
   Plus,
   RotateCcw,
   Sliders,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -1034,7 +1033,7 @@ export const ThemeAppearanceSection: React.FC<{
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Sparkles className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
+                    <Sliders className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
                     <span className="text-[12.5px] font-semibold text-chrome truncate">
                       {mod.name}
                     </span>

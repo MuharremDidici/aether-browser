@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Check,
   CheckCircle2,
   Cpu,
@@ -10,7 +11,6 @@ import {
   Loader2,
   Minimize2,
   Shield,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import { AetherMonogram } from './chrome/AetherMonogram';
@@ -165,7 +165,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       case 'gamer':
         return <Cpu className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />;
       case 'ai-studio':
-        return <Sparkles className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />;
+        return <Bot className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />;
       default:
         return <Minimize2 className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />;
     }
