@@ -311,8 +311,7 @@ impl PlatformResourceGovernor for LinuxResourceGovernor {
             }
             if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
                 let (total_mb, avail_mb) = crate::telemetry::parse_proc_meminfo(&meminfo)?;
-                if total_mb > 0 {
-                    let avail_pct = (avail_mb * 100) / total_mb;
+                if let Some(avail_pct) = avail_mb.saturating_mul(100).checked_div(total_mb) {
                     return Ok(if avail_pct <= 8 {
                         MemoryPressure::Critical
                     } else if avail_pct <= 20 {
