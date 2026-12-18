@@ -1806,10 +1806,65 @@ impl BrowserEngine {
                 };
                 Ok(json!({ "ok": ok }))
             }
+            "media:redock-pip" => {
+                let tab_id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    arg_str(args, 0)
+                };
+                if let Some((workspace_id, _needs_switch)) =
+                    plan_redock_pip(&self.tabs, &self.active_workspace_id, &tab_id)
+                {
+                    if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        webview2_hooks::toggle_pip_for_tab(
+                            wv,
+                            tab_id.clone(),
+                            false,
+                            self.proxy.clone(),
+                        );
+                    }
+                    self.on_tab_media_state_changed(&tab_id, false);
+                    if window.is_minimized() {
+                        window.set_minimized(false);
+                    }
+                    if !window.is_visible() {
+                        window.set_visible(true);
+                    }
+                    window.set_focus();
+                    self.activate_tab(&tab_id, window);
+                    Ok(json!({
+                        "ok": true,
+                        "tabId": tab_id,
+                        "workspaceId": workspace_id,
+                    }))
+                } else {
+                    Ok(json!({
+                        "ok": false,
+                        "error": "Tab not found",
+                    }))
+                }
+            }
             _ => return None,
         };
         Some(res)
     }
+}
+
+/// Resolves the target tab's workspace and whether a workspace switch is needed for `media:redock-pip`.
+pub(crate) fn plan_redock_pip(
+    tabs: &[aether_core::models::Tab],
+    active_workspace_id: &str,
+    tab_id: &str,
+) -> Option<(String, bool)> {
+    if tab_id.trim().is_empty() {
+        return None;
+    }
+    let tab = tabs.iter().find(|t| t.id == tab_id)?;
+    let needs_switch = !tab.workspace_id.is_empty() && tab.workspace_id != active_workspace_id;
+    Some((tab.workspace_id.clone(), needs_switch))
 }
 
 #[cfg(test)]
@@ -2176,5 +2231,50 @@ mod tests {
         drop(g3);
         drop(g4);
         assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn redock_pip_plan_identifies_workspace_switch_and_missing_tab() {
+        use super::plan_redock_pip;
+        use aether_core::models::Tab;
+
+        let make_tab = |id: &str, ws: &str, url: &str| -> Tab {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "url": url,
+                "title": "Test",
+                "favicon": "",
+                "isLoading": false,
+                "canGoBack": false,
+                "canGoForward": false,
+                "isPinned": false,
+                "isMuted": false,
+                "isAudible": false,
+                "isHibernated": false,
+                "groupId": null,
+                "workspaceId": ws,
+                "memoryKb": 1024,
+                "cpuPercent": 0.0,
+                "lastActiveAt": 1000,
+                "isPrivate": false,
+                "zoomFactor": 1.0
+            }))
+            .expect("valid tab json")
+        };
+
+        let tabs = vec![
+            make_tab("t1", "ws-a", "https://example.com"),
+            make_tab("t2", "ws-b", "https://video.example"),
+        ];
+        assert_eq!(
+            plan_redock_pip(&tabs, "ws-a", "t2"),
+            Some(("ws-b".to_string(), true))
+        );
+        assert_eq!(
+            plan_redock_pip(&tabs, "ws-a", "t1"),
+            Some(("ws-a".to_string(), false))
+        );
+        assert_eq!(plan_redock_pip(&tabs, "ws-a", "missing"), None);
+        assert_eq!(plan_redock_pip(&tabs, "ws-a", ""), None);
     }
 }

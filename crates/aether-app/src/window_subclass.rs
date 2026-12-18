@@ -13,7 +13,16 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
-use tao::window::Window;
+use tao::event_loop::EventLoopProxy;
+use tao::window::{Window, WindowId};
+
+/// Win32 global hotkey identifier (`0xAE74`) used by `RegisterHotKey` / `UnregisterHotKey`.
+pub const GLOBAL_LAUNCHER_HOTKEY_ID: i32 = 0xAE74;
+
+#[inline]
+pub(crate) fn is_global_launcher_hotkey_wparam(wparam: usize) -> bool {
+    wparam == GLOBAL_LAUNCHER_HOTKEY_ID as usize
+}
 
 /// Monitor bounds (`rcMonitor` in virtual screen physical pixels) recorded while a window is fullscreen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +210,7 @@ pub(crate) fn should_expire_single_tab_drag(
 
 thread_local! {
     static ACTIVE_WIN_MGR: RefCell<Option<Rc<RefCell<WindowManagerState>>>> = const { RefCell::new(None) };
+    static GLOBAL_EVENT_PROXY: RefCell<Option<EventLoopProxy<UserEvent>>> = const { RefCell::new(None) };
     #[cfg(target_os = "windows")]
     static FULLSCREEN_STATE: RefCell<HashMap<isize, FullscreenWindowRecord>> = RefCell::new(HashMap::new());
     #[cfg(target_os = "windows")]
@@ -215,6 +225,8 @@ thread_local! {
     static STARTING_NATIVE_DRAG: Cell<bool> = const { Cell::new(false) };
     #[cfg(target_os = "windows")]
     static PENDING_DRAG_START_HWND: Cell<isize> = const { Cell::new(0) };
+    #[cfg(target_os = "windows")]
+    static GLOBAL_HOTKEY_OWNER_HWND: Cell<isize> = const { Cell::new(0) };
 }
 
 /// Returns `true` when `WM_NCCALCSIZE` (`wparam != 0`) should return `0` directly for a
@@ -224,6 +236,10 @@ pub fn should_bypass_nccalcsize_for_fullscreen(wparam_nonzero: bool, is_fullscre
 }
 
 pub fn register_active_window_manager(mgr: Rc<RefCell<WindowManagerState>>) {
+    let proxy = mgr.borrow().proxy.clone();
+    GLOBAL_EVENT_PROXY.with(|slot| {
+        *slot.borrow_mut() = Some(proxy);
+    });
     ACTIVE_WIN_MGR.with(|slot| {
         *slot.borrow_mut() = Some(mgr);
     });
@@ -245,19 +261,21 @@ mod imp {
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, ReleaseCapture, VK_ESCAPE,
+        GetAsyncKeyState, RegisterHotKey, ReleaseCapture, UnregisterHotKey, MOD_CONTROL,
+        MOD_NOREPEAT, MOD_SHIFT, VK_ESCAPE, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList2, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetClientRect, GetWindow, GetWindowLongW, IsChild, IsWindow, IsWindowVisible,
-        IsZoomed, PostMessageW, SetWindowLongW, SetWindowPos, GA_ROOT, GWL_STYLE, GW_CHILD,
-        HTCAPTION, HTTRANSPARENT, HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CANCELMODE,
-        WM_CAPTURECHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-        WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-        WM_SETFOCUS, WM_WINDOWPOSCHANGING, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
+        GetAncestor, GetClientRect, GetWindow, GetWindowLongW, IsChild, IsIconic, IsWindow,
+        IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+        ShowWindow, GA_ROOT, GWL_STYLE, GW_CHILD, HTCAPTION, HTTRANSPARENT, HWND_TOP, MINMAXINFO,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SW_RESTORE, SW_SHOW, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
+        WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KILLFOCUS, WM_MOVING,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETFOCUS,
+        WM_WINDOWPOSCHANGING, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
     };
 
     const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
@@ -424,8 +442,98 @@ mod imp {
         });
     }
 
+    fn unregister_hotkey_for_owner_hwnd(raw: isize) {
+        if raw != 0 {
+            unsafe {
+                let _ = UnregisterHotKey(Some(HWND(raw as *mut _)), GLOBAL_LAUNCHER_HOTKEY_ID);
+            }
+            GLOBAL_HOTKEY_OWNER_HWND.with(|slot| {
+                if slot.get() == raw {
+                    slot.set(0);
+                }
+            });
+        }
+    }
+
+    /// Registers or unregisters the opt-in Win32 global launcher hotkey (`Ctrl+Shift+Space`).
+    /// Gracefully ignores conflicts when another application already owns the system hotkey.
+    pub fn sync_global_launcher_hotkey(window: &Window, enabled: bool) -> bool {
+        let raw = window.hwnd();
+        if raw == 0 {
+            return false;
+        }
+        let prev_owner = GLOBAL_HOTKEY_OWNER_HWND.with(|slot| slot.get());
+        if !enabled {
+            if prev_owner != 0 {
+                unregister_hotkey_for_owner_hwnd(prev_owner);
+            }
+            return false;
+        }
+        if prev_owner == raw {
+            return true;
+        }
+        if prev_owner != 0 {
+            let still_alive = unsafe { IsWindow(Some(HWND(prev_owner as *mut _))).as_bool() };
+            if still_alive {
+                return true;
+            }
+            unregister_hotkey_for_owner_hwnd(prev_owner);
+        }
+        let hwnd = HWND(raw as *mut _);
+        let registered = unsafe {
+            RegisterHotKey(
+                Some(hwnd),
+                GLOBAL_LAUNCHER_HOTKEY_ID,
+                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                VK_SPACE.0 as u32,
+            )
+            .is_ok()
+        };
+        if registered {
+            GLOBAL_HOTKEY_OWNER_HWND.with(|slot| slot.set(raw));
+        } else {
+            eprintln!(
+                "[aether] global launcher hotkey Ctrl+Shift+Space unavailable (likely held by another app)"
+            );
+        }
+        registered
+    }
+
+    /// Unregisters any active Win32 global launcher hotkey owned by this thread.
+    pub fn unregister_global_launcher_hotkey() {
+        let prev_owner = GLOBAL_HOTKEY_OWNER_HWND.with(|slot| slot.get());
+        if prev_owner != 0 {
+            unregister_hotkey_for_owner_hwnd(prev_owner);
+        }
+    }
+
+    fn dispatch_global_launcher_hotkey(raw_hwnd: isize) {
+        let mut target_wid: Option<WindowId> = None;
+        ACTIVE_WIN_MGR.with(|slot| {
+            if let Some(ref arc) = *slot.borrow() {
+                if let Ok(mgr) = arc.try_borrow() {
+                    target_wid = mgr
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                        .map(|(&wid, _)| wid);
+                }
+            }
+        });
+        GLOBAL_EVENT_PROXY.with(|slot| {
+            if let Some(ref proxy) = *slot.borrow() {
+                let _ = proxy.send_event(UserEvent::OpenCommandPalette {
+                    window_id: target_wid,
+                });
+            }
+        });
+    }
+
     pub fn clear_window_subclass_state(window: &Window) {
         let raw = window.hwnd();
+        if GLOBAL_HOTKEY_OWNER_HWND.with(|slot| slot.get()) == raw {
+            unregister_hotkey_for_owner_hwnd(raw);
+        }
         FULLSCREEN_STATE.with(|map| {
             map.borrow_mut().remove(&raw);
         });
@@ -891,8 +999,26 @@ mod imp {
                     }
                 });
             }
+            WM_HOTKEY => {
+                if super::is_global_launcher_hotkey_wparam(wparam.0) {
+                    let raw = hwnd.0 as isize;
+                    unsafe {
+                        if IsIconic(hwnd).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        } else if !IsWindowVisible(hwnd).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_SHOW);
+                        }
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    dispatch_global_launcher_hotkey(raw);
+                    return LRESULT(0);
+                }
+            }
             WM_NCDESTROY => {
                 let raw = hwnd.0 as isize;
+                if GLOBAL_HOTKEY_OWNER_HWND.with(|slot| slot.get()) == raw {
+                    unregister_hotkey_for_owner_hwnd(raw);
+                }
                 FULLSCREEN_STATE.with(|map| {
                     map.borrow_mut().remove(&raw);
                 });
@@ -1139,6 +1265,10 @@ mod imp {
     pub fn start_native_window_drag(window: &Window) {
         let _ = window.drag_window();
     }
+    pub fn sync_global_launcher_hotkey(_window: &Window, _enabled: bool) -> bool {
+        false
+    }
+    pub fn unregister_global_launcher_hotkey() {}
 }
 
 pub use imp::{
@@ -1146,7 +1276,8 @@ pub use imp::{
     install_frameless_subclasses, is_window_fullscreen, is_window_hwnd, is_window_in_native_drag,
     prepare_borderless_fullscreen, refresh_fullscreen_bounds_if_monitor_changed,
     set_window_max_button_rect, start_native_window_drag, subclass_tab_webview_child,
-    sync_borderless_fullscreen_bounds,
+    sync_borderless_fullscreen_bounds, sync_global_launcher_hotkey,
+    unregister_global_launcher_hotkey,
 };
 
 #[cfg(test)]
@@ -1438,5 +1569,14 @@ mod tests {
             Duration::from_secs(30),
             Duration::from_secs(10)
         ));
+    }
+
+    #[test]
+    fn global_launcher_hotkey_id_and_wparam_match() {
+        use super::{is_global_launcher_hotkey_wparam, GLOBAL_LAUNCHER_HOTKEY_ID};
+        assert_eq!(GLOBAL_LAUNCHER_HOTKEY_ID, 0xAE74);
+        assert!(is_global_launcher_hotkey_wparam(0xAE74));
+        assert!(!is_global_launcher_hotkey_wparam(0xAE75));
+        assert!(!is_global_launcher_hotkey_wparam(0));
     }
 }

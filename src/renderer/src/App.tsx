@@ -17,6 +17,7 @@ import {
   useAppUpdate,
   useAutofillOverlay,
   useBookmarksActions,
+  useBoosts,
   useCapabilities,
   useCutoutVersion,
   useOmniboxOverlay,
@@ -368,7 +369,7 @@ const ShellBannersRegion: React.FC<{ edgeToEdge: boolean }> = React.memo(({ edge
 ShellBannersRegion.displayName = 'ShellBannersRegion';
 
 /** Isolated shortcut & keydown dispatcher using TabsRefContext and BookmarksActionsContext. */
-const ShellShortcutController: React.FC = React.memo(() => {
+export const ShellShortcutController: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
@@ -902,9 +903,48 @@ const ShellShortcutController: React.FC = React.memo(() => {
   };
 
   // Subscribe to shortcuts forwarded by native Rust WebView2 or mouse gestures
+  const { boosts, updateSiteBoost } = useBoosts();
+  const boostsRef = useRef(boosts);
+  boostsRef.current = boosts;
+  const updateSiteBoostRef = useRef(updateSiteBoost);
+  updateSiteBoostRef.current = updateSiteBoost;
+
   useEffect(() => {
     const unsubIpc = api.on.shortcutTriggered((shortcutId) => {
       void runShortcutRef.current(shortcutId);
+    });
+    const unsubOpenCmdPalette = api.on.openCommandPalette?.(() => {
+      setCommandPaletteOpen(true);
+    });
+    const unsubZapper = api.on.zapperSelected?.((payload) => {
+      if (payload.origin && payload.selector) {
+        const cur = boostsRef.current[payload.origin];
+        const existing = cur?.hiddenSelectors ?? [];
+        if (!existing.includes(payload.selector)) {
+          const nextSelectors = payload.config?.hiddenSelectors
+            ? Array.from(new Set([...existing, ...payload.config.hiddenSelectors]))
+            : [...existing, payload.selector];
+          void updateSiteBoostRef
+            .current(
+              payload.origin,
+              {
+                enabled: true,
+                forceDark: cur?.forceDark ?? false,
+                fontScale: cur?.fontScale ?? 100,
+                sepiaTint: cur?.sepiaTint ?? false,
+                grayscale: cur?.grayscale ?? false,
+                hideImages: cur?.hideImages ?? false,
+                readerTint: cur?.readerTint ?? 'none',
+                customCss: cur?.customCss ?? '',
+                ...cur,
+                ...(payload.config ?? {}),
+                hiddenSelectors: nextSelectors,
+              },
+              payload.tabId
+            )
+            .catch(() => {});
+        }
+      }
     });
     const onCustomShortcut = (ev: Event) => {
       const id = (ev as CustomEvent<string>).detail;
@@ -915,9 +955,11 @@ const ShellShortcutController: React.FC = React.memo(() => {
     window.addEventListener('aether:run-shortcut', onCustomShortcut);
     return () => {
       unsubIpc();
+      unsubOpenCmdPalette?.();
+      unsubZapper?.();
       window.removeEventListener('aether:run-shortcut', onCustomShortcut);
     };
-  }, [api]);
+  }, [api, setCommandPaletteOpen]);
 
   const comboToActionMap = useMemo(() => {
     const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);

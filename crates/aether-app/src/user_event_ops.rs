@@ -425,6 +425,20 @@ pub(crate) fn handle_user_event_ops(
                 bw.engine.on_tab_media_state_changed(&tab_id, is_pip);
             }
         }
+        UserEvent::ZapperElementSelected {
+            tab_id,
+            selector,
+            stopped,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine
+                    .on_zapper_element_selected(&tab_id, selector, stopped);
+            }
+        }
         UserEvent::TabWindowCloseRequested(tab_id) => {
             if let Some(bw) = state
                 .windows

@@ -84,6 +84,40 @@ export const BoostPopover: React.FC = () => {
   const pendingCssRef = useRef<{ origin: string; config: SiteBoostConfig; tabId: string | null } | null>(null);
   const updateSiteBoostRef = useRef(updateSiteBoost);
   updateSiteBoostRef.current = updateSiteBoost;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+
+  useEffect(() => {
+    const unsub = api.on.zapperSelected?.((payload) => {
+      if (payload.stopped) {
+        setZapperActive(false);
+      }
+      if (payload.origin && payload.origin === origin && payload.selector) {
+        const cur = currentRef.current;
+        const existing = cur.hiddenSelectors ?? [];
+        if (!existing.includes(payload.selector)) {
+          const nextSelectors = payload.config?.hiddenSelectors
+            ? Array.from(new Set([...existing, ...payload.config.hiddenSelectors]))
+            : [...existing, payload.selector];
+          void updateSiteBoostRef
+            .current(
+              origin,
+              {
+                ...cur,
+                ...(payload.config ?? {}),
+                enabled: true,
+                hiddenSelectors: nextSelectors,
+              },
+              activeTabId
+            )
+            .catch(() => {});
+        }
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [api, origin, activeTabId]);
 
   useEffect(() => {
     const originChanged = prevOriginRef.current !== origin;
@@ -177,6 +211,14 @@ export const BoostPopover: React.FC = () => {
     if (!origin) return;
     const next = !zapperActive;
     setZapperActive(next);
+    if (next) {
+      void api.boosts.startZapper?.(activeTabId ?? undefined).catch(() => {
+        setZapperActive(false);
+        showToast(t('common.actionFailed'), 'error');
+      });
+    } else {
+      void api.boosts.stopZapper?.(activeTabId ?? undefined).catch(() => {});
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('aether:boost-zapper-toggle', {

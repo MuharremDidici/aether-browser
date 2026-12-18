@@ -518,6 +518,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
     aiStreamChunk: new Set<(p: AiStreamChunkPayload) => void>(),
     aiStreamDone: new Set<(p: AiStreamDonePayload) => void>(),
     syncStatus: new Set<(s: SyncStatus) => void>(),
+    openCommandPalette: new Set<(p?: { source?: string }) => void>(),
+    zapperSelected: new Set<
+      (p: {
+        tabId: string;
+        origin: string;
+        selector: string;
+        stopped?: boolean;
+        config?: SiteBoostConfig;
+      }) => void
+    >(),
   };
   let syncStatus: SyncStatus = {
     configured: false,
@@ -2915,6 +2925,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
       },
       async apply() {},
+      async startZapper() {
+        return { ok: true, active: true };
+      },
+      async stopZapper() {
+        return { ok: true, active: false };
+      },
     },
     readingList: {
       async list() {
@@ -3136,50 +3152,70 @@ export function createPreviewFallbackAPI(): AetherAPI {
         };
       },
     },
-    media: {
-      async list() {
-        return tabs
-          .filter((t) => t.isAudible || t.isMuted)
-          .map((t) => ({
-            tabId: t.id,
-            title: t.title,
-            url: t.url,
-            favicon: t.favicon,
-            isAudible: t.isAudible,
-            isMuted: t.isMuted,
-            isPaused: Boolean(t.mediaPaused),
-            workspaceId: t.workspaceId,
-          }));
-      },
-      async control(tabId, action) {
-        const exists = tabs.some((t) => t.id === tabId);
-        if (!exists) return { ok: false };
-        if (action === 'mute' || action === 'unmute') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
-          );
-          emitTabs();
-        } else if (action === 'play') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, mediaPaused: false, isAudible: true } : t
-          );
-          emitTabs();
-        } else if (action === 'pause') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, mediaPaused: true, isAudible: false } : t
-          );
-          emitTabs();
-        } else if (action === 'toggle') {
-          tabs = tabs.map((t) => {
-            if (t.id !== tabId) return t;
-            const nextPaused = !t.mediaPaused;
-            return { ...t, mediaPaused: nextPaused, isAudible: !nextPaused };
-          });
-          emitTabs();
-        }
-        return { ok: true };
-      },
-    },
+    media: (() => {
+      const mediaApi: AetherAPI['media'] = {
+        async list() {
+          return tabs
+            .filter((t) => t.isAudible || t.isMuted)
+            .map((t) => ({
+              tabId: t.id,
+              title: t.title,
+              url: t.url,
+              favicon: t.favicon,
+              isAudible: t.isAudible,
+              isMuted: t.isMuted,
+              isPaused: Boolean(t.mediaPaused),
+              workspaceId: t.workspaceId,
+            }));
+        },
+        async control(tabId, action) {
+          const exists = tabs.some((t) => t.id === tabId);
+          if (!exists) return { ok: false };
+          if (action === 'mute' || action === 'unmute') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
+            );
+            emitTabs();
+          } else if (action === 'play') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, mediaPaused: false, isAudible: true } : t
+            );
+            emitTabs();
+          } else if (action === 'pause') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, mediaPaused: true, isAudible: false } : t
+            );
+            emitTabs();
+          } else if (action === 'toggle') {
+            tabs = tabs.map((t) => {
+              if (t.id !== tabId) return t;
+              const nextPaused = !t.mediaPaused;
+              return { ...t, mediaPaused: nextPaused, isAudible: !nextPaused };
+            });
+            emitTabs();
+          }
+          return { ok: true };
+        },
+        async redockPip(tabId) {
+          await mediaApi.control(tabId, 'pip');
+          const target = tabs.find((t) => t.id === tabId);
+          if (target) {
+            if (target.workspaceId && target.workspaceId !== activeWorkspaceId) {
+              activeWorkspaceId = target.workspaceId;
+              emitWorkspaces();
+            }
+            activeTabId = target.id;
+            emitTabs();
+          }
+          return {
+            ok: Boolean(target),
+            tabId,
+            workspaceId: target?.workspaceId,
+          };
+        },
+      };
+      return mediaApi;
+    })(),
     ai: {
       async chat(messages, options, draftConfig) {
         const last = messages[messages.length - 1]?.content ?? '';
@@ -3683,10 +3719,62 @@ export function createPreviewFallbackAPI(): AetherAPI {
           ...syncStatus,
           tier,
           byocProvider: tier === 'tier2-byoc' ? (config?.byocProvider ?? 'onedrive') : null,
+          ...(config?.byocPath !== undefined ? { byocPath: config.byocPath } : {}),
           ...(config?.endpointUrl !== undefined ? { endpointUrl: config.endpointUrl } : {}),
-        };
+        } as SyncStatus;
         emitSyncStatus();
         return { ...syncStatus };
+      },
+      async byocPickFolder(initialDir?: string): Promise<FolderPickResult> {
+        const chosen = initialDir?.trim() || 'C:\\Users\\Demo\\OneDrive\\Apps\\Aether';
+        syncStatus = {
+          ...syncStatus,
+          tier: 'tier2-byoc',
+          byocPath: chosen,
+        } as SyncStatus;
+        emitSyncStatus();
+        return { canceled: false, path: chosen };
+      },
+      async byocSyncNow(folderPath?: string) {
+        const resolved =
+          folderPath?.trim() ||
+          ((syncStatus as SyncStatus & { byocPath?: string }).byocPath ?? '');
+        if (!resolved) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'No BYOC sync folder configured. Choose a folder first.',
+            status: { ...syncStatus },
+          };
+        }
+        if (!syncStatus.configured) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Configure a Sync Passphrase or Recovery Code first.',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          tier: 'tier2-byoc',
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: { bookmarks: bookmarks.length, settings: 0, workspaces: 0, readingList: 0 },
+          filePath: resolved,
+          deltasPulled: 0,
+          deltaPushed: 'AetherSyncV2/deltas/preview-device-1/0001.delta.enc',
+          checkpointApplied: null,
+          status: { ...syncStatus },
+        };
       },
     },
     pilot: {
@@ -3899,6 +3987,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
       shieldBlockedRequest: noopUnsub,
       findInPageResult: noopUnsub,
       shortcutTriggered: noopUnsub,
+      openCommandPalette(cb) {
+        listeners.openCommandPalette.add(cb);
+        return () => listeners.openCommandPalette.delete(cb);
+      },
+      zapperSelected(cb) {
+        listeners.zapperSelected.add(cb);
+        return () => listeners.zapperSelected.delete(cb);
+      },
       statusBarText: noopUnsub,
       dismissOverlays: noopUnsub,
       translateState: noopUnsub,
