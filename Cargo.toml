@@ -10,6 +10,7 @@ members = [
   "crates/aether-platform",
   "crates/aether-engine-api",
   "crates/aether-pilot",
+  "crates/aether-sync-server",
 ]
 
 [workspace.package]
