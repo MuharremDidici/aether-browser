@@ -1,7 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Bot,
+  Check,
+  ChevronDown,
   Columns2,
   Columns3,
   Grid2x2,
@@ -19,8 +21,10 @@ import {
   useTabsCore,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-import { getDisplayTabTitle } from '../utils/format';
+import { getDisplayTabTitle, getHostname } from '../utils/format';
+import { buildReplacedPaneSlots, isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { AnchoredPopover, type AnchorRectLike } from './AnchoredPopover';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { setPrivatePendingAiPrompt } from './panels/AiAssistantPanel';
 
@@ -60,9 +64,12 @@ export function getRequiredPaneCount(layout: SplitLayoutPreset): number {
 export const SplitViewBar: React.FC = React.memo(() => {
   const api = useApi();
   const capabilities = useCapabilities();
-  const { splitView, tabs, workspaces, activeTab } = useTabsCore();
+  const { splitView, tabs, workspaces, activeTab, activeWorkspaceId } = useTabsCore();
   const { setSidebarPanel } = useOverlayCore();
   const { t } = useI18n();
+
+  const [pickerPaneIndex, setPickerPaneIndex] = useState<number | null>(null);
+  const [pickerAnchorRect, setPickerAnchorRect] = useState<AnchorRectLike | null>(null);
 
   const currentLayout: SplitLayoutPreset = splitView.layout ?? 'cols-2';
   const maxPanes = Math.max(2, capabilities.splitMaxPanes ?? 2);
@@ -108,7 +115,8 @@ export const SplitViewBar: React.FC = React.memo(() => {
     });
   }, [splitView.panes, splitView.leftTabId, splitView.rightTabId, currentLayout, maxPanes, tabById, workspaceById]);
 
-  if (!splitView.enabled) return null;
+  const isSplitShowing = isSplitViewShowingForTab(splitView, activeTab?.id);
+  if (!isSplitShowing) return null;
 
   const activeIndex =
     typeof splitView.activePaneIndex === 'number'
@@ -121,6 +129,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
     resolvedPanes.map((p) => p.ws?.id ?? p.tab?.workspaceId).filter(Boolean)
   );
   const isCrossWorkspace = distinctWorkspaceIds.size > 1;
+  const isSplitPrivate = resolvedPanes.some(({ tab }) => Boolean(tab?.isPrivate));
   const hasProtectedPane = resolvedPanes.some(({ tab, ws }) =>
     Boolean(tab?.isPrivate || ws?.isPrivate || ws?.strictIsolation)
   );
@@ -131,21 +140,33 @@ export const SplitViewBar: React.FC = React.memo(() => {
   const leftTitle = leftTab ? getDisplayTabTitle(leftTab, t) : '—';
   const rightTitle = rightTab ? getDisplayTabTitle(rightTab, t) : '—';
 
+  const currentSlots: SplitPaneSlot[] = resolvedPanes.map((p) => ({
+    tabId: p.slot.tabId ?? null,
+    workspaceId: p.ws?.id ?? p.tab?.workspaceId ?? null,
+  }));
+
+  const eligibleTabsForSplit = tabs.filter((candidate) => Boolean(candidate.isPrivate) === isSplitPrivate);
+
   const handleSelectLayout = async (preset: SplitLayoutPreset) => {
     const needed = getRequiredPaneCount(preset);
     if (api.splitView.setPanes && resolvedPanes.length < needed) {
       const usedIds = new Set(resolvedPanes.map((p) => p.tab?.id).filter(Boolean) as string[]);
-      const nextPanes: SplitPaneSlot[] = resolvedPanes.map((p) => ({
-        tabId: p.slot.tabId ?? null,
-        workspaceId: p.ws?.id ?? p.tab?.workspaceId ?? null,
-      }));
-      const candidates = tabs.filter((candidate) => !usedIds.has(candidate.id));
+      const nextPanes: SplitPaneSlot[] = currentSlots.map((slot) => ({ ...slot }));
+      const candidates = eligibleTabsForSplit.filter((candidate) => !usedIds.has(candidate.id));
       while (nextPanes.length < needed) {
-        const extra = candidates.shift() ?? activeTab ?? leftTab;
+        let extra = candidates.shift();
+        if (!extra && nextPanes.length < needed) {
+          const created = await api.tabs.create({
+            workspaceId: activeWorkspaceId,
+            isPrivate: isSplitPrivate,
+            activate: false,
+          });
+          extra = created;
+        }
         if (extra) usedIds.add(extra.id);
         nextPanes.push({
           tabId: extra?.id ?? null,
-          workspaceId: extra?.workspaceId ?? null,
+          workspaceId: extra?.workspaceId ?? activeWorkspaceId ?? null,
         });
       }
       await api.splitView.setPanes(nextPanes);
@@ -161,14 +182,64 @@ export const SplitViewBar: React.FC = React.memo(() => {
   };
 
   const handleActivatePane = async (index: number, tab?: Tab) => {
-    if (index === 0) {
-      await api.splitView.setActivePane('left');
-    } else if (index === 1) {
-      await api.splitView.setActivePane('right');
-    }
+    await api.splitView.setActivePane(index === 0 ? 'left' : index === 1 ? 'right' : (index as unknown as 'left'));
     if (tab) {
       await api.tabs.activate(tab.id);
     }
+  };
+
+  const handleAssignTabToPane = async (targetPaneIndex: number, chosenTabId: string) => {
+    const nextSlots = buildReplacedPaneSlots(currentSlots, targetPaneIndex, chosenTabId, tabs);
+    setPickerPaneIndex(null);
+    if (api.splitView.setPanes) {
+      await api.splitView.setPanes(nextSlots);
+    } else if (nextSlots.length === 2 && nextSlots[0]?.tabId && nextSlots[1]?.tabId) {
+      await api.splitView.enable(nextSlots[0].tabId, nextSlots[1].tabId);
+    }
+    await api.tabs.activate(chosenTabId);
+  };
+
+  const handleCreateTabInPane = async (targetPaneIndex: number) => {
+    const paneWsId =
+      resolvedPanes[targetPaneIndex]?.ws?.id ??
+      resolvedPanes[targetPaneIndex]?.tab?.workspaceId ??
+      activeWorkspaceId;
+    setPickerPaneIndex(null);
+    const created = await api.tabs.create({
+      workspaceId: paneWsId,
+      isPrivate: isSplitPrivate,
+      activate: false,
+    });
+    const nextSlots = buildReplacedPaneSlots(
+      currentSlots,
+      targetPaneIndex,
+      created.id,
+      [...tabs, created]
+    );
+    if (api.splitView.setPanes) {
+      await api.splitView.setPanes(nextSlots);
+    } else if (nextSlots.length === 2 && nextSlots[0]?.tabId && nextSlots[1]?.tabId) {
+      await api.splitView.enable(nextSlots[0].tabId, nextSlots[1].tabId);
+    }
+    await api.tabs.activate(created.id);
+  };
+
+  const handleTogglePanePicker = (idx: number, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (pickerPaneIndex === idx) {
+      setPickerPaneIndex(null);
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    setPickerAnchorRect({
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+    });
+    setPickerPaneIndex(idx);
   };
 
   const handleSynthesizeSplit = () => {
@@ -182,6 +253,12 @@ export const SplitViewBar: React.FC = React.memo(() => {
     setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
     setSidebarPanel('ai');
   };
+
+  const pickerCurrentPane = pickerPaneIndex !== null ? resolvedPanes[pickerPaneIndex] : undefined;
+  const paneAssignedIndexByTabId = new Map<string, number>();
+  resolvedPanes.forEach((p, idx) => {
+    if (p.tab?.id) paneAssignedIndexByTabId.set(p.tab.id, idx);
+  });
 
   return (
     <div className="px-2 pt-1 shrink-0">
@@ -234,31 +311,48 @@ export const SplitViewBar: React.FC = React.memo(() => {
                     <ArrowLeftRight className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  aria-pressed={isPaneActive}
-                  onClick={() => void handleActivatePane(idx, pane.tab)}
-                  title={
-                    pane.ws
-                      ? `${paneTooltip} · ${getLocalizedWorkspaceName(pane.ws, t)}`
-                      : paneTooltip
-                  }
-                  className={`min-w-0 flex-1 max-w-[200px] px-2.5 py-0.5 rounded-full truncate border transition-colors text-left inline-flex items-center gap-1.5 ${
+                <div
+                  className={`min-w-0 flex-1 max-w-[230px] rounded-full border transition-colors inline-flex items-center overflow-hidden ${
                     isPaneActive
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-accent text-chrome font-semibold shadow-sm'
+                      ? 'bg-[var(--aether-tonal-surface-lowest)] border-accent text-chrome shadow-sm'
                       : 'bg-transparent border-chrome text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
                   }`}
                 >
-                  <span
-                    data-pane-space-dot="true"
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: wsColor }}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">
-                    {panePrefix}: {paneTitle}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={isPaneActive}
+                    onClick={() => void handleActivatePane(idx, pane.tab)}
+                    title={
+                      pane.ws
+                        ? `${paneTooltip} · ${getLocalizedWorkspaceName(pane.ws, t)}`
+                        : paneTooltip
+                    }
+                    className={`min-w-0 flex-1 pl-2.5 pr-1 py-0.5 truncate text-left inline-flex items-center gap-1.5 ${
+                      isPaneActive ? 'font-semibold' : ''
+                    }`}
+                  >
+                    <span
+                      data-pane-space-dot="true"
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: wsColor }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {panePrefix}: {paneTitle}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-split-pane-picker={idx}
+                    aria-label={`${t('split.changePaneTab')} (${panePrefix})`}
+                    aria-expanded={pickerPaneIndex === idx}
+                    title={t('split.changePaneTab')}
+                    onClick={(e) => handleTogglePanePicker(idx, e)}
+                    className="h-6 px-1.5 inline-flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 border-l border-chrome/50"
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                </div>
               </React.Fragment>
             );
           })}
@@ -349,7 +443,10 @@ export const SplitViewBar: React.FC = React.memo(() => {
             type="button"
             aria-label={t('split.exit')}
             title={t('split.exit')}
-            onClick={() => api.splitView.disable()}
+            onClick={() => {
+              setPickerPaneIndex(null);
+              void api.splitView.disable();
+            }}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full hover:bg-[var(--aether-danger-bg)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] transition-colors"
           >
             <X className="w-3.5 h-3.5" />
@@ -357,6 +454,88 @@ export const SplitViewBar: React.FC = React.memo(() => {
           </button>
         </div>
       </div>
+
+      <AnchoredPopover
+        isOpen={pickerPaneIndex !== null}
+        onClose={() => setPickerPaneIndex(null)}
+        ariaLabel={t('split.selectTabForPane')}
+        anchorRect={pickerAnchorRect}
+        align="start"
+        widthClassName="w-[300px]"
+        title={t('split.selectTabForPane')}
+        subtitle={
+          pickerCurrentPane?.tab ? getDisplayTabTitle(pickerCurrentPane.tab, t) : undefined
+        }
+        icon={<Columns2 className="w-4 h-4 text-accent" />}
+        footer={
+          pickerPaneIndex !== null ? (
+            <button
+              type="button"
+              onClick={() => void handleCreateTabInPane(pickerPaneIndex)}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-accent-soft text-accent text-[11.5px] font-semibold hover:opacity-90"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t('split.newTabInPane')}</span>
+            </button>
+          ) : null
+        }
+      >
+        <div className="p-1.5 space-y-1 max-h-[280px] overflow-y-auto">
+          {pickerPaneIndex !== null &&
+            eligibleTabsForSplit.map((candidate) => {
+              const assignedPaneIdx = paneAssignedIndexByTabId.get(candidate.id);
+              const isCurrentPaneTab = assignedPaneIdx === pickerPaneIndex;
+              const isOtherPaneTab =
+                assignedPaneIdx !== undefined && assignedPaneIdx !== pickerPaneIndex;
+              const ws = workspaceById.get(candidate.workspaceId);
+              const wsColor = ws
+                ? normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color)
+                : 'var(--aether-tonal-indigo)';
+              const host = getHostname(candidate.url) || candidate.url;
+
+              return (
+                <button
+                  key={candidate.id}
+                  type="button"
+                  disabled={isCurrentPaneTab}
+                  onClick={() => void handleAssignTabToPane(pickerPaneIndex, candidate.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] text-left transition-colors ${
+                    isCurrentPaneTab
+                      ? 'bg-accent-soft text-accent font-semibold'
+                      : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: wsColor }}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12px] truncate">
+                        {getDisplayTabTitle(candidate, t)}
+                      </div>
+                      <div className="text-[10.5px] text-chrome-muted truncate font-mono">
+                        {host}
+                      </div>
+                    </div>
+                  </div>
+                  {isCurrentPaneTab ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold shrink-0">
+                      <Check className="w-3.5 h-3.5" />
+                      {t('split.currentPane')}
+                    </span>
+                  ) : isOtherPaneTab ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] text-chrome-secondary shrink-0">
+                      <ArrowLeftRight className="w-3 h-3" />
+                      {t('split.inOtherPane')}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+        </div>
+      </AnchoredPopover>
     </div>
   );
 });

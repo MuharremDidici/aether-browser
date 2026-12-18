@@ -37,7 +37,7 @@ impl BrowserEngine {
 
     pub(super) fn visible_tab_ids(&self) -> Vec<String> {
         let mut visible_ids = Vec::new();
-        if self.split_view.enabled {
+        if self.is_split_view_visible() {
             visible_ids = self.split_pane_tab_ids();
         } else if let Some(ref active) = self.active_tab_id {
             visible_ids.push(active.clone());
@@ -133,7 +133,7 @@ impl BrowserEngine {
         let (eff_insets, sidebar_rect) =
             self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
 
-        if self.split_view.enabled {
+        if self.is_split_view_visible() {
             let bounds_n = compute_split_bounds_n(
                 logical_w,
                 logical_h,

@@ -29,6 +29,7 @@ import {
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { isSafeChromeImageSrc } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { getContrastTextColor, shouldReduceMotionForEco } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
@@ -490,11 +491,18 @@ export const Toolbar: React.FC = React.memo(() => {
           />
           <OverflowItem
             icon={<Columns2 className="w-4 h-4" />}
-            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+            label={
+              isSplitViewShowingForTab(splitView, activeTab?.id)
+                ? t('split.exit')
+                : t('toolbar.splitView')
+            }
             onClick={() => {
               setOverflowMenuOpen(false);
-              if (splitView.enabled) void api.splitView.disable();
-              else void api.splitView.enable();
+              if (isSplitViewShowingForTab(splitView, activeTab?.id)) {
+                void api.splitView.disable();
+              } else {
+                void api.splitView.enable(activeTab?.id);
+              }
             }}
           />
           <OverflowItem

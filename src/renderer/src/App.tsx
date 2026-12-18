@@ -48,6 +48,7 @@ import type {
   SplitPaneSlot,
 } from '@shared/types';
 import { isInternalUrl } from './utils/format';
+import { isSplitViewShowingForTab } from './utils/splitView';
 
 const Titlebar = lazy(() =>
   import('./components/Titlebar').then((m) => ({ default: m.Titlebar }))
@@ -446,7 +447,7 @@ export const ShellShortcutController: React.FC = React.memo(() => {
     activeTabId,
     workspaces,
     activeWorkspaceId,
-    splitViewEnabled: splitView.enabled,
+    splitViewEnabled: isSplitViewShowingForTab(splitView, activeTabId),
     tabLayout: settings.tabLayout,
     chromeStyle: effectiveChromeStyle,
     showBookmarksBar: settings.showBookmarksBar,
@@ -470,7 +471,7 @@ export const ShellShortcutController: React.FC = React.memo(() => {
     activeTabId,
     workspaces,
     activeWorkspaceId,
-    splitViewEnabled: splitView.enabled,
+    splitViewEnabled: isSplitViewShowingForTab(splitView, activeTabId),
     tabLayout: settings.tabLayout,
     chromeStyle: effectiveChromeStyle,
     showBookmarksBar: settings.showBookmarksBar,
@@ -638,7 +639,7 @@ export const ShellShortcutController: React.FC = React.memo(() => {
               await api.splitView.disable();
               showToast(tr('split.exit'), 'info');
             } else {
-              await api.splitView.enable();
+              await api.splitView.enable(s.activeTabId ?? undefined);
               showToast(tr('toolbar.splitView'), 'info');
             }
             break;
@@ -1894,6 +1895,8 @@ const BrowserShell: React.FC = () => {
     };
   }, [syncInsets, viewportEl]);
 
+  const isSplitShowing = isSplitViewShowingForTab(splitView, activeTab?.id);
+
   useEffect(() => {
     scheduleSyncInsetsRef.current();
   }, [
@@ -1903,6 +1906,7 @@ const BrowserShell: React.FC = () => {
     settings.showBookmarksBar,
     settings.compactMode,
     splitView.enabled,
+    isSplitShowing,
     sidebarPanel,
     sidebarAppState.open,
     sidebarAppState.appId,
@@ -1986,7 +1990,7 @@ const BrowserShell: React.FC = () => {
     };
   }, [isPrivateMode]);
 
-  const isSplitActive = splitView.enabled && !isFullScreen;
+  const isSplitActive = isSplitShowing && !isFullScreen;
   const splitLayout: SplitLayoutPreset =
     splitView.layout ?? 'cols-2';
   const isDefaultTwoColSplit =
@@ -2059,7 +2063,7 @@ const BrowserShell: React.FC = () => {
   useEffect(() => {
     window.dispatchEvent(new Event('aether:sync-insets'));
     window.dispatchEvent(new Event('aether:sync-cutouts'));
-  }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, splitLayout]);
+  }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, isSplitShowing, splitLayout]);
 
   const stageMainContent = (
     <main

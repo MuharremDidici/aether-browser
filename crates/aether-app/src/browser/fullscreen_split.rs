@@ -182,28 +182,82 @@ pub fn restore_validated_split_view(
     }
 }
 
+/// Returns `true` when Split View should be actively displayed on screen because
+/// `enabled` is true and the currently focused `active_tab_id` belongs to one of the
+/// split panes (`pane_ids`). Switching to any non-split tab hides split panes until the
+/// user returns to one of the split tabs.
+pub fn is_split_visible_for_active_tab(
+    enabled: bool,
+    pane_ids: &[String],
+    active_tab_id: Option<&str>,
+) -> bool {
+    enabled && active_tab_id.is_some_and(|aid| pane_ids.iter().any(|p| p == aid))
+}
+
 /// Resolves `(left_workspace_id, left_is_private, fallback_right_tab_id)` for `split:enable`,
 /// excluding `left_id` itself so a tab can never split against itself.
+///
+/// Prefers the most recently active eligible tab from `activation_history` (or highest
+/// `last_active_at`), then the nearest right-hand/left-hand neighbor in the same workspace,
+/// returning `None` if no eligible sibling exists so the caller can open a fresh New Tab.
+pub fn resolve_split_fallback_right_with_history(
+    tabs: &[Tab],
+    left_id: Option<&str>,
+    active_workspace_id: &str,
+    activation_history: &[String],
+) -> (String, bool, Option<String>) {
+    let left_idx = left_id.and_then(|lid| tabs.iter().position(|t| t.id == lid));
+    let left_tab = left_idx.and_then(|i| tabs.get(i));
+    let left_ws = left_tab
+        .map(|t| t.workspace_id.clone())
+        .unwrap_or_else(|| active_workspace_id.to_string());
+    let left_private = left_tab.map(|t| t.is_private).unwrap_or(false);
+
+    let is_eligible = |t: &Tab| -> bool {
+        Some(t.id.as_str()) != left_id && t.workspace_id == left_ws && t.is_private == left_private
+    };
+
+    // Priority 1: most recently visited eligible tab in activation_history
+    let mut fallback_right = activation_history.iter().rev().find_map(|hist_id| {
+        tabs.iter()
+            .find(|t| t.id == *hist_id && is_eligible(t))
+            .map(|t| t.id.clone())
+    });
+
+    // Priority 2: highest non-zero `last_active_at` eligible tab
+    if fallback_right.is_none() {
+        fallback_right = tabs
+            .iter()
+            .filter(|t| is_eligible(t) && t.last_active_at > 0)
+            .max_by_key(|t| t.last_active_at)
+            .map(|t| t.id.clone());
+    }
+
+    // Priority 3: immediate right neighbor, then immediate left neighbor in the workspace
+    if fallback_right.is_none() {
+        if let Some(l_idx) = left_idx {
+            fallback_right = tabs
+                .iter()
+                .skip(l_idx + 1)
+                .find(|t| is_eligible(t))
+                .or_else(|| tabs.iter().take(l_idx).rev().find(|t| is_eligible(t)))
+                .map(|t| t.id.clone());
+        } else {
+            fallback_right = tabs.iter().find(|t| is_eligible(t)).map(|t| t.id.clone());
+        }
+    }
+
+    (left_ws, left_private, fallback_right)
+}
+
+/// Legacy signature delegating to [`resolve_split_fallback_right_with_history`] with empty history.
 pub fn resolve_split_fallback_right(
     tabs: &[Tab],
     _workspaces: &[Workspace],
     left_id: Option<&str>,
     active_workspace_id: &str,
 ) -> (String, bool, Option<String>) {
-    let left_tab = left_id.and_then(|lid| tabs.iter().find(|t| t.id == lid));
-    let left_ws = left_tab
-        .map(|t| t.workspace_id.clone())
-        .unwrap_or_else(|| active_workspace_id.to_string());
-    let left_private = left_tab.map(|t| t.is_private).unwrap_or(false);
-    let fallback_right = tabs
-        .iter()
-        .find(|t| {
-            Some(t.id.as_str()) != left_id
-                && t.workspace_id == left_ws
-                && t.is_private == left_private
-        })
-        .map(|t| t.id.clone());
-    (left_ws, left_private, fallback_right)
+    resolve_split_fallback_right_with_history(tabs, left_id, active_workspace_id, &[])
 }
 
 /// Snapshot of fullscreen + pre-fullscreen maximize flags used to keep all
@@ -410,6 +464,36 @@ impl BrowserEngine {
         self.emit("event:window-state-updated", json!(win_st));
     }
 
+    pub(super) fn is_split_view_visible(&self) -> bool {
+        let pane_ids = self.split_pane_tab_ids();
+        is_split_visible_for_active_tab(
+            self.split_view.enabled,
+            &pane_ids,
+            self.active_tab_id.as_deref(),
+        )
+    }
+
+    pub(super) fn ensure_split_panes_ready(&mut self, pane_ids: &[String], window: &Window) {
+        for id in pane_ids {
+            let info = self
+                .tabs
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| (t.is_hibernated || t.is_suspended, t.url.clone()));
+            let Some((needs_wake_flag, url)) = info else {
+                continue;
+            };
+            let needs_wake = needs_wake_flag || self.pending_env_migration_tabs.contains(id);
+            if needs_wake {
+                self.wake_tab(id, window);
+            } else if !url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
+                && !self.tab_webviews.contains_key(id)
+            {
+                self.ensure_tab_webview(id, &url, window);
+            }
+        }
+    }
+
     pub(super) fn handle_split_ipc(
         &mut self,
         channel: &str,
@@ -439,12 +523,13 @@ impl BrowserEngine {
                 let Some(left_id) = left_id else {
                     return Some(Err("Invalid left tab for split view".into()));
                 };
-                let (left_ws, left_private, fallback_right) = resolve_split_fallback_right(
-                    &self.tabs,
-                    &self.workspaces,
-                    Some(&left_id),
-                    &self.active_workspace_id,
-                );
+                let (left_ws, left_private, fallback_right) =
+                    resolve_split_fallback_right_with_history(
+                        &self.tabs,
+                        Some(&left_id),
+                        &self.active_workspace_id,
+                        &self.tab_activation_history,
+                    );
                 let requested_right = args
                     .get(1)
                     .and_then(|v| v.as_str())
@@ -464,18 +549,7 @@ impl BrowserEngine {
                     )
                     .id
                 });
-                for id in [&left_id, &right_id] {
-                    let needs_wake = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.id == *id)
-                        .map(|t| t.is_hibernated || t.is_suspended)
-                        .unwrap_or(false)
-                        || self.pending_env_migration_tabs.contains(id);
-                    if needs_wake {
-                        self.wake_tab(id, window);
-                    }
-                }
+                self.ensure_split_panes_ready(&[left_id.clone(), right_id.clone()], window);
                 let active_pane = if self.active_tab_id.as_deref() == Some(right_id.as_str()) {
                     "right".into()
                 } else {
@@ -517,6 +591,10 @@ impl BrowserEngine {
                         now,
                     );
                     self.active_tab_id = Some(selected_tab_id.clone());
+                    super::record_tab_activation_in_history(
+                        &mut self.tab_activation_history,
+                        &selected_tab_id,
+                    );
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == selected_tab_id) {
                         t.last_active_at = now;
                     }
@@ -599,12 +677,26 @@ impl BrowserEngine {
                             now,
                         );
                         self.active_tab_id = Some(id.clone());
+                        super::record_tab_activation_in_history(
+                            &mut self.tab_activation_history,
+                            &id,
+                        );
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                             t.last_active_at = now;
                         }
                         self.sync_window_title(window);
+                        self.sync_telemetry_active();
                         self.emit_tabs_now();
                         self.emit_autofill_state_for_active_tab(false);
+                        self.layout_webviews(window);
+                        let is_internal = self.tabs.iter().find(|t| t.id == id).is_some_and(|t| {
+                            t.url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
+                        });
+                        if is_internal {
+                            self.focus_chrome_ui();
+                        } else {
+                            self.focus_active_tab();
+                        }
                     }
                     self.emit("event:split-view-updated", json!(self.split_view));
                 }
@@ -672,27 +764,31 @@ impl BrowserEngine {
                         _ => SplitLayoutPreset::Grid4,
                     };
                 }
-                for id in &pane_ids {
-                    let needs_wake = self
-                        .tabs
-                        .iter()
-                        .find(|t| &t.id == id)
-                        .map(|t| t.is_hibernated || t.is_suspended)
-                        .unwrap_or(false)
-                        || self.pending_env_migration_tabs.contains(id);
-                    if needs_wake {
-                        self.wake_tab(id, window);
-                    }
-                }
+                self.ensure_split_panes_ready(&pane_ids, window);
+                let explicit_active_idx = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("activePaneIndex")
+                            .or_else(|| v.get("active_pane_index"))
+                            .and_then(|i| i.as_u64())
+                    })
+                    .or_else(|| args.get(2).and_then(|i| i.as_u64()))
+                    .map(|i| (i as usize).min(pane_ids.len().saturating_sub(1)));
                 let slots: Vec<SplitPaneSlot> = pane_ids
                     .iter()
                     .map(|id| build_pane_slot(&self.tabs, id))
                     .collect();
-                let active_idx = self
-                    .active_tab_id
-                    .as_deref()
-                    .and_then(|aid| pane_ids.iter().position(|p| p == aid))
-                    .unwrap_or(0);
+                let active_idx = explicit_active_idx.unwrap_or_else(|| {
+                    self.active_tab_id
+                        .as_deref()
+                        .and_then(|aid| pane_ids.iter().position(|p| p == aid))
+                        .unwrap_or_else(|| {
+                            self.split_view
+                                .active_pane_index
+                                .min(pane_ids.len().saturating_sub(1))
+                        })
+                });
+                let selected_tab_id = pane_ids[active_idx].clone();
                 self.split_view.enabled = true;
                 self.split_view.left_tab_id = Some(pane_ids[0].clone());
                 self.split_view.right_tab_id = Some(pane_ids[1].clone());
@@ -703,8 +799,39 @@ impl BrowserEngine {
                 } else {
                     "left".into()
                 };
+                if self.active_tab_id.as_deref() != Some(selected_tab_id.as_str()) {
+                    let now = now_millis();
+                    super::stamp_outgoing_active_tab(
+                        &mut self.tabs,
+                        self.active_tab_id.as_deref(),
+                        &selected_tab_id,
+                        now,
+                    );
+                    self.active_tab_id = Some(selected_tab_id.clone());
+                    super::record_tab_activation_in_history(
+                        &mut self.tab_activation_history,
+                        &selected_tab_id,
+                    );
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == selected_tab_id) {
+                        t.last_active_at = now;
+                    }
+                    self.sync_window_title(window);
+                    self.sync_telemetry_active();
+                    self.emit_tabs_now();
+                    self.emit_autofill_state_for_active_tab(false);
+                }
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
+                let is_internal = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == selected_tab_id)
+                    .is_some_and(|t| t.url.starts_with(aether_core::models::INTERNAL_PROTOCOL));
+                if is_internal {
+                    self.focus_chrome_ui();
+                } else {
+                    self.focus_active_tab();
+                }
                 self.emit("event:split-view-updated", json!(self.split_view));
                 Ok(json!(self.split_view))
             }
@@ -1025,5 +1152,79 @@ mod fullscreen_tests {
         assert_eq!(restored.layout, SplitLayoutPreset::Grid4);
         assert_eq!(restored.panes.len(), 4);
         assert_eq!(restored.active_pane_index, 2);
+    }
+
+    #[test]
+    fn resolve_split_fallback_prefers_mru_or_neighbor_and_visibility_gates_on_active_tab() {
+        use super::{is_split_visible_for_active_tab, resolve_split_fallback_right_with_history};
+        use aether_core::models::Tab;
+
+        let make_tab = |id: &str, last_active_at: u64| Tab {
+            id: id.into(),
+            url: "https://example.com".into(),
+            title: id.into(),
+            favicon: String::new(),
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: false,
+            is_pinned: false,
+            is_hibernated: false,
+            is_audible: false,
+            is_muted: false,
+            is_private: false,
+            group_id: None,
+            workspace_id: "ws-default".into(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+            thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: last_active_at,
+        };
+
+        let tabs = vec![
+            make_tab("t1", 10),
+            make_tab("t2", 20),
+            make_tab("t3", 30),
+            make_tab("t4", 40),
+        ];
+
+        // Prefers most-recent activation history (t3) rather than blind index 0 (t1).
+        let history = vec!["t1".into(), "t3".into(), "t2".into()];
+        let (_, _, picked) =
+            resolve_split_fallback_right_with_history(&tabs, Some("t2"), "ws-default", &history);
+        assert_eq!(picked.as_deref(), Some("t3"));
+
+        // With empty history and zero timestamps, prefers immediate right neighbor (t3), then left (t1).
+        let flat_tabs = vec![make_tab("t1", 0), make_tab("t2", 0), make_tab("t3", 0)];
+        let (_, _, neighbor_right) =
+            resolve_split_fallback_right_with_history(&flat_tabs, Some("t2"), "ws-default", &[]);
+        assert_eq!(neighbor_right.as_deref(), Some("t3"));
+        let (_, _, neighbor_left) =
+            resolve_split_fallback_right_with_history(&flat_tabs, Some("t3"), "ws-default", &[]);
+        assert_eq!(neighbor_left.as_deref(), Some("t2"));
+
+        // Single tab returns None so caller creates a clean New Tab.
+        let single = vec![make_tab("only", 1)];
+        let (_, _, none_pick) =
+            resolve_split_fallback_right_with_history(&single, Some("only"), "ws-default", &[]);
+        assert_eq!(none_pick, None);
+
+        // Visibility requires active tab to be inside the split pane list.
+        let panes = vec!["t1".into(), "t2".into()];
+        assert!(is_split_visible_for_active_tab(true, &panes, Some("t1")));
+        assert!(is_split_visible_for_active_tab(true, &panes, Some("t2")));
+        assert!(!is_split_visible_for_active_tab(true, &panes, Some("t3")));
+        assert!(!is_split_visible_for_active_tab(false, &panes, Some("t1")));
     }
 }

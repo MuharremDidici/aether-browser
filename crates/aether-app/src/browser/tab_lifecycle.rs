@@ -522,6 +522,20 @@ impl BrowserEngine {
         {
             self.ensure_tab_webview(tab_id, &url, window);
         }
+        if self.split_view.enabled {
+            let pane_ids = self.split_pane_tab_ids();
+            if let Some(pane_idx) = pane_ids.iter().position(|id| id == tab_id) {
+                let next_pane_label = if pane_idx == 1 { "right" } else { "left" };
+                if self.split_view.active_pane_index != pane_idx
+                    || self.split_view.active_pane != next_pane_label
+                {
+                    self.split_view.active_pane_index = pane_idx;
+                    self.split_view.active_pane = next_pane_label.into();
+                    self.emit("event:split-view-updated", json!(self.split_view));
+                }
+                self.ensure_split_panes_ready(&pane_ids, window);
+            }
+        }
         self.layout_webviews(window);
         self.apply_eco_throttle_all();
         self.sync_window_title(window);
@@ -583,14 +597,8 @@ impl BrowserEngine {
         self.tabs.remove(idx);
         prune_tab_activation_history(&mut self.tab_activation_history, &self.tabs);
 
-        if self.split_view.enabled
-            && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
-                || self.split_view.right_tab_id.as_deref() == Some(tab_id))
-        {
-            self.split_view.enabled = false;
-            self.split_view.left_tab_id = None;
-            self.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.split_view));
+        if self.split_view.enabled {
+            self.handle_removed_tabs_in_split(&[tab_id]);
         }
 
         let was_active = self.active_tab_id.as_deref() == Some(tab_id);

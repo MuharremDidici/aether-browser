@@ -24,11 +24,8 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import {
-  getGroupColorHex,
-  normalizeHexColor,
-  shouldReduceMotionForEco,
-} from '../utils/theme';
+import { getGroupColorHex, normalizeHexColor, shouldReduceMotionForEco } from '../utils/theme';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { getLocalizedWorkspaceName } from './TabItem';
@@ -384,11 +381,18 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           <OverflowItem
             icon={<Columns2 className="w-4 h-4" />}
-            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+            label={
+              isSplitViewShowingForTab(splitView, activeTab?.id)
+                ? t('split.exit')
+                : t('toolbar.splitView')
+            }
             onClick={() => {
               setOverflowMenuOpen(false);
-              if (splitView.enabled) void api.splitView.disable();
-              else void api.splitView.enable();
+              if (isSplitViewShowingForTab(splitView, activeTab?.id)) {
+                void api.splitView.disable();
+              } else {
+                void api.splitView.enable(activeTab?.id);
+              }
             }}
           />
           <OverflowItem

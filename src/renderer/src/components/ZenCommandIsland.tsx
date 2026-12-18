@@ -31,6 +31,7 @@ import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 
@@ -320,21 +321,26 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 )}
               </button>
             )}
-            <button
-              type="button"
-              aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
-              aria-pressed={splitView.enabled}
-              title={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
-              onClick={() => {
-                const op = splitView.enabled
-                  ? api.splitView.disable()
-                  : api.splitView.enable();
-                void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-              }}
-              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitView.enabled ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-            </button>
+            {(() => {
+              const splitShowing = isSplitViewShowingForTab(splitView, activeTab?.id);
+              return (
+                <button
+                  type="button"
+                  aria-label={splitShowing ? t('split.exit') : t('toolbar.splitView')}
+                  aria-pressed={splitShowing}
+                  title={splitShowing ? t('split.exit') : t('toolbar.splitView')}
+                  onClick={() => {
+                    const op = splitShowing
+                      ? api.splitView.disable()
+                      : api.splitView.enable(activeTab?.id);
+                    void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                  }}
+                  className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitShowing ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                </button>
+              );
+            })()}
             <button
               type="button"
               aria-label={t('ai.title')}

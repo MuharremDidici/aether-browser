@@ -836,22 +836,17 @@ impl BrowserEngine {
         };
         let mut closed_active = false;
         let mut closed_private = false;
-        let mut split_broken = false;
+        let mut removed_ids_for_split: Vec<String> = Vec::with_capacity(removed.len());
         let now = now_millis();
 
         for tab in &removed {
+            removed_ids_for_split.push(tab.id.clone());
             webview2_hooks::cancel_pending_permissions_for_tab(&tab.id);
             PENDING_HISTORY_TABS.with(|cell| {
                 cell.borrow_mut().remove(&tab.id);
             });
             if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
                 closed_active = true;
-            }
-            if self.split_view.enabled
-                && (self.split_view.left_tab_id.as_deref() == Some(tab.id.as_str())
-                    || self.split_view.right_tab_id.as_deref() == Some(tab.id.as_str()))
-            {
-                split_broken = true;
             }
             if self
                 .pending_password_prompt
@@ -893,11 +888,9 @@ impl BrowserEngine {
             self.wipe_private_context_if_empty();
             self.purge_private_downloads_if_empty();
         }
-        if split_broken {
-            self.split_view.enabled = false;
-            self.split_view.left_tab_id = None;
-            self.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.split_view));
+        if self.split_view.enabled && !removed_ids_for_split.is_empty() {
+            let refs: Vec<&str> = removed_ids_for_split.iter().map(String::as_str).collect();
+            self.handle_removed_tabs_in_split(&refs);
         }
 
         let closed_count = removed.len();

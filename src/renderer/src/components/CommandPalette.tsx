@@ -60,6 +60,7 @@ import {
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
@@ -195,10 +196,11 @@ export const CommandPalette: React.FC = () => {
       return true;
     });
 
-    const splitLeftTab = splitView.enabled
+    const isSplitShowing = isSplitViewShowingForTab(splitView, activeTab?.id);
+    const splitLeftTab = isSplitShowing
       ? tabs.find((x) => x.id === splitView.leftTabId)
       : undefined;
-    const splitRightTab = splitView.enabled
+    const splitRightTab = isSplitShowing
       ? tabs.find((x) => x.id === splitView.rightTabId)
       : undefined;
 
@@ -445,11 +447,11 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'cmd-split-view',
-        label: splitView.enabled ? t('split.exit') : t('toolbar.splitView'),
+        label: isSplitShowing ? t('split.exit') : t('toolbar.splitView'),
         category: cmdCat,
         shortcut: 'Ctrl+\\',
         icon: <Columns2 className="w-4 h-4" />,
-        run: () => (splitView.enabled ? api.splitView.disable() : api.splitView.enable()),
+        run: () => (isSplitShowing ? api.splitView.disable() : api.splitView.enable(activeTab?.id)),
       },
       {
         id: 'cmd-split-cycle-layout',
