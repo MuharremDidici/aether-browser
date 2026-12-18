@@ -58,7 +58,10 @@ function extractHandledRustChannels(source: string): Set<string> {
 
 function collectAllHandledRustChannels(): Map<string, string[]> {
   const channelFiles = new Map<string, string[]>();
-  const rustFiles = listRustFiles(BROWSER_RUST_DIR);
+  const rustFiles = [
+    ...listRustFiles(BROWSER_RUST_DIR),
+    path.join(APP_RUST_DIR, 'user_event_dispatch.rs'),
+  ];
 
   for (const filePath of rustFiles) {
     const rel = path.relative(path.resolve(__dirname, '..'), filePath).replace(/\\/g, '/');

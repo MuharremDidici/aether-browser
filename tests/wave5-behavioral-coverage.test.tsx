@@ -691,21 +691,18 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
       await import('../src/renderer/src/components/shell/MouseGestureOverlay');
       await act(async () => {
         render(<App />);
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 30));
       });
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-
       // Right-drag left (> 48px threshold)
-      act(() => {
+      await act(async () => {
         fireEvent.mouseDown(window, { button: 2, clientX: 300, clientY: 200 });
         fireEvent.mouseMove(window, { buttons: 2, clientX: 200, clientY: 200 });
+        await new Promise((r) => setTimeout(r, 20));
       });
       await waitFor(() => {
         expect(screen.getByText(en['gestures.back']!)).toBeTruthy();

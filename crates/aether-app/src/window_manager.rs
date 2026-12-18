@@ -47,7 +47,6 @@ pub struct WindowManagerState {
     pub exit_armed: bool,
 }
 
-pub use crate::compositor::apply_dwm_window_theme;
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
 
 pub(crate) fn resolve_initial_window_theme(

@@ -2363,8 +2363,11 @@ impl BrowserEngine {
         }
 
         let theme_changed = theme_or_schedule_changed(prev, ipc_safe);
-        let mica_changed = prev.mica_backdrop != ipc_safe.mica_backdrop;
-        if theme_changed || mica_changed {
+        let mica_or_modifier_changed = prev.mica_backdrop != ipc_safe.mica_backdrop
+            || prev.high_contrast != ipc_safe.high_contrast
+            || (matches!(prev.eco.mode, EcoMode::UltraEco)
+                != matches!(ipc_safe.eco.mode, EcoMode::UltraEco));
+        if theme_changed || mica_or_modifier_changed {
             for (tid, wv) in &self.tab_state.tab_webviews {
                 let ws_id = self
                     .tabs

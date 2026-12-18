@@ -691,7 +691,8 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     const css = fs.readFileSync(path.join(ROOT, 'src/renderer/src/index.css'), 'utf8');
     expect(css).toMatch(/@layer components\s*\{[\s\S]*\.btn-ghost\s*\{/);
-    expect(css).toMatch(/@layer components\s*\{[\s\S]*\.aether-card\s*\{/);
+    expect(css).toMatch(/@layer components\s*\{[\s\S]*\.aether-btn-primary\s*\{/);
+    expect(css).not.toContain('.aether-card');
   });
 
   it('WCU-01/WCP-02/WCP-04: memoizes AuraCaptionBar & GlassDrawer, deduplicates AuraCaptionBar dblclick, and guards .aether-glass in eco mode', () => {

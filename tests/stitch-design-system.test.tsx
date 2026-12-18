@@ -104,8 +104,10 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(css).toContain('--aether-tonal-indigo');
     expect(css).toContain('--aether-tonal-teal');
     expect(tailwindCfg).toContain("'surface-lowest'");
-    expect(tailwindCfg).toContain('Space Grotesk');
-    expect(tailwindCfg).toContain('Instrument Sans');
+    expect(tailwindCfg).toContain('Segoe UI Variable Display');
+    expect(tailwindCfg).toContain('Segoe UI Variable Text');
+    expect(tailwindCfg).not.toContain('Space Grotesk');
+    expect(tailwindCfg).not.toContain('Instrument Sans');
     expect(html).not.toContain('cdn.tailwindcss.com');
     expect(html).not.toContain('fonts.googleapis.com');
   });

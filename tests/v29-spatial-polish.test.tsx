@@ -63,7 +63,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     resetLocaleCache();
   });
 
-  it('keeps background TabItem close buttons keyboard-focusable with 24x24 hit target and focus ring', async () => {
+  it('uses roving tabIndex on TabItem close buttons with 24x24 hit target and focus ring', async () => {
     const inactiveTab = makeTab({ id: 'tab-bg-1', title: 'Background Tab' });
 
     let utils!: ReturnType<typeof render>;
@@ -92,7 +92,7 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     const horizontalClose = screen.getByRole('button', {
       name: `${en['tabs.closeTab']}: Background Tab`,
     });
-    expect(horizontalClose.getAttribute('tabindex')).toBe('0');
+    expect(horizontalClose.getAttribute('tabindex')).toBe('-1');
     expect(horizontalClose.className).toContain('w-6 h-6');
     expect(horizontalClose.className).toContain('min-w-[24px] min-h-[24px]');
     expect(horizontalClose.className).toContain('focus-visible:ring-2');
@@ -121,11 +121,36 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     const verticalClose = screen.getByRole('button', {
       name: `${en['tabs.closeTab']}: Background Tab`,
     });
-    expect(verticalClose.getAttribute('tabindex')).toBe('0');
+    expect(verticalClose.getAttribute('tabindex')).toBe('-1');
     expect(verticalClose.className).toContain('w-6 h-6');
     expect(verticalClose.className).toContain('min-w-[24px] min-h-[24px]');
     expect(verticalClose.className).toContain('focus-visible:ring-2');
     expect(verticalClose.className).toContain('focus-visible:ring-[var(--aether-accent)]');
+
+    await act(async () => {
+      utils.rerender(
+        <BrowserProvider>
+          <I18nProvider>
+            <TabItem
+              tab={inactiveTab}
+              isActive={true}
+              isInSplit={false}
+              variant="horizontal"
+              onActivate={vi.fn()}
+              onClose={vi.fn()}
+              onToggleMute={vi.fn()}
+              onContextMenu={vi.fn()}
+            />
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
+
+    const activeClose = screen.getByRole('button', {
+      name: `${en['tabs.closeTab']}: Background Tab`,
+    });
+    expect(activeClose.getAttribute('tabindex')).toBe('0');
   });
 
   it('frames idle captionInline Omnibox pill visibly while keeping data-no-drag only on form', async () => {

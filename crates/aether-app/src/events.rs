@@ -295,9 +295,6 @@ pub enum UserEvent {
         tab_id: String,
         png_bytes: Vec<u8>,
     },
-    // Constructed in `webview2_hooks::ipc_bridge` (wired in parallel by `app-webview-sys`)
-    // and exercised directly in `browser::tests` under `cfg(test)`.
-    #[cfg_attr(not(test), allow(dead_code))]
     InlineAutofillRequested {
         window_id: WindowId,
         tab_id: String,

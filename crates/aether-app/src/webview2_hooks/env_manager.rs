@@ -718,17 +718,6 @@ mod imp {
             }
         }
 
-        pub fn url(&self) -> Result<String, String> {
-            let mut raw = PWSTR::null();
-            // SAFETY: Reads the current URL from a live `ICoreWebView2` on the UI STA thread.
-            unsafe {
-                self.webview
-                    .Source(&mut raw)
-                    .map_err(|e| format!("Source failed: {e}"))?;
-            }
-            Ok(take_pwstr(raw))
-        }
-
         pub fn evaluate_script(&self, js: &str) -> Result<(), String> {
             self.evaluate_script_with_callback(js, |_| {})
         }

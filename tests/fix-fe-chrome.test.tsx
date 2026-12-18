@@ -968,7 +968,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(regionSrc).not.toContain('9999px');
   });
 
-  it('12. ARIA & keyboard: TabSearch listbox/options, tablist excludes New Tab, inactive close tabIndex=0, UpdateBanner sr-only status, WorkspacePopover i18n swatches, TunnelPopover radiogroup arrows', async () => {
+  it('12. ARIA & keyboard: TabSearch listbox/options, tablist excludes New Tab, roving close tabIndex, UpdateBanner sr-only status, WorkspacePopover i18n swatches, TunnelPopover radiogroup arrows', async () => {
     // TabSearch listbox/options
     const { unmount: unmountTS } = render(
       <TestProviders
@@ -987,7 +987,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(opts[0]!.id).toBe('aether-tabsearch-opt-0');
     unmountTS();
 
-    // HorizontalTabStrip tablist excludes New Tab & inactive close button has tabIndex=0
+    // HorizontalTabStrip tablist excludes New Tab & close buttons use roving tabIndex
     const { unmount: unmountStrip } = render(
       <TestProviders
         opts={{
@@ -1005,7 +1005,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     const newTabBtn = screen.getByRole('button', { name: en['tabs.newTab'] });
     expect(tablist.contains(newTabBtn)).toBe(false);
     const inactiveClose = screen.getByRole('button', { name: `${en['tabs.closeTab']}: Inactive Tab` });
-    expect(inactiveClose.tabIndex).toBe(0);
+    expect(inactiveClose.tabIndex).toBe(-1);
     const activeClose = screen.getByRole('button', { name: `${en['tabs.closeTab']}: Active Tab` });
     expect(activeClose.tabIndex).toBe(0);
     unmountStrip();

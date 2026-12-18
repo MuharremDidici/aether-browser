@@ -267,12 +267,14 @@ pub use process_info::{
 pub use resource_filter::refresh_tab_shield_script_with_js;
 pub use security_cert::clear_server_certificate_error_actions;
 pub use tab_hooks::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
+#[cfg(test)]
+pub use theme_eco::build_chromium_hardening_args;
 pub use theme_eco::{
     apply_background_eco_throttle, apply_background_eco_throttle_for_tab, apply_user_agent_preset,
-    build_chromium_hardening_args, clear_webview2_browsing_data,
-    clear_webview2_browsing_data_granular, clear_webview2_browsing_data_granular_with_done,
-    control_tab_media_async, resume_webview, set_memory_usage_target_low,
-    set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
+    clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
+    set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
+    suspend_webview,
 };
 
 pub(crate) fn escape_html(raw: &str) -> String {

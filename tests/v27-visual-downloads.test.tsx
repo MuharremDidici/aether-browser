@@ -229,7 +229,9 @@ describe('v2.7 FR-2: Aura Glass 120Hz CSS & Downloads UX Polish', () => {
     expect(css).toContain('html.aether-eco .aether-glass');
     expect(css).toContain('html.aether-eco .aether-glass-popover');
     expect(css).toContain('html.aether-eco .aether-glass-capsule');
-    expect(css).toContain('.high-contrast .aether-card');
+    expect(css).toContain('.high-contrast .unified-frame');
+    expect(css).toContain('html.aether-mica.high-contrast .unified-frame');
+    expect(css).toContain('.aether-btn-primary');
     expect(css).toMatch(/\.eco-reduced-motion[\s\S]*\.aether-streaming-cursor/);
     expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.aether-streaming-cursor/);
   });

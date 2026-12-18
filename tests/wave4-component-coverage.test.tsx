@@ -82,6 +82,15 @@ import { WindowControls } from '../src/renderer/src/components/chrome/WindowCont
 import { InlineAutofillBanner } from '../src/renderer/src/components/shell/InlineAutofillBanner';
 import { MouseGestureOverlay } from '../src/renderer/src/components/shell/MouseGestureOverlay';
 import { ShellBanners } from '../src/renderer/src/components/shell/ShellBanners';
+import { VaultAddressesTab } from '../src/renderer/src/components/pages/vault/VaultAddressesTab';
+import { VaultAuditSection } from '../src/renderer/src/components/pages/vault/VaultAuditSection';
+import { VaultCardsTab } from '../src/renderer/src/components/pages/vault/VaultCardsTab';
+import { VaultEntriesList } from '../src/renderer/src/components/pages/vault/VaultEntriesList';
+import { VaultEntryDetail } from '../src/renderer/src/components/pages/vault/VaultEntryDetail';
+import { VaultHeader } from '../src/renderer/src/components/pages/vault/VaultHeader';
+import type { VaultAddressesController } from '../src/renderer/src/components/pages/vault/useVaultAddresses';
+import type { VaultCardsController } from '../src/renderer/src/components/pages/vault/useVaultCards';
+import type { VaultEntriesController } from '../src/renderer/src/components/pages/vault/useVaultEntries';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -760,6 +769,240 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
 
     const svg = container.querySelector('svg[width="18"][height="18"]');
     expect(svg).not.toBeNull();
+  });
+
+  it('renders modularized VaultPage subcomponents (VaultHeader, VaultCardsTab, VaultAddressesTab, VaultAuditSection, VaultEntryDetail, VaultEntriesList)', async () => {
+    const sampleEntry = {
+      id: 've-1',
+      title: 'Example Account',
+      origin: 'https://example.com',
+      username: 'alice@example.com',
+      notes: 'Primary account',
+      hasTotp: false,
+      passwordLength: 16,
+      strengthScore: 4,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const sampleCard = {
+      id: 'vc-1',
+      label: 'Personal Visa',
+      cardholderName: 'Alice Doe',
+      brand: 'Visa',
+      last4: '4242',
+      expMonth: 12,
+      expYear: 2029,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const sampleAddress = {
+      id: 'va-1',
+      label: 'Home',
+      fullName: 'Alice Doe',
+      email: 'alice@example.com',
+      phone: '555-0100',
+      line1: '123 Main St',
+      line2: '',
+      city: 'Seattle',
+      state: 'WA',
+      postalCode: '98101',
+      country: 'US',
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const noop = () => {};
+    const asyncNoop = async () => {};
+    const asyncFalse = async () => false;
+    const asyncNull = async () => null;
+    const cardsCtrl: VaultCardsController = {
+      vaultCards: [sampleCard],
+      filteredCards: [sampleCard],
+      revealedCards: {},
+      confirmDeleteCardId: null,
+      setConfirmDeleteCardId: noop,
+      showCardForm: false,
+      cardEditId: undefined,
+      cardLabel: '',
+      setCardLabel: noop,
+      cardholderName: '',
+      setCardholderName: noop,
+      cardNumber: '',
+      setCardNumber: noop,
+      cardExpMonth: '',
+      setCardExpMonth: noop,
+      cardExpYear: '',
+      setCardExpYear: noop,
+      cardCvc: '',
+      setCardCvc: noop,
+      showCardNumberInput: false,
+      toggleShowCardNumberInput: noop,
+      getFullVaultCard: asyncNull,
+      openNewCardForm: noop,
+      openEditCardForm: asyncNoop,
+      closeCardForm: noop,
+      handleSaveCard: asyncNoop,
+      handleDeletePaymentCard: asyncNoop,
+      toggleRevealPaymentCard: asyncNoop,
+      resetCardsState: noop,
+    };
+    const addressesCtrl: VaultAddressesController = {
+      vaultAddresses: [sampleAddress],
+      filteredAddresses: [sampleAddress],
+      confirmDeleteAddressId: null,
+      setConfirmDeleteAddressId: noop,
+      showAddressForm: false,
+      addressEditId: undefined,
+      addrLabel: '',
+      setAddrLabel: noop,
+      addrFullName: '',
+      setAddrFullName: noop,
+      addrEmail: '',
+      setAddrEmail: noop,
+      addrPhone: '',
+      setAddrPhone: noop,
+      addrLine1: '',
+      setAddrLine1: noop,
+      addrLine2: '',
+      setAddrLine2: noop,
+      addrCity: '',
+      setAddrCity: noop,
+      addrState: '',
+      setAddrState: noop,
+      addrPostal: '',
+      setAddrPostal: noop,
+      addrCountry: '',
+      setAddrCountry: noop,
+      openNewAddressForm: noop,
+      openEditAddressForm: noop,
+      closeAddressForm: noop,
+      handleSaveAddress: asyncNoop,
+      handleDeleteAddress: asyncNoop,
+      resetAddressesState: noop,
+    };
+    const virtualStub = {
+      containerRef: { current: null },
+      totalHeight: 80,
+      startIndex: 0,
+      endIndex: 1,
+      offsetY: 0,
+      visibleItems: [{ item: sampleEntry, index: 0, offsetTop: 0 }],
+      onScroll: noop,
+    };
+    const entriesCtrl: VaultEntriesController = {
+      filtered: [sampleEntry],
+      selectedEntry: sampleEntry,
+      useMasterDetail: true,
+      compactVirtual: virtualStub,
+      masterVirtual: virtualStub,
+      activeTotpTargets: [],
+      openEditForm: asyncNoop,
+      handleSaveEntry: asyncNoop,
+      handleDeleteEntry: asyncNoop,
+      handleSelectCard: noop,
+      handleCopyCardUsername: asyncFalse,
+      handleCopyCardTotp: asyncFalse,
+      handleEditCard: noop,
+      handleToggleRevealCard: noop,
+      handleRequestDeleteCard: noop,
+      handleConfirmDeleteCard: asyncNoop,
+      handleCancelDeleteCard: noop,
+    };
+    const onSelectView = vi.fn();
+
+    await act(async () => {
+      render(
+        <CoverageBrowserWrapper>
+          <VaultHeader
+            view="entries"
+            entriesCount={1}
+            cardsCount={1}
+            addressesCount={1}
+            health={null}
+            scoreColor="var(--aether-accent)"
+            search=""
+            actionError=""
+            autoLockMinutes={15}
+            helloStatus={null}
+            helloBusy={false}
+            onAdd={noop}
+            onLock={noop}
+            onToggleGenerator={noop}
+            onOpenChangeMaster={noop}
+            onToggleHello={noop}
+            onChangeAutoLock={noop}
+            onDismissActionError={noop}
+            onSelectView={onSelectView}
+            onChangeSearch={noop}
+          />
+          <VaultCardsTab
+            compact={false}
+            cards={cardsCtrl}
+            onClearSearch={noop}
+            onCopySecret={asyncFalse}
+          />
+          <VaultAddressesTab
+            compact={false}
+            addresses={addressesCtrl}
+            onClearSearch={noop}
+            onCopySecret={asyncFalse}
+          />
+          <VaultAuditSection
+            compact={false}
+            entries={[sampleEntry]}
+            health={null}
+            scoreColor="var(--aether-accent)"
+            breachReport={null}
+            checkingBreaches={false}
+            breachError={false}
+            neverSaveOrigins={[]}
+            onCheckBreaches={noop}
+            onEditEntry={noop}
+            onClearedNeverSave={noop}
+          />
+          <VaultEntriesList
+            compact={false}
+            entriesCount={1}
+            showForm={false}
+            entryFormSlot={null}
+            entriesCtrl={entriesCtrl}
+            totpMap={{}}
+            totpExpiresAtMap={{}}
+            revealed={{}}
+            confirmDeleteId={null}
+            detailCopied={null}
+            onOpenNewForm={noop}
+            onClearSearch={noop}
+            onCopyPassword={asyncFalse}
+            onFlashDetailCopy={noop}
+          />
+          <VaultEntryDetail
+            entry={sampleEntry}
+            revealedPassword={undefined}
+            confirmingDelete={false}
+            detailCopied={null}
+            onEdit={noop}
+            onRequestDelete={noop}
+            onConfirmDelete={asyncNoop}
+            onCancelDelete={noop}
+            onCopyUsername={asyncFalse}
+            onToggleReveal={noop}
+            onCopyPassword={asyncFalse}
+            onFlashDetailCopy={noop}
+          />
+        </CoverageBrowserWrapper>
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(screen.getByText('Personal Visa')).toBeTruthy();
+    expect(screen.getByText('Home')).toBeTruthy();
+    expect(screen.getAllByText('Example Account').length).toBeGreaterThanOrEqual(2);
+    const cardsToggle = screen
+      .getAllByRole('button')
+      .find((btn) => btn.hasAttribute('aria-pressed') && /Cards/i.test(btn.textContent ?? ''));
+    expect(cardsToggle).toBeTruthy();
+    fireEvent.click(cardsToggle!);
+    expect(onSelectView).toHaveBeenCalledWith('cards');
   });
 
   it('static guardrail: every .tsx component under src/renderer/src/components is referenced by at least one test file under tests/', () => {

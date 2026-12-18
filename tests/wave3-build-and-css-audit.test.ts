@@ -117,7 +117,7 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
       .join('\n');
 
     expect(css.length).toBeGreaterThan(10_000);
-    expect(css).toContain('.aether-card');
+    expect(css).toContain('.aether-btn-primary');
     expect(css).toContain('.aether-pop-in');
     expect(css).toContain('.surface-popover');
     expect(css).toContain('.tab-active-connected');
