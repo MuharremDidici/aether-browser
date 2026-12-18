@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
+  Brain,
   Check,
   ChevronDown,
+  Columns2,
   Copy,
   Database,
   EyeOff,
   FileText,
+  Layers,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -18,9 +21,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AiChatMessage } from '@shared/types';
+import type { AiChatMessage, AiPosture, MemoryFact } from '@shared/types';
 import {
+  isCapabilityEnabled,
   useApi,
+  useCapabilities,
   useSettingsCore,
   useTabsCore,
   useToast,
@@ -38,6 +43,8 @@ const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
 
 const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
   ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
+  lmstudio: { endpoint: 'http://127.0.0.1:1234/v1', model: 'local-model' },
+  llamacpp: { endpoint: 'http://127.0.0.1:8080/v1', model: 'local-model' },
   openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-latest' },
   custom: { endpoint: '', model: '' },
@@ -174,10 +181,22 @@ function loadSavedMessages(): PanelChatMessage[] {
 }
 
 export const AiAssistantPanel: React.FC = () => {
+  const { settings } = useSettingsCore();
+  const capabilities = useCapabilities();
+  const isPure =
+    settings.aiPosture === 'pure' || !isCapabilityEnabled(capabilities, 'aiAssist');
+  if (isPure) {
+    return null;
+  }
+  return <AiAssistantPanelInner />;
+};
+
+const AiAssistantPanelInner: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
+  const capabilities = useCapabilities();
   const { showToast } = useToast();
-  const { activeTab, activeTabId, activeWorkspace, openInternalPage } = useTabsCore();
+  const { activeTab, activeTabId, activeWorkspace, workspaceTabs, openInternalPage } = useTabsCore();
   const { t, lang } = useI18n();
   const tl = useCallback(
     (key: string, fallback: string) => {
@@ -240,6 +259,11 @@ export const AiAssistantPanel: React.FC = () => {
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [updatingModel, setUpdatingModel] = useState(false);
+  const [tidyingTabs, setTidyingTabs] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memories, setMemories] = useState<MemoryFact[]>([]);
+  const [loadingMemories, setLoadingMemories] = useState(false);
+  const [updatingPosture, setUpdatingPosture] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -379,18 +403,31 @@ export const AiAssistantPanel: React.FC = () => {
   const provider = settings.aiProvider || 'ollama';
   const model = settings.aiModel || 'llama3.2';
   const hasApiKey = Boolean(settings.aiApiKeyConfigured);
-  const needsKey = provider !== 'ollama' && provider !== 'custom' && !hasApiKey;
+  const isLocalProvider = provider === 'ollama' || provider === 'lmstudio' || provider === 'llamacpp';
+  const needsKey = !isLocalProvider && provider !== 'custom' && !hasApiKey;
   const needsEndpoint = provider === 'custom' && !isSafeHttpUrl(settings.aiEndpoint);
   const configIncomplete = needsKey || needsEndpoint;
+  const activePosture: Exclude<AiPosture, 'pure'> =
+    settings.aiPosture === 'assist'
+      ? 'assist'
+      : settings.aiPosture === 'pilot'
+        ? 'pilot'
+        : capabilities.aiPosture === 'pilot'
+          ? 'pilot'
+          : 'assist';
 
   const providerLabel =
     provider === 'openai'
       ? t('ai.providerOpenAi')
       : provider === 'anthropic'
         ? t('ai.providerAnthropic')
-        : provider === 'custom'
-          ? t('doh.custom')
-          : t('ai.providerOllama');
+        : provider === 'lmstudio'
+          ? 'LM Studio'
+          : provider === 'llamacpp'
+            ? 'llama.cpp'
+            : provider === 'custom'
+              ? t('doh.custom')
+              : t('ai.providerOllama');
 
   const fetchOllamaModels = useCallback(async () => {
     const seq = ++modelsReqSeqRef.current;
@@ -441,7 +478,7 @@ export const AiAssistantPanel: React.FC = () => {
   }, [switcherOpen, provider, fetchOllamaModels]);
 
   const handleSelectProvider = async (
-    nextProvider: 'ollama' | 'openai' | 'anthropic' | 'custom'
+    nextProvider: 'ollama' | 'lmstudio' | 'llamacpp' | 'openai' | 'anthropic' | 'custom'
   ) => {
     if (updatingModel) return;
     const preset = AI_PROVIDER_DEFAULTS[nextProvider];
@@ -456,11 +493,11 @@ export const AiAssistantPanel: React.FC = () => {
       Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.model && d.model === currentModel);
 
     if (preset) {
-      if (nextProvider === 'ollama') {
-        const isLocalOllama = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
+      if (nextProvider === 'ollama' || nextProvider === 'lmstudio' || nextProvider === 'llamacpp') {
+        const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
           currentEndpoint
         );
-        if (isKnownDefaultEndpoint || !isLocalOllama) {
+        if (isKnownDefaultEndpoint || !isLocalEndpoint) {
           patch.aiEndpoint = preset.endpoint;
         }
       } else if (isKnownDefaultEndpoint) {
@@ -481,6 +518,81 @@ export const AiAssistantPanel: React.FC = () => {
       showToast(t('common.actionFailed'), 'error');
     } finally {
       setUpdatingModel(false);
+    }
+  };
+
+  const handleTogglePosture = async (nextPosture: 'assist' | 'pilot') => {
+    if (updatingPosture || nextPosture === activePosture) return;
+    setUpdatingPosture(true);
+    try {
+      await api.pilot?.setPosture(nextPosture);
+      await api.settings.update({
+        aiPosture: nextPosture,
+        featureCapabilitiesOverride: {
+          ...(settings.featureCapabilitiesOverride ?? {}),
+          aiPosture: nextPosture,
+        },
+      });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setUpdatingPosture(false);
+    }
+  };
+
+  const handleTidyTabs = async () => {
+    if (tidyingTabs || typeof api.pilot?.tidyTabs !== 'function') return;
+    setTidyingTabs(true);
+    try {
+      const res = await api.pilot.tidyTabs(activeWorkspace?.id);
+      if (res.ok && res.groups.length > 0) {
+        for (const group of res.groups) {
+          const created = await api.groups?.create(group.name, group.color, activeWorkspace?.id);
+          if (created?.id) {
+            await Promise.all(group.tabIds.map((tid) => api.tabs?.setGroup(tid, created.id)));
+          }
+        }
+        showToast(`${t('pilot.tidyTabs')}: ${res.groups.length}`, 'success');
+      } else if (!res.ok) {
+        showToast(res.error || t('common.actionFailed'), 'error');
+      } else {
+        showToast(t('pilot.tidyTabs'), 'info');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setTidyingTabs(false);
+    }
+  };
+
+  const loadMemories = useCallback(async () => {
+    if (typeof api.pilot?.memoryList !== 'function') return;
+    setLoadingMemories(true);
+    try {
+      const list = await api.pilot.memoryList();
+      setMemories(Array.isArray(list) ? list : []);
+    } catch {
+      setMemories([]);
+    } finally {
+      setLoadingMemories(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (memoryOpen) {
+      void loadMemories();
+    }
+  }, [memoryOpen, loadMemories]);
+
+  const handleDeleteMemory = async (id: string) => {
+    if (typeof api.pilot?.memoryDelete !== 'function') return;
+    try {
+      const ok = await api.pilot.memoryDelete(id);
+      if (ok) {
+        setMemories((prev) => prev.filter((m) => m.id !== id));
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -1103,6 +1215,8 @@ export const AiAssistantPanel: React.FC = () => {
                     {(
                       [
                         { id: 'ollama', label: t('ai.providerOllama') },
+                        { id: 'lmstudio', label: 'LM Studio' },
+                        { id: 'llamacpp', label: 'llama.cpp' },
                         { id: 'openai', label: t('ai.providerOpenAi') },
                         { id: 'anthropic', label: t('ai.providerAnthropic') },
                         { id: 'custom', label: t('doh.custom') },
@@ -1241,6 +1355,138 @@ export const AiAssistantPanel: React.FC = () => {
             {t('ai.summarizePage')}
           </button>
         </div>
+
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <div
+            role="group"
+            aria-label={t('pilot.postureLabel')}
+            className="inline-flex items-center rounded-full bg-[var(--aether-tonal-surface)] p-0.5 text-[10.5px]"
+          >
+            <button
+              type="button"
+              aria-pressed={activePosture === 'assist'}
+              disabled={updatingPosture}
+              onClick={() => void handleTogglePosture('assist')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-colors ${
+                activePosture === 'assist'
+                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              Assist
+            </button>
+            <button
+              type="button"
+              aria-pressed={activePosture === 'pilot'}
+              disabled={updatingPosture}
+              onClick={() => void handleTogglePosture('pilot')}
+              className={`px-2 py-0.5 rounded-full font-semibold transition-colors ${
+                activePosture === 'pilot'
+                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              Pilot
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 flex-wrap">
+            {activePosture === 'assist' && !loading && (
+              <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[10px] font-mono text-chrome-muted">
+                {t('pilot.dormantBadge')}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={tidyingTabs}
+              onClick={() => void handleTidyTabs()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-medium text-chrome disabled:opacity-50"
+            >
+              <Layers className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+              <span>{t('pilot.tidyTabs')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={loading || configIncomplete}
+              onClick={() => {
+                const compareList = workspaceTabs
+                  .filter((tab) => !tab.isPrivate && !isInternalUrl(tab.url))
+                  .slice(0, 4)
+                  .map((tab) => `${tab.title} (${tab.url})`)
+                  .join('; ');
+                const prompt = compareList
+                  ? `Aether Work comparison across open tabs: ${compareList}`
+                  : t('palette.aiSynthesizeTabsSubtitle');
+                void handleSend(undefined, prompt);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[10.5px] font-medium text-chrome disabled:opacity-45"
+            >
+              <Columns2 className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
+              <span>Aether Work</span>
+            </button>
+            <button
+              type="button"
+              aria-expanded={memoryOpen}
+              onClick={() => setMemoryOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
+                memoryOpen
+                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'
+              }`}
+            >
+              <Brain className="w-3 h-3" />
+              <span>{t('pilot.memoryTitle')}</span>
+            </button>
+          </div>
+        </div>
+
+        {memoryOpen && (
+          <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-2.5 space-y-1.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+                {t('pilot.memoryTitle')}
+              </span>
+              <button
+                type="button"
+                aria-label={t('common.close')}
+                onClick={() => setMemoryOpen(false)}
+                className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            {loadingMemories ? (
+              <div className="py-2 flex items-center justify-center text-chrome-muted">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              </div>
+            ) : memories.length === 0 ? (
+              <p className="text-[10.5px] text-chrome-muted py-1">{t('pilot.memoryEmpty')}</p>
+            ) : (
+              <div className="max-h-32 overflow-y-auto space-y-1">
+                {memories.map((fact) => (
+                  <div
+                    key={fact.id}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-[8px] bg-[var(--aether-tonal-surface)]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="font-mono font-semibold text-chrome">{fact.key}: </span>
+                      <span className="text-chrome-secondary break-words">{fact.value}</span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`${t('pilot.memoryDelete')}: ${fact.key}`}
+                      title={t('pilot.memoryDelete')}
+                      onClick={() => void handleDeleteMemory(fact.id)}
+                      className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center">
           <span

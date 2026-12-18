@@ -7,6 +7,7 @@ import {
   resolveEffectiveShortcuts,
   type ShortcutActionId,
 } from '@shared/shortcuts';
+import { KEYBOARD_SHORTCUTS } from '@shared/constants';
 import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
@@ -80,72 +81,140 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
   const groups: ShortcutGroupMeta[] = useMemo(
-    () => [
-      {
-        category: t('settings.scCatTabs'),
-        items: [
-          { id: 'tab.new', label: t('settings.scNewTab') },
-          { id: 'window.new', label: t('settings.scNewWindow') },
-          { id: 'tab.close', label: t('settings.scCloseTab') },
-          { id: 'tab.reopen', label: t('settings.scReopenTab') },
-          { id: 'tab.next', label: `${t('settings.scNextPrev')} (→)` },
-          { id: 'tab.prev', label: `${t('settings.scNextPrev')} (←)` },
-          { id: 'tab.search', label: t('settings.scTabSearch') },
-          { id: 'tab.visual-switcher', label: t('settings.scVisualSwitcher') },
-          { id: 'tab.mute', label: t('settings.scMuteTab') },
-          { id: 'tab.hibernateAll', label: t('settings.scHibernate') },
-        ],
-      },
-      {
-        category: t('settings.scCatNav'),
-        items: [
-          { id: 'nav.focusOmnibox', label: t('settings.scFocusOmnibox') },
-          { id: 'nav.focusSearch', label: t('settings.scFocusSearch') },
-          { id: 'nav.reload', label: t('settings.scReload') },
-          { id: 'nav.hardReload', label: t('settings.scHardReload') },
-          { id: 'nav.back', label: t('toolbar.back') },
-          { id: 'nav.forward', label: t('toolbar.forward') },
-          { id: 'nav.home', label: t('settings.scHome') },
-          { id: 'nav.copy-clean-url', label: t('settings.scCleanUrl') },
-        ],
-      },
-      {
-        category: t('settings.scCatView'),
-        items: [
-          { id: 'view.commandPalette', label: t('settings.scCommandPalette') },
-          { id: 'view.splitView', label: t('settings.scSplitView') },
-          { id: 'view.sidebar', label: t('settings.scSidebar') },
-          { id: 'view.bookmarksBar', label: t('settings.scBookmarksBar') },
-          { id: 'view.verticalTabs', label: t('settings.scVerticalTabs') },
-          { id: 'view.readerMode', label: t('settings.scReaderMode') },
-          { id: 'ui.toggle-zen-mode', label: t('settings.scZenMode') },
-          { id: 'view.zoomIn', label: `${t('menu.zoom')} +` },
-          { id: 'view.zoomOut', label: `${t('menu.zoom')} -` },
-          { id: 'view.zoomReset', label: `${t('menu.zoom')} 100%` },
-          { id: 'window.fullscreen', label: t('settings.scFullscreen') },
-        ],
-      },
-      {
-        category: t('settings.scCatTools'),
-        items: [
-          { id: 'app.settings', label: t('settings.scSettings') },
-          { id: 'tools.findInPage', label: t('settings.scFind') },
-          { id: 'tools.findNext', label: t('settings.scFindNext') },
-          { id: 'tools.findPrev', label: t('settings.scFindPrev') },
-          { id: 'tools.bookmark', label: t('settings.scBookmark') },
-          { id: 'tools.bookmarks', label: t('settings.scBookmarks') },
-          { id: 'tools.history', label: t('settings.scHistory') },
-          { id: 'tools.downloads', label: t('settings.scDownloads') },
-          { id: 'tools.screenshot', label: t('settings.scScreenshot') },
-          { id: 'tools.print', label: t('settings.scPrint') },
-          { id: 'tools.viewSource', label: t('settings.scViewSource') },
-          { id: 'tools.devTools', label: t('settings.scDevTools') },
-          { id: 'privacy.privateTab', label: t('settings.scPrivateTab') },
-          { id: 'privacy.shieldPanel', label: t('settings.scShield') },
-          { id: 'privacy.clear-data', label: t('settings.scClearData') },
-        ],
-      },
-    ],
+    () => {
+      const labelFromConstant = (id: ShortcutActionId, fallback: string) =>
+        KEYBOARD_SHORTCUTS.find((s) => s.id === id)?.label ?? fallback;
+      return [
+        {
+          category: t('settings.scCatTabs'),
+          items: [
+            { id: 'tab.new', label: t('settings.scNewTab') },
+            { id: 'window.new', label: t('settings.scNewWindow') },
+            { id: 'tab.close', label: t('settings.scCloseTab') },
+            { id: 'tab.reopen', label: t('settings.scReopenTab') },
+            { id: 'tab.next', label: `${t('settings.scNextPrev')} (→)` },
+            { id: 'tab.prev', label: `${t('settings.scNextPrev')} (←)` },
+            { id: 'tab.search', label: t('settings.scTabSearch') },
+            { id: 'tab.visual-switcher', label: t('settings.scVisualSwitcher') },
+            { id: 'tab.mute', label: t('settings.scMuteTab') },
+            { id: 'tab.hibernateAll', label: t('settings.scHibernate') },
+            { id: 'tab.pinEssential', label: t('settings.scPinEssential') },
+            { id: 'tab.select-1', label: labelFromConstant('tab.select-1', 'Select Tab 1') },
+            { id: 'tab.select-2', label: labelFromConstant('tab.select-2', 'Select Tab 2') },
+            { id: 'tab.select-3', label: labelFromConstant('tab.select-3', 'Select Tab 3') },
+            { id: 'tab.select-4', label: labelFromConstant('tab.select-4', 'Select Tab 4') },
+            { id: 'tab.select-5', label: labelFromConstant('tab.select-5', 'Select Tab 5') },
+            { id: 'tab.select-6', label: labelFromConstant('tab.select-6', 'Select Tab 6') },
+            { id: 'tab.select-7', label: labelFromConstant('tab.select-7', 'Select Tab 7') },
+            { id: 'tab.select-8', label: labelFromConstant('tab.select-8', 'Select Tab 8') },
+            { id: 'tab.select-9', label: labelFromConstant('tab.select-9', 'Select Tab 9') },
+          ],
+        },
+        {
+          category: t('workspace.title'),
+          items: [
+            {
+              id: 'workspace.select-1',
+              label: labelFromConstant('workspace.select-1', 'Switch to Workspace 1'),
+            },
+            {
+              id: 'workspace.select-2',
+              label: labelFromConstant('workspace.select-2', 'Switch to Workspace 2'),
+            },
+            {
+              id: 'workspace.select-3',
+              label: labelFromConstant('workspace.select-3', 'Switch to Workspace 3'),
+            },
+            {
+              id: 'workspace.select-4',
+              label: labelFromConstant('workspace.select-4', 'Switch to Workspace 4'),
+            },
+            {
+              id: 'workspace.select-5',
+              label: labelFromConstant('workspace.select-5', 'Switch to Workspace 5'),
+            },
+            {
+              id: 'workspace.select-6',
+              label: labelFromConstant('workspace.select-6', 'Switch to Workspace 6'),
+            },
+            {
+              id: 'workspace.select-7',
+              label: labelFromConstant('workspace.select-7', 'Switch to Workspace 7'),
+            },
+            {
+              id: 'workspace.select-8',
+              label: labelFromConstant('workspace.select-8', 'Switch to Workspace 8'),
+            },
+            {
+              id: 'workspace.select-9',
+              label: labelFromConstant('workspace.select-9', 'Switch to Workspace 9'),
+            },
+            {
+              id: 'workspace.next',
+              label: labelFromConstant('workspace.next', 'Next Workspace'),
+            },
+            {
+              id: 'workspace.prev',
+              label: labelFromConstant('workspace.prev', 'Previous Workspace'),
+            },
+            { id: 'workspace.lock', label: t('settings.scWorkspaceLock') },
+          ],
+        },
+        {
+          category: t('settings.scCatNav'),
+          items: [
+            { id: 'nav.focusOmnibox', label: t('settings.scFocusOmnibox') },
+            { id: 'nav.focusSearch', label: t('settings.scFocusSearch') },
+            { id: 'nav.reload', label: t('settings.scReload') },
+            { id: 'nav.hardReload', label: t('settings.scHardReload') },
+            { id: 'nav.back', label: t('toolbar.back') },
+            { id: 'nav.forward', label: t('toolbar.forward') },
+            { id: 'nav.home', label: t('settings.scHome') },
+            { id: 'nav.copy-clean-url', label: t('settings.scCleanUrl') },
+          ],
+        },
+        {
+          category: t('settings.scCatView'),
+          items: [
+            { id: 'view.commandPalette', label: t('settings.scCommandPalette') },
+            { id: 'view.splitView', label: t('settings.scSplitView') },
+            { id: 'view.splitCycleLayout', label: t('settings.scSplitCycleLayout') },
+            { id: 'view.sidebar', label: t('settings.scSidebar') },
+            { id: 'view.compactSidebar', label: t('settings.scCompactSidebar') },
+            { id: 'view.glance', label: t('settings.scGlance') },
+            { id: 'view.bookmarksBar', label: t('settings.scBookmarksBar') },
+            { id: 'view.verticalTabs', label: t('settings.scVerticalTabs') },
+            { id: 'view.readerMode', label: t('settings.scReaderMode') },
+            { id: 'ui.toggle-zen-mode', label: t('settings.scZenMode') },
+            { id: 'view.zoomIn', label: `${t('menu.zoom')} +` },
+            { id: 'view.zoomOut', label: `${t('menu.zoom')} -` },
+            { id: 'view.zoomReset', label: `${t('menu.zoom')} 100%` },
+            { id: 'window.fullscreen', label: t('settings.scFullscreen') },
+          ],
+        },
+        {
+          category: t('settings.scCatTools'),
+          items: [
+            { id: 'app.settings', label: t('settings.scSettings') },
+            { id: 'tools.globalLauncher', label: t('settings.scGlobalLauncher') },
+            { id: 'tools.findInPage', label: t('settings.scFind') },
+            { id: 'tools.findNext', label: t('settings.scFindNext') },
+            { id: 'tools.findPrev', label: t('settings.scFindPrev') },
+            { id: 'tools.bookmark', label: t('settings.scBookmark') },
+            { id: 'tools.bookmarks', label: t('settings.scBookmarks') },
+            { id: 'tools.history', label: t('settings.scHistory') },
+            { id: 'tools.downloads', label: t('settings.scDownloads') },
+            { id: 'tools.screenshot', label: t('settings.scScreenshot') },
+            { id: 'tools.print', label: t('settings.scPrint') },
+            { id: 'tools.viewSource', label: t('settings.scViewSource') },
+            { id: 'tools.devTools', label: t('settings.scDevTools') },
+            { id: 'privacy.privateTab', label: t('settings.scPrivateTab') },
+            { id: 'privacy.shieldPanel', label: t('settings.scShield') },
+            { id: 'privacy.clear-data', label: t('settings.scClearData') },
+          ],
+        },
+      ];
+    },
     [t]
   );
 
