@@ -1,0 +1,43 @@
+app-id: org.aetherbrowser.Aether
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: aether-browser
+separate-locales: false
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --filesystem=xdg-download
+  - --env=PATH=/app/bin:/usr/bin:/usr/lib/sdk/rust-stable/bin
+
+modules:
+  - name: zypak
+    sources:
+      - type: git
+        url: https://github.com/refi64/zypak.git
+        tag: v2024.01.17
+
+  - name: aether-browser
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/aether-browser/cargo
+    build-commands:
+      - cargo build --release --offline -p aether-cli
+      - install -Dm755 target/release/aether /app/bin/aether
+      - install -Dm644 installer/linux/aether-browser.desktop /app/share/applications/org.aetherbrowser.Aether.desktop
+      - install -Dm644 installer/linux/org.aetherbrowser.Aether.metainfo.xml /app/share/metainfo/org.aetherbrowser.Aether.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
