@@ -216,7 +216,7 @@ impl BrowserEngine {
         let size = window.inner_size().to_logical::<i32>(scale);
         let (eff_insets, sidebar_rect) =
             self.effective_insets_and_sidebar_bounds(size.width, size.height);
-        if self.tab_state.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
+        if self.is_split_view_showing() && !self.f11_fullscreen && !self.html_fullscreen {
             let split = compute_split_bounds(
                 size.width,
                 size.height,
@@ -283,7 +283,7 @@ impl BrowserEngine {
             self.apply_cutouts_to_visible(window);
             self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
         }
-        if self.tab_state.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
+        if self.is_split_view_showing() && !self.f11_fullscreen && !self.html_fullscreen {
             let new_pane = if self.tab_state.split_view.left_tab_id.as_deref() == Some(&tab_id) {
                 Some("left")
             } else if self.tab_state.split_view.right_tab_id.as_deref() == Some(&tab_id) {

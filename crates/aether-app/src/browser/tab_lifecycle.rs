@@ -523,11 +523,37 @@ impl BrowserEngine {
         {
             self.ensure_tab_webview(tab_id, &url, window);
         }
+
+        let mut split_changed = false;
+        if self.tab_state.split_view.enabled {
+            if self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id) {
+                if self.tab_state.split_view.active_pane != "left" {
+                    self.tab_state.split_view.active_pane = "left".into();
+                    split_changed = true;
+                }
+                if let Some(other_id) = self.tab_state.split_view.right_tab_id.clone() {
+                    self.ensure_split_pane_tab_ready(&other_id, window);
+                }
+            } else if self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id) {
+                if self.tab_state.split_view.active_pane != "right" {
+                    self.tab_state.split_view.active_pane = "right".into();
+                    split_changed = true;
+                }
+                if let Some(other_id) = self.tab_state.split_view.left_tab_id.clone() {
+                    self.ensure_split_pane_tab_ready(&other_id, window);
+                }
+            }
+            // Tabs outside the split pair keep split_view paired while rendering full-width.
+        }
+
         self.layout_webviews(window);
         self.apply_eco_throttle_all();
         self.sync_window_title(window);
         self.sync_telemetry_active();
         self.emit_tabs_now();
+        if split_changed {
+            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+        }
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
         if !url.starts_with(INTERNAL_PROTOCOL) {

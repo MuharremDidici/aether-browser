@@ -1054,6 +1054,136 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
 }
 
 #[test]
+fn is_split_view_showing_only_when_enabled_distinct_and_active_tab_is_paired() {
+    use super::fullscreen_split::is_split_view_showing;
+    use aether_core::models::SplitViewState;
+
+    let sv = SplitViewState {
+        enabled: true,
+        left_tab_id: Some("t1".into()),
+        right_tab_id: Some("t2".into()),
+        active_pane: "left".into(),
+        ratio: 0.5,
+    };
+    assert!(is_split_view_showing(&sv, Some("t1")));
+    assert!(is_split_view_showing(&sv, Some("t2")));
+    assert!(!is_split_view_showing(&sv, Some("t3")));
+    assert!(!is_split_view_showing(&sv, None));
+
+    let disabled = SplitViewState {
+        enabled: false,
+        ..sv.clone()
+    };
+    assert!(!is_split_view_showing(&disabled, Some("t1")));
+
+    let self_split = SplitViewState {
+        right_tab_id: Some("t1".into()),
+        ..sv
+    };
+    assert!(!is_split_view_showing(&self_split, Some("t1")));
+}
+
+#[test]
+fn assign_split_pane_tab_assigns_swaps_focuses_and_rejects_invalid_pairs() {
+    use super::fullscreen_split::assign_split_pane_tab;
+    use aether_core::models::SplitViewState;
+
+    let t1 = dummy_tab("t1", "ws-a", false, 1);
+    let t2 = dummy_tab("t2", "ws-a", false, 2);
+    let t3 = dummy_tab("t3", "ws-a", false, 3);
+    let t_other_ws = dummy_tab("t-ws-b", "ws-b", false, 4);
+    let mut t_priv = dummy_tab("t-priv", "ws-a", false, 5);
+    t_priv.is_private = true;
+    let tabs = vec![t1, t2, t3, t_other_ws, t_priv];
+
+    let base = SplitViewState {
+        enabled: true,
+        left_tab_id: Some("t1".into()),
+        right_tab_id: Some("t2".into()),
+        active_pane: "left".into(),
+        ratio: 0.5,
+    };
+
+    // Replace left with third eligible tab
+    let mut sv = base.clone();
+    assert_eq!(
+        assign_split_pane_tab(&mut sv, &tabs, "left", "t3").unwrap(),
+        "t3"
+    );
+    assert_eq!(sv.left_tab_id.as_deref(), Some("t3"));
+    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
+    assert_eq!(sv.active_pane, "left");
+
+    // Replace right with third eligible tab
+    let mut sv = base.clone();
+    assert_eq!(
+        assign_split_pane_tab(&mut sv, &tabs, "right", "t3").unwrap(),
+        "t3"
+    );
+    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
+    assert_eq!(sv.right_tab_id.as_deref(), Some("t3"));
+    assert_eq!(sv.active_pane, "right");
+
+    // Pick opposite tab swaps and focuses chosen pane
+    let mut sv = base.clone();
+    assert_eq!(
+        assign_split_pane_tab(&mut sv, &tabs, "left", "t2").unwrap(),
+        "t2"
+    );
+    assert_eq!(sv.left_tab_id.as_deref(), Some("t2"));
+    assert_eq!(sv.right_tab_id.as_deref(), Some("t1"));
+    assert_eq!(sv.active_pane, "left");
+
+    assert_eq!(
+        assign_split_pane_tab(&mut sv, &tabs, "right", "t2").unwrap(),
+        "t2"
+    );
+    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
+    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
+    assert_eq!(sv.active_pane, "right");
+
+    // Pick same tab focuses chosen pane without swapping
+    assert_eq!(
+        assign_split_pane_tab(&mut sv, &tabs, "left", "t1").unwrap(),
+        "t1"
+    );
+    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
+    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
+    assert_eq!(sv.active_pane, "left");
+
+    // Reject cross-workspace without mutating state
+    let mut sv = base.clone();
+    assert!(assign_split_pane_tab(&mut sv, &tabs, "right", "t-ws-b").is_err());
+    assert_eq!(sv.left_tab_id, base.left_tab_id);
+    assert_eq!(sv.right_tab_id, base.right_tab_id);
+    assert_eq!(sv.active_pane, base.active_pane);
+
+    // Reject cross-private without mutating state
+    let mut sv = base.clone();
+    assert!(assign_split_pane_tab(&mut sv, &tabs, "left", "t-priv").is_err());
+    assert_eq!(sv.left_tab_id, base.left_tab_id);
+    assert_eq!(sv.right_tab_id, base.right_tab_id);
+    assert_eq!(sv.active_pane, base.active_pane);
+
+    // Reject unknown tab without mutating state
+    let mut sv = base.clone();
+    assert!(assign_split_pane_tab(&mut sv, &tabs, "right", "missing").is_err());
+    assert_eq!(sv.left_tab_id, base.left_tab_id);
+    assert_eq!(sv.right_tab_id, base.right_tab_id);
+    assert_eq!(sv.active_pane, base.active_pane);
+
+    // Reject disabled split view without mutating state
+    let mut disabled = SplitViewState {
+        enabled: false,
+        ..base.clone()
+    };
+    assert!(assign_split_pane_tab(&mut disabled, &tabs, "left", "t3").is_err());
+    assert_eq!(disabled.left_tab_id, base.left_tab_id);
+    assert_eq!(disabled.right_tab_id, base.right_tab_id);
+    assert_eq!(disabled.active_pane, base.active_pane);
+}
+
+#[test]
 fn global_shield_enabled_hint_is_driven_solely_by_config_not_cosmetic_scripts() {
     use crate::webview2_hooks::resource_filter::{set_shield_enabled_hint, shield_enabled_hint};
 
