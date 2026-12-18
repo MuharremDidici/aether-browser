@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FolderOpen,
   KeyRound,
   Link2,
   Lock,
@@ -129,6 +130,8 @@ export const SyncSection: React.FC<{
         setEndpointUrl(next.endpointUrl ?? '');
         if (next.tier) setSelectedTier(next.tier);
         if (next.byocProvider) setByocProvider(next.byocProvider);
+        const maybeByocPath = (next as SyncStatus & { byocPath?: string | null }).byocPath;
+        if (typeof maybeByocPath === 'string') setByocPath(maybeByocPath);
         if (!didInitAdvancedRef.current) {
           didInitAdvancedRef.current = true;
           if (next.configured) {
@@ -143,6 +146,8 @@ export const SyncSection: React.FC<{
       setStatus(next);
       if (next.tier) setSelectedTier(next.tier);
       if (next.byocProvider) setByocProvider(next.byocProvider);
+      const maybeByocPath = (next as SyncStatus & { byocPath?: string | null }).byocPath;
+      if (typeof maybeByocPath === 'string') setByocPath(maybeByocPath);
       setEndpointUrl((prev) => (prev === '' && next.endpointUrl ? next.endpointUrl : prev));
     });
     return () => {
@@ -447,6 +452,52 @@ export const SyncSection: React.FC<{
     }
   };
 
+  const handlePickByocFolder = async () => {
+    if (busyAction || typeof api.sync.byocPickFolder !== 'function') return;
+    setBusyAction('byoc-pick');
+    try {
+      const res = await api.sync.byocPickFolder(byocPath.trim() || undefined);
+      if (!res.canceled && res.path) {
+        setByocPath(res.path);
+        if (typeof api.sync.setTier === 'function') {
+          const next = await api.sync.setTier('tier2-byoc', {
+            byocProvider,
+            byocPath: res.path,
+          });
+          setStatus(next);
+        }
+        onSettingSaved?.();
+        showToast(t('settings.savedToast'), 'success');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleByocSyncNow = async () => {
+    if (busyAction) return;
+    setBusyAction('byoc-sync');
+    try {
+      const res =
+        typeof api.sync.byocSyncNow === 'function'
+          ? await api.sync.byocSyncNow(byocPath.trim() || undefined)
+          : await api.sync.runNow();
+      setStatus(res.status);
+      if (res.ok) {
+        showToast(t('sync.syncSuccessToast', { rev: res.revision }), 'success');
+        onSettingSaved?.();
+      } else {
+        showToast(res.error ?? t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const formattedLastSync = status.lastSyncAt
     ? t('sync.lastSyncLabel', { time: new Date(status.lastSyncAt).toLocaleString() })
     : t('sync.neverSynced');
@@ -686,11 +737,22 @@ export const SyncSection: React.FC<{
                 placeholder={
                   byocProvider === 's3' || byocProvider === 'webdav'
                     ? 'https://bucket.example.com/aether-sync'
-                    : 'AetherSync/vault-delta.aethersync'
+                    : 'C:\\Users\\...\\OneDrive\\Apps\\Aether'
                 }
                 aria-label={t('sync.byocProviderLabel')}
                 className="flex-1 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[12px] font-mono outline-none"
               />
+              {byocProvider !== 's3' && byocProvider !== 'webdav' && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handlePickByocFolder()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  {t('settings.browseFolder')}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busyAction !== null}
@@ -700,6 +762,17 @@ export const SyncSection: React.FC<{
                 <Cloud className="w-3.5 h-3.5" />
                 {t('common.save')}
               </button>
+              {byocProvider !== 's3' && byocProvider !== 'webdav' && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null || status.syncing}
+                  onClick={() => void handleByocSyncNow()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'byoc-sync' ? 'animate-spin' : ''}`} />
+                  {t('sync.syncNowBtn')}
+                </button>
+              )}
             </div>
           </div>
         )}

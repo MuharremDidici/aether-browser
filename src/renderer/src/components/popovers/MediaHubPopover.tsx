@@ -110,6 +110,14 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
 
   const handleReturnToTab = async (session: MediaSessionInfo, redockPip = true) => {
     try {
+      if (redockPip && session.isPip && typeof api.media.redockPip === 'function') {
+        await api.media.redockPip(session.tabId);
+        if (onSelectTab) {
+          onSelectTab(session.tabId);
+        }
+        setActivePopover('none');
+        return;
+      }
       if (session.workspaceId && session.workspaceId !== activeWorkspaceId) {
         await api.workspaces.switch(session.workspaceId);
       }

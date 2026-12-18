@@ -125,6 +125,7 @@ const RPC_TIMEOUT_LONG_MS = 120_000;
 export function getChannelTimeoutMs(channel: string): number {
   if (
     channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
+    channel === IPC_INVOKE.SYNC_BYOC_PICK_FOLDER ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE ||
     channel === IPC_INVOKE.SYNC_EXPORT_BUNDLE ||
@@ -146,6 +147,7 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION ||
     channel === IPC_INVOKE.SYNC_SETUP_KEY ||
     channel === IPC_INVOKE.SYNC_RUN_NOW ||
+    channel === IPC_INVOKE.SYNC_BYOC_SYNC_NOW ||
     channel === IPC_INVOKE.SYNC_JOIN_PAIRING ||
     channel === IPC_INVOKE.PILOT_TIDY_TABS ||
     channel === IPC_INVOKE.PILOT_GENERATE_BOOST
@@ -1292,6 +1294,16 @@ export function createNativeRustAPI(
           throw err;
         }
       },
+      startZapper: (tabId?: string) =>
+        invoke<{ ok: boolean; active?: boolean; error?: string }>(
+          IPC_INVOKE.BOOST_START_ZAPPER,
+          tabId ? { tabId } : {}
+        ),
+      stopZapper: (tabId?: string) =>
+        invoke<{ ok: boolean; active?: boolean }>(
+          IPC_INVOKE.BOOST_STOP_ZAPPER,
+          tabId ? { tabId } : {}
+        ),
     },
     readingList: {
       list: async () => {
@@ -1368,6 +1380,11 @@ export function createNativeRustAPI(
         const raw = await invoke<unknown>(IPC_INVOKE.MEDIA_CONTROL, { tabId, action });
         return normalizeOkResult(raw);
       },
+      redockPip: (tabId: string) =>
+        invoke<{ ok: boolean; tabId?: string; workspaceId?: string; error?: string }>(
+          IPC_INVOKE.MEDIA_REDOCK_PIP,
+          { tabId }
+        ),
     },
     ai: {
       chat: (
@@ -1467,6 +1484,19 @@ export function createNativeRustAPI(
         tier: SyncTier,
         config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
       ) => invoke<SyncStatus>(IPC_INVOKE.SYNC_SET_TIER, { tier, ...(config ?? {}) }),
+      byocPickFolder: (initialDir?: string) =>
+        invoke<FolderPickResult>(
+          IPC_INVOKE.SYNC_BYOC_PICK_FOLDER,
+          initialDir ? { initialDir } : {}
+        ),
+      byocSyncNow: (folderPath?: string) =>
+        invoke<
+          SyncOperationResult & {
+            deltasPulled?: number;
+            deltaPushed?: string | null;
+            checkpointApplied?: string | null;
+          }
+        >(IPC_INVOKE.SYNC_BYOC_SYNC_NOW, folderPath ? { folderPath } : {}),
     },
     pilot: {
       setPosture: (posture: AiPosture) =>
@@ -1533,6 +1563,16 @@ export function createNativeRustAPI(
             cb(id);
           }
         }),
+      openCommandPalette: (cb) =>
+        subscribe<{ source?: string } | undefined>(IPC_EVENTS.OPEN_COMMAND_PALETTE, cb),
+      zapperSelected: (cb) =>
+        subscribe<{
+          tabId: string;
+          origin: string;
+          selector: string;
+          stopped?: boolean;
+          config?: SiteBoostConfig;
+        }>(IPC_EVENTS.ZAPPER_SELECTED, cb),
       statusBarText: (cb) =>
         subscribe<{ text: string; tabId?: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
       dismissOverlays: (cb) =>

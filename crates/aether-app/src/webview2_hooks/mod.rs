@@ -269,8 +269,8 @@ pub use extensions::{
 pub use ipc_bridge::{
     fill_credentials_in_tab, fill_credentials_in_tab_if_empty, format_ipc_event_json,
     format_ipc_response_json, paste_text_in_tab, post_chrome_event, post_chrome_json,
-    read_text_from_clipboard, show_selection_translation, update_selection_toolbar_locale,
-    write_text_to_clipboard,
+    read_text_from_clipboard, show_selection_translation, start_element_zapper,
+    stop_element_zapper, update_selection_toolbar_locale, write_text_to_clipboard,
 };
 #[allow(unused_imports)]
 pub use navigation_gate::{
@@ -302,7 +302,7 @@ pub use theme_eco::{
     clear_webview2_browsing_data_granular_with_done, control_tab_media_async,
     map_theme_to_color_scheme_name, resume_webview, set_memory_usage_target_low,
     set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
-    update_tracking_prevention,
+    toggle_pip_for_tab, update_tracking_prevention,
 };
 
 pub(crate) fn escape_html(raw: &str) -> String {

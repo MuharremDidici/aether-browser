@@ -416,6 +416,10 @@ pub fn build_media_control_script(action: &str) -> Option<String> {
         "pip" => Some(format!(
             "(async () => {{ try {{ {SHADOW_DOM_MEDIA_COLLECTOR_JS} if (document.pictureInPictureElement) {{ await document.exitPictureInPicture(); return; }} const vids = collect('video'); const score = (v) => {{ const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); }}; const playing = vids.filter((v) => !v.paused && !v.ended).sort((a, b) => score(b) - score(a)); const v = playing[0] || vids.sort((a, b) => score(b) - score(a))[0]; if (!v) return; await v.requestPictureInPicture(); }} catch (_) {{}} }})()"
         )),
+        "exit-pip" => Some(
+            "(async () => { try { if (document.pictureInPictureElement) { await document.exitPictureInPicture(); } } catch (_) {} })()"
+                .to_string(),
+        ),
         _ => None,
     }
 }
@@ -649,6 +653,17 @@ mod imp {
   }}
 }})()"#
             ),
+            "exit-pip" => r#"(async () => {
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+    }
+    return { ok: true, active: false };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+})()"#
+                .to_string(),
             "play" | "pause" | "toggle" => format!(
                 r#"(async () => {{
   try {{
@@ -771,6 +786,17 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Exits Picture-in-Picture (when `enable` is false) or toggles PiP on `webview`.
+    pub fn toggle_pip_for_tab<W: AsWebViewRef + ?Sized>(
+        webview: &W,
+        tab_id: String,
+        enable: bool,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        let action = if enable { "pip" } else { "exit-pip" };
+        control_tab_media_async(webview, tab_id, action, String::new(), proxy);
     }
 
     /// Sets `ICoreWebView2Profile::SetPreferredColorScheme` so websites (`prefers-color-scheme`)
@@ -1050,6 +1076,13 @@ mod imp {
             });
         }
     }
+    pub fn toggle_pip_for_tab<W: AsWebViewRef + ?Sized>(
+        _webview: &W,
+        _tab_id: String,
+        _enable: bool,
+        _proxy: EventLoopProxy<UserEvent>,
+    ) {
+    }
     pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(_webview: &W, _muted: bool) {}
     pub fn set_zoom_factor<W: AsWebViewRef + ?Sized>(_webview: &W, _factor: f64) {}
     pub fn apply_user_agent_preset<W: AsWebViewRef + ?Sized>(_webview: &W, _preset: &str) {}
@@ -1081,7 +1114,8 @@ pub use imp::{
     clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
     clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
     set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
-    suspend_webview, update_tracking_prevention, update_tracking_prevention_with_strict,
+    suspend_webview, toggle_pip_for_tab, update_tracking_prevention,
+    update_tracking_prevention_with_strict,
 };
 
 #[cfg(test)]
@@ -1195,6 +1229,8 @@ mod tests {
         }
         assert_eq!(build_media_control_script("unknown"), None);
         assert_eq!(build_media_control_script(""), None);
+        let exit_script = build_media_control_script("exit-pip").expect("exit-pip script");
+        assert!(exit_script.contains("exitPictureInPicture"));
     }
 
     #[test]

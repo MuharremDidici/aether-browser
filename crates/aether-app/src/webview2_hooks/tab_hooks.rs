@@ -137,6 +137,7 @@ mod imp {
         theme_eco::cleanup_tab_eco_script(tab_id);
         permissions::unregister_tab_context(tab_id);
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
     /// Hooks focus, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
@@ -591,6 +592,7 @@ mod imp {
 
     pub fn cleanup_tab_hooks(tab_id: &str) {
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
     pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(

@@ -307,5 +307,13 @@ pub enum UserEvent {
         window_id: WindowId,
         ext: aether_core::models::InstalledExtension,
     },
+    OpenCommandPalette {
+        window_id: Option<WindowId>,
+    },
+    ZapperElementSelected {
+        tab_id: String,
+        selector: String,
+        stopped: bool,
+    },
     QuitApp,
 }

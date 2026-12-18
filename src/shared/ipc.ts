@@ -346,6 +346,8 @@ export const IPC_INVOKE = {
   BOOSTS_LIST: 'boosts:list',
   BOOSTS_SAVE: 'boosts:save',
   BOOSTS_DELETE: 'boosts:delete',
+  BOOST_START_ZAPPER: 'boost:start-zapper',
+  BOOST_STOP_ZAPPER: 'boost:stop-zapper',
   READING_LIST_LIST: 'reading-list:list',
   READING_LIST_ADD: 'reading-list:add',
   READING_LIST_TOGGLE_READ: 'reading-list:toggle-read',
@@ -365,6 +367,7 @@ export const IPC_INVOKE = {
   // Media Hub
   MEDIA_LIST: 'media:list',
   MEDIA_CONTROL: 'media:control',
+  MEDIA_REDOCK_PIP: 'media:redock-pip',
 
   // Privacy-First AI Assistant
   AI_CHAT: 'ai:chat',
@@ -407,6 +410,8 @@ export const IPC_INVOKE = {
   SYNC_CREATE_PAIRING: 'sync:create-pairing',
   SYNC_JOIN_PAIRING: 'sync:join-pairing',
   SYNC_SET_TIER: 'sync:set-tier',
+  SYNC_BYOC_PICK_FOLDER: 'sync:byoc-pick-folder',
+  SYNC_BYOC_SYNC_NOW: 'sync:byoc-sync-now',
 
   // Aether Pilot (Agentic AI & Checkpoints)
   PILOT_SET_POSTURE: 'pilot:set-posture',
@@ -441,6 +446,8 @@ export const IPC_EVENTS = {
   SHIELD_BLOCKED_REQUEST: 'event:shield-blocked-request',
   FIND_IN_PAGE_RESULT: 'event:find-in-page-result',
   SHORTCUT_TRIGGERED: 'event:shortcut-triggered',
+  OPEN_COMMAND_PALETTE: 'event:open-command-palette',
+  ZAPPER_SELECTED: 'event:zapper-selected',
   STATUS_BAR_TEXT: 'event:status-bar-text',
   DISMISS_OVERLAYS: 'event:dismiss-overlays',
   TRANSLATE_STATE: 'event:translate-state',
@@ -821,6 +828,8 @@ export interface AetherAPI {
     save(origin: string, config: SiteBoostConfig): Promise<void>;
     delete(origin: string): Promise<void>;
     apply(tabId: string, css: string): Promise<void>;
+    startZapper?(tabId?: string): Promise<{ ok: boolean; active?: boolean; error?: string }>;
+    stopZapper?(tabId?: string): Promise<{ ok: boolean; active?: boolean }>;
   };
   readingList: {
     list(): Promise<ReadingListItem[]>;
@@ -847,6 +856,7 @@ export interface AetherAPI {
   media: {
     list(): Promise<MediaSessionInfo[]>;
     control(tabId: string, action: 'play' | 'pause' | 'toggle' | 'mute' | 'unmute' | 'pip'): Promise<{ ok: boolean }>;
+    redockPip?(tabId: string): Promise<{ ok: boolean; tabId?: string; workspaceId?: string; error?: string }>;
   };
   ai: {
     chat(
@@ -909,6 +919,16 @@ export interface AetherAPI {
       tier: SyncTier,
       config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
     ): Promise<SyncStatus>;
+    byocPickFolder?(initialDir?: string): Promise<FolderPickResult>;
+    byocSyncNow?(
+      folderPath?: string
+    ): Promise<
+      SyncOperationResult & {
+        deltasPulled?: number;
+        deltaPushed?: string | null;
+        checkpointApplied?: string | null;
+      }
+    >;
   };
   pilot?: {
     setPosture(posture: AiPosture): Promise<PilotStatus>;
@@ -953,6 +973,16 @@ export interface AetherAPI {
     shieldBlockedRequest(cb: (event: BlockedRequestEvent) => void): () => void;
     findInPageResult(cb: (result: FindInPageResult) => void): () => void;
     shortcutTriggered(cb: (shortcutId: string) => void): () => void;
+    openCommandPalette?(cb: (payload?: { source?: string }) => void): () => void;
+    zapperSelected?(
+      cb: (payload: {
+        tabId: string;
+        origin: string;
+        selector: string;
+        stopped?: boolean;
+        config?: SiteBoostConfig;
+      }) => void
+    ): () => void;
     statusBarText(cb: (payload: { text: string; tabId?: string }) => void): () => void;
     dismissOverlays(cb: (payload?: { keepPersistent?: boolean } | void) => void): () => void;
     translateState(cb: (payload: TranslateStatePayload) => void): () => void;
