@@ -2,7 +2,7 @@
 
 use super::{arg_str, clamp_window_to_monitor, BrowserEngine, FocusOwner};
 use crate::webview2_hooks;
-use aether_core::models::{now_millis, SplitViewState, Tab, Workspace};
+use aether_core::models::{now_millis, SplitViewState, Tab, Workspace, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use tao::window::{Fullscreen, Window};
 
@@ -19,6 +19,77 @@ pub fn validate_split_pair(tabs: &[Tab], left_id: &str, right_id: &str) -> bool 
         return false;
     };
     left.workspace_id == right.workspace_id && left.is_private == right.is_private
+}
+
+/// Returns true iff Split View is enabled with two distinct panes and `active_tab_id`
+/// matches one of those panes. Switching to a third tab preserves the split pairing
+/// while hiding the split layout.
+pub fn is_split_view_showing(split_view: &SplitViewState, active_tab_id: Option<&str>) -> bool {
+    if !split_view.enabled {
+        return false;
+    }
+    let (Some(active_id), Some(left), Some(right)) = (
+        active_tab_id,
+        split_view.left_tab_id.as_deref(),
+        split_view.right_tab_id.as_deref(),
+    ) else {
+        return false;
+    };
+    left != right && (active_id == left || active_id == right)
+}
+
+/// Assigns or swaps an eligible open tab into `pane` (`"left"` or `"right"`),
+/// focusing that pane and leaving `split_view` untouched on error.
+pub fn assign_split_pane_tab(
+    split_view: &mut SplitViewState,
+    tabs: &[Tab],
+    pane: &str,
+    tab_id: &str,
+) -> Result<String, String> {
+    if !split_view.enabled {
+        return Err("Split view is not enabled".into());
+    }
+    if pane != "left" && pane != "right" {
+        return Err("Invalid split pane".into());
+    }
+    if !tabs.iter().any(|t| t.id == tab_id) {
+        return Err("Tab not found".into());
+    }
+    let (Some(left_id), Some(right_id)) = (
+        split_view.left_tab_id.as_deref(),
+        split_view.right_tab_id.as_deref(),
+    ) else {
+        return Err("Split view panes are incomplete".into());
+    };
+    let (same_id, opposite_id) = if pane == "left" {
+        (left_id, right_id)
+    } else {
+        (right_id, left_id)
+    };
+    if same_id == tab_id {
+        split_view.active_pane = pane.into();
+        return Ok(tab_id.to_string());
+    }
+    if opposite_id == tab_id {
+        std::mem::swap(&mut split_view.left_tab_id, &mut split_view.right_tab_id);
+        split_view.active_pane = pane.into();
+        return Ok(tab_id.to_string());
+    }
+    let (candidate_left, candidate_right) = if pane == "left" {
+        (tab_id, right_id)
+    } else {
+        (left_id, tab_id)
+    };
+    if !validate_split_pair(tabs, candidate_left, candidate_right) {
+        return Err("Tab cannot be paired with the other split pane".into());
+    }
+    if pane == "left" {
+        split_view.left_tab_id = Some(tab_id.to_string());
+    } else {
+        split_view.right_tab_id = Some(tab_id.to_string());
+    }
+    split_view.active_pane = pane.into();
+    Ok(tab_id.to_string())
 }
 
 /// Swaps `left_tab_id` and `right_tab_id` while keeping `active_pane` synchronized with
@@ -333,6 +404,33 @@ impl BrowserEngine {
         self.emit("event:window-state-updated", json!(win_st));
     }
 
+    pub(super) fn is_split_view_showing(&self) -> bool {
+        is_split_view_showing(
+            &self.tab_state.split_view,
+            self.tab_state.active_tab_id.as_deref(),
+        )
+    }
+
+    pub(super) fn ensure_split_pane_tab_ready(&mut self, tab_id: &str, window: &Window) {
+        let Some((needs_wake, url)) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| {
+            (
+                t.is_hibernated
+                    || t.is_suspended
+                    || self.tab_state.pending_env_migration_tabs.contains(tab_id),
+                t.url.clone(),
+            )
+        }) else {
+            return;
+        };
+        if needs_wake {
+            self.wake_tab(tab_id, window);
+        } else if !url.starts_with(INTERNAL_PROTOCOL)
+            && !self.tab_state.tab_webviews.contains_key(tab_id)
+        {
+            self.ensure_tab_webview(tab_id, &url, window);
+        }
+    }
+
     pub(super) fn handle_split_ipc(
         &mut self,
         channel: &str,
@@ -389,16 +487,7 @@ impl BrowserEngine {
                     .id
                 });
                 for id in [&left_id, &right_id] {
-                    let needs_wake = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.id == *id)
-                        .map(|t| t.is_hibernated || t.is_suspended)
-                        .unwrap_or(false)
-                        || self.tab_state.pending_env_migration_tabs.contains(id);
-                    if needs_wake {
-                        self.wake_tab(id, window);
-                    }
+                    self.ensure_split_pane_tab_ready(id, window);
                 }
                 let active_pane =
                     if self.tab_state.active_tab_id.as_deref() == Some(right_id.as_str()) {
@@ -471,6 +560,60 @@ impl BrowserEngine {
                 self.emit("event:split-view-updated", json!(self.tab_state.split_view));
                 Ok(json!(self.tab_state.split_view))
             }
+            "split:set-pane-tab" => {
+                let pane = arg_str(args, 0);
+                let tab_id = arg_str(args, 1);
+                let selected_id = match assign_split_pane_tab(
+                    &mut self.tab_state.split_view,
+                    &self.tabs,
+                    &pane,
+                    &tab_id,
+                ) {
+                    Ok(id) => id,
+                    Err(err) => return Some(Err(err)),
+                };
+                if self.html_fullscreen {
+                    self.exit_html_fullscreen_if_active(window);
+                }
+                let now = now_millis();
+                super::stamp_outgoing_active_tab(
+                    &mut self.tabs,
+                    self.tab_state.active_tab_id.as_deref(),
+                    &selected_id,
+                    now,
+                );
+                self.tab_state.active_tab_id = Some(selected_id.clone());
+                let is_internal =
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == selected_id) {
+                        t.last_active_at = now;
+                        t.url.starts_with(INTERNAL_PROTOCOL)
+                    } else {
+                        false
+                    };
+                for id in [
+                    self.tab_state.split_view.left_tab_id.clone(),
+                    self.tab_state.split_view.right_tab_id.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    self.ensure_split_pane_tab_ready(&id, window);
+                }
+                self.layout_webviews(window);
+                self.apply_eco_throttle_all();
+                self.sync_window_title(window);
+                self.sync_telemetry_active();
+                self.emit_tabs_now();
+                self.emit_autofill_state_for_active_tab(false);
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                self.persist_session();
+                if !is_internal {
+                    self.focus_active_tab();
+                } else {
+                    self.focus_chrome_ui();
+                }
+                Ok(json!(self.tab_state.split_view))
+            }
             "split:set-active-pane" => {
                 let pane = arg_str(args, 0);
                 if pane == "left" || pane == "right" {
@@ -480,6 +623,7 @@ impl BrowserEngine {
                     } else {
                         self.tab_state.split_view.right_tab_id.clone()
                     };
+                    let mut focus_is_internal = None;
                     if let Some(id) = next_active {
                         let now = now_millis();
                         super::stamp_outgoing_active_tab(
@@ -491,12 +635,38 @@ impl BrowserEngine {
                         self.tab_state.active_tab_id = Some(id.clone());
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                             t.last_active_at = now;
+                            focus_is_internal = Some(t.url.starts_with(INTERNAL_PROTOCOL));
                         }
+                    }
+                    if self.tab_state.split_view.enabled {
+                        for id in [
+                            self.tab_state.split_view.left_tab_id.clone(),
+                            self.tab_state.split_view.right_tab_id.clone(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            self.ensure_split_pane_tab_ready(&id, window);
+                        }
+                        self.layout_webviews(window);
+                        self.apply_eco_throttle_all();
+                        self.sync_telemetry_active();
+                    }
+                    if focus_is_internal.is_some() {
                         self.sync_window_title(window);
                         self.emit_tabs_now();
                         self.emit_autofill_state_for_active_tab(false);
                     }
                     self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                    if self.tab_state.split_view.enabled {
+                        if let Some(is_internal) = focus_is_internal {
+                            if !is_internal {
+                                self.focus_active_tab();
+                            } else {
+                                self.focus_chrome_ui();
+                            }
+                        }
+                    }
                 }
                 Ok(json!(self.tab_state.split_view))
             }
