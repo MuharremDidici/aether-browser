@@ -40,7 +40,14 @@ import {
 } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 
-const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
+const preventBlurMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+  if (e.button === 0) e.preventDefault();
+};
+
+const ShieldOmniboxButton: React.FC<{
+  blockedOnPage: number;
+  onBeforeActionOpen?: () => void;
+}> = ({ blockedOnPage, onBeforeActionOpen }) => {
   const { settings } = useSettingsCore();
   const { shieldStats } = useShieldStats();
   const { activePopover, setActivePopover } = useOverlayCore();
@@ -52,7 +59,11 @@ const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPag
       aria-label={t('shield.title')}
       aria-expanded={activePopover === 'shield'}
       title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
-      onClick={() => setActivePopover(activePopover === 'shield' ? 'none' : 'shield')}
+      onMouseDown={preventBlurMouseDown}
+      onClick={() => {
+        if (activePopover !== 'shield') onBeforeActionOpen?.();
+        setActivePopover(activePopover === 'shield' ? 'none' : 'shield');
+      }}
       className={`relative flex items-center justify-center h-6 rounded-full transition-colors shrink-0 ${
         blockedOnPage > 0 ? 'px-2 gap-1' : 'w-6'
       } ${
@@ -88,6 +99,9 @@ interface OmniboxActionsProps {
   hasActiveBoost: boolean;
   bookmarkPopoverOpen: boolean;
   bookmarkBtnRef?: React.RefObject<HTMLButtonElement | null>;
+  pageActionsOpen?: boolean;
+  onPageActionsOpenChange?: (open: boolean) => void;
+  onBeforeActionOpen?: () => void;
   onOpenBookmarkPopover: () => void;
   onToggleReaderMode: () => void;
 }
@@ -103,6 +117,9 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   hasActiveBoost,
   bookmarkPopoverOpen,
   bookmarkBtnRef,
+  pageActionsOpen: pageActionsOpenProp,
+  onPageActionsOpenChange,
+  onBeforeActionOpen,
   onOpenBookmarkPopover,
   onToggleReaderMode,
 }) => {
@@ -118,17 +135,35 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   const { passwordPrompt, autofillState } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
-  const [pageActionsOpen, setPageActionsOpen] = useState(false);
+  const [localPageActionsOpen, setLocalPageActionsOpen] = useState(false);
+  const pageActionsOpen = pageActionsOpenProp ?? localPageActionsOpen;
+  const setPageActionsOpen = React.useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (onPageActionsOpenChange) {
+        const resolved = typeof next === 'function' ? next(pageActionsOpen) : next;
+        onPageActionsOpenChange(resolved);
+      } else {
+        setLocalPageActionsOpen(next);
+      }
+    },
+    [onPageActionsOpenChange, pageActionsOpen]
+  );
   const pageActionsBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setPageActionsOpen(false);
+    setLocalPageActionsOpen(false);
   }, [activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
     if (!registerDismissHandler) return;
-    return registerDismissHandler(() => setPageActionsOpen(false));
-  }, [registerDismissHandler]);
+    return registerDismissHandler(() => {
+      if (onPageActionsOpenChange) {
+        onPageActionsOpenChange(false);
+      } else {
+        setLocalPageActionsOpen(false);
+      }
+    });
+  }, [registerDismissHandler, onPageActionsOpenChange]);
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
@@ -174,7 +209,11 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           title={t('containers.title')}
           aria-expanded={activePopover === 'workspace'}
           data-popover-trigger="workspace"
-          onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            if (activePopover !== 'workspace') onBeforeActionOpen?.();
+            setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace');
+          }}
           className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[11px] font-semibold border shrink-0"
           style={{
             borderColor: `${activeWorkspaceHex}66`,
@@ -195,6 +234,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           <button
             type="button"
             aria-label={`${t('menu.zoom')} 100%`}
+            onMouseDown={preventBlurMouseDown}
             onClick={async () => {
               await api.tabs.setZoom(activeTab.id, 1);
               showToast(`${t('menu.zoom')} 100%`, 'info');
@@ -210,6 +250,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               type="button"
               aria-label={`${t('menu.zoom')} -`}
               title={`${t('menu.zoom')} -`}
+              onMouseDown={preventBlurMouseDown}
               onClick={async () => {
                 const next = Math.max(
                   MIN_ZOOM_FACTOR,
@@ -224,6 +265,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             <button
               type="button"
               aria-label={`${t('menu.zoom')} 100%`}
+              onMouseDown={preventBlurMouseDown}
               onClick={async () => {
                 await api.tabs.setZoom(activeTab.id, 1);
                 showToast(`${t('menu.zoom')} 100%`, 'info');
@@ -237,6 +279,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               type="button"
               aria-label={`${t('menu.zoom')} +`}
               title={`${t('menu.zoom')} +`}
+              onMouseDown={preventBlurMouseDown}
               onClick={async () => {
                 const next = Math.min(
                   MAX_ZOOM_FACTOR,
@@ -258,7 +301,11 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={t('boost.title')}
           aria-expanded={activePopover === 'boost'}
           title={t('boost.title')}
-          onClick={() => setActivePopover(activePopover === 'boost' ? 'none' : 'boost')}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            if (activePopover !== 'boost') onBeforeActionOpen?.();
+            setActivePopover(activePopover === 'boost' ? 'none' : 'boost');
+          }}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
           <Wand2 className="w-3.5 h-3.5" />
@@ -271,7 +318,11 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={t('toolbar.translate')}
           aria-expanded={activePopover === 'translate'}
           title={t('toolbar.translate')}
-          onClick={() => setActivePopover(activePopover === 'translate' ? 'none' : 'translate')}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            if (activePopover !== 'translate') onBeforeActionOpen?.();
+            setActivePopover(activePopover === 'translate' ? 'none' : 'translate');
+          }}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
           <Languages className="w-3.5 h-3.5" />
@@ -283,6 +334,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           type="button"
           aria-label={t('toolbar.readerMode')}
           title={t('toolbar.readerMode')}
+          onMouseDown={preventBlurMouseDown}
           onClick={onToggleReaderMode}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
         >
@@ -296,7 +348,11 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={t('vault.keyButtonTitle')}
           aria-expanded={activePopover === 'password'}
           title={t('vault.keyButtonTitle')}
-          onClick={() => setActivePopover(activePopover === 'password' ? 'none' : 'password')}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            if (activePopover !== 'password') onBeforeActionOpen?.();
+            setActivePopover(activePopover === 'password' ? 'none' : 'password');
+          }}
           className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             activePopover === 'password'
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -321,7 +377,15 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={`${t('toolbar.moreTools')}: ${t('boost.title')}`}
           aria-expanded={pageActionsOpen}
           title={`${t('reader.title')} · ${t('toolbar.translate')} · ${t('boost.title')} · ${t('qr.title')}`}
-          onClick={() => setPageActionsOpen((o) => !o)}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            const next = !pageActionsOpen;
+            if (next) {
+              onBeforeActionOpen?.();
+              setActivePopover('none');
+            }
+            setPageActionsOpen(next);
+          }}
           className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             pageActionsOpen
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
@@ -339,7 +403,11 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-label={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
           aria-expanded={bookmarkPopoverOpen}
           title={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
-          onClick={onOpenBookmarkPopover}
+          onMouseDown={preventBlurMouseDown}
+          onClick={() => {
+            onBeforeActionOpen?.();
+            onOpenBookmarkPopover();
+          }}
           className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             isBookmarked
               ? 'text-[var(--aether-warning-fg)] hover:bg-[var(--aether-tonal-surface-high)]'
@@ -353,7 +421,10 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       {isWebPage && !compact && (
         <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-tonal-surface-high)] mx-0.5 shrink-0" />
       )}
-      <ShieldOmniboxButton blockedOnPage={blockedOnPage} />
+      <ShieldOmniboxButton
+        blockedOnPage={blockedOnPage}
+        onBeforeActionOpen={onBeforeActionOpen}
+      />
 
       {isWebPage && (
         <AnchoredPopover

@@ -147,21 +147,32 @@ pub(crate) fn collect_carved_cutout_rects(
         {
             continue;
         }
-        let l = (((rect.x * scale_factor) - child_x_f).floor() as i32 - 1).clamp(0, phys_w);
-        let t = (((rect.y * scale_factor) - child_y_f).floor() as i32 - 1).clamp(0, phys_h);
-        let r = ((((rect.x + rect.width) * scale_factor) - child_x_f).ceil() as i32 + 1)
-            .clamp(0, phys_w);
-        let b = ((((rect.y + rect.height) * scale_factor) - child_y_f).ceil() as i32 + 1)
-            .clamp(0, phys_h);
+        let raw_l = ((rect.x * scale_factor) - child_x_f).floor() as i32 - 1;
+        let raw_t = ((rect.y * scale_factor) - child_y_f).floor() as i32 - 1;
+        let raw_r = (((rect.x + rect.width) * scale_factor) - child_x_f).ceil() as i32 + 1;
+        let raw_b = (((rect.y + rect.height) * scale_factor) - child_y_f).ceil() as i32 + 1;
 
-        if r <= l || b <= t {
+        let clamped_l = raw_l.clamp(0, phys_w);
+        let clamped_t = raw_t.clamp(0, phys_h);
+        let clamped_r = raw_r.clamp(0, phys_w);
+        let clamped_b = raw_b.clamp(0, phys_h);
+
+        if clamped_r <= clamped_l || clamped_b <= clamped_t {
             continue;
         }
-        if is_full_viewport_cutout(l, t, r, b, phys_w, phys_h) {
+        if is_full_viewport_cutout(clamped_l, clamped_t, clamped_r, clamped_b, phys_w, phys_h) {
             continue;
         }
-        let radius = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
-        carved.push(CarvedCutoutRect { l, t, r, b, radius });
+        // Preserve unclamped coordinates so `CreateRoundRectRgn` places rounded corners at the
+        // true overlay bounds when a dropdown straddles a viewport edge (`CombineRgn` clips cleanly).
+        let radius = clamp_cutout_radius(rect.radius, scale_factor, raw_r - raw_l, raw_b - raw_t);
+        carved.push(CarvedCutoutRect {
+            l: raw_l,
+            t: raw_t,
+            r: raw_r,
+            b: raw_b,
+            radius,
+        });
     }
     carved
 }
@@ -1038,5 +1049,23 @@ mod tests {
         assert_eq!(super::effective_outer_region_radius(0), 0);
         assert_eq!(super::effective_outer_region_radius(12), 0);
         assert_eq!(super::effective_outer_region_radius(24), 0);
+    }
+
+    #[test]
+    fn collect_carved_cutout_rects_preserves_unclamped_top_edge_for_straddling_dropdowns() {
+        use super::collect_carved_cutout_rects;
+
+        // Dropdown starts above the tab WebView2 (rect.y = 38 < child_phys_y = 60).
+        // Keeping raw `t < 0` prevents CreateRoundRectRgn from carving rounded notches mid-edge.
+        let dropdown = vec![sample_cutout(200.0, 38.0, 420.0, 140.0, 16.0)];
+        let carved = collect_carved_cutout_rects(0, 60, 1280, 720, 1.0, &dropdown);
+        assert_eq!(carved.len(), 1);
+        assert_eq!(carved[0].t, -23);
+        assert_eq!(carved[0].b, 119);
+        assert_eq!(carved[0].radius, 16);
+
+        // Cutout completely above the viewport is still skipped cleanly.
+        let above = vec![sample_cutout(200.0, 0.0, 420.0, 40.0, 16.0)];
+        assert!(collect_carved_cutout_rects(0, 60, 1280, 720, 1.0, &above).is_empty());
     }
 }

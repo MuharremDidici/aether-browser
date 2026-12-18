@@ -6,14 +6,18 @@ import {
   useOmniboxOverlay,
 } from '../store/useBrowserStore';
 
-function hasChromeEditableFocus(): boolean {
+function shouldPreserveChromeFocus(hasStaticFloatingUi: boolean): boolean {
+  if (hasStaticFloatingUi) return true;
   if (typeof document === 'undefined') return false;
   const el = document.activeElement as HTMLElement | null;
   if (!el) return false;
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true;
   if (el.isContentEditable) return true;
   const ce = el.getAttribute?.('contenteditable');
-  return ce !== null && ce !== 'false';
+  if (ce !== null && ce !== 'false') return true;
+  return Boolean(
+    el.closest?.('.aether-omnibox, [data-aether-cutout="true"], [role="dialog"]')
+  );
 }
 
 export interface OverlayCutoutSyncProps {
@@ -74,6 +78,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       isFullScreen: isFullScreenProp,
       hasVisibleWebTab,
       hasBlockingOverlay,
+      hasStaticFloatingUi,
       showBookmarksBar,
       viewportEl,
     });
@@ -81,6 +86,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       isFullScreen: isFullScreenProp,
       hasVisibleWebTab,
       hasBlockingOverlay,
+      hasStaticFloatingUi,
       showBookmarksBar,
       viewportEl,
     };
@@ -178,15 +184,13 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         clearObservedCutouts();
         const hadCutouts = hadCutoutsRef.current;
         hadCutoutsRef.current = false;
-        if (!hadCutouts && lastCutoutSigRef.current.startsWith(`${prefix}#`)) {
+        const preserveChromeFocus = shouldPreserveChromeFocus(stateRef.current.hasStaticFloatingUi);
+        const emptySig = `${prefix}#${preserveChromeFocus ? 1 : 0}`;
+        if (!hadCutouts && lastCutoutSigRef.current === emptySig) {
           return;
         }
-        const preserveChromeFocus = hasChromeEditableFocus();
-        const emptySig = `${prefix}#${preserveChromeFocus ? 1 : 0}`;
-        if (hadCutouts || lastCutoutSigRef.current !== emptySig) {
-          lastCutoutSigRef.current = emptySig;
-          api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
-        }
+        lastCutoutSigRef.current = emptySig;
+        api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
       };
 
       function syncCutouts() {
@@ -264,7 +268,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         }
 
         hadCutoutsRef.current = rects.length > 0;
-        const preserveChromeFocus = hasChromeEditableFocus();
+        const preserveChromeFocus = shouldPreserveChromeFocus(current.hasStaticFloatingUi);
         const emptyPrefix = current.isFullScreen ? 'empty-fs' : 'empty';
         const sig =
           rects.length === 0

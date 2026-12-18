@@ -86,6 +86,8 @@ export const Omnibox: React.FC<{
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
+  const [bookmarkPending, setBookmarkPending] = useState(false);
+  const [pageActionsOpen, setPageActionsOpen] = useState(false);
   const [bmTitle, setBmTitle] = useState('');
   const [bmFolder, setBmFolder] = useState(BOOKMARKS_BAR_FOLDER_ID);
   const [dropdownPos, setDropdownPos] = useState<{
@@ -110,6 +112,7 @@ export const Omnibox: React.FC<{
 
   useEffect(() => {
     setBookmarkPopoverOpen(false);
+    setPageActionsOpen(false);
   }, [activeTab?.id, activeTab?.url]);
 
   const isTranslated = Boolean(activeTabId && translateStates[activeTabId]?.translated);
@@ -149,6 +152,7 @@ export const Omnibox: React.FC<{
   useEffect(() => {
     return api.on.dismissOverlays(() => {
       setBookmarkPopoverOpen(false);
+      setPageActionsOpen(false);
       setOmniboxDropdownOpen(false);
       if (!isDirtyRef.current) {
         setIsEditing(false);
@@ -707,14 +711,40 @@ export const Omnibox: React.FC<{
     }
   };
 
+  const handleClearInput = useCallback(() => {
+    cancelPendingBlur();
+    cancelPendingFocus();
+    isDirtyRef.current = true;
+    suppressInlineRef.current = true;
+    hasManualSelectionRef.current = false;
+    setHasManualSelection(false);
+    setInputValue('');
+    setIsEditing(true);
+    const el = inputRef.current;
+    if (el && document.activeElement !== el) {
+      el.focus();
+    }
+  }, [cancelPendingBlur, cancelPendingFocus]);
+
+  const handleBeforeActionOpen = useCallback(() => {
+    cancelPendingBlur();
+    setOmniboxDropdownOpen(false);
+    setBookmarkPopoverOpen(false);
+  }, [cancelPendingBlur, setOmniboxDropdownOpen]);
+
   const handleOpenBookmarkPopover = useCallback(async () => {
     if (!activeTab || !isWebPage) return;
+    cancelPendingBlur();
+    setOmniboxDropdownOpen(false);
+    setPageActionsOpen(false);
+    setActivePopover('none');
     if (existingBookmark) {
       setBmTitle(existingBookmark.title);
       setBmFolder(existingBookmark.folder || BOOKMARKS_BAR_FOLDER_ID);
       setBookmarkPopoverOpen(true);
       return;
     }
+    setBookmarkPending(true);
     try {
       const defaultTitle = activeTab.title || activeTab.url;
       await api.bookmarks.add({
@@ -730,8 +760,21 @@ export const Omnibox: React.FC<{
       showToast(t('toolbar.bookmarkPage'), 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setBookmarkPending(false);
     }
-  }, [activeTab, isWebPage, existingBookmark, api, refreshBookmarks, showToast, t]);
+  }, [
+    activeTab,
+    isWebPage,
+    existingBookmark,
+    api,
+    refreshBookmarks,
+    showToast,
+    t,
+    cancelPendingBlur,
+    setOmniboxDropdownOpen,
+    setActivePopover,
+  ]);
 
   useEffect(() => {
     const onOpenBookmark = (e: Event) => {
@@ -839,6 +882,8 @@ export const Omnibox: React.FC<{
     isEditing ||
     omniboxDropdownOpen ||
     bookmarkPopoverOpen ||
+    bookmarkPending ||
+    pageActionsOpen ||
     isCaptionPopoverOpen;
   const captionIdleHost = displayParts?.host ?? '';
   const captionIdleText = !isInternalTab
@@ -859,6 +904,17 @@ export const Omnibox: React.FC<{
     }
   }, [setOmniboxDropdownOpen]);
 
+  const isInsideOmniboxFocusZone = (node: Node | null): boolean => {
+    if (!node) return false;
+    if (
+      omniboxContainerRef.current?.contains(node) ||
+      document.getElementById('aether-omnibox-listbox')?.contains(node)
+    ) {
+      return true;
+    }
+    return node instanceof Element && Boolean(node.closest('[role="dialog"]'));
+  };
+
   const scheduleBlurCheck = (e?: React.FocusEvent<HTMLElement>) => {
     selectAllOnMouseUpRef.current = false;
     isComposingRef.current = false;
@@ -867,10 +923,7 @@ export const Omnibox: React.FC<{
 
     const related = e?.relatedTarget as Node | null;
     if (related) {
-      if (
-        urlSlotRef.current?.contains(related) ||
-        document.getElementById('aether-omnibox-listbox')?.contains(related)
-      ) {
+      if (isInsideOmniboxFocusZone(related)) {
         return;
       }
       closeOnBlur();
@@ -880,11 +933,7 @@ export const Omnibox: React.FC<{
     blurTimerRef.current = window.setTimeout(() => {
       blurTimerRef.current = null;
       const activeEl = document.activeElement;
-      if (
-        activeEl === inputRef.current ||
-        urlSlotRef.current?.contains(activeEl) ||
-        document.getElementById('aether-omnibox-listbox')?.contains(activeEl)
-      ) {
+      if (activeEl === inputRef.current || isInsideOmniboxFocusZone(activeEl)) {
         return;
       }
       closeOnBlur();
@@ -904,6 +953,7 @@ export const Omnibox: React.FC<{
     >
       <form
         onSubmit={handleSubmit}
+        onBlur={scheduleBlurCheck}
         data-private-mode={isPrivateMode ? 'true' : undefined}
         data-caption-inline={captionInline ? 'true' : undefined}
         data-no-drag={captionInline ? 'true' : undefined}
@@ -947,7 +997,16 @@ export const Omnibox: React.FC<{
           aria-label={t('omnibox.siteSecurity')}
           aria-expanded={activePopover === 'site-info'}
           title={t('siteInfo.permissions')}
-          onClick={() => setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info')}
+          onMouseDown={(e) => {
+            if (e.button === 0) e.preventDefault();
+          }}
+          onClick={() => {
+            cancelPendingBlur();
+            setOmniboxDropdownOpen(false);
+            setBookmarkPopoverOpen(false);
+            setPageActionsOpen(false);
+            setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info');
+          }}
           className={`flex items-center justify-center rounded-full transition-colors shrink-0 ${
             captionInline ? 'w-5 h-5' : 'w-6 h-6'
           } ${
@@ -1077,7 +1136,6 @@ export const Omnibox: React.FC<{
                 selectAllOnMouseUpRef.current = false;
               }
             }}
-            onBlur={scheduleBlurCheck}
             onKeyDown={handleKeyDown}
             title={!isEditing ? activeTab?.url || undefined : undefined}
             placeholder={t('omnibox.placeholder')}
@@ -1097,19 +1155,17 @@ export const Omnibox: React.FC<{
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onMouseDown={(e) => {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
+                handleClearInput();
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                isDirtyRef.current = true;
-                suppressInlineRef.current = true;
-                hasManualSelectionRef.current = false;
-                setHasManualSelection(false);
-                setInputValue('');
-                inputRef.current?.focus();
+                if (inputValue.length > 0) {
+                  handleClearInput();
+                }
               }}
-              onBlur={scheduleBlurCheck}
               className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] shrink-0 transition-colors"
             >
               <X className="w-3.5 h-3.5" />
@@ -1129,6 +1185,9 @@ export const Omnibox: React.FC<{
             hasActiveBoost={hasActiveBoost}
             bookmarkPopoverOpen={bookmarkPopoverOpen}
             bookmarkBtnRef={bookmarkBtnRef}
+            pageActionsOpen={pageActionsOpen}
+            onPageActionsOpenChange={setPageActionsOpen}
+            onBeforeActionOpen={handleBeforeActionOpen}
             onOpenBookmarkPopover={handleOpenBookmarkPopover}
             onToggleReaderMode={toggleReaderMode}
           />
