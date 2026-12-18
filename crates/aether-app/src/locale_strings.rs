@@ -168,12 +168,32 @@ impl LocaleStrings {
     }
 }
 
+impl Default for LocaleStrings {
+    fn default() -> Self {
+        Self::for_language("en")
+    }
+}
+
 pub(crate) static GLOBAL_LOCALE: LazyLock<Mutex<LocaleStrings>> =
-    LazyLock::new(|| Mutex::new(LocaleStrings::for_language("tr")));
+    LazyLock::new(|| Mutex::new(LocaleStrings::default()));
 
 pub fn current_global_locale() -> LocaleStrings {
-    GLOBAL_LOCALE
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| LocaleStrings::for_language("en"))
+    GLOBAL_LOCALE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_and_default_locales_fall_back_to_english() {
+        assert_eq!(LocaleStrings::default().lang, "en");
+        assert_eq!(LocaleStrings::for_language("").lang, "en");
+        assert_eq!(LocaleStrings::for_language("ja-JP").lang, "en");
+        assert_eq!(LocaleStrings::for_language("zz").lang, "en");
+        assert_eq!(LocaleStrings::for_language("tr-TR").lang, "tr");
+        assert_eq!(LocaleStrings::for_language("de").lang, "de");
+        assert_eq!(LocaleStrings::for_language("fr_FR").lang, "fr");
+        assert_eq!(LocaleStrings::for_language("es-ES").lang, "es");
+    }
 }

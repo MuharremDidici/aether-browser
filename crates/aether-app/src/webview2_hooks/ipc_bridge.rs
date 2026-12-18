@@ -3,6 +3,39 @@ use super::AsWebViewRef;
 use crate::app_runtime::LocaleStrings;
 use serde_json::{json, Value};
 
+/// Validates that a WebMessage's authoritative `args.Source()` URL is an `http://` or `https://`
+/// document whose canonical origin exactly matches the payload's claimed `origin`, returning the
+/// authoritative canonical origin (never blindly trusting JSON `origin`).
+pub(crate) fn verify_webmessage_origin(source_url: &str, claimed_origin: &str) -> Option<String> {
+    let source_parsed = url::Url::parse(source_url.trim()).ok()?;
+    if !matches!(source_parsed.scheme(), "http" | "https")
+        || source_parsed.host_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let source_origin = source_parsed.origin().ascii_serialization();
+    if source_origin.is_empty() || source_origin == "null" {
+        return None;
+    }
+    let claimed_parsed = url::Url::parse(claimed_origin.trim()).ok()?;
+    if !matches!(claimed_parsed.scheme(), "http" | "https")
+        || claimed_parsed.host_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let claimed_canon = claimed_parsed.origin().ascii_serialization();
+    if source_origin != claimed_canon {
+        return None;
+    }
+    Some(source_origin)
+}
+
+/// Constant-time comparison for the per-tab CSPRNG WebMessage authentication token.
+pub(crate) fn verify_webmessage_token(actual: &str, expected: &str) -> bool {
+    !expected.is_empty()
+        && aether_core::sync::constant_time_eq(actual.as_bytes(), expected.as_bytes())
+}
+
 /// Structured inline autofill trigger request posted by the closed Shadow-DOM autofill pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineAutofillRequest {
@@ -69,10 +102,14 @@ pub fn post_chrome_event<W: AsWebViewRef + ?Sized>(
 #[cfg(target_os = "windows")]
 mod imp {
     use super::super::AsWebViewRef;
-    use super::{parse_inline_autofill_request, LocaleStrings, MAX_SELECTION_TEXT_LEN};
+    use super::{
+        parse_inline_autofill_request, verify_webmessage_origin, verify_webmessage_token,
+        LocaleStrings, MAX_SELECTION_TEXT_LEN,
+    };
     use crate::events::UserEvent;
     use serde_json::Value;
     use tao::event_loop::EventLoopProxy;
+    use tao::window::WindowId;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
     use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
     use windows::core::{HSTRING, PWSTR};
@@ -87,6 +124,7 @@ mod imp {
     /// Posts a JSON string directly to a WebView2 page via `ICoreWebView2::PostWebMessageAsJson`.
     /// Returns `false` on non-Windows or if `CoreWebView2` / `PostWebMessageAsJson` fails.
     pub fn post_chrome_json<W: AsWebViewRef + ?Sized>(webview: &W, json: &str) -> bool {
+        // SAFETY: Invokes COM `ICoreWebView2::PostWebMessageAsJson` on the live UI STA WebView2 instance.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return false;
@@ -100,6 +138,9 @@ mod imp {
     pub fn write_text_to_clipboard(text: &str) -> bool {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
+        // SAFETY: Standard Win32 clipboard ownership sequence; `GlobalAlloc` memory is filled within
+        // its exact allocated `byte_len`, unlocked before transfer to `SetClipboardData`, and freed
+        // on every error path before `CloseClipboard`.
         unsafe {
             if OpenClipboard(None).is_err() {
                 return false;
@@ -144,6 +185,9 @@ mod imp {
     }
 
     /// Reads bounded `CF_UNICODETEXT` from an already-open Windows clipboard.
+    ///
+    /// # Safety
+    /// Caller must hold the Win32 clipboard open via `OpenClipboard` on the current thread.
     unsafe fn read_open_clipboard_text() -> Option<String> {
         const CF_UNICODETEXT: u32 = 13;
         const MAX_U16_UNITS: usize = 1024 * 1024;
@@ -169,6 +213,7 @@ mod imp {
 
     /// Reads UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, bounded by `GlobalSize` and 1M UTF-16 code units.
     pub fn read_text_from_clipboard() -> Option<String> {
+        // SAFETY: Pairs `OpenClipboard(None)` with `CloseClipboard()` before returning.
         unsafe {
             if OpenClipboard(None).is_err() {
                 return None;
@@ -185,6 +230,7 @@ mod imp {
         if expected.is_empty() {
             return false;
         }
+        // SAFETY: Pairs `OpenClipboard(None)` with `CloseClipboard()` while reading and conditionally clearing.
         unsafe {
             if OpenClipboard(None).is_err() {
                 return false;
@@ -207,6 +253,7 @@ mod imp {
         if text.is_empty() {
             return;
         }
+        // SAFETY: Invokes COM `ICoreWebView2::CallDevToolsProtocolMethod` with a valid UTF-16 JSON payload.
         let cdp_ok = unsafe {
             if let Some(core) = webview.wv_core() {
                 let params_json = serde_json::json!({ "text": text }).to_string();
@@ -425,9 +472,6 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  let passwordMgrInit = false;
-  if (passwordMgrInit) return;
-  passwordMgrInit = true;
   const TOKEN_JSON = {token_literal};
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
@@ -473,6 +517,20 @@ mod imp {
       return true;
     }}
     return trackedPasswordInputs.has(el);
+  }};
+
+  // Layout-free password input presence check (never triggers getComputedStyle / getBoundingClientRect).
+  const hasPasswordInputCandidate = (root) => {{
+    const scope = (root && root.querySelectorAll) ? root : document;
+    if (!scope || !scope.querySelectorAll) return false;
+    const list = scope.querySelectorAll('input[type="password"]');
+    for (let i = 0; i < list.length; i++) {{
+      const p = list[i];
+      trackedPasswordInputs.add(p);
+      lastPassEl = p;
+      if (!p.disabled && !p.hidden && p.getAttribute('aria-hidden') !== 'true') return true;
+    }}
+    return false;
   }};
 
   const hasVisiblePasswordInput = (root) => {{
@@ -626,12 +684,14 @@ mod imp {
   }}, true);
 
   document.addEventListener('submit', (e) => {{
+    if (!e.isTrusted) return;
     const {{ username, password }} = extractCredentials(e.target);
     if (password) sendSubmitted(username, password);
     else passEditedByUser = false;
   }}, true);
 
   document.addEventListener('keydown', (e) => {{
+    if (!e.isTrusted) return;
     const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (e.key === 'Enter' && isPasswordInput(el) && el.value) {{
       const {{ username, password }} = extractCredentials(el.form || document);
@@ -640,6 +700,7 @@ mod imp {
   }}, true);
 
   document.addEventListener('click', (e) => {{
+    if (!e.isTrusted) return;
     const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
     if (!isSubmitControl(btn)) return;
     const scope = btn.form || (btn.closest ? btn.closest('form') : null) || document;
@@ -660,30 +721,36 @@ mod imp {
   let pillHost = null;
   let pillShadow = null;
   let pillTarget = null;
+  let pillRafId = 0;
 
   const removeAutofillPill = () => {{
+    if (pillRafId) {{
+      cancelAnimationFrame(pillRafId);
+      pillRafId = 0;
+    }}
     if (pillHost && pillHost.parentNode) pillHost.parentNode.removeChild(pillHost);
     pillHost = null;
     pillShadow = null;
     pillTarget = null;
   }};
 
+  // Pure DOM/attribute classification — zero getComputedStyle / getBoundingClientRect on focusin!
   const classifyAutofillKind = (el) => {{
     if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) return null;
-    if (el.disabled || el.readOnly) return null;
+    if (el.disabled || el.readOnly || el.hidden) return null;
     const t = (el.type || 'text').toLowerCase();
     if (el.tagName === 'INPUT' && (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'checkbox' || t === 'radio' || t === 'file' || t === 'search')) return null;
+    if (isPasswordInput(el)) return 'password';
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
-    const passFocused = isPasswordInput(el);
-    const rootNode = el.getRootNode ? el.getRootNode() : document;
-    const hasPassOnPage = passFocused
-      || (el.form && hasVisiblePasswordInput(el.form))
-      || hasVisiblePasswordInput(rootNode)
-      || (rootNode !== document && hasVisiblePasswordInput(document))
-      || Boolean(lastPassEl && lastPassEl.isConnected && isPasswordInput(lastPassEl) && isVisible(lastPassEl));
-    if (passFocused || (hasPassOnPage && (t === 'email' || ac.includes('username') || isUsernameLike(el)))) {{
-      return 'password';
+    if (t === 'email' || ac.includes('username') || isUsernameLike(el)) {{
+      const rootNode = el.getRootNode ? el.getRootNode() : document;
+      const hasPassCandidate = lastFormPresent
+        || (el.form && hasPasswordInputCandidate(el.form))
+        || hasPasswordInputCandidate(rootNode)
+        || (rootNode !== document && hasPasswordInputCandidate(document))
+        || Boolean(lastPassEl && lastPassEl.isConnected && !lastPassEl.disabled && !lastPassEl.hidden && isPasswordInput(lastPassEl));
+      if (hasPassCandidate) return 'password';
     }}
     if (/\bcc-(?:name|number|exp|exp-month|exp-year|csc|type)\b/.test(ac)
       || /(card.?number|cc.?num|credit.?card|debit.?card|cardholder|cvv|cvc|csc|expir|cc-exp|kart.?no|son.?kullanma)/i.test(hint)) {{
@@ -714,10 +781,12 @@ mod imp {
     );
   }};
 
-  const showAutofillPill = (el, kind) => {{
-    if (!el || !kind || !isVisible(el)) {{ removeAutofillPill(); return; }}
+  const mountAutofillPill = (el, kind) => {{
+    if (!el || !el.isConnected || !kind) {{ removeAutofillPill(); return; }}
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     if (document.fullscreenElement || document.webkitFullscreenElement) {{ removeAutofillPill(); return; }}
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') {{ removeAutofillPill(); return; }}
     const r = el.getBoundingClientRect();
     if (!r || r.width < 24 || r.height < 12) {{ removeAutofillPill(); return; }}
 
@@ -747,6 +816,20 @@ mod imp {
 
     pillShadow.appendChild(btn);
     (document.documentElement || document.body).appendChild(pillHost);
+  }};
+
+  const showAutofillPill = (el, kind) => {{
+    removeAutofillPill();
+    if (!el || !kind) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    pillTarget = el;
+    // Defer layout reads (getComputedStyle / getBoundingClientRect) to the next animation frame
+    // so focusin never forces synchronous style/layout reflow.
+    pillRafId = requestAnimationFrame(() => {{
+      pillRafId = 0;
+      if (pillTarget !== el || !el.isConnected) return;
+      mountAutofillPill(el, kind);
+    }});
   }};
 
   document.addEventListener('focusin', (e) => {{
@@ -854,9 +937,6 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  let selectionInit = false;
-  if (selectionInit) return;
-  selectionInit = true;
   let selectionLabels = {labels_json};
   const TOKEN_JSON = {token_literal};
   const wvBridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
@@ -1050,9 +1130,6 @@ mod imp {
         format!(
             r#"(() => {{
   if (window !== window.top) return;
-  let mediaScrollInit = false;
-  if (mediaScrollInit) return;
-  mediaScrollInit = true;
   const TOKEN_JSON = {token_literal};
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
@@ -1123,9 +1200,14 @@ mod imp {
         )
     }
 
+    /// Registers the per-tab page WebMessage bridge script and authenticated COM message handler.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with a valid `ICoreWebView2` interface pointer.
     pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         core: &ICoreWebView2,
         tab_id: &str,
+        window_id: WindowId,
         locale: &LocaleStrings,
         proxy: EventLoopProxy<UserEvent>,
     ) {
@@ -1143,27 +1225,43 @@ mod imp {
             let Some(args) = args else {
                 return Ok(());
             };
+            let mut source_raw = PWSTR::null();
+            if args.Source(&mut source_raw).is_err() {
+                return Ok(());
+            }
+            let source_url = take_pwstr(source_raw);
+            if source_url.is_empty()
+                || super::super::navigation_gate::is_chrome_scheme_uri(&source_url)
+            {
+                return Ok(());
+            }
             let mut raw = PWSTR::null();
             if args.TryGetWebMessageAsString(&mut raw).is_ok() {
                 let s = take_pwstr(raw);
                 if let Ok(val) = serde_json::from_str::<Value>(&s) {
-                    // Strictly require exact per-tab CSPRNG token (blocks untrusted page spoofing!)
+                    // Strictly require exact per-tab CSPRNG token compared in constant time.
                     let token_ok = val
                         .get("__aetherToken")
                         .and_then(|v| v.as_str())
-                        .map(|t| t == expected_token)
-                        .unwrap_or(false);
+                        .is_some_and(|t| verify_webmessage_token(t, &expected_token));
                     if !token_ok {
                         return Ok(());
                     }
                     if let Some(inline_req) = parse_inline_autofill_request(&val) {
-                        if inline_req.kind == "password" {
-                            let _ = proxy.send_event(UserEvent::PasswordFormDetected {
-                                tab_id: tab_id_msg.clone(),
-                                origin: inline_req.origin,
-                                focused: true,
-                            });
-                        }
+                        let Some(verified_origin) =
+                            verify_webmessage_origin(&source_url, &inline_req.origin)
+                        else {
+                            return Ok(());
+                        };
+                        let target_window =
+                            super::super::accelerators::window_id_for_tab(&tab_id_msg)
+                                .unwrap_or(window_id);
+                        let _ = proxy.send_event(UserEvent::InlineAutofillRequested {
+                            window_id: target_window,
+                            tab_id: tab_id_msg.clone(),
+                            origin: verified_origin,
+                            kind: inline_req.kind,
+                        });
                         return Ok(());
                     }
                     if let Some(action) = val.get("__aetherSelection").and_then(|v| v.as_str()) {
@@ -1185,15 +1283,15 @@ mod imp {
                     } else if let Some(pass_kind) =
                         val.get("__aetherPassword").and_then(|v| v.as_str())
                     {
-                        let origin = val
+                        let claimed_origin = val
                             .get("origin")
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        if !origin.starts_with("http://") && !origin.starts_with("https://") {
+                            .trim();
+                        let Some(origin) = verify_webmessage_origin(&source_url, claimed_origin)
+                        else {
                             return Ok(());
-                        }
+                        };
                         match pass_kind {
                             "form-detected" => {
                                 let _ = proxy.send_event(UserEvent::PasswordFormDetected {
@@ -1312,9 +1410,8 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_page_webmessage_bridge;
 pub use imp::{
-    clear_clipboard_if_matches, fill_credentials_in_tab, fill_credentials_in_tab_if_empty,
-    paste_text_in_tab, post_chrome_json, read_text_from_clipboard, show_selection_translation,
-    update_selection_toolbar_locale, write_text_to_clipboard,
+    clear_clipboard_if_matches, fill_credentials_in_tab, paste_text_in_tab, post_chrome_json,
+    show_selection_translation, write_text_to_clipboard,
 };
 
 #[cfg(all(test, target_os = "windows"))]
@@ -1323,7 +1420,7 @@ mod tests {
         bounded_utf16_nul_slice, build_combined_page_bridge_js, build_media_and_scroll_monitor_js,
         build_password_manager_js, build_selection_mini_toolbar_js,
     };
-    use super::parse_inline_autofill_request;
+    use super::{parse_inline_autofill_request, verify_webmessage_origin, verify_webmessage_token};
     use crate::app_runtime::LocaleStrings;
     use serde_json::json;
 
@@ -1370,12 +1467,12 @@ mod tests {
     }
 
     #[test]
-    fn combined_page_bridge_js_isolates_all_three_guards_in_single_script() {
+    fn combined_page_bridge_js_isolates_all_three_scripts_without_dead_guards() {
         let js =
             build_combined_page_bridge_js("tok-combined-999", &LocaleStrings::for_language("en"));
-        assert!(js.contains("let selectionInit = false;"));
-        assert!(js.contains("let passwordMgrInit = false;"));
-        assert!(js.contains("let mediaScrollInit = false;"));
+        assert!(!js.contains("let selectionInit = false;"));
+        assert!(!js.contains("let passwordMgrInit = false;"));
+        assert!(!js.contains("let mediaScrollInit = false;"));
         assert!(js.contains("showSelectionTranslation"));
         assert!(js.contains("selectionLabels"));
         assert!(js.contains("tok-combined-999"));
@@ -1400,11 +1497,19 @@ mod tests {
     }
 
     #[test]
-    fn password_autofill_pill_uses_closed_shadow_dom_and_zero_window_aether_globals() {
+    fn password_autofill_pill_and_webmessage_security_checks() {
         let js = build_password_manager_js("tok-autofill-01");
         assert!(js.contains("attachShadow({ mode: 'closed' })"));
         assert!(js.contains("inline_autofill_request"));
         assert!(js.contains("classifyAutofillKind"));
+        assert!(js.contains("hasPasswordInputCandidate"));
+        assert!(js.contains("requestAnimationFrame"));
+        assert!(js.contains(
+            "document.addEventListener('submit', (e) => {\n    if (!e.isTrusted) return;"
+        ));
+        assert!(js.contains(
+            "document.addEventListener('keydown', (e) => {\n    if (!e.isTrusted) return;"
+        ));
         assert!(js.contains("'password'"));
         assert!(js.contains("'card'"));
         assert!(js.contains("'address'"));
@@ -1420,6 +1525,15 @@ mod tests {
             .map(|r| (r.origin, r.kind)),
             Some(("https://shop.example".to_string(), "card".to_string()))
         );
+        assert_eq!(
+            parse_inline_autofill_request(&json!({
+                "type": "inline_autofill_request",
+                "origin": "https://shop.example",
+                "kind": "address",
+            }))
+            .map(|r| (r.origin, r.kind)),
+            Some(("https://shop.example".to_string(), "address".to_string()))
+        );
         assert!(parse_inline_autofill_request(&json!({
             "type": "inline_autofill_request",
             "origin": "file:///etc/passwd",
@@ -1432,5 +1546,36 @@ mod tests {
             "kind": "unknown",
         }))
         .is_none());
+
+        // args.Source() origin cross-check blocks spoofed JSON origin claims
+        assert_eq!(
+            verify_webmessage_origin(
+                "https://Shop.Example:443/checkout?item=1",
+                "https://shop.example"
+            )
+            .as_deref(),
+            Some("https://shop.example")
+        );
+        assert!(
+            verify_webmessage_origin("https://evil.example/phish", "https://bank.example")
+                .is_none()
+        );
+        assert!(verify_webmessage_origin("file:///C:/evil.html", "https://bank.example").is_none());
+        assert!(verify_webmessage_origin(
+            "aether-chrome://localhost/index.html",
+            "aether-chrome://localhost"
+        )
+        .is_none());
+
+        // Constant-time token comparison
+        assert!(verify_webmessage_token(
+            "secret-token-123",
+            "secret-token-123"
+        ));
+        assert!(!verify_webmessage_token(
+            "secret-token-124",
+            "secret-token-123"
+        ));
+        assert!(!verify_webmessage_token("", ""));
     }
 }

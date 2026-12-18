@@ -86,6 +86,7 @@ pub fn try_forward_to_running_instance(
     payload.push(b'\n');
 
     for attempt in 0..3 {
+        // SAFETY: `pipe_h` is a null-terminated UTF-16 pipe name passed to Win32 `CreateFileW`.
         let handle = unsafe {
             CreateFileW(
                 &pipe_h,
@@ -100,8 +101,10 @@ pub fn try_forward_to_running_instance(
         match handle {
             Ok(h) if !h.is_invalid() && h != INVALID_HANDLE_VALUE => {
                 let mut written = 0u32;
+                // SAFETY: `h` is a valid opened named-pipe handle and `payload` stays alive for `WriteFile`.
                 let ok = unsafe { WriteFile(h, Some(&payload), Some(&mut written), None) }.is_ok()
                     && written == payload.len() as u32;
+                // SAFETY: Flushes and closes the valid pipe handle opened above.
                 unsafe {
                     let _ = FlushFileBuffers(h);
                     let _ = CloseHandle(h);
@@ -109,8 +112,10 @@ pub fn try_forward_to_running_instance(
                 return ok;
             }
             _ => {
+                // SAFETY: Reads the calling thread's last Win32 error code after failed `CreateFileW`.
                 let err = unsafe { GetLastError() };
                 if err == ERROR_PIPE_BUSY && attempt < 2 {
+                    // SAFETY: `pipe_h` is a valid null-terminated UTF-16 named-pipe path.
                     unsafe {
                         let _ = WaitNamedPipeW(&pipe_h, 150);
                     }
@@ -178,6 +183,8 @@ fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
     use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+    // SAFETY: Queries the current process token SID and constructs an ACL/SECURITY_DESCRIPTOR
+    // backed by heap buffers owned by the returned `CurrentUserPipeSecurity`.
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
@@ -291,6 +298,7 @@ pub fn start_single_instance_pipe_server(
     let _ = std::thread::Builder::new()
         .name("aether-single-instance-pipe".into())
         .spawn(move || {
+            // SAFETY: Creates a manual-reset Win32 event owned and closed by this worker thread.
             let Ok(event) = (unsafe { CreateEventW(None, true, false, None) }) else {
                 return;
             };
@@ -305,6 +313,7 @@ pub fn start_single_instance_pipe_server(
                 .as_ref()
                 .map(|s| &s.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
 
+            // SAFETY: `pipe_h` is null-terminated UTF-16 and `sa_ptr` points to live `pipe_sec` security attributes.
             let h = unsafe {
                 CreateNamedPipeW(
                     &pipe_h,
@@ -318,6 +327,7 @@ pub fn start_single_instance_pipe_server(
                 )
             };
             if h.is_invalid() || h == INVALID_HANDLE_VALUE {
+                // SAFETY: Closes the event handle created above before exiting.
                 unsafe {
                     let _ = CloseHandle(event);
                 }
@@ -325,28 +335,35 @@ pub fn start_single_instance_pipe_server(
             }
 
             loop {
+                // SAFETY: `event` is a valid manual-reset event handle owned by this thread.
                 let _ = unsafe { ResetEvent(event) };
                 let mut connect_ov = OVERLAPPED {
                     hEvent: event,
                     ..Default::default()
                 };
+                // SAFETY: `h` is a valid overlapped named pipe and `connect_ov` remains alive until I/O completes or is cancelled.
                 let connected = match unsafe { ConnectNamedPipe(h, Some(&mut connect_ov)) } {
                     Ok(()) => true,
                     Err(_) => {
+                        // SAFETY: Reads thread-local last error from `ConnectNamedPipe`.
                         let err = unsafe { GetLastError() };
                         if err == ERROR_PIPE_CONNECTED {
                             true
                         } else if err == ERROR_IO_PENDING {
+                            // SAFETY: Waits on the valid manual-reset `event` handle.
                             let wait = unsafe { WaitForSingleObject(event, INFINITE) };
                             if wait == WAIT_OBJECT_0 {
                                 let mut transferred = 0u32;
+                                // SAFETY: `connect_ov` is signaled complete; retrieves overlapped status.
                                 unsafe {
                                     GetOverlappedResult(h, &connect_ov, &mut transferred, false)
                                 }
                                 .is_ok()
                             } else {
+                                // SAFETY: Cancels pending overlapped connect and waits for cancellation before dropping `connect_ov`.
                                 let _ = unsafe { CancelIo(h) };
                                 let mut transferred = 0u32;
+                                // SAFETY: Synchronously drains cancelled overlapped I/O so `connect_ov` can safely go out of scope.
                                 let _ = unsafe {
                                     GetOverlappedResult(h, &connect_ov, &mut transferred, true)
                                 };
@@ -372,12 +389,14 @@ pub fn start_single_instance_pipe_server(
                             timed_out = true;
                             break;
                         }
+                        // SAFETY: Resets owned manual-reset event prior to starting overlapped read.
                         let _ = unsafe { ResetEvent(event) };
                         let mut read_ov = OVERLAPPED {
                             hEvent: event,
                             ..Default::default()
                         };
                         let mut read_n = 0u32;
+                        // SAFETY: `chunk` and `read_ov` remain alive until `ReadFile` completes or is cancelled and drained.
                         let read_res = unsafe {
                             ReadFile(h, Some(&mut chunk), Some(&mut read_n), Some(&mut read_ov))
                         };
@@ -389,11 +408,14 @@ pub fn start_single_instance_pipe_server(
                                 buf.extend_from_slice(&chunk[..read_n as usize]);
                             }
                             Err(_) => {
+                                // SAFETY: Reads thread-local last error from `ReadFile`.
                                 let err = unsafe { GetLastError() };
                                 if err == ERROR_IO_PENDING {
+                                    // SAFETY: Waits on owned `event` for at most `remaining_ms`.
                                     let wait = unsafe { WaitForSingleObject(event, remaining_ms) };
                                     if wait == WAIT_OBJECT_0 {
                                         let mut transferred = 0u32;
+                                        // SAFETY: `read_ov` signaled complete; retrieves bytes transferred.
                                         if unsafe {
                                             GetOverlappedResult(
                                                 h,
@@ -409,8 +431,10 @@ pub fn start_single_instance_pipe_server(
                                         }
                                         buf.extend_from_slice(&chunk[..transferred as usize]);
                                     } else {
+                                        // SAFETY: Cancels pending read on timeout before `chunk` and `read_ov` drop.
                                         let _ = unsafe { CancelIo(h) };
                                         let mut transferred = 0u32;
+                                        // SAFETY: Drains cancelled overlapped read so stack buffers are no longer referenced by kernel I/O.
                                         let _ = unsafe {
                                             GetOverlappedResult(h, &read_ov, &mut transferred, true)
                                         };
@@ -435,6 +459,7 @@ pub fn start_single_instance_pipe_server(
                                 })
                                 .is_err()
                             {
+                                // SAFETY: Disconnects the active client from our owned pipe handle before exiting.
                                 unsafe {
                                     let _ = DisconnectNamedPipe(h);
                                 }
@@ -443,10 +468,12 @@ pub fn start_single_instance_pipe_server(
                         }
                     }
                 }
+                // SAFETY: Disconnects current pipe client before awaiting the next connection.
                 unsafe {
                     let _ = DisconnectNamedPipe(h);
                 }
             }
+            // SAFETY: Closes owned pipe and event handles when the server loop terminates.
             unsafe {
                 let _ = CloseHandle(h);
                 let _ = CloseHandle(event);
@@ -492,6 +519,7 @@ pub fn is_webview2_user_data_dir_locked(dir: &Path) -> bool {
             continue;
         }
         let path_h = HSTRING::from(candidate.to_string_lossy().as_ref());
+        // SAFETY: Probes exclusive file access on an existing lockfile path via `CreateFileW`.
         let handle = unsafe {
             CreateFileW(
                 &path_h,
@@ -504,10 +532,12 @@ pub fn is_webview2_user_data_dir_locked(dir: &Path) -> bool {
             )
         };
         match handle {
+            // SAFETY: Closes the temporary file handle opened above.
             Ok(h) if !h.is_invalid() && h != INVALID_HANDLE_VALUE => unsafe {
                 let _ = CloseHandle(h);
             },
             _ => {
+                // SAFETY: Reads thread-local last error from failed `CreateFileW`.
                 if unsafe { GetLastError() } == ERROR_SHARING_VIOLATION {
                     return true;
                 }
@@ -639,6 +669,7 @@ pub fn show_fatal_error(title: &str, message: &str) {
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let title_h = HSTRING::from(title);
         let msg_h = HSTRING::from(message);
+        // SAFETY: `msg_h` and `title_h` are valid null-terminated UTF-16 strings for `MessageBoxW`.
         unsafe {
             let _ = MessageBoxW(None, &msg_h, &title_h, MB_OK | MB_ICONERROR);
         }

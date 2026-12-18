@@ -3,11 +3,9 @@
 //! Includes:
 //! - Pure-Rust CRX2/CRX3 (`Cr24`) + ZIP (Store / Deflate via `flate2`) extractor with strict
 //!   zip-slip, symlink, file-count (2,048), and uncompressed-size (64 MB) bounds.
-//! - `manifest.json` parser (`ExtensionManifest` / `InstalledExtension`) supporting MV2 & MV3.
+//! - `manifest.json` parser (`ExtensionManifest`) supporting MV2 & MV3.
 //! - WebView2 COM wrappers for `ICoreWebView2Profile7::{AddBrowserExtension, GetBrowserExtensions}`
 //!   and `ICoreWebView2BrowserExtension::{Enable, Remove}`.
-
-#![allow(dead_code)]
 
 use flate2::read::DeflateDecoder;
 use flate2::Crc;
@@ -31,20 +29,6 @@ pub struct ExtensionManifest {
     pub description: String,
     pub permissions: Vec<String>,
     pub host_permissions: Vec<String>,
-}
-
-/// Persisted / installed extension descriptor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledExtension {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub manifest_version: u8,
-    pub description: String,
-    pub permissions: Vec<String>,
-    pub host_permissions: Vec<String>,
-    pub enabled: bool,
-    pub install_path: PathBuf,
 }
 
 /// Live WebView2 extension descriptor queried from `ICoreWebView2Profile7`.
@@ -460,85 +444,6 @@ pub fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
     })
 }
 
-fn sanitize_extension_dir_name(raw: &str) -> String {
-    let clean: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = clean.trim_matches('-');
-    if trimmed.is_empty() {
-        format!("ext-{}", uuid::Uuid::new_v4().simple())
-    } else {
-        trimmed.chars().take(64).collect()
-    }
-}
-
-/// Extracts a `.zip` / `.crx` extension archive into `install_root`, validates `manifest.json`,
-/// and returns [`InstalledExtension`]. Rolls back the staging directory on any validation error.
-pub fn install_extension_archive(
-    archive_bytes: &[u8],
-    install_root: &Path,
-    extension_id: Option<&str>,
-) -> Result<InstalledExtension, String> {
-    fs::create_dir_all(install_root)
-        .map_err(|e| format!("Failed to create extensions root: {e}"))?;
-
-    let staging = install_root.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
-    let extract_res = extract_extension_archive(archive_bytes, &staging);
-    if let Err(err) = extract_res {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
-
-    let manifest_path = staging.join("manifest.json");
-    let manifest_raw = match fs::read_to_string(&manifest_path) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(format!("manifest.json unreadable or missing: {e}"));
-        }
-    };
-    let manifest = match parse_manifest_json(&manifest_raw) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(e);
-        }
-    };
-
-    let id = extension_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| sanitize_extension_dir_name(&manifest.name));
-    let final_dir = install_root.join(sanitize_extension_dir_name(&id));
-    if final_dir.exists() {
-        let _ = fs::remove_dir_all(&final_dir);
-    }
-    if let Err(e) = fs::rename(&staging, &final_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Failed to finalize extension install dir: {e}"));
-    }
-
-    Ok(InstalledExtension {
-        id,
-        name: manifest.name,
-        version: manifest.version,
-        manifest_version: manifest.manifest_version,
-        description: manifest.description,
-        permissions: manifest.permissions,
-        host_permissions: manifest.host_permissions,
-        enabled: true,
-        install_path: final_dir,
-    })
-}
-
 #[cfg(target_os = "windows")]
 mod imp {
     use super::super::AsWebViewRef;
@@ -555,6 +460,7 @@ mod imp {
     use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
     fn read_extension_info(ext: &ICoreWebView2BrowserExtension) -> Option<BrowserExtensionInfo> {
+        // SAFETY: `ext` is a live COM `ICoreWebView2BrowserExtension` delivered on the UI STA thread.
         unsafe {
             let mut id_raw = PWSTR::null();
             ext.Id(&mut id_raw).ok()?;
@@ -587,6 +493,7 @@ mod imp {
         let core13: ICoreWebView2_13 = core
             .cast()
             .map_err(|e| format!("ICoreWebView2_13 unavailable: {e}"))?;
+        // SAFETY: Queries the COM `ICoreWebView2Profile` from a live `ICoreWebView2_13` on the UI STA thread.
         unsafe {
             core13
                 .Profile()
@@ -635,61 +542,9 @@ mod imp {
                 Ok(())
             }));
 
+        // SAFETY: Invokes async `AddBrowserExtension` on a live `ICoreWebView2Profile7` on the UI STA thread.
         if let Err(e) = unsafe { profile7.AddBrowserExtension(&path_h, &handler) } {
             finish(Err(format!("AddBrowserExtension COM call failed: {e}")));
-        }
-    }
-
-    /// Lists all extensions registered on `profile` via `ICoreWebView2Profile7::GetBrowserExtensions`.
-    pub fn get_browser_extensions_on_profile<F>(profile: &ICoreWebView2Profile, on_done: F)
-    where
-        F: FnOnce(Result<Vec<BrowserExtensionInfo>, String>) + Send + 'static,
-    {
-        let cb_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
-        let finish = |res: Result<Vec<BrowserExtensionInfo>, String>| {
-            if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                cb(res);
-            }
-        };
-
-        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
-            finish(Err(
-                "ICoreWebView2Profile7 unavailable (WebView2 runtime too old)".to_string(),
-            ));
-            return;
-        };
-
-        let cb_done = std::sync::Arc::clone(&cb_slot);
-        let handler =
-            ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
-                let res = if hr.is_err() {
-                    Err(format!("GetBrowserExtensions failed (hr={hr:?})"))
-                } else if let Some(list) = list {
-                    let mut out = Vec::new();
-                    unsafe {
-                        let mut count = 0u32;
-                        if list.Count(&mut count).is_ok() {
-                            for i in 0..count {
-                                if let Ok(ext) = list.GetValueAtIndex(i) {
-                                    if let Some(info) = read_extension_info(&ext) {
-                                        out.push(info);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(out)
-                } else {
-                    Ok(Vec::new())
-                };
-                if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
-                    cb(res);
-                }
-                Ok(())
-            }));
-
-        if let Err(e) = unsafe { profile7.GetBrowserExtensions(&handler) } {
-            finish(Err(format!("GetBrowserExtensions COM call failed: {e}")));
         }
     }
 
@@ -726,6 +581,7 @@ mod imp {
                 }
                 let mut matched: Option<ICoreWebView2BrowserExtension> = None;
                 if let Some(list) = list {
+                    // SAFETY: Iterates the COM extension list delivered to this STA callback.
                     unsafe {
                         let mut count = 0u32;
                         if list.Count(&mut count).is_ok() {
@@ -761,6 +617,7 @@ mod imp {
                         }
                         Ok(())
                     }));
+                // SAFETY: Calls `Enable` on a live `ICoreWebView2BrowserExtension` on the UI STA thread.
                 if let Err(e) = unsafe { ext.Enable(enabled, &enable_handler) } {
                     if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
                         cb(Err(format!(
@@ -771,6 +628,7 @@ mod imp {
                 Ok(())
             }));
 
+        // SAFETY: Queries installed extensions on a live `ICoreWebView2Profile7` on the UI STA thread.
         if let Err(e) = unsafe { profile7.GetBrowserExtensions(&handler) } {
             finish(Err(format!("GetBrowserExtensions COM call failed: {e}")));
         }
@@ -808,6 +666,7 @@ mod imp {
                 }
                 let mut matched: Option<ICoreWebView2BrowserExtension> = None;
                 if let Some(list) = list {
+                    // SAFETY: Iterates the COM extension list delivered to this STA callback.
                     unsafe {
                         let mut count = 0u32;
                         if list.Count(&mut count).is_ok() {
@@ -843,6 +702,7 @@ mod imp {
                         }
                         Ok(())
                     }));
+                // SAFETY: Calls `Remove` on a live `ICoreWebView2BrowserExtension` on the UI STA thread.
                 if let Err(e) = unsafe { ext.Remove(&remove_handler) } {
                     if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
                         cb(Err(format!(
@@ -853,6 +713,7 @@ mod imp {
                 Ok(())
             }));
 
+        // SAFETY: Queries installed extensions on a live `ICoreWebView2Profile7` on the UI STA thread.
         if let Err(e) = unsafe { profile7.GetBrowserExtensions(&handler) } {
             finish(Err(format!("GetBrowserExtensions COM call failed: {e}")));
         }
@@ -867,16 +728,6 @@ mod imp {
     {
         match profile_from_webview(webview) {
             Ok(profile) => add_browser_extension_on_profile(&profile, unpacked_dir, on_done),
-            Err(e) => on_done(Err(e)),
-        }
-    }
-
-    pub fn get_browser_extensions<W: AsWebViewRef + ?Sized, F>(webview: &W, on_done: F)
-    where
-        F: FnOnce(Result<Vec<BrowserExtensionInfo>, String>) + Send + 'static,
-    {
-        match profile_from_webview(webview) {
-            Ok(profile) => get_browser_extensions_on_profile(&profile, on_done),
             Err(e) => on_done(Err(e)),
         }
     }
@@ -927,13 +778,6 @@ mod imp {
         on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
     }
 
-    pub fn get_browser_extensions<W: AsWebViewRef + ?Sized, F>(_webview: &W, on_done: F)
-    where
-        F: FnOnce(Result<Vec<BrowserExtensionInfo>, String>) + Send + 'static,
-    {
-        on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
-    }
-
     pub fn set_browser_extension_enabled<W: AsWebViewRef + ?Sized, F>(
         _webview: &W,
         _extension_id: &str,
@@ -956,23 +800,13 @@ mod imp {
     }
 }
 
-#[allow(unused_imports)]
-pub use imp::{
-    add_browser_extension, get_browser_extensions, remove_browser_extension,
-    set_browser_extension_enabled,
-};
-#[allow(unused_imports)]
-#[cfg(target_os = "windows")]
-pub use imp::{
-    add_browser_extension_on_profile, get_browser_extensions_on_profile,
-    remove_browser_extension_on_profile, set_browser_extension_enabled_on_profile,
-};
+pub use imp::{add_browser_extension, remove_browser_extension, set_browser_extension_enabled};
 
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_extension_archive, install_extension_archive, parse_manifest_json,
-        strip_crx_header, MAX_EXTENSION_FILES, MAX_EXTENSION_UNCOMPRESSED_BYTES,
+        extract_extension_archive, parse_manifest_json, strip_crx_header, MAX_EXTENSION_FILES,
+        MAX_EXTENSION_UNCOMPRESSED_BYTES,
     };
     use flate2::write::DeflateEncoder;
     use flate2::{Compression, Crc};
@@ -1097,15 +931,16 @@ mod tests {
         ]);
 
         let root = temp_test_dir("valid_zip");
-        let installed = install_extension_archive(&zip_bytes, &root, Some("test-ext")).unwrap();
-        assert_eq!(installed.id, "test-ext");
-        assert_eq!(installed.name, "Aether Test Ext");
-        assert_eq!(installed.version, "1.2.3");
-        assert_eq!(installed.manifest_version, 3);
-        assert_eq!(installed.permissions, vec!["storage", "tabs"]);
-        assert_eq!(installed.host_permissions, vec!["https://*.example.com/*"]);
-        assert!(installed.install_path.join("manifest.json").exists());
-        assert!(installed.install_path.join("popup/index.html").exists());
+        extract_extension_archive(&zip_bytes, &root).unwrap();
+        let manifest_raw = fs::read_to_string(root.join("manifest.json")).unwrap();
+        let parsed = parse_manifest_json(&manifest_raw).unwrap();
+        assert_eq!(parsed.name, "Aether Test Ext");
+        assert_eq!(parsed.version, "1.2.3");
+        assert_eq!(parsed.manifest_version, 3);
+        assert_eq!(parsed.permissions, vec!["storage", "tabs"]);
+        assert_eq!(parsed.host_permissions, vec!["https://*.example.com/*"]);
+        assert!(root.join("manifest.json").exists());
+        assert!(root.join("popup/index.html").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1130,9 +965,11 @@ mod tests {
         assert_eq!(strip_crx_header(&crx3).unwrap(), zip_bytes.as_slice());
 
         let root = temp_test_dir("crx3");
-        let installed = install_extension_archive(&crx3, &root, None).unwrap();
-        assert_eq!(installed.name, "CRX3 Ext");
-        assert_eq!(installed.manifest_version, 3);
+        extract_extension_archive(&crx3, &root).unwrap();
+        let manifest_raw = fs::read_to_string(root.join("manifest.json")).unwrap();
+        let parsed = parse_manifest_json(&manifest_raw).unwrap();
+        assert_eq!(parsed.name, "CRX3 Ext");
+        assert_eq!(parsed.manifest_version, 3);
         let _ = fs::remove_dir_all(&root);
 
         // Build CRX2 wrapper: "Cr24" + version=2 + pk_len=4 + sig_len=5 + bytes + zip

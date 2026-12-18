@@ -342,10 +342,18 @@ fn invalidate_hwnd_region_cache(hwnd_key: isize) {
     }
 }
 
+/// Returns the effective outer viewport GDI region corner radius when carving transient cutouts.
+/// Always `0` so opening a transient popover/dropdown never snaps the rectangular MPO viewport
+/// corners to jagged 1-bit GDI rounded corners (keeping outer corners identical between the
+/// zero-cutout MPO fast path and active-cutout states, while carved cutout holes keep smooth radii).
+pub(crate) fn effective_outer_region_radius(_corner_radius: i32) -> i32 {
+    0
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::super::AsWebViewRef;
-    use super::{clamp_cutout_radius, OverlayCutoutRect};
+    use super::OverlayCutoutRect;
     use tao::platform::windows::WindowExtWindows;
     use tao::window::Window;
     use windows::Win32::Foundation::RECT;
@@ -373,6 +381,7 @@ mod imp {
     ) {
         let w = phys_w.max(1);
         let h = phys_h.max(1);
+        // SAFETY: Called on the UI thread owning `webview`'s Win32 container HWND and COM controller.
         unsafe {
             let Some(controller) = webview.wv_controller() else {
                 return;
@@ -421,6 +430,10 @@ mod imp {
         }
     }
 
+    /// Carves cutout regions into `hwnd` via Win32 GDI `SetWindowRgn`.
+    ///
+    /// # Safety
+    /// Caller must invoke on the UI thread owning `hwnd` with a valid live window handle.
     #[allow(clippy::too_many_arguments)]
     unsafe fn apply_rgn_to_hwnd(
         hwnd: windows::Win32::Foundation::HWND,
@@ -476,13 +489,11 @@ mod imp {
             super::ZeroCutoutDecision::ApplyCarvedRegion => {}
         }
 
-        let outer_rad =
-            clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
-        let full_rgn = if outer_rad > 0 {
-            CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, outer_rad * 2, outer_rad * 2)
-        } else {
-            CreateRectRgn(0, 0, phys_w, phys_h)
-        };
+        let _outer_rad = super::effective_outer_region_radius(corner_radius);
+        // Always start from a crisp rectangular base region matching the 0-cutout MPO fast-path
+        // outer boundary so opening/closing transient popovers never snaps outer corners into
+        // jagged 1-bit GDI rounded edges.
+        let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
         if full_rgn.is_invalid() {
             super::invalidate_hwnd_region_cache(hwnd_key);
             return;
@@ -541,6 +552,7 @@ mod imp {
         cutouts: &[OverlayCutoutRect],
         corner_radius: i32,
     ) {
+        // SAFETY: Called on the UI thread owning `webview`'s Win32 container HWND.
         unsafe {
             let Some(hwnd) = webview.wv_hwnd() else {
                 return;
@@ -588,6 +600,7 @@ mod imp {
         }
         let w = width.min(i32::MAX as u32) as i32;
         let h = height.min(i32::MAX as u32) as i32;
+        // SAFETY: Called on the UI thread owning `webview`'s container HWND and WebView2 controller.
         unsafe {
             let Some(controller) = webview.wv_controller() else {
                 return;
@@ -621,12 +634,14 @@ mod imp {
     /// remain anchored correctly.
     pub fn notify_parent_position_changed<W: AsWebViewRef + ?Sized>(webview: &W) {
         if let Some(ctrl) = webview.wv_controller() {
+            // SAFETY: Notifies a live `ICoreWebView2Controller` on the UI STA thread.
             let _ = unsafe { ctrl.NotifyParentWindowPositionChanged() };
         }
     }
 
     pub fn send_webview_to_bottom<W: AsWebViewRef + ?Sized>(webview: &W) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT, HWND_BOTTOM};
+        // SAFETY: Queries sibling Z-order and repositions `webview`'s live container HWND on the UI thread.
         unsafe {
             if let Some(hwnd) = webview.wv_hwnd() {
                 if let Ok(next) = GetWindow(hwnd, GW_HWNDNEXT) {
@@ -648,6 +663,7 @@ mod imp {
 
     pub fn bring_webview_to_top<W: AsWebViewRef + ?Sized>(webview: &W) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
+        // SAFETY: Queries sibling Z-order and raises `webview`'s live container HWND on the UI thread.
         unsafe {
             if let Some(hwnd) = webview.wv_hwnd() {
                 if let Ok(prev) = GetWindow(hwnd, GW_HWNDPREV) {
@@ -681,6 +697,8 @@ mod imp {
         if new_parent_hwnd.is_invalid() {
             return Err("Target window HWND is invalid".into());
         }
+        // SAFETY: Both `new_parent_hwnd` and `child_hwnd` are live Win32 HWNDs on the UI thread;
+        // `SetParent` + `SetParentWindow` reparents the WebView2 container synchronously.
         unsafe {
             let controller = webview
                 .wv_controller()
@@ -1014,5 +1032,11 @@ mod tests {
             cache.decide_region_action(hwnd, &sig_empty_3, false),
             ZeroCutoutDecision::SkipMpoFastPath
         );
+
+        // Outer viewport GDI radius stays 0 even when spatial corner_radius > 0 so transient
+        // popovers never snap the rectangular MPO viewport into jagged 1-bit rounded corners.
+        assert_eq!(super::effective_outer_region_radius(0), 0);
+        assert_eq!(super::effective_outer_region_radius(12), 0);
+        assert_eq!(super::effective_outer_region_radius(24), 0);
     }
 }

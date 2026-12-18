@@ -218,6 +218,15 @@ impl Default for ShortcutMap {
         for n in 1u32..=9 {
             add(true, false, false, 0x30 + n, &format!("tab.index.{n}"));
         }
+        for n in 1u32..=4 {
+            add(
+                false,
+                false,
+                true,
+                0x30 + n,
+                &format!("workspace.select-{n}"),
+            );
+        }
 
         add(true, false, false, 0x4C, "nav.focusOmnibox");
         add(false, false, true, 0x44, "nav.focusOmnibox");
@@ -347,6 +356,8 @@ pub fn attach_accelerator_keys<W: AsWebViewRef + ?Sized>(
         return;
     };
 
+    // SAFETY: Registers a WebView2 accelerator callback on the UI STA thread owning `controller`
+    // and reads keyboard modifier state via Win32 `GetKeyState` inside the synchronous callback.
     unsafe {
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_ctrl, args| {
             let Some(args) = args else {
@@ -458,5 +469,21 @@ mod tests {
             map.lookup(0x53, false, false, true, false),
             Some(("security.shieldPopover".to_string(), true))
         );
+    }
+
+    #[test]
+    fn alt_1_through_4_switch_workspaces_inside_webpages() {
+        let map = ShortcutMap::default();
+        for n in 1u32..=4 {
+            assert_eq!(
+                map.lookup(0x30 + n, false, false, true, false),
+                Some((format!("workspace.select-{n}"), true))
+            );
+            assert_eq!(
+                map.lookup(0x30 + n, false, false, true, true),
+                Some((format!("workspace.select-{n}"), true))
+            );
+        }
+        assert_eq!(map.lookup(0x35, false, false, true, false), None);
     }
 }

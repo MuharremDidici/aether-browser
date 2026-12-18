@@ -9,8 +9,6 @@
 //! `ICoreWebView2ControllerOptions::SetProfileName("ws-<id>")`, and Private tabs via
 //! `SetIsInPrivateModeEnabled(true)`.
 
-#![allow(dead_code)]
-
 use aether_core::models::ShieldConfig;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -479,16 +477,16 @@ mod imp {
         ICoreWebView2EnvironmentOptions, ICoreWebView2Settings2, ICoreWebView2Settings3,
         ICoreWebView2Settings5, ICoreWebView2Settings6, ICoreWebView2Settings8,
         ICoreWebView2Settings9, ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceResponse,
-        ICoreWebView2_22, COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-        COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT, COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        ICoreWebView2_22, COREWEBVIEW2_COLOR, COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT,
+        COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
     use webview2_com::{
         take_pwstr, BrowserProcessExitedEventHandler, CoreWebView2CustomSchemeRegistration,
         CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
         CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-        NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
-        WebResourceRequestedEventHandler,
+        NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+        WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
@@ -522,6 +520,10 @@ mod imp {
     static REGISTER_CONTAINER_CLASS: Once = Once::new();
     const CONTAINER_CLASS_NAME: PCWSTR = w!("AETHER_TAB_WEBVIEW");
 
+    /// Win32 window procedure for child WebView2 container HWNDs forwarding focus to child.
+    ///
+    /// # Safety
+    /// Invoked by Win32 window dispatch with a valid container `hwnd` and message arguments.
     unsafe extern "system" fn container_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -540,6 +542,7 @@ mod imp {
     }
 
     fn ensure_container_class_registered() {
+        // SAFETY: Registers a static Win32 window class once per process using valid static strings.
         REGISTER_CONTAINER_CLASS.call_once(|| unsafe {
             let h_instance = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
             let wc = WNDCLASSEXW {
@@ -577,6 +580,7 @@ mod imp {
         if visible {
             style |= WS_VISIBLE;
         }
+        // SAFETY: `parent` was checked non-invalid and `CONTAINER_CLASS_NAME` is registered above.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let h_instance: Option<HINSTANCE> = GetModuleHandleW(PCWSTR::null())
@@ -653,7 +657,6 @@ mod imp {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         env: ICoreWebView2Environment,
-        profile_name: String,
         is_private: bool,
         is_tunneled: bool,
         closed: Cell<bool>,
@@ -664,6 +667,7 @@ mod imp {
         fn drop(&mut self) {
             self.close();
             if !self.hwnd.is_invalid() {
+                // SAFETY: Destroys the child container HWND exclusively owned by this `AetherWebView`.
                 unsafe {
                     let _ = DestroyWindow(self.hwnd);
                 }
@@ -692,10 +696,6 @@ mod imp {
             self.parent.get()
         }
 
-        pub fn profile_name(&self) -> &str {
-            &self.profile_name
-        }
-
         pub fn is_private(&self) -> bool {
             self.is_private
         }
@@ -708,12 +708,9 @@ mod imp {
             self.closed.get()
         }
 
-        pub fn environment(&self) -> &ICoreWebView2Environment {
-            &self.env
-        }
-
         pub fn load_url(&self, url: &str) -> Result<(), String> {
             let h = HSTRING::from(url);
+            // SAFETY: Navigates a live `ICoreWebView2` on the UI STA thread.
             unsafe {
                 self.webview
                     .Navigate(&h)
@@ -721,17 +718,9 @@ mod imp {
             }
         }
 
-        pub fn load_html(&self, html: &str) -> Result<(), String> {
-            let h = HSTRING::from(html);
-            unsafe {
-                self.webview
-                    .NavigateToString(&h)
-                    .map_err(|e| format!("NavigateToString failed: {e}"))
-            }
-        }
-
         pub fn url(&self) -> Result<String, String> {
             let mut raw = PWSTR::null();
+            // SAFETY: Reads the current URL from a live `ICoreWebView2` on the UI STA thread.
             unsafe {
                 self.webview
                     .Source(&mut raw)
@@ -754,6 +743,7 @@ mod imp {
                 callback(res);
                 Ok(())
             }));
+            // SAFETY: Executes `js_h` on a live `ICoreWebView2` on the UI STA thread.
             unsafe {
                 self.webview
                     .ExecuteScript(&js_h, &handler)
@@ -762,6 +752,7 @@ mod imp {
         }
 
         pub fn zoom(&self, scale_factor: f64) -> Result<(), String> {
+            // SAFETY: Updates zoom factor on a live `ICoreWebView2Controller` on the UI STA thread.
             unsafe {
                 self.controller
                     .SetZoomFactor(scale_factor)
@@ -769,15 +760,8 @@ mod imp {
             }
         }
 
-        pub fn reload(&self) -> Result<(), String> {
-            unsafe {
-                self.webview
-                    .Reload()
-                    .map_err(|e| format!("Reload failed: {e}"))
-            }
-        }
-
         pub fn set_visible(&self, visible: bool) -> Result<(), String> {
+            // SAFETY: Shows/hides the owned container HWND and `ICoreWebView2Controller` on the UI thread.
             unsafe {
                 let _ = ShowWindow(self.hwnd, if visible { SW_SHOW } else { SW_HIDE });
                 self.controller
@@ -789,6 +773,7 @@ mod imp {
         pub fn set_bounds(&self, x: i32, y: i32, width: i32, height: i32) -> Result<(), String> {
             let w = width.max(1);
             let h = height.max(1);
+            // SAFETY: Synchronizes owned container HWND and `ICoreWebView2Controller` bounds on the UI thread.
             unsafe {
                 self.controller
                     .SetBounds(RECT {
@@ -811,18 +796,11 @@ mod imp {
             }
         }
 
-        pub fn focus(&self) -> Result<(), String> {
-            unsafe {
-                self.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-                    .map_err(|e| format!("MoveFocus failed: {e}"))
-            }
-        }
-
         pub fn reparent(&self, new_parent: HWND) -> Result<(), String> {
             if new_parent.is_invalid() {
                 return Err("Target parent HWND is invalid".to_string());
             }
+            // SAFETY: Reparents owned `self.hwnd` into verified live `new_parent` on the UI STA thread.
             unsafe {
                 SetParent(self.hwnd, Some(new_parent))
                     .map_err(|e| format!("SetParent failed: {e}"))?;
@@ -846,12 +824,9 @@ mod imp {
             self.parent.set(new_parent);
         }
 
-        pub fn set_transparent_background(&self, transparent: bool) -> Result<(), String> {
-            set_controller_transparent_background(&self.controller, transparent)
-        }
-
         pub fn close(&self) {
             if !self.closed.replace(true) {
+                // SAFETY: Closes owned `ICoreWebView2Controller` once on the UI STA thread.
                 unsafe {
                     let _ = self.controller.Close();
                 }
@@ -884,6 +859,7 @@ mod imp {
                 B: 255,
             }
         };
+        // SAFETY: Updates default background color on a live `ICoreWebView2Controller2` on the UI STA thread.
         unsafe {
             controller2
                 .SetDefaultBackgroundColor(color)
@@ -919,6 +895,8 @@ mod imp {
 
         let (tx, rx) = mpsc::channel();
         let options = CoreWebView2EnvironmentOptions::default();
+        // SAFETY: Initializes STA COM on the UI thread, configures WebView2 environment options
+        // with pinned UTF-16 slices, and starts async environment creation.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             options.set_additional_browser_arguments(additional_args);
@@ -1013,6 +991,7 @@ mod imp {
             },
         ));
 
+        // SAFETY: Creates a strictly isolated profile controller via `ICoreWebView2Environment10` on the UI STA thread.
         unsafe {
             let env10 = env.cast::<ICoreWebView2Environment10>().map_err(|e| {
                 format!("ICoreWebView2Environment10 required for strict profile isolation: {e}")
@@ -1039,6 +1018,7 @@ mod imp {
         controller: &ICoreWebView2Controller,
         spec: &ChromeWebViewSpec,
     ) -> Result<(), String> {
+        // SAFETY: Configures WebView2 Chrome UI settings on the live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let settings = webview
                 .Settings()
@@ -1070,7 +1050,10 @@ mod imp {
         }
         let _ = controller
             .cast::<ICoreWebView2Controller4>()
-            .and_then(|c4| unsafe { c4.SetAllowExternalDrop(false) });
+            .and_then(|c4| {
+                // SAFETY: Disables external drag-and-drop onto a live Chrome `ICoreWebView2Controller4`.
+                unsafe { c4.SetAllowExternalDrop(false) }
+            });
 
         Ok(())
     }
@@ -1083,6 +1066,7 @@ mod imp {
         let Some(ref cb) = protocol_handler else {
             return Ok(());
         };
+        // SAFETY: Registers the `aether-chrome://*` custom protocol interceptor on the UI STA thread.
         unsafe {
             let filter = w!("aether-chrome://*");
             if let Ok(wv22) = webview.cast::<ICoreWebView2_22>() {
@@ -1132,7 +1116,35 @@ mod imp {
         Ok(())
     }
 
+    fn attach_chrome_navigation_guard(webview: &ICoreWebView2) -> Result<(), String> {
+        // SAFETY: Attaches the Chrome UI `NavigationStarting` allow-list guard on the UI STA
+        // thread owning `webview` BEFORE the initial `load_url` executes.
+        unsafe {
+            let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if args.Uri(&mut uri_raw).is_ok() {
+                    let uri = take_pwstr(uri_raw);
+                    if !crate::assets::is_allowed_chrome_uri(&uri) {
+                        let _ = args.SetCancel(true);
+                    }
+                } else {
+                    let _ = args.SetCancel(true);
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            webview
+                .add_NavigationStarting(&handler, &mut token)
+                .map_err(|e| format!("add_NavigationStarting failed: {e}"))?;
+        }
+        Ok(())
+    }
+
     fn attach_chrome_new_window_guard(webview: &ICoreWebView2) -> Result<(), String> {
+        // SAFETY: Registers a `NewWindowRequested` blocker on the live Chrome `ICoreWebView2`.
         unsafe {
             let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
@@ -1152,6 +1164,7 @@ mod imp {
         webview: &ICoreWebView2,
         spec: &ChromeWebViewSpec,
     ) -> Result<(), String> {
+        // SAFETY: Registers boot scripts and `WebMessageReceived` IPC handler on the live Chrome `ICoreWebView2`.
         unsafe {
             if spec.expose_window_ipc {
                 let ipc_shim = w!(
@@ -1220,6 +1233,7 @@ mod imp {
             },
         ));
 
+        // SAFETY: Creates a tab WebView2 controller in `hwnd` on the UI STA thread.
         unsafe {
             if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
                 let opts = env10
@@ -1251,6 +1265,7 @@ mod imp {
         controller: &ICoreWebView2Controller,
         spec: &TabWebViewSpec,
     ) -> Result<(), String> {
+        // SAFETY: Configures per-tab WebView2 settings on the live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let settings = webview
                 .Settings()
@@ -1288,7 +1303,10 @@ mod imp {
         }
         let _ = controller
             .cast::<ICoreWebView2Controller4>()
-            .and_then(|c4| unsafe { c4.SetAllowExternalDrop(false) });
+            .and_then(|c4| {
+                // SAFETY: Disables external drag-and-drop onto a live tab `ICoreWebView2Controller4`.
+                unsafe { c4.SetAllowExternalDrop(false) }
+            });
 
         Ok(())
     }
@@ -1297,6 +1315,7 @@ mod imp {
         webview: &ICoreWebView2,
         spec: &TabWebViewSpec,
     ) -> Result<(), String> {
+        // SAFETY: Registers init scripts and `WebMessageReceived` handler on a live tab `ICoreWebView2`.
         unsafe {
             if spec.expose_window_ipc {
                 let ipc_shim = w!(
@@ -1346,6 +1365,10 @@ mod imp {
         Ok(())
     }
 
+    /// Extracts method, headers, and bounded body from a WebView2 custom protocol request.
+    ///
+    /// # Safety
+    /// Must be invoked on the UI STA thread with a valid `ICoreWebView2WebResourceRequest`.
     unsafe fn prepare_custom_request(
         scheme: &str,
         protocol: &str,
@@ -1420,6 +1443,10 @@ mod imp {
             .map_err(|e| format!("HTTP request build failed: {e}"))
     }
 
+    /// Builds a WebView2 `ICoreWebView2WebResourceResponse` from an HTTP response payload.
+    ///
+    /// # Safety
+    /// Must be invoked on the UI STA thread with a valid `ICoreWebView2Environment`.
     unsafe fn build_web_resource_response(
         env: &ICoreWebView2Environment,
         resp: &http::Response<std::borrow::Cow<'static, [u8]>>,
@@ -1453,6 +1480,7 @@ mod imp {
         if protocols.is_empty() {
             return Ok(());
         }
+        // SAFETY: Registers custom protocol filters and request handler on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             for (name, _) in protocols {
                 let filter = HSTRING::from(format!("{scheme}://{name}.*"));
@@ -1537,6 +1565,7 @@ mod imp {
                     exited_cb.store(true, Ordering::Release);
                     Ok(())
                 }));
+                // SAFETY: Subscribes to `BrowserProcessExited` on a live `ICoreWebView2Environment5`.
                 unsafe {
                     let _ = env5.add_BrowserProcessExited(&handler, &mut exited_token);
                 }
@@ -1552,6 +1581,7 @@ mod imp {
 
         fn note_controller_created(&self, webview: &ICoreWebView2) {
             let mut pid = 0u32;
+            // SAFETY: Queries the WebView2 browser process PID from a live `ICoreWebView2`.
             if unsafe { webview.BrowserProcessId(&mut pid) }.is_ok() && pid != 0 {
                 self.browser_pid.store(pid, Ordering::Release);
                 self.exited.store(false, Ordering::Release);
@@ -1561,6 +1591,7 @@ mod imp {
         fn detach_exit_handler(&mut self) {
             if self.exited_token != 0 {
                 if let Ok(env5) = self.env.cast::<ICoreWebView2Environment5>() {
+                    // SAFETY: Unregisters the `BrowserProcessExited` token obtained in `ManagedEnv::new`.
                     unsafe {
                         let _ = env5.remove_BrowserProcessExited(self.exited_token);
                     }
@@ -1580,6 +1611,7 @@ mod imp {
         // Pump only posted/sent messages (COM STA marshaling + BrowserProcessExited) with a
         // strict finite slice cap. Never include `PM_QS_PAINT` so `WM_PAINT` cannot be pulled
         // out of `tao`'s queue while `event_loop_runner.should_buffer()` is active.
+        // SAFETY: Runs on the UI thread message loop and dispatches only bounded queued Win32 messages.
         unsafe {
             let mut msg = MSG::default();
             let mut pumped = 0usize;
@@ -1612,7 +1644,9 @@ mod imp {
     ) -> bool {
         if exited_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
             if pid != 0 {
+                // SAFETY: Opens a synchronize-only handle to `pid`, waits briefly, and closes it.
                 if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+                    // SAFETY: `handle` is a valid synchronize handle opened immediately above.
                     unsafe {
                         let _ = WaitForSingleObject(handle, 150);
                         let _ = CloseHandle(handle);
@@ -1624,23 +1658,27 @@ mod imp {
         if pid == 0 {
             return true;
         }
+        // SAFETY: Opens a synchronize-only handle to `pid`; closed unconditionally before returning.
         let Ok(proc_handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
             return true;
         };
 
         let mut deferred_quit = None;
+        // SAFETY: Polls process handle termination with zero timeout.
         let mut exited = unsafe { WaitForSingleObject(proc_handle, 0) } == WAIT_OBJECT_0;
         let start = Instant::now();
         while !exited && start.elapsed() < timeout {
             pump_pending_messages(&mut deferred_quit);
             if exited_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                 // Ensure the OS process handle & EBWebView lockfile finish releasing.
+                // SAFETY: `proc_handle` is a live synchronize handle owned by this function.
                 unsafe {
                     let _ = WaitForSingleObject(proc_handle, 150);
                 }
                 exited = true;
                 break;
             }
+            // SAFETY: Non-blocking poll on owned `proc_handle`.
             if unsafe { WaitForSingleObject(proc_handle, 0) } == WAIT_OBJECT_0 {
                 exited = true;
                 break;
@@ -1651,6 +1689,7 @@ mod imp {
                 break;
             }
             let handles = [proc_handle];
+            // SAFETY: `handles` contains a single live synchronize handle for `MsgWaitForMultipleObjects`.
             let wait_res = unsafe {
                 MsgWaitForMultipleObjects(
                     Some(&handles),
@@ -1665,10 +1704,12 @@ mod imp {
             }
         }
         pump_pending_messages(&mut deferred_quit);
+        // SAFETY: Closes `proc_handle` opened by `OpenProcess` above.
         unsafe {
             let _ = CloseHandle(proc_handle);
         }
         if let Some(code) = deferred_quit {
+            // SAFETY: Re-posts a `WM_QUIT` message deferred while pumping STA messages.
             unsafe { PostQuitMessage(code) };
         }
         exited
@@ -1735,10 +1776,7 @@ mod imp {
             }
         }
 
-        pub fn config(&self) -> &TabEnvConfig {
-            &self.config
-        }
-
+        #[cfg(test)]
         pub fn storage_layout(&self) -> &SharedTabStorageLayout {
             &self.storage_layout
         }
@@ -1750,10 +1788,12 @@ mod imp {
             self.config = config;
         }
 
+        #[cfg(test)]
         pub fn has_direct_env(&self) -> bool {
             self.direct_env.is_some()
         }
 
+        #[cfg(test)]
         pub fn has_tunneled_env(&self) -> bool {
             self.tunneled_env.is_some()
         }
@@ -1762,16 +1802,14 @@ mod imp {
             self.tunneled_env.as_ref().map(|(port, _)| *port)
         }
 
+        #[cfg(test)]
         pub fn live_direct_controller_count(&self) -> usize {
             self.live_direct_controllers.load(Ordering::Acquire)
         }
 
+        #[cfg(test)]
         pub fn live_tunneled_controller_count(&self) -> usize {
             self.live_tunneled_controllers.load(Ordering::Acquire)
-        }
-
-        pub fn has_spare(&self) -> bool {
-            self.spare.is_some()
         }
 
         pub fn invalidate_spare(&mut self) {
@@ -1794,10 +1832,13 @@ mod imp {
                 if pid == 0 {
                     return false;
                 }
+                // SAFETY: Opens a synchronize-only handle to probe whether `pid` has exited, then closes it.
                 let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
                     return true;
                 };
+                // SAFETY: Non-blocking exit check on the handle opened above.
                 let done = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+                // SAFETY: Closes the temporary process handle opened above.
                 unsafe {
                     let _ = CloseHandle(handle);
                 }
@@ -2074,12 +2115,15 @@ mod imp {
             let Ok(controller) =
                 create_controller_for_profile(hwnd, &env, opt_profile_name, is_private)
             else {
+                // SAFETY: Cleans up the unattached container HWND created on the UI thread above.
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
                 return false;
             };
+            // SAFETY: Queries the `ICoreWebView2` belonging to `controller` on the UI STA thread.
             let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+                // SAFETY: Closes failed controller and destroys container HWND on the UI STA thread.
                 unsafe {
                     let _ = controller.Close();
                     let _ = DestroyWindow(hwnd);
@@ -2088,6 +2132,7 @@ mod imp {
             };
             self.note_controller_created_on_env(use_tunneled_env, &webview);
             let controller_guard = self.acquire_controller_guard(use_tunneled_env);
+            // SAFETY: Hides the spare controller and primes it at `about:blank` on the UI STA thread.
             unsafe {
                 let _ = controller.SetIsVisible(false);
                 let _ = webview.Navigate(w!("about:blank"));
@@ -2099,7 +2144,6 @@ mod imp {
                 controller,
                 webview,
                 env,
-                profile_name: profile_name.clone(),
                 is_private,
                 is_tunneled: use_tunneled_env,
                 closed: Cell::new(false),
@@ -2168,15 +2212,18 @@ mod imp {
             ) {
                 Ok(c) => c,
                 Err(e) => {
+                    // SAFETY: Cleans up the unattached container HWND created on the UI thread above.
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
                     return Err(e);
                 }
             };
+            // SAFETY: Queries the `ICoreWebView2` belonging to `controller` on the UI STA thread.
             let webview = match unsafe { controller.CoreWebView2() } {
                 Ok(core) => core,
                 Err(e) => {
+                    // SAFETY: Closes failed controller and destroys container HWND on the UI STA thread.
                     unsafe {
                         let _ = controller.Close();
                         let _ = DestroyWindow(hwnd);
@@ -2195,7 +2242,6 @@ mod imp {
                 controller,
                 webview,
                 env,
-                profile_name,
                 is_private: spec.is_private,
                 is_tunneled: spec.use_tunneled_env,
                 closed: Cell::new(false),
@@ -2265,15 +2311,18 @@ mod imp {
             ) {
                 Ok(c) => c,
                 Err(e) => {
+                    // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
                     return Err(e);
                 }
             };
+            // SAFETY: Queries the `ICoreWebView2` belonging to `controller` on the UI STA thread.
             let webview = match unsafe { controller.CoreWebView2() } {
                 Ok(core) => core,
                 Err(e) => {
+                    // SAFETY: Closes failed Chrome controller and destroys its container HWND.
                     unsafe {
                         let _ = controller.Close();
                         let _ = DestroyWindow(hwnd);
@@ -2292,7 +2341,6 @@ mod imp {
                 controller,
                 webview,
                 env,
-                profile_name: CHROME_PROFILE_NAME.to_string(),
                 is_private: false,
                 is_tunneled: false,
                 closed: Cell::new(false),
@@ -2309,6 +2357,7 @@ mod imp {
         ) -> Result<(), String> {
             apply_chrome_spec_settings(&awv.webview, &awv.controller, spec)?;
             attach_chrome_protocol_handler(&awv.webview, &awv.env, &spec.protocol_handler)?;
+            attach_chrome_navigation_guard(&awv.webview)?;
             attach_chrome_new_window_guard(&awv.webview)?;
             attach_chrome_ipc_and_boot_script(&awv.webview, spec)?;
 
@@ -2746,6 +2795,10 @@ mod tests {
             static APP_MSG_COUNT: AtomicUsize = AtomicUsize::new(0);
             const TEST_APP_MSG: u32 = WM_APP + 17;
 
+            /// Test window procedure counting `WM_PAINT` and `TEST_APP_MSG`.
+            ///
+            /// # Safety
+            /// Invoked by Win32 message dispatch for the test window created below.
             unsafe extern "system" fn test_wnd_proc(
                 hwnd: HWND,
                 msg: u32,
@@ -2773,6 +2826,7 @@ mod tests {
                 Duration::from_millis(10)
             ));
 
+            // SAFETY: Runs an isolated Win32 test window on a dedicated test thread and destroys it before exit.
             std::thread::spawn(|| unsafe {
                 PAINT_COUNT.store(0, Ordering::SeqCst);
                 APP_MSG_COUNT.store(0, Ordering::SeqCst);
@@ -2878,6 +2932,10 @@ mod tests {
             WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
         };
 
+        /// Default test host window procedure.
+        ///
+        /// # Safety
+        /// Invoked by Win32 window dispatch for the hidden test host window.
         unsafe extern "system" fn host_wnd_proc(
             hwnd: HWND,
             msg: u32,
@@ -2888,6 +2946,7 @@ mod tests {
         }
 
         fn create_hidden_host() -> HWND {
+            // SAFETY: Creates a hidden test window on the current thread using valid static strings.
             unsafe {
                 let cls = w!("AETHER_PERSIST_TEST_HOST");
                 let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
@@ -2923,6 +2982,7 @@ mod tests {
         fn pump_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
             let start = Instant::now();
             while start.elapsed() < timeout {
+                // SAFETY: Drains Win32 messages on the test thread until `pred()` becomes true.
                 unsafe {
                     let mut msg = MSG::default();
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -2946,6 +3006,7 @@ mod tests {
                 Ok(())
             }));
             let mut tok = 0i64;
+            // SAFETY: Registers a temporary `NavigationCompleted` listener on a live test WebView2.
             unsafe {
                 let _ = awv
                     .core_webview2()
@@ -2956,6 +3017,7 @@ mod tests {
                 pump_until(Duration::from_secs(15), || done.load(Ordering::SeqCst)),
                 "navigation timeout for {url}"
             );
+            // SAFETY: Removes the `NavigationCompleted` token registered above.
             unsafe {
                 let _ = awv.core_webview2().remove_NavigationCompleted(tok);
             }
@@ -3068,6 +3130,7 @@ mod tests {
                 other => panic!("unknown child mode: {other}"),
             }
 
+            // SAFETY: Destroys the hidden test host window created above.
             unsafe {
                 let _ = DestroyWindow(host);
             }
@@ -3219,6 +3282,7 @@ mod tests {
                     Ok(())
                 },
             ));
+            // SAFETY: Directly invokes our test COM completion callback with a simulated failure HRESULT.
             let invoke_res = unsafe { env_handler.Invoke(err_hr, None) };
             assert!(invoke_res.is_ok(), "handler Invoke must return Ok(())");
             let received = env_rx
@@ -3235,6 +3299,7 @@ mod tests {
                     Ok(())
                 },
             ));
+            // SAFETY: Directly invokes our test COM completion callback with a simulated failure HRESULT.
             let invoke_res = unsafe { ctrl_handler.Invoke(err_hr, None) };
             assert!(
                 invoke_res.is_ok(),
@@ -3272,6 +3337,10 @@ mod tests {
             WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
         };
 
+        /// Default test host window procedure.
+        ///
+        /// # Safety
+        /// Invoked by Win32 window dispatch for the hidden test host window.
         unsafe extern "system" fn host_wnd_proc(
             hwnd: HWND,
             msg: u32,
@@ -3282,6 +3351,7 @@ mod tests {
         }
 
         let cls = w!("AETHER_TUNNEL_SWITCH_TEST_HOST");
+        // SAFETY: Registers a test window class and creates a hidden host HWND destroyed by `Cleanup::drop`.
         let host = unsafe {
             let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null()).unwrap_or_default().0);
             let wc = WNDCLASSEXW {
@@ -3318,6 +3388,7 @@ mod tests {
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
+                // SAFETY: Destroys the hidden test host HWND owned by `Cleanup`.
                 unsafe {
                     let _ = DestroyWindow(self.host);
                 }

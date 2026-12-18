@@ -21,6 +21,109 @@ pub(crate) fn non_empty_context_value(raw: String, trim_check: bool) -> Option<S
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ContextMenuTargetFlags {
+    pub has_link: bool,
+    pub has_image: bool,
+    pub has_selection: bool,
+    pub is_video: bool,
+}
+
+/// Returns `true` when a WebView2 built-in context menu item (`ICoreWebView2ContextMenuItem::Name`)
+/// is replaced or duplicated by Aether's localized native context menu items and should be removed
+/// via `RemoveValueAtIndex` to prevent duplicate entries and mixed-locale menus.
+pub(crate) fn should_remove_builtin_context_menu_item(
+    name: &str,
+    flags: ContextMenuTargetFlags,
+) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "inspectelement"
+            | "viewsource"
+            | "webcapture"
+            | "translate"
+            | "translateto"
+            | "share"
+            | "moreactions"
+    ) {
+        return true;
+    }
+    if flags.has_link
+        && matches!(
+            lower.as_str(),
+            "openlinkinnewtab"
+                | "openlinkinnewwindow"
+                | "openlinkininprivatewindow"
+                | "copylinklocation"
+                | "copylink"
+        )
+    {
+        return true;
+    }
+    if flags.has_image
+        && matches!(
+            lower.as_str(),
+            "openimageinnewtab" | "openimageinnewwindow" | "copyimagelocation" | "saveimageas"
+        )
+    {
+        return true;
+    }
+    if flags.has_selection
+        && matches!(
+            lower.as_str(),
+            "searchwebfor"
+                | "websearch"
+                | "searchinsidebar"
+                | "sidebarsearch"
+                | "translateselection"
+        )
+    {
+        return true;
+    }
+    if flags.is_video && lower == "pictureinpicture" {
+        return true;
+    }
+    false
+}
+
+/// Returns descending indices of leading, trailing, or consecutive duplicate separators so
+/// callers can remove them cleanly via `RemoveValueAtIndex` without index shift.
+pub(crate) fn redundant_separator_indices_desc(is_separator: &[bool]) -> Vec<usize> {
+    let mut keep = vec![true; is_separator.len()];
+    let mut prev_was_sep = true; // Drop leading separators.
+    for (idx, &is_sep) in is_separator.iter().enumerate() {
+        if is_sep {
+            if prev_was_sep {
+                keep[idx] = false;
+            }
+            prev_was_sep = true;
+        } else {
+            prev_was_sep = false;
+        }
+    }
+    // Drop trailing separators.
+    for idx in (0..is_separator.len()).rev() {
+        if !keep[idx] {
+            continue;
+        }
+        if is_separator[idx] {
+            keep[idx] = false;
+        } else {
+            break;
+        }
+    }
+    keep.iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(idx, &k)| (!k).then_some(idx))
+        .collect()
+}
+
+/// Attaches the localized native context-menu handler to a tab WebView2.
+///
+/// # Safety
+/// Must be called on the UI STA thread owning `core` while `core` is a live `ICoreWebView2`.
 #[cfg(target_os = "windows")]
 pub(super) unsafe fn attach_context_menu_handler(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
@@ -138,6 +241,30 @@ pub(super) unsafe fn attach_context_menu_handler(
                     }
                 };
 
+                // Remove WebView2 built-in items that Aether replaces with localized entries so
+                // there are never duplicate actions or mixed-locale labels in the context menu.
+                let target_flags = ContextMenuTargetFlags {
+                    has_link: link_uri.is_some(),
+                    has_image: image_uri.is_some(),
+                    has_selection: selection_text.is_some(),
+                    is_video,
+                };
+                let mut existing_count = 0u32;
+                if menu_items.Count(&mut existing_count).is_ok() {
+                    for idx in (0..existing_count).rev() {
+                        if let Ok(item) = menu_items.GetValueAtIndex(idx) {
+                            let mut raw_name = PWSTR::null();
+                            if item.Name(&mut raw_name).is_ok() {
+                                let item_name = take_pwstr(raw_name);
+                                if should_remove_builtin_context_menu_item(&item_name, target_flags)
+                                {
+                                    let _ = menu_items.RemoveValueAtIndex(idx);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let mut top_idx = 0u32;
                 if let Some(ref link) = link_uri {
                     add_cmd(
@@ -224,6 +351,29 @@ pub(super) unsafe fn attach_context_menu_handler(
                 add_cmd(&mut end_idx, loc.view_source, "view-source", String::new());
                 add_cmd(&mut end_idx, loc.inspect, "inspect", String::new());
 
+                // Collapse any leading, trailing, or consecutive separators left after removing
+                // built-in items and splicing Aether's sections.
+                let mut final_count = 0u32;
+                if menu_items.Count(&mut final_count).is_ok() && final_count > 0 {
+                    let mut is_sep = Vec::with_capacity(final_count as usize);
+                    for idx in 0..final_count {
+                        let sep = menu_items
+                            .GetValueAtIndex(idx)
+                            .ok()
+                            .and_then(|item| {
+                                let mut k = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+                                item.Kind(&mut k)
+                                    .ok()
+                                    .map(|()| k == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)
+                            })
+                            .unwrap_or(false);
+                        is_sep.push(sep);
+                    }
+                    for idx in redundant_separator_indices_desc(&is_sep) {
+                        let _ = menu_items.RemoveValueAtIndex(idx as u32);
+                    }
+                }
+
                 Ok(())
             }));
         let mut token = 0i64;
@@ -239,7 +389,10 @@ fn non_empty_context_uri_take(raw: String, trim_check: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::non_empty_context_value;
+    use super::{
+        non_empty_context_value, redundant_separator_indices_desc,
+        should_remove_builtin_context_menu_item, ContextMenuTargetFlags,
+    };
 
     #[test]
     fn non_empty_context_value_filters_empty_uris_and_whitespace_selections() {
@@ -253,5 +406,94 @@ mod tests {
             non_empty_context_value("  hello ".into(), true).as_deref(),
             Some("  hello ")
         );
+    }
+
+    #[test]
+    fn builtin_context_menu_deduplication_removes_replaced_items_and_keeps_native_edit_ops() {
+        let page_only = ContextMenuTargetFlags::default();
+        assert!(should_remove_builtin_context_menu_item(
+            "inspectElement",
+            page_only
+        ));
+        assert!(should_remove_builtin_context_menu_item(
+            "viewSource",
+            page_only
+        ));
+        assert!(should_remove_builtin_context_menu_item(
+            "webCapture",
+            page_only
+        ));
+        assert!(should_remove_builtin_context_menu_item(
+            "translate",
+            page_only
+        ));
+        // Native navigation/clipboard items remain intact.
+        assert!(!should_remove_builtin_context_menu_item("back", page_only));
+        assert!(!should_remove_builtin_context_menu_item(
+            "reload", page_only
+        ));
+        assert!(!should_remove_builtin_context_menu_item("copy", page_only));
+        assert!(!should_remove_builtin_context_menu_item("paste", page_only));
+        assert!(!should_remove_builtin_context_menu_item(
+            "copyLinkLocation",
+            page_only
+        ));
+
+        let with_link = ContextMenuTargetFlags {
+            has_link: true,
+            ..Default::default()
+        };
+        assert!(should_remove_builtin_context_menu_item(
+            "openLinkInNewWindow",
+            with_link
+        ));
+        assert!(should_remove_builtin_context_menu_item(
+            "copyLinkLocation",
+            with_link
+        ));
+        assert!(!should_remove_builtin_context_menu_item(
+            "saveLinkAs",
+            with_link
+        ));
+
+        let with_image = ContextMenuTargetFlags {
+            has_image: true,
+            ..Default::default()
+        };
+        assert!(should_remove_builtin_context_menu_item(
+            "saveImageAs",
+            with_image
+        ));
+        assert!(should_remove_builtin_context_menu_item(
+            "copyImageLocation",
+            with_image
+        ));
+        // Copying actual image pixels stays available.
+        assert!(!should_remove_builtin_context_menu_item(
+            "copyImage",
+            with_image
+        ));
+
+        let with_video = ContextMenuTargetFlags {
+            is_video: true,
+            ..Default::default()
+        };
+        assert!(should_remove_builtin_context_menu_item(
+            "pictureInPicture",
+            with_video
+        ));
+    }
+
+    #[test]
+    fn redundant_separator_indices_collapses_leading_trailing_and_adjacent_separators() {
+        // [sep, cmd, sep, sep, cmd, sep] -> drop indices 5, 3, 0
+        assert_eq!(
+            redundant_separator_indices_desc(&[true, false, true, true, false, true]),
+            vec![5, 3, 0]
+        );
+        // [cmd, sep, cmd] -> nothing removed
+        assert!(redundant_separator_indices_desc(&[false, true, false]).is_empty());
+        // All separators -> remove all in descending order
+        assert_eq!(redundant_separator_indices_desc(&[true, true]), vec![1, 0]);
     }
 }

@@ -2,18 +2,80 @@ use super::AsWebViewRef;
 use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
+static SHIELD_COSMETIC_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Narrow `WebResourceRequested` URI filters so `data:`, `blob:`, and `about:` subresources
+/// never cross the Chromium-to-Rust COM STA boundary.
+pub(crate) const WEB_RESOURCE_FILTER_PATTERNS: &[&str] =
+    &["http://*", "https://*", "aether-chrome://*"];
+
+/// Coalescing window matching `BrowserEngine`'s `COALESCE_WINDOW` (250 ms).
+pub(crate) const SHIELD_STATS_COALESCE_WINDOW: Duration = Duration::from_millis(250);
+
+/// Two-shot coalescer for `UserEvent::ShieldStatsChanged`: emits immediately on the first event
+/// in a window, emits at most one trailing event to arm `BrowserEngine`'s dirty-flag flush, and
+/// drops all intermediate burst notifications during the same 250 ms window.
+#[derive(Debug, Default)]
+pub(crate) struct ShieldStatsCoalescer {
+    window_start: Option<Instant>,
+    trailing_armed: bool,
+}
+
+impl ShieldStatsCoalescer {
+    pub(crate) fn should_emit_at(&mut self, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.saturating_duration_since(start) < SHIELD_STATS_COALESCE_WINDOW => {
+                if !self.trailing_armed {
+                    self.trailing_armed = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                self.window_start = Some(now);
+                self.trailing_armed = false;
+                true
+            }
+        }
+    }
+}
+
+static SHIELD_STATS_COALESCER: LazyLock<Mutex<ShieldStatsCoalescer>> =
+    LazyLock::new(|| Mutex::new(ShieldStatsCoalescer::default()));
+
+#[cfg(target_os = "windows")]
+pub(crate) fn emit_shield_stats_changed_coalesced(proxy: &EventLoopProxy<UserEvent>) {
+    let should_send = SHIELD_STATS_COALESCER
+        .lock()
+        .map(|mut c| c.should_emit_at(Instant::now()))
+        .unwrap_or(true);
+    if should_send {
+        let _ = proxy.send_event(UserEvent::ShieldStatsChanged);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn current_shield_cosmetic_generation() -> u64 {
+    SHIELD_COSMETIC_GENERATION.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn bump_shield_cosmetic_generation() {
+    SHIELD_COSMETIC_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 
 pub fn set_shield_enabled_hint(enabled: bool) {
     GLOBAL_SHIELD_ENABLED.store(enabled, Ordering::Release);
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn shield_enabled_hint() -> bool {
     GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire)
 }
@@ -102,6 +164,25 @@ impl PendingMainFrameNav {
             }
             self.urls.push_back((key.to_string(), now));
         }
+    }
+
+    pub(crate) fn is_main_frame_candidate(
+        &self,
+        req_uri: &str,
+        current_top_url: &str,
+        now: Instant,
+    ) -> bool {
+        let req_key = Self::normalize_key(req_uri);
+        if req_key.is_empty() {
+            return false;
+        }
+        let top_key = Self::normalize_key(current_top_url);
+        if !top_key.is_empty() && req_key == top_key {
+            return true;
+        }
+        self.urls.iter().any(|(u, ts)| {
+            now.saturating_duration_since(*ts) <= Duration::from_secs(30) && u == req_key
+        })
     }
 
     pub(crate) fn record_redirect_if_main_frame(
@@ -217,6 +298,9 @@ mod imp {
 
     /// Creates a COM `IStream` owning a copy of `bytes` for serving `$redirect` surrogate responses.
     fn bytes_to_istream(bytes: &[u8]) -> Option<IStream> {
+        // SAFETY: Allocates an `HGLOBAL` of exact `bytes.len()`, copies `bytes` into the locked
+        // region, unlocks before transferring ownership to `CreateStreamOnHGlobal(..., true)`, and
+        // frees `hglobal` on every failure path.
         unsafe {
             if bytes.is_empty() {
                 return CreateStreamOnHGlobal(HGLOBAL::default(), true).ok();
@@ -272,6 +356,8 @@ mod imp {
         tab_id: &str,
         cosmetic_js: &str,
     ) {
+        bump_shield_cosmetic_generation();
+        // SAFETY: Invokes WebView2 COM document-script management on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return;
@@ -319,6 +405,11 @@ mod imp {
         }
     }
 
+    /// Attaches narrowed `WebResourceRequested` (`http://*`, `https://*`, `aether-chrome://*`)
+    /// and fast-gated `WebResourceResponseReceived` COM handlers on a tab WebView2.
+    ///
+    /// # Safety
+    /// Must be called on the WebView2 UI STA thread with a valid `ICoreWebView2` interface pointer.
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn attach_resource_filter(
         core: &ICoreWebView2,
@@ -326,6 +417,7 @@ mod imp {
         shield: Arc<SharedShield>,
         current_top_url: Arc<Mutex<String>>,
         pending_main_nav: Arc<Mutex<PendingMainFrameNav>>,
+        main_nav_active: Arc<AtomicBool>,
         https_loop_guard: Arc<Mutex<HttpsUpgradeLoopGuard>>,
         block_heavy_media: Arc<AtomicBool>,
         proxy: EventLoopProxy<UserEvent>,
@@ -333,15 +425,22 @@ mod imp {
         if let Ok(guard) = shield.read() {
             set_shield_enabled_hint(guard.config().enabled);
         }
-        if let Ok(core22) = core.cast::<ICoreWebView2_22>() {
-            let _ = core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                w!("*"),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            );
-        } else {
-            let _ =
-                core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        // Narrow WebResourceRequested filters so data:/blob:/about: never cross the COM STA boundary.
+        let core22_opt = core.cast::<ICoreWebView2_22>().ok();
+        for pattern in WEB_RESOURCE_FILTER_PATTERNS {
+            let pattern_h = HSTRING::from(*pattern);
+            if let Some(ref core22) = core22_opt {
+                let _ = core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &pattern_h,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                );
+            } else {
+                let _ = core.AddWebResourceRequestedFilter(
+                    &pattern_h,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                );
+            }
         }
         let env = core
             .cast::<ICoreWebView2_2>()
@@ -351,8 +450,14 @@ mod imp {
         if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
             let top_url_resp = current_top_url.clone();
             let pending_nav_resp = pending_main_nav.clone();
+            let main_nav_active_resp = main_nav_active.clone();
             let resp_handler =
                 WebResourceResponseReceivedEventHandler::create(Box::new(move |_sender, args| {
+                    // Fast zero-COM-call bypass for all steady-state subresource responses when no
+                    // main-frame navigation is currently in flight.
+                    if !main_nav_active_resp.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -373,6 +478,15 @@ mod imp {
                         return Ok(());
                     }
                     let req_uri = take_pwstr(req_uri_raw);
+                    let now = Instant::now();
+                    let nav_top = top_url_resp.lock().map(|s| s.clone()).unwrap_or_default();
+                    let is_candidate = pending_nav_resp
+                        .lock()
+                        .map(|p| p.is_main_frame_candidate(&req_uri, &nav_top, now))
+                        .unwrap_or(false);
+                    if !is_candidate {
+                        return Ok(());
+                    }
                     let Ok(headers) = resp.Headers() else {
                         return Ok(());
                     };
@@ -381,14 +495,8 @@ mod imp {
                         return Ok(());
                     }
                     let location = take_pwstr(loc_raw);
-                    let nav_top = top_url_resp.lock().map(|s| s.clone()).unwrap_or_default();
                     if let Ok(mut pending) = pending_nav_resp.lock() {
-                        pending.record_redirect_if_main_frame(
-                            &req_uri,
-                            &nav_top,
-                            &location,
-                            Instant::now(),
-                        );
+                        pending.record_redirect_if_main_frame(&req_uri, &nav_top, &location, now);
                     }
                     Ok(())
                 }));
@@ -401,6 +509,7 @@ mod imp {
         let proxy_req = proxy;
         let top_url_req = current_top_url;
         let pending_nav_req = pending_main_nav;
+        let main_nav_active_req = main_nav_active;
         let block_heavy_media_req = block_heavy_media;
 
         let req_handler = WebResourceRequestedEventHandler::create(Box::new(
@@ -647,6 +756,7 @@ mod imp {
                             let upgraded = format!("https://{}", &uri[7..]);
                             if let Ok(mut pending) = pending_nav_req.lock() {
                                 pending.start_navigation(&upgraded, true, Instant::now());
+                                main_nav_active_req.store(true, Ordering::Release);
                             }
                             let headers_h = HSTRING::from(format!(
                                 "Location: {upgraded}\r\nCache-Control: no-store"
@@ -658,7 +768,7 @@ mod imp {
                                 &headers_h,
                             ) {
                                 let _ = args.SetResponse(&resp);
-                                let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
+                                emit_shield_stats_changed_coalesced(&proxy_req);
                             }
                         }
                     }
@@ -704,7 +814,7 @@ mod imp {
                             rule_matched: dec.rule.unwrap_or_else(|| "filter".to_string()),
                             timestamp: aether_core::models::now_millis(),
                         });
-                        let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
+                        emit_shield_stats_changed_coalesced(&proxy_req);
                     }
                 }
                 Ok(())
@@ -837,5 +947,36 @@ mod tests {
 
         tracker.clear();
         assert!(!tracker.contains("http://c.example/home", t0));
+    }
+
+    #[test]
+    fn web_resource_filters_exclude_data_blob_about_and_coalescer_throttles_bursts() {
+        assert_eq!(
+            WEB_RESOURCE_FILTER_PATTERNS,
+            &["http://*", "https://*", "aether-chrome://*"]
+        );
+        assert!(!WEB_RESOURCE_FILTER_PATTERNS.contains(&"*"));
+
+        let mut coalescer = ShieldStatsCoalescer::default();
+        let t0 = Instant::now();
+        // First event in window emits immediately
+        assert!(coalescer.should_emit_at(t0));
+        // Second event inside window emits once to arm BrowserEngine trailing flush
+        assert!(coalescer.should_emit_at(t0 + Duration::from_millis(20)));
+        // Subsequent burst events in same window are coalesced (dropped)
+        assert!(!coalescer.should_emit_at(t0 + Duration::from_millis(40)));
+        assert!(!coalescer.should_emit_at(t0 + Duration::from_millis(200)));
+        // After window expires, emits immediately again
+        assert!(coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW));
+        assert!(
+            coalescer.should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(10))
+        );
+        assert!(!coalescer
+            .should_emit_at(t0 + SHIELD_STATS_COALESCE_WINDOW + Duration::from_millis(20)));
+
+        let mut pending = PendingMainFrameNav::default();
+        pending.start_navigation("https://example.com/start", false, t0);
+        assert!(pending.is_main_frame_candidate("https://example.com/start#frag", "", t0));
+        assert!(!pending.is_main_frame_candidate("https://cdn.example/pixel.gif", "", t0));
     }
 }

@@ -9,9 +9,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::time::{Duration, Instant};
 
 pub const LATEST_RELEASE_API: &str =
@@ -56,113 +55,8 @@ fn split_netloc(netloc: &str) -> std::io::Result<(&str, u16)> {
     Ok((host.trim(), port))
 }
 
-#[cfg(target_os = "windows")]
-mod win_dns {
-    use super::*;
-
-    const AF_INET: i32 = 2;
-    const SOCK_STREAM: i32 = 1;
-    const IPPROTO_TCP: i32 = 6;
-
-    #[repr(C)]
-    struct WsaData {
-        _buf: [u64; 64],
-    }
-
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_family: u16,
-        sin_port: u16,
-        sin_addr: [u8; 4],
-        sin_zero: [u8; 8],
-    }
-
-    #[repr(C)]
-    struct AddrInfoW {
-        ai_flags: i32,
-        ai_family: i32,
-        ai_socktype: i32,
-        ai_protocol: i32,
-        ai_addrlen: usize,
-        ai_canonname: *mut u16,
-        ai_addr: *mut SockAddrIn,
-        ai_next: *mut AddrInfoW,
-    }
-
-    #[link(name = "ws2_32")]
-    extern "system" {
-        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
-        fn GetAddrInfoW(
-            p_node_name: *const u16,
-            p_service_name: *const u16,
-            p_hints: *const AddrInfoW,
-            pp_result: *mut *mut AddrInfoW,
-        ) -> i32;
-        fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
-    }
-
-    fn ensure_winsock_init() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| unsafe {
-            let mut data = WsaData { _buf: [0u64; 64] };
-            let _ = WSAStartup(0x0202, &mut data);
-        });
-    }
-
-    /// Queries Windows DNS strictly for IPv4 (`AF_INET`) `A` records via `GetAddrInfoW`
-    /// so broken/blackholed IPv6 resolvers (e.g. `fe80::1`) never stall lookup for 12s.
-    pub(super) fn resolve_af_inet(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-        ensure_winsock_init();
-        let mut wide_host: Vec<u16> = host.encode_utf16().collect();
-        wide_host.push(0);
-
-        let hints = AddrInfoW {
-            ai_flags: 0,
-            ai_family: AF_INET,
-            ai_socktype: SOCK_STREAM,
-            ai_protocol: IPPROTO_TCP,
-            ai_addrlen: 0,
-            ai_canonname: std::ptr::null_mut(),
-            ai_addr: std::ptr::null_mut(),
-            ai_next: std::ptr::null_mut(),
-        };
-
-        let mut res: *mut AddrInfoW = std::ptr::null_mut();
-        let rc = unsafe { GetAddrInfoW(wide_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
-        if rc != 0 {
-            return Err(std::io::Error::other(format!(
-                "GetAddrInfoW(AF_INET) failed with Winsock error {rc}"
-            )));
-        }
-
-        let mut out = Vec::new();
-        unsafe {
-            let mut cur = res;
-            while !cur.is_null() {
-                let info = &*cur;
-                if info.ai_family == AF_INET
-                    && !info.ai_addr.is_null()
-                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn>()
-                {
-                    let sa = &*info.ai_addr;
-                    let ip = IpAddr::V4(Ipv4Addr::from(sa.sin_addr));
-                    let sock = SocketAddr::new(ip, port);
-                    if !out.contains(&sock) {
-                        out.push(sock);
-                    }
-                }
-                cur = info.ai_next;
-            }
-            if !res.is_null() {
-                FreeAddrInfoW(res);
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// Resolves `(host, port)` with native IPv4 (`AF_INET`) priority on Windows before falling
-/// back to `AF_UNSPEC` (`ToSocketAddrs`) only if no IPv4 records exist.
+/// Resolves `(host, port)` via safe `std::net::ToSocketAddrs` and sorts results so IPv4
+/// addresses are attempted before IPv6.
 pub fn resolve_host_port_ipv4_first(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
     let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     if trimmed.is_empty() {
@@ -173,15 +67,6 @@ pub fn resolve_host_port_ipv4_first(host: &str, port: u16) -> std::io::Result<Ve
     }
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(v4) = win_dns::resolve_af_inet(trimmed, port) {
-            if !v4.is_empty() {
-                return Ok(v4);
-            }
-        }
     }
 
     let addrs: Vec<SocketAddr> = (trimmed, port).to_socket_addrs()?.collect();
@@ -795,8 +680,11 @@ pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
         p_signature_settings: null_mut(),
     };
 
+    // SAFETY: `action_guid` and `trust_data` are valid `#[repr(C)]` WinTrust structs whose nested
+    // `file_info` and UTF-16 path pointer stay live for both synchronous `WinVerifyTrust` calls.
     let status = unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data) };
     trust_data.dw_state_action = WTD_STATEACTION_CLOSE;
+    // SAFETY: Releases the WinTrust state handle created by the `WTD_STATEACTION_VERIFY` call above.
     unsafe {
         let _ = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data);
     }
@@ -1597,6 +1485,7 @@ pub fn resolve_system_explorer_exe() -> PathBuf {
     }
 
     let mut buf = [0u16; 1024];
+    // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` code units passed to `GetWindowsDirectoryW`.
     let len = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
     if len > 0 && (len as usize) < buf.len() {
         let win_dir = String::from_utf16_lossy(&buf[..len as usize]);
@@ -1683,6 +1572,7 @@ fn schedule_delete_on_reboot(path: &Path) {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
     let path_h = HSTRING::from(path.as_os_str());
+    // SAFETY: `path_h` is a valid null-terminated UTF-16 path and `PCWSTR::null()` schedules deletion on reboot.
     unsafe {
         let _ = MoveFileExW(&path_h, PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
     }
@@ -1690,11 +1580,10 @@ fn schedule_delete_on_reboot(path: &Path) {
 
 #[cfg(target_os = "windows")]
 fn harden_updater_dll_search_order() {
-    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
-    }
+    use windows::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    // SAFETY: Restricts process-wide implicit DLL search paths to System32 via Win32 `SetDefaultDllDirectories`.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
@@ -1708,6 +1597,7 @@ fn wait_for_parent_exit(pid: u32) {
     if pid == 0 || pid == std::process::id() {
         return;
     }
+    // SAFETY: Opens a synchronize-only handle to `pid`, waits up to 45s for exit, and closes it before returning.
     unsafe {
         if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             let _ = WaitForSingleObject(proc_h, 45_000);
@@ -1746,12 +1636,14 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
     let val_name = to_wide_str("DisplayName");
     let ver_name = to_wide_str("DisplayVersion");
     let ver_wide = to_wide_str(version);
+    // SAFETY: `ver_wide` is an initialized `Vec<u16>`; reinterpreting as `ver_wide.len() * 2` bytes is valid.
     let ver_bytes =
         unsafe { std::slice::from_raw_parts(ver_wide.as_ptr().cast::<u8>(), ver_wide.len() * 2) };
 
     for &(subkey, root) in subkeys {
         let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
+        // SAFETY: `sub_w` is null-terminated UTF-16 and `hkey` receives an opened registry key handle.
         if unsafe {
             RegOpenKeyExW(
                 root,
@@ -1763,9 +1655,11 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
         }
         .is_ok()
         {
+            // SAFETY: `hkey` is an open registry handle and `val_name` is null-terminated UTF-16.
             if unsafe { RegQueryValueExW(hkey, PCWSTR(val_name.as_ptr()), None, None, None, None) }
                 .is_ok()
             {
+                // SAFETY: `hkey` is open for `KEY_WRITE`, `ver_name` is null-terminated UTF-16, and `ver_bytes` is UTF-16Z.
                 let _ = unsafe {
                     RegSetValueExW(
                         hkey,
@@ -1776,6 +1670,7 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
                     )
                 };
             }
+            // SAFETY: Closes the registry handle opened by `RegOpenKeyExW` above.
             let _ = unsafe { RegCloseKey(hkey) };
         }
     }
@@ -1940,6 +1835,7 @@ pub fn spawn_windows_self_updater(
             .collect::<Vec<_>>()
             .join(" ");
         let params = HSTRING::from(joined_params);
+        // SAFETY: `verb`, `file`, and `params` are valid null-terminated UTF-16 `HSTRING`s for `ShellExecuteW`.
         let res = unsafe { ShellExecuteW(None, &verb, &file, &params, PCWSTR::null(), SW_HIDE) };
         let code = res.0 as isize;
         if code <= 32 {

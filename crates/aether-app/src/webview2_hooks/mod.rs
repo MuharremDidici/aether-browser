@@ -29,12 +29,14 @@ pub trait AsWebViewRef {
 
     fn wv_core(&self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
         let ctrl = self.wv_controller()?;
+        // SAFETY: Queries the live `ICoreWebView2` from its owning `ICoreWebView2Controller` on the UI STA thread.
         unsafe { ctrl.CoreWebView2().ok() }
     }
 
     fn wv_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
         let ctrl = self.wv_controller()?;
         let mut hwnd = windows::Win32::Foundation::HWND::default();
+        // SAFETY: Queries the container Win32 HWND of a live `ICoreWebView2Controller` on the UI STA thread.
         unsafe {
             if ctrl.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
                 Some(hwnd)
@@ -48,6 +50,7 @@ pub trait AsWebViewRef {
 
     fn wv_close(&self) {
         if let Some(ctrl) = self.wv_controller() {
+            // SAFETY: Closes a live `ICoreWebView2Controller` on the UI STA thread.
             unsafe {
                 let _ = ctrl.Close();
             }
@@ -221,85 +224,55 @@ impl<T: AsWebViewRef + ?Sized> AsWebViewRef for std::sync::Arc<T> {
     }
 }
 
-#[allow(unused_imports)]
-pub use accelerators::{
-    attach_accelerator_keys, register_tab_window_id, set_shortcut_recording, ShortcutMap,
-};
-#[allow(unused_imports)]
-pub use capture::{
-    capture_tab_preview_png, capture_tab_preview_png_sync, capture_tab_preview_png_with_limit,
-    MAX_PREVIEW_PNG_BYTES,
-};
-#[allow(unused_imports)]
+pub use accelerators::{register_tab_window_id, set_shortcut_recording, ShortcutMap};
+pub use capture::capture_tab_preview_png;
 pub use cdp::{
-    apply_network_throttle_cdp, apply_translated_nodes, build_clear_origin_storage_cdp_params,
-    capture_fullpage_screenshot_cdp, capture_region_screenshot_cdp, capture_screenshot_async,
-    capture_screenshot_with_done, clear_origin_storage_cdp, clear_origin_storage_cdp_with_done,
+    apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
+    capture_region_screenshot_cdp, clear_origin_storage_cdp, clear_origin_storage_cdp_with_done,
     extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
-    parse_png_dimensions, print_to_pdf_async, print_to_pdf_with_done, restore_translated_nodes,
-    stop_find,
+    parse_png_dimensions, print_to_pdf_async, restore_translated_nodes, stop_find,
 };
-#[allow(unused_imports)]
 pub use cutouts::{
     apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,
     reparent_tab_webview, send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync,
     sync_webview_to_client_rect, OverlayCutoutRect,
 };
-#[allow(unused_imports)]
 pub use downloads::{
     cancel_all_downloads, cancel_download, complete_save_as_download, compute_file_sha256,
-    inspect_download_safety, pause_download, pick_folder_dialog, pick_folder_dialog_with_owner,
-    resume_download, DownloadSettings,
+    pause_download, pick_folder_dialog_with_owner, resume_download, DownloadSettings,
 };
-#[allow(unused_imports)]
 pub use env_manager::{
     set_webview_transparent_background, AetherWebView, ChromeWebViewSpec, CustomSchemeConfig,
     SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
 };
-#[allow(unused_imports)]
 pub use extensions::{
-    add_browser_extension, extract_extension_archive, get_browser_extensions,
-    install_extension_archive, parse_manifest_json, remove_browser_extension,
-    set_browser_extension_enabled, BrowserExtensionInfo, ExtensionManifest, InstalledExtension,
+    add_browser_extension, remove_browser_extension, set_browser_extension_enabled,
 };
-#[allow(unused_imports)]
 pub use ipc_bridge::{
-    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, format_ipc_event_json,
-    format_ipc_response_json, paste_text_in_tab, post_chrome_event, post_chrome_json,
-    read_text_from_clipboard, show_selection_translation, update_selection_toolbar_locale,
-    write_text_to_clipboard,
+    fill_credentials_in_tab, format_ipc_response_json, paste_text_in_tab, post_chrome_event,
+    post_chrome_json, show_selection_translation, write_text_to_clipboard,
 };
-#[allow(unused_imports)]
 pub use navigation_gate::{
-    build_aether_error_url, cancel_pending_oauth_popups_for_tab, clear_allowed_local_file_for_tab,
-    complete_oauth_popup, register_tab_workspace_id, reset_allowed_local_file_for_tab,
-    set_allowed_local_file_for_tab, unregister_tab_workspace_id,
+    build_aether_error_url, complete_oauth_popup, register_tab_workspace_id,
+    reset_allowed_local_file_for_tab, set_allowed_local_file_for_tab,
 };
-#[allow(unused_imports)]
 pub use permissions::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
     PermissionsStore, ResolvedPermissionInfo,
 };
-#[allow(unused_imports)]
 pub use process_info::{
     evict_extended_cache_for_env, get_webview_env_key, get_webview_process_extended_infos,
-    get_webview_process_pids, prune_extended_cache, ProcessExtendedInfo,
+    prune_extended_cache, ProcessExtendedInfo,
 };
-#[allow(unused_imports)]
 pub use resource_filter::refresh_tab_shield_script_with_js;
-#[allow(unused_imports)]
-pub use security_cert::{allow_temp_cert_bypass, clear_server_certificate_error_actions};
-#[allow(unused_imports)]
+pub use security_cert::clear_server_certificate_error_actions;
 pub use tab_hooks::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
-#[allow(unused_imports)]
 pub use theme_eco::{
     apply_background_eco_throttle, apply_background_eco_throttle_for_tab, apply_user_agent_preset,
-    build_background_eco_throttle_script, build_chromium_hardening_args, cleanup_tab_eco_script,
-    clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
-    clear_webview2_browsing_data_granular_with_done, control_tab_media_async,
-    map_theme_to_color_scheme_name, resume_webview, set_memory_usage_target_low,
+    build_chromium_hardening_args, clear_webview2_browsing_data,
+    clear_webview2_browsing_data_granular, clear_webview2_browsing_data_granular_with_done,
+    control_tab_media_async, resume_webview, set_memory_usage_target_low,
     set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
-    update_tracking_prevention,
 };
 
 pub(crate) fn escape_html(raw: &str) -> String {
@@ -371,6 +344,10 @@ mod nav_controls {
             target_pid: u32,
             found: HashSet<isize>,
         }
+        /// Win32 `EnumWindows` callback inspecting visible top-level windows for DevTools matches.
+        ///
+        /// # Safety
+        /// `lparam` must point to a valid `EnumCtx` alive for the synchronous `EnumWindows` call.
         unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let ctx = &mut *(lparam.0 as *mut EnumCtx);
             if !IsWindowVisible(hwnd).as_bool() {
@@ -404,6 +381,7 @@ mod nav_controls {
             target_pid: browser_pid,
             found: HashSet::new(),
         };
+        // SAFETY: `ctx` stays pinned on the stack for the synchronous `EnumWindows` enumeration.
         unsafe {
             let _ = EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut EnumCtx) as isize));
         }
@@ -423,6 +401,7 @@ mod nav_controls {
 
         if let Some(raw) = cached_hwnd {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
+            // SAFETY: `IsWindow` safely probes whether a cached Win32 HWND is still valid.
             if unsafe { IsWindow(Some(hwnd)).as_bool() } {
                 return Some(hwnd);
             }
@@ -472,6 +451,7 @@ mod nav_controls {
     pub fn is_webview_focused<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
         use windows::Win32::UI::WindowsAndMessaging::IsChild;
+        // SAFETY: Queries thread focus HWND and checks Win32 parent-child relationship on the UI thread.
         unsafe {
             let focused = GetFocus();
             if focused.is_invalid() {
@@ -490,6 +470,7 @@ mod nav_controls {
             return;
         }
         if let Some(ctrl) = webview.wv_controller() {
+            // SAFETY: Moves keyboard focus into a live `ICoreWebView2Controller` on the UI STA thread.
             unsafe {
                 let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
@@ -520,10 +501,12 @@ mod nav_controls {
         };
         let core_key = windows::core::Interface::as_raw(&core) as usize;
         let mut browser_pid = 0u32;
+        // SAFETY: Queries browser process PID from a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let _ = core.BrowserProcessId(&mut browser_pid);
         }
         let known_before = snapshot_devtools_hwnds_for_pid(browser_pid);
+        // SAFETY: Opens the DevTools window for a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if core.OpenDevToolsWindow().is_ok() {
                 if let Ok(mut guard) = DEVTOOLS_WINDOWS.lock() {
@@ -558,12 +541,14 @@ mod nav_controls {
             .is_some_and(|e| e.is_open);
 
         if let Some(hwnd) = hwnd_opt {
+            // SAFETY: Posts a non-blocking `WM_CLOSE` to a verified live DevTools HWND.
             unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
             return true;
         }
         if was_tracked_open {
+            // SAFETY: Toggles DevTools settings on a live `ICoreWebView2` to close any untrackable DevTools window.
             unsafe {
                 if let Ok(settings) = core.Settings() {
                     let mut enabled = BOOL(0);
@@ -592,6 +577,7 @@ mod nav_controls {
     }
 
     pub fn go_back<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        // SAFETY: Queries and triggers history back navigation on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 let mut can = windows::core::BOOL(0);
@@ -602,6 +588,7 @@ mod nav_controls {
     }
 
     pub fn go_forward<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        // SAFETY: Queries and triggers history forward navigation on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 let mut can = windows::core::BOOL(0);
@@ -624,6 +611,7 @@ mod nav_controls {
     }
 
     pub fn reload<W: AsWebViewRef + ?Sized>(webview: &W, ignore_cache: bool) {
+        // SAFETY: Invokes `Reload` or CDP `Page.reload` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if ignore_cache {
@@ -637,6 +625,7 @@ mod nav_controls {
     }
 
     pub fn stop<W: AsWebViewRef + ?Sized>(webview: &W) {
+        // SAFETY: Stops active navigation on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 let _ = core.Stop();
@@ -677,14 +666,16 @@ mod nav_controls {
     pub fn stop<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 }
 
-#[allow(unused_imports)]
 pub use nav_controls::{
-    close_devtools, close_webview, focus_webview, go_back, go_forward, is_devtools_open,
-    is_webview_focused, open_devtools, reload, stop, toggle_devtools,
+    close_webview, focus_webview, go_back, go_forward, is_webview_focused, open_devtools, reload,
+    stop, toggle_devtools,
 };
 
 #[cfg(test)]
 mod tests {
+    use super::downloads::inspect_download_safety;
+    use super::format_ipc_response_json;
+    use super::ipc_bridge::format_ipc_event_json;
     use super::navigation_gate::is_trusted_oauth_popup_url;
     use super::resource_filter::is_heavy_media_request;
     use super::security_cert::{
@@ -692,7 +683,6 @@ mod tests {
         should_suppress_error_page_for_http_response,
     };
     use super::tab_hooks::map_process_failed_kind_raw;
-    use super::{format_ipc_event_json, format_ipc_response_json, inspect_download_safety};
     use serde_json::{json, Value};
 
     #[cfg(target_os = "windows")]

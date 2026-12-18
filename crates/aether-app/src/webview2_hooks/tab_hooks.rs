@@ -69,19 +69,18 @@ pub fn uri_matches_local_proxy(uri: &str, proxy_port: u16) -> bool {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
-    use base64::Engine as _;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2_10, ICoreWebView2_12,
-        ICoreWebView2_15, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        ICoreWebView2Settings4, ICoreWebView2_10, ICoreWebView2_12, ICoreWebView2_15,
+        ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
     use webview2_com::{
         take_pwstr, BasicAuthenticationRequestedEventHandler,
         ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
         FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
-        IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
-        ProcessFailedEventHandler, StatusBarTextChangedEventHandler,
-        WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
+        IsDocumentPlayingAudioChangedEventHandler, ProcessFailedEventHandler,
+        StatusBarTextChangedEventHandler, WindowCloseRequestedEventHandler,
+        ZoomFactorChangedEventHandler,
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
@@ -89,6 +88,7 @@ mod imp {
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
     fn read_favicon_stream_bytes(stream: &IStream) -> Vec<u8> {
+        // SAFETY: `stream` is a live COM `IStream` returned by WebView2 `GetFavicon` on the UI STA thread.
         unsafe {
             let mut stat = STATSTG::default();
             let exact_len = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
@@ -157,6 +157,9 @@ mod imp {
         let Some(controller) = webview.wv_controller() else {
             return;
         };
+        // SAFETY: Registers focus and crash-recovery COM callbacks on the UI STA thread owning
+        // `controller`. Chrome WebView2 settings and the `NavigationStarting` URI guard are
+        // configured in `env_manager::finalize_chrome_webview` before the initial `load_url`.
         unsafe {
             let focus_proxy = proxy.clone();
             let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
@@ -167,34 +170,6 @@ mod imp {
             let _ = controller.add_GotFocus(&focus_handler, &mut tok);
 
             if let Ok(core) = controller.CoreWebView2() {
-                if let Ok(settings) = core.Settings() {
-                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
-                    let _ = settings.SetIsZoomControlEnabled(false);
-                    #[cfg(not(debug_assertions))]
-                    let _ = settings.SetAreDevToolsEnabled(false);
-                    if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
-                        let _ = s5.SetIsPinchZoomEnabled(false);
-                    }
-                }
-                let chrome_nav_handler =
-                    NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
-                        let Some(args) = args else {
-                            return Ok(());
-                        };
-                        let mut uri_raw = PWSTR::null();
-                        if args.Uri(&mut uri_raw).is_ok() {
-                            let uri = take_pwstr(uri_raw);
-                            if !crate::assets::is_allowed_chrome_uri(&uri) {
-                                let _ = args.SetCancel(true);
-                            }
-                        } else {
-                            let _ = args.SetCancel(true);
-                        }
-                        Ok(())
-                    }));
-                let mut nav_tok = 0i64;
-                let _ = core.add_NavigationStarting(&chrome_nav_handler, &mut nav_tok);
-
                 let pf_proxy = proxy;
                 let pf_handler =
                     ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
@@ -250,6 +225,8 @@ mod imp {
         let Some(controller) = webview.wv_controller() else {
             return;
         };
+        // SAFETY: Runs on the UI STA thread owning `controller` and wires all per-tab COM event
+        // handlers against the live `ICoreWebView2` instance.
         unsafe {
             let Ok(core) = controller.CoreWebView2() else {
                 return;
@@ -321,11 +298,18 @@ mod imp {
                 .lock()
                 .map(|l| l.clone())
                 .unwrap_or_else(|_| LocaleStrings::for_language("en"));
-            ipc_bridge::attach_page_webmessage_bridge(&core, &tab_id, &locale_snap, proxy.clone());
+            ipc_bridge::attach_page_webmessage_bridge(
+                &core,
+                &tab_id,
+                window_id,
+                &locale_snap,
+                proxy.clone(),
+            );
 
             let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
             let pending_main_nav =
                 Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
+            let main_nav_active = Arc::new(AtomicBool::new(false));
             let https_loop_guard =
                 Arc::new(Mutex::new(resource_filter::HttpsUpgradeLoopGuard::default()));
             navigation_gate::attach_navigation_handlers(
@@ -340,6 +324,7 @@ mod imp {
                 boost_css_map,
                 current_top_url.clone(),
                 pending_main_nav.clone(),
+                main_nav_active.clone(),
                 https_loop_guard.clone(),
                 proxy.clone(),
             );
@@ -355,6 +340,7 @@ mod imp {
                 shield,
                 current_top_url,
                 pending_main_nav,
+                main_nav_active,
                 https_loop_guard,
                 block_heavy_media,
                 proxy.clone(),
@@ -457,13 +443,14 @@ mod imp {
                 proxy.clone(),
             );
 
-            // Fetch favicons via ICoreWebView2_15::GetFavicon as data:image/png;base64,... URLs
-            // so Chrome UI never issues clearnet https:// image requests!
+            // Fetch favicons via ICoreWebView2_15::GetFavicon and cache raw PNG bytes directly
+            // in `assets::register_favicon_bytes` (zero base64 encode/decode overhead, and Chrome
+            // UI never issues clearnet https:// image requests!).
             if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
                 let tab_id_fav = tab_id.clone();
                 let proxy_fav = proxy.clone();
-                let fav_handler =
-                    FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+                let fav_handler = FaviconChangedEventHandler::create(Box::new(
+                    move |sender, _args| {
                         let Some(sender) = sender else {
                             return Ok(());
                         };
@@ -472,32 +459,30 @@ mod imp {
                         };
                         let tid = tab_id_fav.clone();
                         let prx = proxy_fav.clone();
-                        let done =
-                            GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                        let done = GetFaviconCompletedHandler::create(Box::new(
+                            move |hr, stream| {
                                 if hr.is_ok() {
                                     if let Some(s) = stream {
                                         let bytes = read_favicon_stream_bytes(&s);
-                                        if !bytes.is_empty() {
-                                            let data_url = format!(
-                                                "data:image/png;base64,{}",
-                                                base64::engine::general_purpose::STANDARD
-                                                    .encode(&bytes)
-                                            );
+                                        if let Some(favicon) = crate::assets::register_favicon_bytes(
+                                            "image/png",
+                                            bytes,
+                                        ) {
                                             let _ = prx.send_event(UserEvent::TabFaviconChanged {
                                                 tab_id: tid.clone(),
-                                                favicon: crate::assets::register_favicon_data_uri(
-                                                    &data_url,
-                                                ),
+                                                favicon,
                                             });
                                             return Ok(());
                                         }
                                     }
                                 }
                                 Ok(())
-                            }));
+                            },
+                        ));
                         let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
                         Ok(())
-                    }));
+                    },
+                ));
                 let mut token = 0i64;
                 let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
             }

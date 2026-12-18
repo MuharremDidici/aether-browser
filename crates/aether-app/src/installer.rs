@@ -365,6 +365,7 @@ mod win {
     impl Drop for ComGuard {
         fn drop(&mut self) {
             if self.0 {
+                // SAFETY: Balances the successful `CoInitializeEx` call made on this thread.
                 unsafe { CoUninitialize() };
             }
         }
@@ -374,6 +375,7 @@ mod win {
     impl Drop for RegKeyGuard {
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: Closes the registry key handle owned by this guard.
                 unsafe {
                     let _ = RegCloseKey(self.0);
                 }
@@ -390,6 +392,7 @@ mod win {
             } else {
                 MB_ICONINFORMATION
             };
+        // SAFETY: `m` and `t` are valid null-terminated UTF-16 `HSTRING`s for `MessageBoxW`.
         unsafe {
             let _ = MessageBoxW(None, &m, &t, flags);
         }
@@ -398,6 +401,7 @@ mod win {
     fn reg_create_key(subkey: &str) -> Result<RegKeyGuard, String> {
         let wide = to_wide_str(subkey);
         let mut hkey = HKEY::default();
+        // SAFETY: `wide` is null-terminated UTF-16 and `hkey` receives the opened HKCU handle.
         let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), &mut hkey) };
         if status.is_err() {
             return Err(format!("RegCreateKeyW({subkey}) failed: {status:?}"));
@@ -408,6 +412,7 @@ mod win {
     fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
         let key = reg_create_key(subkey)?;
         let val_w = to_wide_str(value);
+        // SAFETY: `val_w` is an initialized UTF-16 buffer; viewing it as `val_w.len() * 2` bytes is valid.
         let bytes =
             unsafe { std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2) };
         let name_w = name.map(to_wide_str);
@@ -415,6 +420,7 @@ mod win {
             .as_ref()
             .map(|w| PCWSTR(w.as_ptr()))
             .unwrap_or(PCWSTR::null());
+        // SAFETY: `key.0` is an open writable registry handle and `name_pcw` / `bytes` stay live for the call.
         let status = unsafe { RegSetValueExW(key.0, name_pcw, Some(0), REG_SZ, Some(bytes)) };
         if status.is_err() {
             return Err(format!("RegSetValueExW({subkey}) failed: {status:?}"));
@@ -426,6 +432,7 @@ mod win {
         let key = reg_create_key(subkey)?;
         let name_w = to_wide_str(name);
         let bytes = value.to_le_bytes();
+        // SAFETY: `key.0` is an open writable registry handle and `bytes` is a 4-byte little-endian DWORD.
         let status = unsafe {
             RegSetValueExW(
                 key.0,
@@ -446,6 +453,7 @@ mod win {
     fn reg_value_exists(root: HKEY, subkey: &str, name: Option<&str>) -> bool {
         let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
+        // SAFETY: `sub_w` is null-terminated UTF-16 and `hkey` receives a read-only registry handle.
         let status =
             unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey) };
         if status.is_err() {
@@ -457,6 +465,7 @@ mod win {
             .as_ref()
             .map(|w| PCWSTR(w.as_ptr()))
             .unwrap_or(PCWSTR::null());
+        // SAFETY: `hkey` is an open registry handle guarded by `_guard` and `name_pcw` is null-terminated UTF-16.
         let query = unsafe { RegQueryValueExW(hkey, name_pcw, None, None, None, None) };
         query.is_ok()
     }
@@ -464,6 +473,7 @@ mod win {
     fn reg_read_sz(root: HKEY, subkey: &str, name: Option<&str>) -> Option<String> {
         let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
+        // SAFETY: `sub_w` is null-terminated UTF-16 and `hkey` receives a read-only registry handle.
         let status =
             unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey) };
         if status.is_err() {
@@ -477,6 +487,7 @@ mod win {
             .unwrap_or(PCWSTR::null());
         let mut val_type = REG_VALUE_TYPE(0);
         let mut cb_data: u32 = 0;
+        // SAFETY: Sizing query on open `hkey` with `None` data buffer to learn required byte length.
         let probe = unsafe {
             RegQueryValueExW(
                 hkey,
@@ -491,6 +502,7 @@ mod win {
             return None;
         }
         let mut buf = vec![0u16; (cb_data as usize).div_ceil(2)];
+        // SAFETY: `buf` is allocated with at least `cb_data` bytes for reading the UTF-16 registry string.
         let read_res = unsafe {
             RegQueryValueExW(
                 hkey,
@@ -514,6 +526,7 @@ mod win {
 
     fn reg_delete_tree(subkey: &str) {
         let sub_w = to_wide_str(subkey);
+        // SAFETY: `sub_w` is a null-terminated UTF-16 subkey path under `HKEY_CURRENT_USER`.
         unsafe {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr()));
         }
@@ -522,6 +535,7 @@ mod win {
     fn reg_delete_value(subkey: &str, name: &str) {
         let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
+        // SAFETY: Opens `sub_w` under `HKEY_CURRENT_USER` with write access.
         let status = unsafe {
             RegOpenKeyExW(
                 HKEY_CURRENT_USER,
@@ -534,6 +548,7 @@ mod win {
         if status.is_ok() {
             let _guard = RegKeyGuard(hkey);
             let name_w = to_wide_str(name);
+            // SAFETY: Deletes `name_w` from the open writable registry key guarded by `_guard`.
             unsafe {
                 let _ = RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr()));
             }
@@ -550,9 +565,11 @@ mod win {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create shortcut dir: {e}"))?;
         }
+        // SAFETY: Initializes STA COM for `IShellLinkW`; `_com_guard` balances with `CoUninitialize`.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let _com_guard = ComGuard(hr.is_ok());
 
+        // SAFETY: COM is initialized on this thread; creates `ShellLink` and saves the `.lnk` file.
         unsafe {
             let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("CoCreateInstance(ShellLink) failed: {e}"))?;
@@ -701,6 +718,7 @@ mod win {
             )?;
         }
 
+        // SAFETY: Broadcasts file/protocol association refresh notification to Windows Shell.
         unsafe {
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         }
@@ -766,6 +784,7 @@ mod win {
         }
 
         if removed_any {
+            // SAFETY: Broadcasts association removal refresh to Windows Shell.
             unsafe {
                 SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
             }
@@ -805,6 +824,7 @@ mod win {
     pub fn open_default_apps() -> Result<(), String> {
         let op = HSTRING::from("open");
         let target = HSTRING::from("ms-settings:defaultapps");
+        // SAFETY: `op` and `target` are valid null-terminated UTF-16 `HSTRING`s for `ShellExecuteW`.
         let res = unsafe {
             ShellExecuteW(
                 None,
@@ -878,6 +898,7 @@ mod win {
             return;
         }
         if pid != 0 && pid != std::process::id() {
+            // SAFETY: Opens a synchronize-only handle to `pid`, waits up to 15s for exit, and closes it.
             unsafe {
                 if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
                     let _ = WaitForSingleObject(proc_h, 15_000);

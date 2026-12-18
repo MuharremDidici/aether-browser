@@ -12,6 +12,7 @@ pub struct RendererAssets;
 const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';";
 const MAX_FAVICON_CACHE_ENTRIES: usize = 256;
 const MAX_FAVICON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FAVICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 24;
 const MAX_THUMBNAIL_CACHE_BYTES: usize = 6 * 1024 * 1024;
 
@@ -23,14 +24,18 @@ struct CachedFavicon {
 
 struct FaviconLruCache {
     capacity: usize,
+    max_bytes: usize,
+    total_bytes: usize,
     entries: HashMap<String, CachedFavicon>,
     order: VecDeque<String>,
 }
 
 impl FaviconLruCache {
-    fn new(capacity: usize) -> Self {
+    fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         Self {
             capacity: capacity.max(1),
+            max_bytes: max_bytes.max(1),
+            total_bytes: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -41,22 +46,29 @@ impl FaviconLruCache {
         self.order.push_back(key.to_string());
     }
 
-    fn insert(&mut self, key: String, mime: String, bytes: Vec<u8>) {
-        if self.entries.contains_key(&key) {
-            self.entries
-                .insert(key.clone(), CachedFavicon { mime, bytes });
-            self.touch(&key);
-            return;
+    fn insert(&mut self, key: String, mime: String, bytes: Vec<u8>) -> bool {
+        if bytes.is_empty() || bytes.len() > self.max_bytes {
+            return false;
         }
-        while self.entries.len() >= self.capacity {
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
+            self.order.retain(|existing| existing != &key);
+        }
+        while self.entries.len() >= self.capacity
+            || self.total_bytes.saturating_add(bytes.len()) > self.max_bytes
+        {
             if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+                if let Some(evicted) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+                }
             } else {
                 break;
             }
         }
+        self.total_bytes += bytes.len();
         self.order.push_back(key.clone());
         self.entries.insert(key, CachedFavicon { mime, bytes });
+        true
     }
 
     fn get(&mut self, key: &str) -> Option<CachedFavicon> {
@@ -69,7 +81,12 @@ impl FaviconLruCache {
 static FAVICON_CACHE: OnceLock<Mutex<FaviconLruCache>> = OnceLock::new();
 
 fn favicon_cache() -> &'static Mutex<FaviconLruCache> {
-    FAVICON_CACHE.get_or_init(|| Mutex::new(FaviconLruCache::new(MAX_FAVICON_CACHE_ENTRIES)))
+    FAVICON_CACHE.get_or_init(|| {
+        Mutex::new(FaviconLruCache::with_limits(
+            MAX_FAVICON_CACHE_ENTRIES,
+            MAX_FAVICON_CACHE_BYTES,
+        ))
+    })
 }
 
 struct ThumbnailLruCache {
@@ -253,7 +270,27 @@ fn sha256_hex_for_favicon(mime: &str, bytes: &[u8]) -> String {
     hex
 }
 
-/// Decodes a `data:image/...;base64,...` favicon URI into a bounded 256-entry LRU cache
+/// Registers raw favicon image bytes directly into the bounded LRU cache (max 256 entries /
+/// 8 MiB total) without any base64 encode/decode round-trip, returning
+/// `"aether-chrome://localhost/favicon/<sha256>"`.
+pub fn register_favicon_bytes(mime: &str, bytes: Vec<u8>) -> Option<String> {
+    let norm_mime = mime.trim().to_ascii_lowercase();
+    if !is_valid_image_mime(&norm_mime)
+        || bytes.is_empty()
+        || bytes.len() > MAX_FAVICON_BYTES
+        || bytes.len() > MAX_FAVICON_CACHE_BYTES
+    {
+        return None;
+    }
+    let hash = sha256_hex_for_favicon(&norm_mime, &bytes);
+    let inserted = favicon_cache()
+        .lock()
+        .map(|mut cache| cache.insert(hash.clone(), norm_mime, bytes))
+        .unwrap_or(false);
+    inserted.then(|| format!("aether-chrome://localhost/favicon/{hash}"))
+}
+
+/// Decodes a `data:image/...;base64,...` favicon URI into the bounded LRU cache
 /// and returns `"aether-chrome://localhost/favicon/<sha256>"`. Returns the original string
 /// unchanged if `data_uri` is not a valid base64 `data:image/` URI.
 #[allow(dead_code)]
@@ -261,11 +298,7 @@ pub fn register_favicon_data_uri(data_uri: &str) -> String {
     let Some((mime, bytes)) = parse_image_data_uri(data_uri) else {
         return data_uri.to_string();
     };
-    let hash = sha256_hex_for_favicon(&mime, &bytes);
-    if let Ok(mut cache) = favicon_cache().lock() {
-        cache.insert(hash.clone(), mime, bytes);
-    }
-    format!("aether-chrome://localhost/favicon/{hash}")
+    register_favicon_bytes(&mime, bytes).unwrap_or_else(|| data_uri.to_string())
 }
 
 fn get_cached_favicon(hash: &str) -> Option<CachedFavicon> {
@@ -718,7 +751,7 @@ mod tests {
 
     #[test]
     fn favicon_lru_cache_evicts_least_recently_used_entry() {
-        let mut cache = super::FaviconLruCache::new(2);
+        let mut cache = super::FaviconLruCache::with_limits(2, super::MAX_FAVICON_CACHE_BYTES);
         cache.insert("k1".into(), "image/png".into(), vec![1]);
         cache.insert("k2".into(), "image/png".into(), vec![2]);
         // Touch k1 so k2 becomes LRU
@@ -731,6 +764,34 @@ mod tests {
             cache.get("k3").map(|v| (v.mime, v.bytes)),
             Some(("image/webp".into(), vec![3]))
         );
+    }
+
+    #[test]
+    fn register_favicon_bytes_and_byte_cap_eviction_work_without_base64() {
+        let raw_png = b"\x89PNG\r\n\x1a\ndirect-raw-favicon".to_vec();
+        let url = super::register_favicon_bytes("image/png", raw_png.clone())
+            .expect("raw favicon registers");
+        assert!(url.starts_with("aether-chrome://localhost/favicon/"));
+        let resp = handle_aether_protocol(&url);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.body().as_ref(), raw_png.as_slice());
+
+        // Rejects empty payloads and non-image MIME types.
+        assert!(super::register_favicon_bytes("image/png", Vec::new()).is_none());
+        assert!(super::register_favicon_bytes("text/html", vec![1, 2, 3]).is_none());
+
+        // Byte-budget LRU eviction enforces strict total byte cap.
+        let mut cache = super::FaviconLruCache::with_limits(16, 10);
+        assert!(cache.insert("a".into(), "image/png".into(), vec![1; 4]));
+        assert!(cache.insert("b".into(), "image/png".into(), vec![2; 4]));
+        assert!(cache.get("a").is_some()); // b is now LRU
+        assert!(cache.insert("c".into(), "image/png".into(), vec![3; 5]));
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("b").is_none());
+        assert!(cache.get("c").is_some());
+        assert!(cache.total_bytes <= 10);
+        // Oversized single entry rejected.
+        assert!(!cache.insert("huge".into(), "image/png".into(), vec![9; 11]));
     }
 
     #[test]

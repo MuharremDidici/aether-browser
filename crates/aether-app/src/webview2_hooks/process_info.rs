@@ -97,6 +97,7 @@ mod imp {
     /// Returns an opaque identifier for the WebView2 `ICoreWebView2Environment` COM object so
     /// callers can deduplicate process queries across tabs sharing one `WebContext`.
     pub fn get_webview_env_key<W: AsWebViewRef + ?Sized>(webview: &W) -> Option<usize> {
+        // SAFETY: Queries the COM `ICoreWebView2Environment` identity pointer on the UI STA thread.
         unsafe {
             let core = webview.wv_core()?;
             let core2 = core.cast::<ICoreWebView2_2>().ok()?;
@@ -109,6 +110,7 @@ mod imp {
     /// and `ICoreWebView2Environment8::GetProcessInfos()`.
     pub fn get_webview_process_pids<W: AsWebViewRef + ?Sized>(webview: &W) -> Vec<(u32, String)> {
         let mut out: Vec<(u32, String)> = Vec::new();
+        // SAFETY: Queries live WebView2 process info COM interfaces on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return out;
@@ -183,6 +185,7 @@ mod imp {
                 });
             }
 
+            // SAFETY: Iterates the WebView2 COM process-info collection delivered to this STA callback.
             unsafe {
                 let mut count = 0u32;
                 if collection.Count(&mut count).is_ok() {
@@ -259,6 +262,7 @@ mod imp {
             Ok(())
         }));
 
+        // SAFETY: Invokes async `GetProcessExtendedInfos` on a live `ICoreWebView2Environment13`.
         unsafe {
             if env13.GetProcessExtendedInfos(&handler).is_err() {
                 if let Ok(mut g) = in_flight_envs().lock() {
@@ -277,6 +281,7 @@ mod imp {
         let sync_pids = get_webview_process_pids(webview);
 
         let mut env_key_opt: Option<usize> = None;
+        // SAFETY: Queries live `ICoreWebView2` / `ICoreWebView2Environment13` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 let mut browser_pid = 0u32;
@@ -341,7 +346,7 @@ mod imp {
 
 pub use imp::{
     evict_extended_cache_for_env, get_webview_env_key, get_webview_process_extended_infos,
-    get_webview_process_pids, prune_extended_cache,
+    prune_extended_cache,
 };
 
 #[cfg(test)]
