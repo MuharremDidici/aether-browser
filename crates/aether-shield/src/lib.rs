@@ -4,6 +4,8 @@
 //! per-eTLD+1 anti-fingerprinting (main frame + iframes), IDN homograph protection,
 //! and binary engine snapshot caching.
 
+pub mod bounce;
+pub mod cname;
 pub mod cosmetic;
 pub mod scriptlets;
 pub mod snapshot;
@@ -23,7 +25,13 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
 use aether_core::models::{ShieldConfig, ShieldStats, SiteShieldOverride};
-pub use threat::{is_safe_local_file_url, is_valid_view_source_url, ThreatInfo};
+pub use bounce::{BounceTracker, DEFAULT_BOUNCE_WINDOW_MS};
+pub use cname::CnameUncloakDecision;
+pub use threat::{
+    check_typosquatting, detect_suspicious_page_signals, is_safe_local_file_url,
+    is_valid_view_source_url, sanitize_copied_url, SuspiciousPageReport, SuspiciousSignal,
+    SuspiciousSignalKind, ThreatInfo, TyposquattingMatch,
+};
 pub use updater::{
     count_active_rules, custom_list_id_for_url, read_cached_categorized_lists,
     read_cached_lists_from_disk, register_custom_filter_url, save_filter_list_metadata,

@@ -8,6 +8,8 @@ license.workspace = true
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 aether-core = { path = "../aether-core" }
 base64 = { workspace = true }
+memmap2 = "0.9"
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
