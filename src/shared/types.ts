@@ -1070,3 +1070,40 @@ export interface AppInstallStatus {
   hasDesktopShortcut: boolean;
   isRegisteredBrowser: boolean;
 }
+
+export type PasskeyAlgorithm = 'ES256' | 'EdDSA';
+
+export interface VaultPasskeySummary {
+  id: string;
+  credentialId: string;
+  rpId: string;
+  userName: string;
+  userHandle: string;
+  algorithm: PasskeyAlgorithm;
+  signCount: number;
+  createdAt: number;
+  lastUsedAt?: number;
+  publicKeyB64: string;
+}
+
+export type SshKeyAlgorithm = 'ssh-ed25519' | 'ecdsa-sha2-nistp256';
+
+export interface VaultSshKeySummary {
+  id: string;
+  label: string;
+  algorithm: SshKeyAlgorithm;
+  publicKeyOpenssh: string;
+  fingerprintSha256: string;
+  comment: string;
+  workspaceScope?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt?: number;
+}
+
+export interface SpaceRouteEventPayload {
+  tabId: string;
+  url: string;
+  ruleId: string;
+  targetWorkspaceId: string;
+}

@@ -49,6 +49,7 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteEventPayload,
   SpaceRouteTestResult,
   SpaceRoutingRule,
   SplitLayoutPreset,
@@ -64,6 +65,8 @@ import type {
   TabPinTier,
   ThemeMode,
   TranslateStatePayload,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   WindowState,
   Workspace,
   WorkspaceUpdate,
@@ -140,6 +143,8 @@ export const IPC_INVOKE = {
   TABS_GET_CLOSED: 'tabs:get-closed',
   TAB_DUPLICATE: 'tab:duplicate',
   TAB_PIN_TOGGLE: 'tab:pin-toggle',
+  TAB_SET_PIN_TIER: 'tab:set-pin-tier',
+  TAB_SET_FOLDER: 'tab:set-folder',
   TAB_MUTE_TOGGLE: 'tab:mute-toggle',
   TAB_REORDER: 'tab:reorder',
   TAB_DETACH_TO_WINDOW: 'tab:detach-to-window',
@@ -312,6 +317,8 @@ export const IPC_INVOKE = {
   VAULT_SAVE_ADDRESS: 'vault:save-address',
   VAULT_DELETE_ADDRESS: 'vault:delete-address',
   VAULT_AUTOFILL_INLINE: 'vault:autofill-inline',
+  VAULT_PASSKEYS_LIST: 'vault:passkeys-list',
+  VAULT_SSH_LIST: 'vault:ssh-list',
 
   // Extensions (MV3)
   EXTENSIONS_LIST: 'extensions:list',
@@ -454,6 +461,13 @@ export const IPC_EVENTS = {
   AI_STREAM_CHUNK: 'event:ai-stream-chunk',
   AI_STREAM_DONE: 'event:ai-stream-done',
   SYNC_STATUS_UPDATED: 'event:sync-status-updated',
+  GLANCE_UPDATED: 'event:glance-updated',
+  PILOT_STATUS_UPDATED: 'event:pilot-status-updated',
+  PWA_APPS_UPDATED: 'event:pwa-apps-updated',
+  MODS_UPDATED: 'event:mods-updated',
+  FOLDERS_UPDATED: 'event:folders-updated',
+  SPACE_ROUTED: 'event:space-routed',
+  SPACE_ROUTE_PROMPT: 'event:space-route-prompt',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -560,7 +574,12 @@ export interface AetherAPI {
     copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
     viewSource(tabId: string): Promise<void>;
     archiveToday?(olderThanHours?: number): Promise<number>;
-    setPinTier?(tabId: string, pinTier: TabPinTier): Promise<Tab | null>;
+    setPinTier?(
+      tabId: string,
+      pinTier: TabPinTier,
+      essentialContainerId?: string
+    ): Promise<Tab | null>;
+    setFolder?(tabId: string, folderId: string | null): Promise<Tab | null>;
   };
   folders?: {
     upsert(folder: TabFolder): Promise<TabFolder[]>;
@@ -765,6 +784,8 @@ export interface AetherAPI {
       kind: InlineAutofillKind;
       itemId?: string;
     }): Promise<InlineAutofillResult>;
+    passkeysList?(rpId?: string): Promise<VaultPasskeySummary[]>;
+    sshList?(workspaceId?: string): Promise<VaultSshKeySummary[]>;
   };
   extensions: {
     list(): Promise<ExtensionsManifest>;
@@ -957,5 +978,8 @@ export interface AetherAPI {
     modsUpdated?(cb: (mods: AetherModManifest[]) => void): () => void;
     pilotCheckpoint?(cb: (challenge: CheckpointChallenge | null) => void): () => void;
     pilotStatusUpdated?(cb: (status: PilotStatus) => void): () => void;
+    pwaAppsUpdated?(cb: (apps: PwaManifestSummary[]) => void): () => void;
+    spaceRouted?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
+    spaceRoutePrompt?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
   };
 }
