@@ -1,0 +1,108 @@
+name: CEF Engine CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'crates/aether-engine-cef/**'
+      - 'crates/aether-engine-api/**'
+      - 'crates/aether-shield/**'
+      - 'Cargo.toml'
+      - '.github/workflows/cef-ci.yml'
+  pull_request:
+    paths:
+      - 'crates/aether-engine-cef/**'
+      - 'crates/aether-engine-api/**'
+      - 'crates/aether-shield/**'
+      - 'Cargo.toml'
+      - '.github/workflows/cef-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cef-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cef-matrix:
+    name: aether-engine-cef (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      CEF_PATH: ${{ runner.temp }}/aether-cef-cache
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Cache CEF binary distribution
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/aether-cef-cache
+          key: cef-158.0.7-${{ matrix.os }}
+
+      - name: Setup MSVC & Ninja (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Ninja, CMake & CEF system libraries (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config \
+            libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 \
+            libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+            libpango-1.0-0 libcairo2 libglib2.0-0
+          sudo apt-get install -y --no-install-recommends libasound2t64 || \
+            sudo apt-get install -y --no-install-recommends libasound2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test default pure-Rust build
+        run: cargo test -p aether-engine-cef
+
+      - name: Clippy default pure-Rust build
+        run: cargo clippy -p aether-engine-cef --all-targets -- -D warnings
+
+      - name: Ensure CEF_PATH cache directory exists
+        shell: bash
+        run: mkdir -p "$CEF_PATH"
+
+      - name: Test native CEF build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          cargo test -p aether-engine-cef --features cef-native
+
+      - name: Clippy native CEF build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy -p aether-engine-cef --features cef-native --all-targets -- -D warnings
+
+      - name: Test native CEF build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export LD_LIBRARY_PATH="$PWD/target/debug:${LD_LIBRARY_PATH:-}"
+          cargo test -p aether-engine-cef --features cef-native
+
+      - name: Clippy native CEF build (Linux)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p aether-engine-cef --features cef-native --all-targets -- -D warnings

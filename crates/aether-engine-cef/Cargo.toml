@@ -1,0 +1,31 @@
+[package]
+name = "aether-engine-cef"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CEF Chrome Runtime (CEF_RUNTIME_STYLE_CHROME) backend, CWS/CRX3/MV2 extension host, and runtime bootstrap."
+
+[features]
+default = []
+cef-native = ["dep:cef"]
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+aether-engine-api = { path = "../aether-engine-api" }
+aether-shield = { path = "../aether-shield" }
+base64.workspace = true
+dirs.workspace = true
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+flate2 = "1"
+hex = "0.4"
+p256 = "0.13"
+rsa = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true
+cef = { version = "158.1.1", optional = true, default-features = false }
+
+[dev-dependencies]
+rand = { workspace = true }
+tempfile = "3"
