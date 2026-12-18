@@ -1,15 +1,24 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, detectBrowserLanguage } from '@shared/constants';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_WORKSPACES,
+  ECO_MODE_PRESETS,
+  FEATURE_CAPABILITIES_BY_PRESET,
+  detectBrowserLanguage,
+  normalizePersonaPreset,
+} from '@shared/constants';
 import type {
   Bookmark,
   BrowserSettings,
   DownloadItem,
   FindInPageResult,
+  PersonaPreset,
   SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
   Tab,
+  TabFolder,
   TabGroup,
   TabGroupColor,
   ThemeMode,
@@ -19,7 +28,13 @@ import type {
 } from '@shared/types';
 import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
 import { getAetherAPI, normalizeBoostConfig } from '../services/aetherClient';
-import { pruneClosedIslandDomains } from './tabIslands';
+import {
+  getEssentialsTabs,
+  getTodayTabs,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  pruneClosedIslandDomains,
+} from './tabIslands';
 import {
   collectDownloadNotifications,
   seedDownloadNotificationSets,
@@ -27,6 +42,8 @@ import {
 import { isInternalUrl } from '../utils/format';
 import {
   VALID_THEMES,
+  applyAetherModsToDocument,
+  applyLocaleDirectionToDocument,
   applyThemeToDocument,
   getGroupColorHex,
   getSavedAccentId,
@@ -103,6 +120,18 @@ import type {
 
 export * from './types';
 export * from './contexts';
+export * from './CapabilityGate';
+export {
+  buildTabFolderTree,
+  filterUnifiedTabStrip,
+  getDescendantFolderIds,
+  getEssentialsTabs,
+  getTabsInFolder,
+  getTodayTabs,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  type TabFolderTreeNode,
+} from './tabIslands';
 
 // ---------------------------------------------------------------------------
 // Core Providers (Settings, Telemetry, Tabs)
@@ -302,6 +331,48 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     [api]
   );
 
+  const applyPersonaPreset = useCallback(
+    async (rawPreset: PersonaPreset) => {
+      const preset = normalizePersonaPreset(rawPreset);
+      const caps = FEATURE_CAPABILITIES_BY_PRESET[preset];
+      const prev = settingsRef.current;
+      const nextChromeStyle = caps.chromeStyle ?? prev.chromeStyle ?? 'island';
+      const nextTabLayout = nextChromeStyle === 'spatial' ? 'vertical' : 'horizontal';
+      const patch: Partial<BrowserSettings> = {
+        personaPreset: preset,
+        aiPosture: caps.aiPosture,
+        chromeStyle: nextChromeStyle,
+        tabLayout: nextTabLayout,
+        featureCapabilitiesOverride: undefined,
+        ...(preset === 'gamer' ? { eco: { ...ECO_MODE_PRESETS.eco } } : {}),
+        ...(preset === 'privacy'
+          ? {
+              shield: {
+                ...prev.shield,
+                blockAds: true,
+                blockTrackers: true,
+                blockCryptominers: true,
+                blockMalware: true,
+                antiFingerprint: true,
+                strictTrackingPrevention: true,
+              },
+            }
+          : {}),
+      };
+      setSettings((curr) => normalizeShellSettings({ ...curr, ...patch }));
+      try {
+        const updated = await api.settings.update(patch);
+        setSettings(normalizeShellSettings(updated));
+        await api.pilot?.setPosture(caps.aiPosture);
+      } catch (err) {
+        console.warn('[useBrowserStore] Failed to apply persona preset:', err);
+        setSettings(prev);
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      }
+    },
+    [api]
+  );
+
   useEffect(() => {
     return api.on.settingsUpdated((rawNext) => {
       const next = normalizeShellSettings(rawNext);
@@ -365,8 +436,12 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       effectiveCustomHex,
       highContrast,
       workspaceTintHex,
-      privateModeOverride
+      privateModeOverride,
+      undefined,
+      settings.studioPalette
     );
+    applyAetherModsToDocument(settings.aetherMods, Boolean(settings.safeMode));
+    applyLocaleDirectionToDocument(settings.language);
 
     try {
       if (typeof localStorage !== 'undefined') {
@@ -388,14 +463,16 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemThemeChange = () => {
-      applyThemeToDocument(
+        applyThemeToDocument(
         'system',
         effectiveAccentId,
         ecoReduced,
         effectiveCustomHex,
         highContrast,
         workspaceTintHex,
-        privateModeOverride
+        privateModeOverride,
+        undefined,
+        settings.studioPalette
       );
     };
     if (typeof mql.addEventListener === 'function') {
@@ -419,6 +496,10 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     workspaceThemeOverride,
     privateModeOverride,
     scheduleTick,
+    settings.studioPalette,
+    settings.aetherMods,
+    settings.safeMode,
+    settings.language,
   ]);
 
   const updateSiteBoost = useCallback(
@@ -512,8 +593,17 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       customAccentHex,
       setCustomAccentHex,
       hydrated: settingsHydrated,
+      applyPersonaPreset,
     }),
-    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex, settingsHydrated]
+    [
+      settings,
+      accentId,
+      setAccentId,
+      customAccentHex,
+      setCustomAccentHex,
+      settingsHydrated,
+      applyPersonaPreset,
+    ]
   );
 
   const boostsValue = useMemo<BoostsContextValue>(
@@ -763,6 +853,7 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [tabGroups, setTabGroups] = useState<TabGroup[]>([]);
+  const [tabFolders, setTabFolders] = useState<TabFolder[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>(DEFAULT_WORKSPACES);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
     DEFAULT_WORKSPACES[0]?.id ?? 'ws-default'
@@ -852,6 +943,47 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === activeWorkspaceId) ?? null,
     [workspaces, activeWorkspaceId]
+  );
+
+  const settingsCore = useContext(SettingsCoreContext);
+  const tabStripScope: 'workspace' | 'unified' =
+    settingsCore?.settings.tabStripScope === 'unified' ? 'unified' : 'workspace';
+
+  const lockedWorkspaceIds = useMemo(
+    () => workspaces.filter((w) => Boolean(w.lockedByBiometric)).map((w) => w.id),
+    [workspaces]
+  );
+
+  const lockedWorkspaceIdSet = useMemo(
+    () => new Set(lockedWorkspaceIds),
+    [lockedWorkspaceIds]
+  );
+
+  const visibleTabs = useMemo(
+    () =>
+      getVisibleTabStripTabs(
+        tabs,
+        workspaces,
+        activeWorkspaceId,
+        tabStripScope,
+        lockedWorkspaceIdSet
+      ),
+    [tabs, workspaces, activeWorkspaceId, tabStripScope, lockedWorkspaceIdSet]
+  );
+
+  const essentialsTabs = useMemo(
+    () => getEssentialsTabs(tabs, workspaces, lockedWorkspaceIdSet),
+    [tabs, workspaces, lockedWorkspaceIdSet]
+  );
+
+  const workspacePinnedTabs = useMemo(
+    () => getWorkspacePinnedTabs(tabs, activeWorkspaceId),
+    [tabs, activeWorkspaceId]
+  );
+
+  const todayTabs = useMemo(
+    () => getTodayTabs(tabs, activeWorkspaceId),
+    [tabs, activeWorkspaceId]
   );
 
   const activeTabRef = useRef(activeTab);
@@ -981,6 +1113,9 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         }
         if (groupsEpochRef.current === startGroupsEpoch) {
           setTabGroups(snapshot.tabGroups);
+        }
+        if (snapshot.tabFolders) {
+          setTabFolders(snapshot.tabFolders);
         }
         if (workspacesListEpochRef.current === startWorkspacesListEpoch) {
           workspacesRef.current = snapshot.workspaces;
@@ -1208,6 +1343,13 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         if (!payload?.tabId) return;
         setTranslateStates((prev) => ({ ...prev, [payload.tabId]: payload }));
       }),
+      ...(api.on.foldersUpdated
+        ? [
+            api.on.foldersUpdated((folders) => {
+              setTabFolders(folders);
+            }),
+          ]
+        : []),
     ];
 
     void bootstrap();
@@ -1370,6 +1512,13 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       ready,
       tabs,
       workspaceTabs,
+      visibleTabs,
+      essentialsTabs,
+      workspacePinnedTabs,
+      todayTabs,
+      tabFolders,
+      tabStripScope,
+      lockedWorkspaceIds,
       activeTabId,
       activeTab,
       tabGroups,
@@ -1389,6 +1538,13 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       ready,
       tabs,
       workspaceTabs,
+      visibleTabs,
+      essentialsTabs,
+      workspacePinnedTabs,
+      todayTabs,
+      tabFolders,
+      tabStripScope,
+      lockedWorkspaceIds,
       activeTabId,
       activeTab,
       tabGroups,

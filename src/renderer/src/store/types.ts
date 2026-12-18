@@ -8,7 +8,9 @@ import type {
   DownloadItem,
   ExtensionInstallResult,
   FindInPageResult,
+  GlanceState,
   InstalledExtension,
+  PersonaPreset,
   ProfileSwitchResult,
   ProfilesManifest,
   ReaderModeContent,
@@ -19,6 +21,7 @@ import type {
   SplitViewState,
   SystemMetrics,
   Tab,
+  TabFolder,
   TabGroup,
   TabGroupColor,
   ThemeMode,
@@ -100,6 +103,7 @@ export interface SettingsCoreContextValue {
   customAccentHex: string;
   setCustomAccentHex: (hex: string) => void;
   hydrated?: boolean;
+  applyPersonaPreset?: (preset: PersonaPreset) => Promise<void>;
 }
 
 export interface BoostsContextValue {
@@ -234,6 +238,11 @@ export interface OverlayContextValue {
   registerDismissHandler?: (handler: () => void) => () => void;
   cutoutCacheVersion?: number;
   invalidateCutouts?: () => void;
+  glance?: GlanceState;
+  openGlance?: (url: string, sourceTabId?: string | null) => Promise<void>;
+  closeGlance?: () => Promise<void>;
+  promoteGlanceToTab?: () => Promise<void>;
+  promoteGlanceToSplit?: () => Promise<void>;
 }
 
 export interface CutoutVersionContextValue {
@@ -310,6 +319,13 @@ export interface TabsCoreContextValue {
   ready: boolean;
   tabs: Tab[];
   workspaceTabs: Tab[];
+  visibleTabs?: Tab[];
+  essentialsTabs?: Tab[];
+  workspacePinnedTabs?: Tab[];
+  todayTabs?: Tab[];
+  tabFolders?: TabFolder[];
+  tabStripScope?: 'workspace' | 'unified';
+  lockedWorkspaceIds?: string[];
   activeTabId: string | null;
   activeTab: Tab | null;
   tabGroups: TabGroup[];

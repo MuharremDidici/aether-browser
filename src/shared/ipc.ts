@@ -1,7 +1,9 @@
 import type {
+  AetherModManifest,
   AiChatMessage,
   AiChatResponse,
   AiModelsResponse,
+  AiPosture,
   AiStreamChunkPayload,
   AiStreamDonePayload,
   AiStreamStartResponse,
@@ -11,6 +13,8 @@ import type {
   BrowserSettings,
   BrowserSnapshot,
   BrowserProfile,
+  ByocProvider,
+  CheckpointChallenge,
   ChromeLayoutInsets,
   ClosedTabEntry,
   DetectedBrowser,
@@ -22,14 +26,20 @@ import type {
   FilterListInfo,
   FilterListsStatus,
   FindInPageResult,
+  GlanceState,
   HistoryEntry,
   ImportOptions,
   ImportResult,
   MediaSessionInfo,
+  MemoryFact,
   OmniboxSuggestion,
   OverlayCutoutRect,
+  PilotBoostResult,
+  PilotStatus,
+  PilotTidyResult,
   ProfileSwitchResult,
   ProfilesManifest,
+  PwaManifestSummary,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -39,15 +49,24 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteTestResult,
+  SpaceRoutingRule,
+  SplitLayoutPreset,
+  SplitPaneSlot,
   SplitViewState,
+  SyncPairingResult,
+  SyncTier,
   SystemMetrics,
   Tab,
+  TabFolder,
   TabGroup,
   TabGroupColor,
+  TabPinTier,
   ThemeMode,
   TranslateStatePayload,
   WindowState,
   Workspace,
+  WorkspaceUpdate,
 } from './types';
 import type {
   BlockedRequestEvent,
@@ -157,17 +176,24 @@ export const IPC_INVOKE = {
   TAB_APPLY_BOOST: 'tab:apply-boost',
   TAB_COPY_CLEAN_URL: 'tab:copy-clean-url',
   TAB_VIEW_SOURCE: 'tab:view-source',
+  TABS_ARCHIVE_TODAY: 'tabs:archive-today',
 
-  // Tab Groups
+  // Tab Groups & Folders
   GROUP_CREATE: 'group:create',
   GROUP_UPDATE: 'group:update',
   GROUP_DELETE: 'group:delete',
+  FOLDERS_UPSERT: 'folders:upsert',
+  FOLDERS_DELETE: 'folders:delete',
 
   // Workspaces / Multi-Account Containers
   WORKSPACE_CREATE: 'workspace:create',
   WORKSPACE_SWITCH: 'workspace:switch',
   WORKSPACE_UPDATE: 'workspace:update',
   WORKSPACE_DELETE: 'workspace:delete',
+  WORKSPACE_SET_ROUTING_RULES: 'workspace:set-routing-rules',
+  WORKSPACE_TEST_ROUTE: 'workspace:test-route',
+  WORKSPACE_LOCK: 'workspace:lock',
+  WORKSPACE_UNLOCK: 'workspace:unlock',
 
   // Split View
   SPLIT_ENABLE: 'split:enable',
@@ -175,6 +201,15 @@ export const IPC_INVOKE = {
   SPLIT_SET_RATIO: 'split:set-ratio',
   SPLIT_SWAP: 'split:swap',
   SPLIT_SET_ACTIVE_PANE: 'split:set-active-pane',
+  SPLIT_SET_LAYOUT: 'split:set-layout',
+  SPLIT_SET_PANES: 'split:set-panes',
+  SPLIT_SET_RATIOS: 'split:set-ratios',
+
+  // Glance / Peek
+  GLANCE_OPEN: 'glance:open',
+  GLANCE_CLOSE: 'glance:close',
+  GLANCE_PROMOTE_TO_TAB: 'glance:promote-to-tab',
+  GLANCE_PROMOTE_TO_SPLIT: 'glance:promote-to-split',
 
   // Omnibox
   OMNIBOX_SUGGEST: 'omnibox:suggest',
@@ -284,6 +319,7 @@ export const IPC_INVOKE = {
   EXTENSIONS_INSTALL_ARCHIVE: 'extensions:install-archive',
   EXTENSIONS_TOGGLE: 'extensions:toggle',
   EXTENSIONS_REMOVE: 'extensions:remove',
+  EXTENSIONS_PIN: 'extensions:pin',
 
   // Profiles
   PROFILES_LIST: 'profiles:list',
@@ -361,6 +397,28 @@ export const IPC_INVOKE = {
   SYNC_IMPORT_BUNDLE: 'sync:import-bundle',
   SYNC_RUN_NOW: 'sync:run-now',
   SYNC_DISCONNECT: 'sync:disconnect',
+  SYNC_CREATE_PAIRING: 'sync:create-pairing',
+  SYNC_JOIN_PAIRING: 'sync:join-pairing',
+  SYNC_SET_TIER: 'sync:set-tier',
+
+  // Aether Pilot (Agentic AI & Checkpoints)
+  PILOT_SET_POSTURE: 'pilot:set-posture',
+  PILOT_GET_STATUS: 'pilot:get-status',
+  PILOT_CHECKPOINT_APPROVE: 'pilot:checkpoint-approve',
+  PILOT_CHECKPOINT_REJECT: 'pilot:checkpoint-reject',
+  PILOT_TIDY_TABS: 'pilot:tidy-tabs',
+  PILOT_GENERATE_BOOST: 'pilot:generate-boost',
+  PILOT_MEMORY_LIST: 'pilot:memory-list',
+  PILOT_MEMORY_UPSERT: 'pilot:memory-upsert',
+  PILOT_MEMORY_DELETE: 'pilot:memory-delete',
+
+  // PWA Installer & Declarative Aether Mods
+  PWA_INSPECT_MANIFEST: 'pwa:inspect-manifest',
+  PWA_INSTALL_APP: 'pwa:install-app',
+  MODS_LIST: 'mods:list',
+  MODS_SAVE: 'mods:save',
+  MODS_TOGGLE: 'mods:toggle',
+  MODS_REMOVE: 'mods:remove',
 } as const;
 
 export const IPC_EVENTS = {
@@ -501,6 +559,12 @@ export interface AetherAPI {
     ): Promise<{ ok: boolean; path?: string }>;
     copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
     viewSource(tabId: string): Promise<void>;
+    archiveToday?(olderThanHours?: number): Promise<number>;
+    setPinTier?(tabId: string, pinTier: TabPinTier): Promise<Tab | null>;
+  };
+  folders?: {
+    upsert(folder: TabFolder): Promise<TabFolder[]>;
+    delete(folderId: string): Promise<TabFolder[]>;
   };
   zoom: {
     get(origin: string): Promise<number>;
@@ -531,13 +595,22 @@ export interface AetherAPI {
     update(
       workspaceId: string,
       patch: Partial<
-        Pick<
-          Workspace,
-          'name' | 'icon' | 'color' | 'strictIsolation' | 'themeOverride' | 'accentOverride'
-        >
+        Omit<WorkspaceUpdate, 'id'> &
+          Pick<
+            Workspace,
+            'name' | 'icon' | 'color' | 'strictIsolation' | 'themeOverride' | 'accentOverride'
+          >
       >
     ): Promise<Workspace | null>;
     delete(workspaceId: string): Promise<void>;
+    setRoutingRules?(workspaceId: string, rules: SpaceRoutingRule[]): Promise<Workspace | null>;
+    testRoute?(
+      url: string,
+      currentWorkspaceId?: string,
+      openerTabId?: string | null
+    ): Promise<SpaceRouteTestResult>;
+    lock?(workspaceId: string): Promise<{ ok: boolean; locked: boolean }>;
+    unlock?(workspaceId: string): Promise<{ ok: boolean; locked: boolean }>;
   };
   splitView: {
     enable(leftTabId?: string, rightTabId?: string): Promise<SplitViewState>;
@@ -545,6 +618,19 @@ export interface AetherAPI {
     setRatio(ratio: number): Promise<SplitViewState>;
     swap(): Promise<SplitViewState>;
     setActivePane(pane: 'left' | 'right'): Promise<SplitViewState>;
+    setLayout?(layout: SplitLayoutPreset): Promise<SplitViewState>;
+    setPanes?(panes: SplitPaneSlot[]): Promise<SplitViewState>;
+    setRatios?(ratios: {
+      ratio?: number;
+      secondaryRatio?: number;
+      crossRatio?: number;
+    }): Promise<SplitViewState>;
+  };
+  glance?: {
+    open(url: string, sourceTabId?: string | null): Promise<GlanceState>;
+    close(): Promise<GlanceState>;
+    promoteToTab(): Promise<Tab | null>;
+    promoteToSplit(): Promise<SplitViewState>;
   };
   omnibox: {
     suggest(query: string): Promise<OmniboxSuggestion[]>;
@@ -686,6 +772,7 @@ export interface AetherAPI {
     installArchive(path?: string): Promise<ExtensionInstallResult>;
     toggle(id: string, enabled: boolean): Promise<ExtensionsManifest>;
     remove(id: string): Promise<ExtensionsManifest>;
+    pin?(id: string, pinned: boolean): Promise<ExtensionsManifest>;
   };
   profiles: {
     list(): Promise<ProfilesManifest>;
@@ -795,6 +882,38 @@ export interface AetherAPI {
     importBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult>;
     runNow(): Promise<SyncOperationResult>;
     disconnect(wipeLocalState?: boolean): Promise<SyncStatus>;
+    createPairing?(): Promise<SyncPairingResult>;
+    joinPairing?(code: string): Promise<SyncOperationResult>;
+    setTier?(
+      tier: SyncTier,
+      config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+    ): Promise<SyncStatus>;
+  };
+  pilot?: {
+    setPosture(posture: AiPosture): Promise<PilotStatus>;
+    getStatus(): Promise<PilotStatus>;
+    checkpointApprove(challengeId: string): Promise<{ ok: boolean }>;
+    checkpointReject(challengeId: string): Promise<{ ok: boolean }>;
+    tidyTabs(workspaceId?: string): Promise<PilotTidyResult>;
+    generateBoost(origin: string, prompt: string): Promise<PilotBoostResult>;
+    memoryList(query?: string): Promise<MemoryFact[]>;
+    memoryUpsert(
+      fact: Partial<MemoryFact> & { key: string; value: string }
+    ): Promise<MemoryFact>;
+    memoryDelete(id: string): Promise<boolean>;
+  };
+  pwa?: {
+    inspectManifest(url: string): Promise<PwaManifestSummary | null>;
+    installApp(
+      manifestUrlOrSummary: string | PwaManifestSummary,
+      workspaceId?: string
+    ): Promise<PwaManifestSummary>;
+  };
+  mods?: {
+    list(): Promise<AetherModManifest[]>;
+    save(mod: AetherModManifest): Promise<AetherModManifest[]>;
+    toggle(id: string, enabled: boolean): Promise<AetherModManifest[]>;
+    remove(id: string): Promise<AetherModManifest[]>;
   };
   on: {
     tabsUpdated(
@@ -833,5 +952,10 @@ export interface AetherAPI {
     aiStreamChunk(cb: (payload: AiStreamChunkPayload) => void): () => void;
     aiStreamDone(cb: (payload: AiStreamDonePayload) => void): () => void;
     syncStatusUpdated(cb: (status: SyncStatus) => void): () => void;
+    glanceUpdated?(cb: (state: GlanceState) => void): () => void;
+    foldersUpdated?(cb: (folders: TabFolder[]) => void): () => void;
+    modsUpdated?(cb: (mods: AetherModManifest[]) => void): () => void;
+    pilotCheckpoint?(cb: (challenge: CheckpointChallenge | null) => void): () => void;
+    pilotStatusUpdated?(cb: (status: PilotStatus) => void): () => void;
   };
 }
