@@ -9,6 +9,7 @@ members = [
   "crates/aether-shell-native",
   "crates/aether-platform",
   "crates/aether-engine-api",
+  "crates/aether-engine-cef",
   "crates/aether-pilot",
 ]
 
