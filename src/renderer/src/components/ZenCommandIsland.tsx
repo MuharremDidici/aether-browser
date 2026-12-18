@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import {
   useApi,
   useOverlayCore,
@@ -124,6 +125,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     [tabs]
   );
   const isVerticalLayout = settings.tabLayout === 'vertical';
+  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? activeTabId);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   if (!zenMode) return null;
@@ -324,16 +326,16 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             )}
             <button
               type="button"
-              aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
-              aria-pressed={splitView.enabled}
-              title={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+              aria-label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
+              aria-pressed={splitViewShowing}
+              title={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
               onClick={() => {
-                const op = splitView.enabled
+                const op = splitViewShowing
                   ? api.splitView.disable()
                   : api.splitView.enable();
                 void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
-              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitView.enabled ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitViewShowing ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
             >
               <Columns2 className="w-3.5 h-3.5" />
             </button>

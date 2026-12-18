@@ -1504,6 +1504,13 @@ const tr: TranslationDictionary = {
   "switcher.autoGroupNone": "Gruplanacak eşleşen alan adı yok",
   "settings.searchMatchCount": "{count} eşleşen ayar",
   "settings.searchNoMatches": "Aramanızla eşleşen ayar bulunamadı.",
+  "split.selectLeftTab": "Sol bölme sekmesini seç",
+  "split.selectRightTab": "Sağ bölme sekmesini seç",
+  "split.searchTabsPlaceholder": "Açık sekmelerde ara...",
+  "split.noMatchingTabs": "Eşleşen sekme bulunamadı",
+  "split.swapWithOtherPane": "Yer değiştir",
+  "split.currentPaneBadge": "Mevcut",
+  "split.pairedPaused": "Beklemede",
 };
 
 export default tr;

@@ -43,6 +43,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { AetherMonogram } from './chrome/AetherMonogram';
+import { isSplitViewShowing } from '@shared/splitView';
 import type { HistoryEntry } from '@shared/types';
 import {
   useApi,
@@ -130,6 +131,7 @@ export const CommandPalette: React.FC = () => {
 
   const isPrivateContext = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
   const isStrictContext = Boolean(activeWorkspace?.strictIsolation || isPrivateContext);
+  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? activeTabId);
 
   useEffect(() => {
     if (!commandPaletteOpen) {
@@ -169,10 +171,10 @@ export const CommandPalette: React.FC = () => {
       return true;
     });
 
-    const splitLeftTab = splitView.enabled
+    const splitLeftTab = splitViewShowing
       ? tabs.find((x) => x.id === splitView.leftTabId)
       : undefined;
-    const splitRightTab = splitView.enabled
+    const splitRightTab = splitViewShowing
       ? tabs.find((x) => x.id === splitView.rightTabId)
       : undefined;
 
@@ -417,11 +419,11 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'cmd-split-view',
-        label: splitView.enabled ? t('split.exit') : t('toolbar.splitView'),
+        label: splitViewShowing ? t('split.exit') : t('toolbar.splitView'),
         category: cmdCat,
         shortcut: 'Ctrl+\\',
         icon: <Columns2 className="w-4 h-4" />,
-        run: () => (splitView.enabled ? api.splitView.disable() : api.splitView.enable()),
+        run: () => (splitViewShowing ? api.splitView.disable() : api.splitView.enable()),
       },
       {
         id: 'cmd-reader',
@@ -729,7 +731,7 @@ export const CommandPalette: React.FC = () => {
     settings.highContrast,
     settings.themeScheduleEnabled,
     isDarkPolarity,
-    splitView.enabled,
+    splitViewShowing,
     splitView.leftTabId,
     splitView.rightTabId,
     zenMode,

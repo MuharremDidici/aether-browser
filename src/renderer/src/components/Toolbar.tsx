@@ -12,6 +12,7 @@ import {
   PanelRight,
   SlidersHorizontal,
 } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import {
   ProfilesContext,
   useApi,
@@ -65,6 +66,7 @@ export const Toolbar: React.FC = React.memo(() => {
   const moreToolsLabel = t('toolbar.moreTools');
 
   const isVerticalLayout = settings.tabLayout === 'vertical';
+  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
@@ -342,10 +344,10 @@ export const Toolbar: React.FC = React.memo(() => {
           />
           <OverflowItem
             icon={<Columns2 className="w-4 h-4" />}
-            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+            label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
             onClick={() => {
               setOverflowMenuOpen(false);
-              if (splitView.enabled) void api.splitView.disable();
+              if (splitViewShowing) void api.splitView.disable();
               else void api.splitView.enable();
             }}
           />

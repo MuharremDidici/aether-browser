@@ -22,6 +22,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import type { Tab, TabGroup } from '@shared/types';
 import {
   useApi,
@@ -880,7 +881,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         {!verticalTabsCollapsed && splitView.enabled && (() => {
           const leftTab = tabs.find((x) => x.id === splitView.leftTabId);
           const rightTab = tabs.find((x) => x.id === splitView.rightTabId);
-          if (!leftTab || !rightTab) return null;
+          if (
+            !leftTab ||
+            !rightTab ||
+            leftTab.workspaceId !== activeWorkspaceId ||
+            rightTab.workspaceId !== activeWorkspaceId
+          ) {
+            return null;
+          }
+          const isSplitShowing = isSplitViewShowing(splitView, activeTabId);
           return (
             <div className="mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
               <div className="flex items-center justify-between gap-1.5 text-[11px]">
@@ -888,9 +897,30 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   <SplitSquareHorizontal className="w-3 h-3 text-[var(--aether-tonal-teal)] shrink-0" />
                   <span className="truncate">{t('shell.pairedSplitTitle')}</span>
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold shrink-0">
-                  {t('shell.pairedSplitActive')}
-                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+                      isSplitShowing
+                        ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                        : 'bg-[var(--aether-tonal-surface-high)] text-chrome-muted'
+                    }`}
+                  >
+                    {isSplitShowing ? t('shell.pairedSplitActive') : t('split.pairedPaused')}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('split.exit')}
+                    title={t('split.exit')}
+                    onClick={() =>
+                      void api.splitView
+                        .disable()
+                        .catch(() => showToast(t('common.actionFailed'), 'error'))
+                    }
+                    className="btn-ghost w-5 h-5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
               <div className="space-y-1">
                 {[leftTab, rightTab].map((paneTab) => (

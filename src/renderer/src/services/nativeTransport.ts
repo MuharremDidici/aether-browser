@@ -896,6 +896,8 @@ export function createNativeRustAPI(
       swap: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SWAP),
       setActivePane: (pane: 'left' | 'right') =>
         invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_ACTIVE_PANE, pane),
+      setPaneTab: (pane: 'left' | 'right', tabId: string) =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_PANE_TAB, pane, tabId),
     },
     omnibox: {
       suggest: (query: string) => invoke<OmniboxSuggestion[]>(IPC_INVOKE.OMNIBOX_SUGGEST, query),

@@ -1504,6 +1504,13 @@ const en: TranslationDictionary = {
   "switcher.autoGroupNone": "No matching domains to group",
   "settings.searchMatchCount": "{count} matching settings",
   "settings.searchNoMatches": "No settings match your search.",
+  "split.selectLeftTab": "Select left pane tab",
+  "split.selectRightTab": "Select right pane tab",
+  "split.searchTabsPlaceholder": "Search open tabs...",
+  "split.noMatchingTabs": "No matching tabs",
+  "split.swapWithOtherPane": "Swap",
+  "split.currentPaneBadge": "Current",
+  "split.pairedPaused": "Paused",
 };
 
 export default en;
