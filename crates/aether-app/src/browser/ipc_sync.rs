@@ -624,6 +624,9 @@ fn pick_sync_bundle_path(save: bool, initial_dir: Option<&Path>) -> Option<PathB
         ..Default::default()
     };
 
+    // SAFETY: `ofn` is fully initialized with valid `lStructSize`, NUL-terminated UTF-16
+    // pointers (`filter_wide`, `dir_wide`, `def_ext_wide`) and a writable `file_buf` buffer
+    // that all outlive the synchronous Win32 common file dialog call.
     let ok = unsafe {
         if save {
             GetSaveFileNameW(&mut ofn).as_bool()
@@ -852,7 +855,7 @@ impl BrowserEngine {
     /// Evaluates startup (~15s), debounced (~30s), and periodic (600s) auto-sync triggers on
     /// existing maintenance ticks; zero-cost no-op when unconfigured or inside a private window.
     pub(crate) fn maybe_tick_auto_sync(&mut self) {
-        if self.shutdown_done || self.is_private_window_context() {
+        if self.session.shutdown_done || self.is_private_window_context() {
             return;
         }
         if !is_auto_sync_configured_cached(&self.runtime.data_dir) {
@@ -875,7 +878,7 @@ impl BrowserEngine {
             storage_arc: self.runtime.storage.clone(),
             vault_arc: self.runtime.vault.clone(),
             vault_write_gen: self.runtime.vault_write_gen.clone(),
-            active_ws_id: self.active_workspace_id.clone(),
+            active_ws_id: self.tab_state.active_workspace_id.clone(),
             proxy_url: self.runtime.active_http_proxy_url(),
             proxy_is_tor: crate::translator::active_proxy_is_tor(),
             proxy: self.proxy.clone(),
@@ -897,6 +900,7 @@ impl BrowserEngine {
             (storage.workspaces(), storage.settings())
         };
         let private_ws: Vec<Workspace> = self
+            .tab_state
             .workspaces
             .iter()
             .filter(|w| w.is_private)
@@ -909,20 +913,43 @@ impl BrowserEngine {
             }
         }
         if !merged_ws.is_empty() {
-            self.workspaces = merged_ws;
+            self.tab_state.workspaces = merged_ws;
             if !self
+                .tab_state
                 .workspaces
                 .iter()
-                .any(|w| w.id == self.active_workspace_id)
+                .any(|w| w.id == self.tab_state.active_workspace_id)
             {
-                self.active_workspace_id = self.workspaces[0].id.clone();
+                self.tab_state.active_workspace_id = self.tab_state.workspaces[0].id.clone();
             }
         }
-        if let Ok(mut sh) = self.shield.write() {
-            sh.update_config(settings.shield.clone());
+        let cur_shield = self.shield.read().ok().map(|s| s.config().clone());
+        if cur_shield.as_ref() != Some(&settings.shield) {
+            let blocklist_changed = cur_shield
+                .as_ref()
+                .is_some_and(|cur| Self::shield_blocklist_changed(cur, &settings.shield));
+            if blocklist_changed {
+                let disabled_changed = cur_shield.as_ref().is_some_and(|cur| {
+                    cur.disabled_filter_lists != settings.shield.disabled_filter_lists
+                });
+                crate::webview2_hooks::resource_filter::set_shield_enabled_hint(
+                    settings.shield.enabled,
+                );
+                self.spawn_shield_rebuild_off_thread(
+                    settings.shield.clone(),
+                    disabled_changed,
+                    None,
+                );
+            } else if let Ok(mut sh) = self.shield.write() {
+                sh.update_config(settings.shield.clone());
+                crate::webview2_hooks::resource_filter::set_shield_enabled_hint(
+                    settings.shield.enabled,
+                );
+            }
         }
         self.hibernation_lock().update_policy(settings.eco.clone());
-        self.block_heavy_media
+        self.security
+            .block_heavy_media
             .store(settings.eco.block_heavy_media, Ordering::Relaxed);
 
         let pending_tabs = SYNCED_OPEN_TABS_PENDING
@@ -932,15 +959,16 @@ impl BrowserEngine {
         if let Some(synced_tabs) = pending_tabs {
             if !self.is_private_window_context() {
                 let default_ws = self
+                    .tab_state
                     .workspaces
                     .iter()
                     .find(|w| !w.is_private)
                     .map(|w| w.id.clone())
-                    .unwrap_or_else(|| self.active_workspace_id.clone());
+                    .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
                 let added = merge_synced_open_tabs_into_tabs(
                     &mut self.tabs,
                     &synced_tabs,
-                    &self.workspaces,
+                    &self.tab_state.workspaces,
                     &default_ws,
                     &settings.shield.forgetful_domains,
                 );
@@ -1154,7 +1182,7 @@ impl BrowserEngine {
                 let storage_arc = self.runtime.storage.clone();
                 let vault_arc = self.runtime.vault.clone();
                 let vault_write_gen = self.runtime.vault_write_gen.clone();
-                let active_ws_id = self.active_workspace_id.clone();
+                let active_ws_id = self.tab_state.active_workspace_id.clone();
                 let proxy = self.proxy.clone();
                 let window_id = self.window_id;
                 let ipc_id = msg.id.clone();
@@ -1315,7 +1343,7 @@ impl BrowserEngine {
                     storage_arc: self.runtime.storage.clone(),
                     vault_arc: self.runtime.vault.clone(),
                     vault_write_gen: self.runtime.vault_write_gen.clone(),
-                    active_ws_id: self.active_workspace_id.clone(),
+                    active_ws_id: self.tab_state.active_workspace_id.clone(),
                     proxy_url: self.runtime.active_http_proxy_url(),
                     proxy_is_tor: crate::translator::active_proxy_is_tor(),
                     proxy: self.proxy.clone(),

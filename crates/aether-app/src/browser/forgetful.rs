@@ -491,7 +491,12 @@ impl super::BrowserEngine {
         preferred_tab_id: &str,
         closing_set: &HashSet<&str>,
     ) -> Option<(String, bool)> {
-        let mounted: HashSet<&str> = self.tab_webviews.keys().map(String::as_str).collect();
+        let mounted: HashSet<&str> = self
+            .tab_state
+            .tab_webviews
+            .keys()
+            .map(String::as_str)
+            .collect();
         let (tid, is_closing) = select_burn_webview_tab_id(
             &self.tabs,
             &mounted,
@@ -513,7 +518,7 @@ impl super::BrowserEngine {
         }
         // Move the closing tab's WebView into pending_burn_webviews (hidden & muted) so
         // remove_tab_webview does not drop the COM controller before CDP finishes.
-        let Some(wv) = self.tab_webviews.remove(picked_tid) else {
+        let Some(wv) = self.tab_state.tab_webviews.remove(picked_tid) else {
             return;
         };
         crate::assets::remove_tab_thumbnail(picked_tid);
@@ -552,7 +557,9 @@ impl super::BrowserEngine {
 
         let prev_before_sentinel_release = remaining_count.fetch_sub(1, Ordering::AcqRel);
         if prev_before_sentinel_release > 1 {
-            self.pending_burn_webviews.insert(burn_id.clone(), wv);
+            self.security
+                .pending_burn_webviews
+                .insert(burn_id.clone(), wv);
             let proxy_timeout = self.proxy.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -576,12 +583,12 @@ impl super::BrowserEngine {
         ok: bool,
     ) {
         if !burn_id.is_empty() {
-            if let Some(wv) = self.pending_burn_webviews.remove(&burn_id) {
+            if let Some(wv) = self.security.pending_burn_webviews.remove(&burn_id) {
                 dispose_parked_burn_webview(wv);
             }
-            if let Some((tid, url)) = self.pending_burn_navigations.remove(&burn_id) {
+            if let Some((tid, url)) = self.security.pending_burn_navigations.remove(&burn_id) {
                 if self.tabs.iter().any(|t| t.id == tid && t.url == url) {
-                    if let Some(mounted) = self.tab_webviews.get(&tid) {
+                    if let Some(mounted) = self.tab_state.tab_webviews.get(&tid) {
                         let _ = mounted.load_url(&url);
                     }
                 }
@@ -656,7 +663,7 @@ impl super::BrowserEngine {
         }
 
         if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
-            self.pending_burn_navigations.insert(
+            self.security.pending_burn_navigations.insert(
                 gate_id.clone(),
                 (tab_id.to_string(), target_url.to_string()),
             );
@@ -779,7 +786,7 @@ impl super::BrowserEngine {
         }
 
         for (ws_id, (part, origins, preferred_tid)) in burns_by_ws {
-            if origins.is_empty() || self.shutdown_done {
+            if origins.is_empty() || self.session.shutdown_done {
                 continue;
             }
             let Some((picked_tid, is_closing)) =
@@ -795,7 +802,7 @@ impl super::BrowserEngine {
                 continue;
             }
 
-            if let Some(wv) = self.tab_webviews.get(&picked_tid) {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&picked_tid) {
                 for orig in origins {
                     let proxy = self.proxy.clone();
                     let part_c = part.clone();
@@ -822,7 +829,8 @@ impl super::BrowserEngine {
                 storage.delete_history_matching_domain(&domain);
             }
         }
-        self.closed_tabs
+        self.tab_state
+            .closed_tabs
             .retain(|c| !is_url_forgetful(&c.url, &forgetful));
     }
 
@@ -890,7 +898,7 @@ impl super::BrowserEngine {
             .collect();
         enqueue_pending_origin_burns(&data_dir, &enqueue_items);
 
-        if !self.shutdown_done {
+        if !self.session.shutdown_done {
             let mut closing_set = HashSet::new();
             if tab_is_closing {
                 closing_set.insert(tab_id);
@@ -900,7 +908,7 @@ impl super::BrowserEngine {
             {
                 if picked_is_closing {
                     self.park_closing_webview_for_origin_burn(&picked_tid, &part, origins);
-                } else if let Some(wv) = self.tab_webviews.get(&picked_tid) {
+                } else if let Some(wv) = self.tab_state.tab_webviews.get(&picked_tid) {
                     for orig in origins {
                         let proxy = self.proxy.clone();
                         let part_c = part.clone();
@@ -934,7 +942,8 @@ impl super::BrowserEngine {
             self.storage_lock()
                 .delete_history_matching_domain(scrub_domain);
         }
-        self.closed_tabs
+        self.tab_state
+            .closed_tabs
             .retain(|c| !is_url_forgetful(&c.url, &forgetful));
     }
 }

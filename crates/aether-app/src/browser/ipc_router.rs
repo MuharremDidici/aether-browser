@@ -6,11 +6,15 @@ use serde_json::{json, Value};
 use tao::window::Window;
 
 #[derive(Debug, Deserialize)]
-pub(super) struct IpcMessage {
+pub(crate) struct IpcMessage {
     pub id: String,
     pub channel: String,
     #[serde(default)]
     pub args: Vec<Value>,
+}
+
+pub(crate) fn parse_ipc_message(raw: &str) -> Option<IpcMessage> {
+    serde_json::from_str::<IpcMessage>(raw).ok()
 }
 
 #[derive(Debug)]
@@ -63,39 +67,48 @@ pub fn merge_json_object_patch(
 }
 
 impl BrowserEngine {
+    #[cfg(test)]
     pub fn handle_ipc_raw(&mut self, raw: &str, window: &Window) -> Option<IpcReply> {
-        let msg: IpcMessage = serde_json::from_str(raw).ok()?;
+        let msg = parse_ipc_message(raw)?;
+        self.handle_ipc_message(&msg, window)
+    }
+
+    pub(crate) fn handle_ipc_message(
+        &mut self,
+        msg: &IpcMessage,
+        window: &Window,
+    ) -> Option<IpcReply> {
         self.refresh_from_sync_if_dirty();
 
-        if let Some(reply) = self.handle_ipc_tabs_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_tabs_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_media_ai_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_media_ai_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_security_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_security_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_tunnel_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_tunnel_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_vault_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_vault_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_sync_deferred(&msg) {
+        if let Some(reply) = self.handle_ipc_sync_deferred(msg) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_data_deferred(&msg, window) {
+        if let Some(reply) = self.handle_ipc_data_deferred(msg, window) {
             return Some(reply);
         }
-        if let Some(reply) = self.handle_ipc_extensions_deferred(&msg, window) {
+        if let Some(reply) = self.handle_ipc_extensions_deferred(msg, window) {
             return Some(reply);
         }
 
         let result = self.dispatch_channel(&msg.channel, &msg.args, window);
         match result {
-            Ok(val) => Some(IpcReply::Immediate(msg.id, true, val)),
-            Err(err) => Some(IpcReply::Immediate(msg.id, false, json!(err))),
+            Ok(val) => Some(IpcReply::Immediate(msg.id.clone(), true, val)),
+            Err(err) => Some(IpcReply::Immediate(msg.id.clone(), false, json!(err))),
         }
     }
 

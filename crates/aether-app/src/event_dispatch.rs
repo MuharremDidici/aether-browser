@@ -69,12 +69,13 @@ pub(crate) fn handle_window_event(
                 } else if is_min {
                     bw.was_minimized = true;
                 }
-                let st = bw.engine.window_state(&bw.window);
-                emit_to_chrome(
-                    &bw.chrome_webview,
-                    "event:window-state-updated",
-                    &serde_json::json!(st),
-                );
+                if let Some(st) = bw.engine.take_throttled_window_state_for_resize(&bw.window) {
+                    emit_to_chrome(
+                        &bw.chrome_webview,
+                        "event:window-state-updated",
+                        &serde_json::json!(st),
+                    );
+                }
             }
         }
         WindowEvent::ScaleFactorChanged {
@@ -107,8 +108,9 @@ pub(crate) fn handle_window_event(
                         .send_event(UserEvent::RestoreWindowFocus(window_id));
                 }
             }
-            if let Some(bw) = state.windows.get(&window_id) {
+            if let Some(bw) = state.windows.get_mut(&window_id) {
                 let st = bw.engine.window_state(&bw.window);
+                bw.engine.record_immediate_window_state_emit(&st);
                 emit_to_chrome(
                     &bw.chrome_webview,
                     "event:window-state-updated",
@@ -151,6 +153,7 @@ pub(crate) fn handle_scale_factor_changed(
                 .layout_webviews_with_metrics(&bw.window, phys, scale_factor);
         }
         let st = bw.engine.window_state(&bw.window);
+        bw.engine.record_immediate_window_state_emit(&st);
         emit_to_chrome(
             &bw.chrome_webview,
             "event:window-state-updated",

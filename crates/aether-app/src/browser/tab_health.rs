@@ -37,10 +37,10 @@ impl BrowserEngine {
                 .map(|t| t.id.clone())
                 .collect();
             for tid in sibling_ids {
-                if self.active_tab_id.as_deref() == Some(tid.as_str()) {
+                if self.tab_state.active_tab_id.as_deref() == Some(tid.as_str()) {
                     self.exit_html_fullscreen_if_active(window);
                 }
-                self.tab_certificates.remove(&tid);
+                self.security.tab_certificates.remove(&tid);
                 self.remove_tab_webview(&tid);
                 let (can_back, can_fwd) = self.compute_error_tab_nav_flags(&tid);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
@@ -60,10 +60,10 @@ impl BrowserEngine {
                 }
             }
         } else {
-            if self.active_tab_id.as_deref() == Some(tab_id) {
+            if self.tab_state.active_tab_id.as_deref() == Some(tab_id) {
                 self.exit_html_fullscreen_if_active(window);
             }
-            self.tab_certificates.remove(tab_id);
+            self.security.tab_certificates.remove(tab_id);
             self.remove_tab_webview(tab_id);
             let (can_back, can_fwd) = self.compute_error_tab_nav_flags(tab_id);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -107,7 +107,7 @@ impl BrowserEngine {
                 }
             }
         }
-        self.tab_certificates.insert(tab_id, certificate);
+        self.security.tab_certificates.insert(tab_id, certificate);
     }
 
     pub fn on_tab_navigation_error(
@@ -118,7 +118,7 @@ impl BrowserEngine {
         code: String,
         window: &Window,
     ) {
-        if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+        if self.tab_state.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             self.exit_html_fullscreen_if_active(window);
         }
         let (can_back, can_fwd) = self.compute_error_tab_nav_flags_for_url(&tab_id, &url);
@@ -137,7 +137,7 @@ impl BrowserEngine {
             tab.can_go_forward = can_fwd;
             tab.title = "Page Error".into();
         }
-        self.tab_certificates.remove(&tab_id);
+        self.security.tab_certificates.remove(&tab_id);
         self.remove_tab_webview(&tab_id);
         self.layout_webviews(window);
         self.sync_window_title(window);
@@ -156,7 +156,7 @@ impl BrowserEngine {
     }
 
     fn compute_error_tab_nav_flags_for_url(&self, tab_id: &str, failed_url: &str) -> (bool, bool) {
-        let Some(stack) = self.tab_nav_history.get(tab_id) else {
+        let Some(stack) = self.tab_state.tab_nav_history.get(tab_id) else {
             return (false, false);
         };
         let can_back = stack.can_go_back()

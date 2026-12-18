@@ -1,6 +1,7 @@
 use aether_core::importer::ImportedBrowserData;
 use aether_core::models::{
-    AppUpdateState, CertificateSummary, DownloadItem, ShieldStats, SystemMetrics,
+    AppUpdateState, CertificateSummary, DownloadItem, ExtensionsManifest, InstalledExtension,
+    ShieldStats, SystemMetrics,
 };
 use aether_shield::FilterListStatus;
 use aether_tunnel::TunnelStatus;
@@ -282,13 +283,21 @@ pub enum UserEvent {
         browser_id: String,
         result: ImportedBrowserData,
     },
-    #[allow(dead_code)]
+    ExtensionInstalled {
+        window_id: Option<WindowId>,
+        ipc_id: String,
+        extension: InstalledExtension,
+        manifest: ExtensionsManifest,
+        include_canceled: bool,
+    },
     TabThumbnailCaptured {
         window_id: WindowId,
         tab_id: String,
         png_bytes: Vec<u8>,
     },
-    #[allow(dead_code)]
+    // Constructed in `webview2_hooks::ipc_bridge` (wired in parallel by `app-webview-sys`)
+    // and exercised directly in `browser::tests` under `cfg(test)`.
+    #[cfg_attr(not(test), allow(dead_code))]
     InlineAutofillRequested {
         window_id: WindowId,
         tab_id: String,

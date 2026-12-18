@@ -202,7 +202,6 @@ fn forgetful_domain_toggle_normalizes_and_persists() {
 
     let temp_dir = std::env::temp_dir().join(format!("aether-test-{}", Uuid::new_v4()));
     let mut storage = StorageManager::new(temp_dir.clone());
-    #[allow(clippy::arc_with_non_send_sync)]
     let shield = Arc::new(crate::app_runtime::SharedShield::new(ShieldEngine::new(
         ShieldConfig::default(),
     )));
@@ -1366,4 +1365,471 @@ fn tab_transfer_preserves_nav_history_and_bounds_side_table_to_32() {
         .filter(|id| take_nav_history(id).is_some())
         .count();
     assert!(remaining <= 32, "expected <= 32 entries, got {remaining}");
+}
+
+fn make_headless_test_event_loop() -> tao::event_loop::EventLoop<crate::events::UserEvent> {
+    let mut builder =
+        tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    builder.build()
+}
+
+#[test]
+fn headless_snapshot_bootstrap_matches_individual_ipcs_and_inline_autofill() {
+    use super::{BrowserEngine, IpcReply};
+    use crate::app_runtime::AppRuntime;
+    use crate::events::UserEvent;
+
+    let temp_dir = std::env::temp_dir().join(format!("aether-headless-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let event_loop = make_headless_test_event_loop();
+    let window = tao::window::WindowBuilder::new()
+        .with_visible(false)
+        .with_title("aether-headless-test")
+        .build(&event_loop)
+        .expect("headless hidden window");
+    let window_id = window.id();
+    let proxy = event_loop.create_proxy();
+    let runtime = AppRuntime::initialize(temp_dir.clone(), proxy.clone(), false);
+    let mut engine = BrowserEngine::new_with_runtime(
+        Arc::clone(&runtime),
+        proxy.clone(),
+        false,
+        Some(window_id),
+    );
+
+    // Seed non-empty storage state to verify exact parity between bootstrap & individual channels.
+    {
+        let mut st = runtime.storage.lock().unwrap();
+        st.add_bookmark(
+            "Rust".into(),
+            "https://www.rust-lang.org".into(),
+            "Bookmarks Bar".into(),
+            None,
+        );
+    }
+
+    let invoke = |eng: &mut BrowserEngine, id: &str, channel: &str, args: serde_json::Value| {
+        let raw = json!({ "id": id, "channel": channel, "args": args }).to_string();
+        match eng.handle_ipc_raw(&raw, &window) {
+            Some(IpcReply::Immediate(rid, true, val)) => {
+                assert_eq!(rid, id);
+                val
+            }
+            other => panic!("expected Immediate Ok for {channel}, got {other:?}"),
+        }
+    };
+
+    let snapshot = invoke(&mut engine, "snap-1", "app:get-snapshot", json!([]));
+    let bootstrap = snapshot
+        .get("bootstrap")
+        .and_then(|v| v.as_object())
+        .expect("app:get-snapshot must include bootstrap object");
+
+    let expected_channels = [
+        ("bookmarks", "bookmarks:list"),
+        ("downloads", "downloads:list"),
+        ("boosts", "boosts:list"),
+        ("updater", "updater:get-state"),
+        ("tunnel", "tunnel:get-status"),
+        ("extensions", "extensions:list"),
+        ("profiles", "profiles:list"),
+        ("sidebar", "sidebar:get-state"),
+        ("vaultStatus", "vault:get-status"),
+    ];
+    for (key, channel) in expected_channels {
+        let individual = invoke(&mut engine, &format!("chk-{key}"), channel, json!([]));
+        assert_eq!(
+            bootstrap.get(key),
+            Some(&individual),
+            "bootstrap.{key} must match individual IPC channel {channel}"
+        );
+    }
+
+    // Fast settings patch stays Immediate; blocklist-changing patch defers Shield recompile off-thread.
+    let fast_raw = json!({
+        "id": "set-fast",
+        "channel": "settings:update",
+        "args": [{ "showBookmarksBar": false }]
+    })
+    .to_string();
+    assert!(matches!(
+        engine.handle_ipc_raw(&fast_raw, &window),
+        Some(IpcReply::Immediate(ref id, true, _)) if id == "set-fast"
+    ));
+
+    let blocklist_raw = json!({
+        "id": "set-blocklist",
+        "channel": "settings:update",
+        "args": [{ "shield": { "customBlocklist": ["||tracker.example^"] } }]
+    })
+    .to_string();
+    assert!(matches!(
+        engine.handle_ipc_raw(&blocklist_raw, &window),
+        Some(IpcReply::Deferred)
+    ));
+
+    // Exercise UserEvent::InlineAutofillRequested and BrowserEngine::on_inline_autofill_requested.
+    let mut web_tab = dummy_tab("tab-login", "ws-default", false, 100);
+    web_tab.url = "https://accounts.example/login".into();
+    engine.tabs.push(web_tab);
+    engine.tab_state.active_tab_id = Some("tab-login".into());
+
+    let inline_ev = UserEvent::InlineAutofillRequested {
+        window_id,
+        tab_id: "tab-login".into(),
+        origin: "https://accounts.example".into(),
+        kind: "password".into(),
+    };
+    assert!(proxy.send_event(inline_ev).is_ok());
+
+    // Locked vault path + unlocked vault path across password/card/address kinds.
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "password");
+    {
+        let mut vault = runtime.vault.lock().unwrap();
+        vault.setup("HeadlessVaultPass!42").unwrap();
+        assert!(vault.is_unlocked());
+    }
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "password");
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "card");
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "address");
+    // Origin mismatch must safely no-op.
+    engine.on_inline_autofill_requested("tab-login", "https://evil.example", "password");
+
+    let inline_fill = invoke(
+        &mut engine,
+        "fill-1",
+        "vault:autofill-inline",
+        json!([{ "tabId": "tab-login", "kind": "password", "itemId": "missing" }]),
+    );
+    assert_eq!(inline_fill["ok"], json!(false));
+
+    if let Some(ref tunnel) = runtime.tunnel {
+        tunnel.shutdown();
+    }
+    drop(engine);
+    drop(runtime);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn tab_pid_cache_enables_eco_qos_and_background_trim_without_telemetry_and_clears_on_resume() {
+    use super::process_attribution::TabPidCache;
+
+    let mut cache = TabPidCache::default();
+    let mut tab_map = HashMap::new();
+    tab_map.insert(4001, ("tab-active".to_string(), "Active".to_string()));
+    tab_map.insert(4002, ("tab-bg-1".to_string(), "BG 1".to_string()));
+    tab_map.insert(4003, ("tab-bg-2".to_string(), "BG 2".to_string()));
+    cache.update_from_tab_map(&tab_map);
+
+    // Works with empty telemetry metrics slice (default browsing: telemetry UI & RAM limiter off).
+    let visible = vec!["tab-active".to_string()];
+    let mut all_bg = cache.select_target_pids(&visible, None, &[]);
+    all_bg.sort_unstable();
+    assert_eq!(all_bg, vec![4002, 4003]);
+
+    // Targeting a specific suspended tab returns its PID; targeting active returns empty.
+    assert_eq!(
+        cache.select_target_pids(&visible, Some("tab-bg-1"), &[]),
+        vec![4002]
+    );
+    assert!(cache
+        .select_target_pids(&visible, Some("tab-active"), &[])
+        .is_empty());
+
+    // Track EcoQoS state on suspend and clear cleanly on foreground resume (no priority inversion).
+    cache.mark_eco_qos(4002, true);
+    assert!(cache.is_eco_qos(4002));
+    assert!(cache.has_eco_qos_pids());
+    assert_eq!(cache.pids_for_tab("tab-bg-1", &[]), vec![4002]);
+    cache.mark_eco_qos(4002, false);
+    assert!(!cache.is_eco_qos(4002));
+    assert!(!cache.has_eco_qos_pids());
+
+    // Destroying a tab cleans both pid_to_tab and eco_qos_pids.
+    cache.mark_eco_qos(4003, true);
+    cache.remove_tab("tab-bg-2");
+    assert!(cache.pids_for_tab("tab-bg-2", &[]).is_empty());
+    assert!(!cache.is_eco_qos(4003));
+}
+
+#[test]
+fn select_bg_gc_targets_excludes_suspended_visible_audible_pip_and_hibernated_tabs() {
+    use super::tab_suspension::select_bg_gc_targets;
+
+    let visible = vec!["t-active".to_string()];
+    let mut t_active = dummy_tab("t-active", "ws-default", false, 100);
+    t_active.url = "https://active.example".into();
+
+    let mut t_suspended = dummy_tab("t-suspended", "ws-default", false, 90);
+    t_suspended.url = "https://sleeping.example".into();
+    t_suspended.is_suspended = true;
+
+    let mut t_hibernated = dummy_tab("t-hibernated", "ws-default", false, 80);
+    t_hibernated.url = "https://hibernated.example".into();
+    t_hibernated.is_hibernated = true;
+
+    let mut t_audible = dummy_tab("t-audible", "ws-default", false, 70);
+    t_audible.url = "https://music.example".into();
+    t_audible.is_audible = true;
+
+    let mut t_pip = dummy_tab("t-pip", "ws-default", false, 60);
+    t_pip.url = "https://video.example".into();
+    t_pip.is_pip = true;
+
+    let mut t_bg_live = dummy_tab("t-bg-live", "ws-default", false, 50);
+    t_bg_live.url = "https://docs.example".into();
+
+    let targets = select_bg_gc_targets(
+        &[
+            t_active,
+            t_suspended,
+            t_hibernated,
+            t_audible,
+            t_pip,
+            t_bg_live,
+        ],
+        &visible,
+    );
+    assert_eq!(targets, vec!["t-bg-live".to_string()]);
+}
+
+#[test]
+fn minimized_window_still_sweeps_delayed_suspends_without_polling_metrics() {
+    use super::telemetry_worker::{
+        should_collect_metrics_for_window, should_run_delayed_suspend_on_tick,
+    };
+
+    assert!(should_run_delayed_suspend_on_tick(false, true));
+    assert!(should_run_delayed_suspend_on_tick(false, false));
+    assert!(!should_run_delayed_suspend_on_tick(true, false));
+
+    assert!(!should_collect_metrics_for_window(false, true));
+    assert!(should_collect_metrics_for_window(false, false));
+    assert!(!should_collect_metrics_for_window(true, false));
+}
+
+#[test]
+fn startup_profiles_persist_and_coalesced_zoom_saver_avoid_hot_path_disk_writes() {
+    use crate::app_runtime::{
+        schedule_coalesced_origin_zoom_save, should_persist_profiles_on_startup,
+    };
+    use aether_core::models::ProfilesManifest;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let mut manifest = ProfilesManifest::default();
+    assert!(should_persist_profiles_on_startup(
+        false, &manifest, "default"
+    ));
+    if let Some(p) = manifest.profiles.first_mut() {
+        p.last_used_at = 1_700_000_000_000;
+    }
+    assert!(!should_persist_profiles_on_startup(
+        true, &manifest, "default"
+    ));
+    assert!(should_persist_profiles_on_startup(true, &manifest, "work"));
+
+    // Coalesce 10 rapid zoom updates into at most 1 background writer thread.
+    let temp_dir = std::env::temp_dir().join(format!("aether-zoom-coalesce-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let zoom_path = temp_dir.join("zoom-levels.json");
+    let zooms = Arc::new(Mutex::new(HashMap::new()));
+    let save_lock = Arc::new(Mutex::new(()));
+    let dirty = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(false));
+
+    let mut spawns = 0usize;
+    for step in 1..=10 {
+        let factor = 1.0 + (step as f64) * 0.1;
+        zooms
+            .lock()
+            .unwrap()
+            .insert("https://zoom.example".to_string(), factor);
+        if schedule_coalesced_origin_zoom_save(
+            Arc::clone(&zooms),
+            Arc::clone(&save_lock),
+            Arc::clone(&dirty),
+            Arc::clone(&active),
+            zoom_path.clone(),
+            Duration::from_millis(35),
+        ) {
+            spawns += 1;
+        }
+    }
+    assert_eq!(
+        spawns, 1,
+        "rapid zoom bursts must coalesce onto 1 worker thread"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while (active.load(Ordering::Acquire) || !zoom_path.exists())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let raw = std::fs::read_to_string(&zoom_path).expect("zoom-levels.json should exist");
+    let saved: HashMap<String, f64> = serde_json::from_str(&raw).unwrap();
+    let saved_factor = *saved.get("https://zoom.example").unwrap();
+    assert!((saved_factor - 2.0).abs() < 1e-6);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn window_state_resize_throttle_and_spare_tab_warming_guards_work() {
+    use super::layout_chrome::{should_emit_window_state_now, WINDOW_STATE_RESIZE_THROTTLE};
+    use super::tab_webview_factory::should_warm_spare_tab;
+    use aether_core::models::WindowState;
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let base = WindowState {
+        is_maximized: false,
+        is_full_screen: false,
+        is_focused: true,
+        width: 1280,
+        height: 800,
+    };
+    assert!(should_emit_window_state_now(None, &base, None, t0));
+
+    // Rapid resize drags with identical flags are throttled inside 100ms.
+    let flags = Some((false, false, true));
+    let dragged = WindowState {
+        width: 1300,
+        ..base.clone()
+    };
+    assert!(!should_emit_window_state_now(
+        flags,
+        &dragged,
+        Some(t0),
+        t0 + Duration::from_millis(16),
+    ));
+    // Once throttle window elapses, emit immediately.
+    assert!(should_emit_window_state_now(
+        flags,
+        &dragged,
+        Some(t0),
+        t0 + WINDOW_STATE_RESIZE_THROTTLE,
+    ));
+    // Maximize/fullscreen/focus changes bypass throttle immediately.
+    let maximized = WindowState {
+        is_maximized: true,
+        ..dragged
+    };
+    assert!(should_emit_window_state_now(
+        flags,
+        &maximized,
+        Some(t0),
+        t0 + Duration::from_millis(5),
+    ));
+
+    // Spare tab warm guard checks.
+    assert!(should_warm_spare_tab(
+        false, false, false, true, false, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        true, false, false, true, false, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, true, false, true, false, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, false, true, true, false, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, false, false, false, false, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, false, false, true, true, true, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, false, false, true, false, false, false
+    ));
+    assert!(!should_warm_spare_tab(
+        false, false, false, true, false, true, true
+    ));
+}
+
+#[test]
+fn vault_password_rotation_runs_off_lock_and_preserves_unlocked_state() {
+    use super::ipc_vault::rotate_master_password_off_lock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let temp_dir = std::env::temp_dir().join(format!("aether-vault-rot-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let vault_path = temp_dir.join("vault.enc.json");
+
+    let mut initial = aether_vault::PasswordVault::new(vault_path.clone());
+    initial.setup("OldMasterPass!123").unwrap();
+    assert!(initial.is_unlocked());
+
+    let vault = Arc::new(Mutex::new(initial));
+    let kdf_lock = Arc::new(Mutex::new(()));
+    let write_gen = Arc::new(AtomicU64::new(0));
+    let in_flight = Arc::new(AtomicBool::new(false));
+
+    // Wrong current password fails cleanly and resets in_flight.
+    let (bad_res, _) = rotate_master_password_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        "WrongPassword!999",
+        "NewMasterPass!456",
+    );
+    assert!(bad_res.is_err());
+    assert!(!in_flight.load(Ordering::Acquire));
+    assert_eq!(write_gen.load(Ordering::Acquire), 0);
+
+    // Valid password rotation runs off vault.lock() and preserves unlocked state.
+    let v_bg = Arc::clone(&vault);
+    let k_bg = Arc::clone(&kdf_lock);
+    let g_bg = Arc::clone(&write_gen);
+    let f_bg = Arc::clone(&in_flight);
+    let handle = std::thread::spawn(move || {
+        rotate_master_password_off_lock(
+            &v_bg,
+            &k_bg,
+            &g_bg,
+            &f_bg,
+            "OldMasterPass!123",
+            "NewMasterPass!456",
+        )
+    });
+
+    // While scrypt is running, vault.lock() must remain acquirable by readers/UI.
+    let mut unlocked_read_succeeded = false;
+    for _ in 0..50 {
+        if let Ok(guard) = vault.try_lock() {
+            let _ = guard.status();
+            unlocked_read_succeeded = true;
+            if in_flight.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (ok_res, status) = handle.join().expect("rotation worker finished");
+    assert!(ok_res.is_ok(), "rotation should succeed: {ok_res:?}");
+    assert!(unlocked_read_succeeded);
+    assert!(
+        status.unlocked,
+        "unlocked vault must remain unlocked after rotation"
+    );
+    assert!(!in_flight.load(Ordering::Acquire));
+    assert_eq!(write_gen.load(Ordering::Acquire), 1);
+
+    // Fresh instance loaded from disk unlocks with new password and rejects old password.
+    let mut reopened = aether_vault::PasswordVault::new(vault_path);
+    assert!(!reopened.unlock("OldMasterPass!123").unwrap());
+    assert!(reopened.unlock("NewMasterPass!456").unwrap());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

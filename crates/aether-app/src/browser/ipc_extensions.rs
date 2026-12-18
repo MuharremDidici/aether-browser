@@ -173,6 +173,9 @@ fn pick_extension_archive_dialog() -> Option<String> {
         SIGDN_FILESYSPATH,
     };
 
+    // SAFETY: Runs on a dedicated background worker thread; `CoInitializeEx` initializes STA COM
+    // for the modal `IFileOpenDialog`, `CoTaskMemFree` frees the shell-allocated `PWSTR`, and
+    // `CoUninitialize` balances initialization before the thread exits.
     unsafe {
         let coinit = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let should_uninit = coinit.is_ok();
@@ -207,27 +210,38 @@ fn pick_extension_archive_dialog() -> Option<String> {
     None
 }
 
-fn upsert_extension_manifest_on_disk(
-    data_dir: &Path,
-    ext: InstalledExtension,
-) -> Result<(InstalledExtension, ExtensionsManifest), String> {
-    let manifest_path = data_dir.join("extensions.json");
-    let mut manifest = std::fs::read_to_string(&manifest_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<ExtensionsManifest>(&s).ok())
-        .unwrap_or_default();
-    manifest.upsert(ext.clone());
-    let json_bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| format!("Failed to serialize extensions manifest: {e}"))?;
-    aether_core::storage::write_bytes_atomic(&manifest_path, &json_bytes)
-        .map_err(|e| format!("Failed to save extensions manifest: {e}"))?;
-    Ok((ext, manifest))
-}
-
 impl BrowserEngine {
+    pub(crate) fn on_extension_installed(
+        &self,
+        ipc_id: String,
+        extension: InstalledExtension,
+        manifest: ExtensionsManifest,
+        include_canceled: bool,
+    ) {
+        self.register_extension_with_live_webviews(Path::new(&extension.install_path));
+        self.emit("event:extensions-updated", json!(manifest));
+        let payload = if include_canceled {
+            json!({
+                "canceled": false,
+                "extension": extension,
+                "manifest": manifest,
+            })
+        } else {
+            json!({
+                "extension": extension,
+                "manifest": manifest,
+            })
+        };
+        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload,
+        });
+    }
+
     fn register_extension_with_live_webviews(&self, install_path: &Path) {
         let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_webviews {
+        for (tid, wv) in &self.tab_state.tab_webviews {
             if wv.is_private() {
                 continue;
             }
@@ -236,7 +250,7 @@ impl BrowserEngine {
                 .iter()
                 .find(|t| &t.id == tid)
                 .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.active_workspace_id.as_str());
+                .unwrap_or(self.tab_state.active_workspace_id.as_str());
             if applied_ws.insert(ws_id.to_string()) {
                 webview2_hooks::add_browser_extension(wv, install_path, |_| {});
             }
@@ -245,7 +259,7 @@ impl BrowserEngine {
 
     fn toggle_extension_with_live_webviews(&self, id: &str, enabled: bool) {
         let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_webviews {
+        for (tid, wv) in &self.tab_state.tab_webviews {
             if wv.is_private() {
                 continue;
             }
@@ -254,7 +268,7 @@ impl BrowserEngine {
                 .iter()
                 .find(|t| &t.id == tid)
                 .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.active_workspace_id.as_str());
+                .unwrap_or(self.tab_state.active_workspace_id.as_str());
             if applied_ws.insert(ws_id.to_string()) {
                 webview2_hooks::set_browser_extension_enabled(wv, id, enabled, |_| {});
             }
@@ -263,7 +277,7 @@ impl BrowserEngine {
 
     fn remove_extension_with_live_webviews(&self, id: &str) {
         let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_webviews {
+        for (tid, wv) in &self.tab_state.tab_webviews {
             if wv.is_private() {
                 continue;
             }
@@ -272,18 +286,14 @@ impl BrowserEngine {
                 .iter()
                 .find(|t| &t.id == tid)
                 .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.active_workspace_id.as_str());
+                .unwrap_or(self.tab_state.active_workspace_id.as_str());
             if applied_ws.insert(ws_id.to_string()) {
                 webview2_hooks::remove_browser_extension(wv, id, |_| {});
             }
         }
     }
 
-    pub(super) fn handle_ipc_extensions_deferred(
-        &self,
-        msg: &IpcMessage,
-        _window: &Window,
-    ) -> Option<IpcReply> {
+    fn spawn_extension_install_worker(&self, msg: &IpcMessage, is_archive: bool) -> IpcReply {
         let explicit_path = msg
             .args
             .first()
@@ -292,69 +302,194 @@ impl BrowserEngine {
                     .or_else(|| v.get("path").and_then(|p| p.as_str()))
             })
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if explicit_path.is_some() {
-            return None;
-        }
-
-        match msg.channel.as_str() {
-            "extensions:install-unpacked" | "extensions:install-archive" => {
-                let is_archive = msg.channel == "extensions:install-archive";
-                let data_dir = self.storage_lock().data_dir().to_path_buf();
-                let install_root = extensions_install_root(&data_dir);
-                let proxy = self.proxy.clone();
-                let ipc_id = msg.id.clone();
-                let window_id = self.window_id;
-                std::thread::spawn(move || {
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let include_canceled = explicit_path.is_none();
+        let ext_store = self.runtime.extensions_store_handle();
+        let install_root = extensions_install_root(&ext_store.data_dir);
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        let window_id = self.window_id;
+        std::thread::spawn(move || {
+            let path_str = match explicit_path {
+                Some(p) => p,
+                None => {
                     let picked = if is_archive {
                         pick_extension_archive_dialog()
                     } else {
                         webview2_hooks::pick_folder_dialog_with_owner(None, None)
                     };
-                    let Some(path_str) = picked else {
-                        let _ = proxy.send_event(UserEvent::ResolveIpc {
-                            id: ipc_id,
-                            ok: true,
-                            payload: json!({ "canceled": true }),
-                        });
-                        return;
-                    };
-                    let parsed = if is_archive {
-                        install_archive_into_root(Path::new(&path_str), &install_root)
-                    } else {
-                        validate_and_parse_unpacked_extension_dir(Path::new(&path_str))
-                    };
-                    match parsed.and_then(|ext| upsert_extension_manifest_on_disk(&data_dir, ext)) {
-                        Ok((ext, manifest)) => {
-                            if let Some(wid) = window_id {
-                                let _ = proxy.send_event(UserEvent::EmitEvent {
-                                    window_id: wid,
-                                    channel: "event:extensions-updated".to_string(),
-                                    payload: json!(manifest),
-                                });
-                            }
+                    match picked {
+                        Some(p) => p,
+                        None => {
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
                                 ok: true,
-                                payload: json!({
-                                    "canceled": false,
-                                    "extension": ext,
-                                    "manifest": manifest,
-                                }),
+                                payload: json!({ "canceled": true }),
                             });
-                        }
-                        Err(err) => {
-                            let _ = proxy.send_event(UserEvent::ResolveIpc {
-                                id: ipc_id,
-                                ok: false,
-                                payload: json!(err),
-                            });
+                            return;
                         }
                     }
-                });
-                Some(IpcReply::Deferred)
+                }
+            };
+            let parsed = if is_archive {
+                install_archive_into_root(Path::new(&path_str), &install_root)
+            } else {
+                validate_and_parse_unpacked_extension_dir(Path::new(&path_str))
+            };
+            match parsed.and_then(|ext| ext_store.upsert_extension(ext.clone()).map(|m| (ext, m))) {
+                Ok((extension, manifest)) => {
+                    let _ = proxy.send_event(UserEvent::ExtensionInstalled {
+                        window_id,
+                        ipc_id,
+                        extension,
+                        manifest,
+                        include_canceled,
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: json!(err),
+                    });
+                }
             }
+        });
+        IpcReply::Deferred
+    }
+
+    fn spawn_extension_toggle_worker(&self, msg: &IpcMessage) -> IpcReply {
+        let id = msg
+            .args
+            .first()
+            .and_then(|v| v.get("id").and_then(|s| s.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let enabled = msg
+            .args
+            .first()
+            .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()));
+        let (Some(id), Some(enabled)) = (id, enabled) else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!("Expected { id, enabled } for extensions:toggle"),
+            );
+        };
+        if self.runtime.get_extensions().get(&id).is_none() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Extension not found: {id}")),
+            );
+        }
+        // WebView2 COM calls must run on the UI thread; persist manifest off-thread.
+        self.toggle_extension_with_live_webviews(&id, enabled);
+        let ext_store = self.runtime.extensions_store_handle();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        let window_id = self.window_id;
+        std::thread::spawn(
+            move || match ext_store.set_extension_enabled(&id, enabled) {
+                Ok(manifest) => {
+                    if let Some(wid) = window_id {
+                        let _ = proxy.send_event(UserEvent::EmitEvent {
+                            window_id: wid,
+                            channel: "event:extensions-updated".to_string(),
+                            payload: json!(manifest),
+                        });
+                    }
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(manifest),
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: json!(err),
+                    });
+                }
+            },
+        );
+        IpcReply::Deferred
+    }
+
+    fn spawn_extension_remove_worker(&self, msg: &IpcMessage) -> IpcReply {
+        let id = msg
+            .args
+            .first()
+            .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| arg_str(&msg.args, 0));
+        if id.trim().is_empty() {
+            return IpcReply::Immediate(msg.id.clone(), false, json!("Missing extension id"));
+        }
+        let Some(ext) = self.runtime.get_extensions().get(&id).cloned() else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                false,
+                json!(format!("Extension not found: {id}")),
+            );
+        };
+        // Unregister from live WebView2 profiles on UI thread; perform directory deletion + manifest write off-thread.
+        self.remove_extension_with_live_webviews(&id);
+        let ext_store = self.runtime.extensions_store_handle();
+        let install_root = extensions_install_root(&ext_store.data_dir);
+        let install_path = ext.install_path;
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        let window_id = self.window_id;
+        std::thread::spawn(move || {
+            if !install_path.is_empty() {
+                let path = Path::new(&install_path);
+                if is_path_strictly_inside_root(path, &install_root) {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+            match ext_store.remove_extension(&id) {
+                Ok(manifest) => {
+                    if let Some(wid) = window_id {
+                        let _ = proxy.send_event(UserEvent::EmitEvent {
+                            window_id: wid,
+                            channel: "event:extensions-updated".to_string(),
+                            payload: json!(manifest),
+                        });
+                    }
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(manifest),
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: json!(err),
+                    });
+                }
+            }
+        });
+        IpcReply::Deferred
+    }
+
+    pub(super) fn handle_ipc_extensions_deferred(
+        &self,
+        msg: &IpcMessage,
+        _window: &Window,
+    ) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "extensions:install-unpacked" => Some(self.spawn_extension_install_worker(msg, false)),
+            "extensions:install-archive" => Some(self.spawn_extension_install_worker(msg, true)),
+            "extensions:toggle" => Some(self.spawn_extension_toggle_worker(msg)),
+            "extensions:remove" => Some(self.spawn_extension_remove_worker(msg)),
             _ => None,
         }
     }
@@ -362,118 +497,12 @@ impl BrowserEngine {
     pub(super) fn handle_ipc_extensions(
         &mut self,
         channel: &str,
-        args: &[Value],
+        _args: &[Value],
     ) -> Option<Result<Value, String>> {
-        if channel.starts_with("extensions:") {
-            self.runtime.reload_extensions_manifest();
+        match channel {
+            "extensions:list" => Some(Ok(json!(self.runtime.get_extensions()))),
+            _ => None,
         }
-        let res = match channel {
-            "extensions:list" => Ok(json!(self.runtime.get_extensions())),
-            "extensions:install-unpacked" => {
-                let raw_path = args
-                    .first()
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("path").and_then(|p| p.as_str()))
-                    })
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let Some(path_str) = raw_path else {
-                    return Some(Err("Missing unpacked extension directory path".to_string()));
-                };
-                match validate_and_parse_unpacked_extension_dir(Path::new(path_str))
-                    .and_then(|ext| self.runtime.upsert_extension(ext.clone()).map(|m| (ext, m)))
-                {
-                    Ok((ext, manifest)) => {
-                        self.register_extension_with_live_webviews(Path::new(&ext.install_path));
-                        self.emit("event:extensions-updated", json!(manifest));
-                        Ok(json!({ "extension": ext, "manifest": manifest }))
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            "extensions:install-archive" => {
-                let raw_path = args
-                    .first()
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("path").and_then(|p| p.as_str()))
-                    })
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let Some(path_str) = raw_path else {
-                    return Some(Err("Missing extension archive path".to_string()));
-                };
-                let install_root = extensions_install_root(self.storage_lock().data_dir());
-                match install_archive_into_root(Path::new(path_str), &install_root)
-                    .and_then(|ext| self.runtime.upsert_extension(ext.clone()).map(|m| (ext, m)))
-                {
-                    Ok((ext, manifest)) => {
-                        self.register_extension_with_live_webviews(Path::new(&ext.install_path));
-                        self.emit("event:extensions-updated", json!(manifest));
-                        Ok(json!({ "extension": ext, "manifest": manifest }))
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            "extensions:toggle" => {
-                let id = args
-                    .first()
-                    .and_then(|v| v.get("id").and_then(|s| s.as_str()))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                let enabled = args
-                    .first()
-                    .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()));
-                match (id, enabled) {
-                    (Some(id), Some(enabled)) => {
-                        match self.runtime.set_extension_enabled(&id, enabled) {
-                            Ok(manifest) => {
-                                self.toggle_extension_with_live_webviews(&id, enabled);
-                                self.emit("event:extensions-updated", json!(manifest));
-                                Ok(json!(manifest))
-                            }
-                            Err(err) => Err(err),
-                        }
-                    }
-                    _ => Err("Expected { id, enabled } for extensions:toggle".to_string()),
-                }
-            }
-            "extensions:remove" => {
-                let id = args
-                    .first()
-                    .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| arg_str(args, 0));
-                if id.trim().is_empty() {
-                    return Some(Err("Missing extension id".to_string()));
-                }
-                let existing = self.runtime.get_extensions().get(&id).cloned();
-                let Some(ext) = existing else {
-                    return Some(Err(format!("Extension not found: {id}")));
-                };
-                self.remove_extension_with_live_webviews(&id);
-                let install_root = extensions_install_root(self.storage_lock().data_dir());
-                if !ext.install_path.is_empty() {
-                    let install_path = Path::new(&ext.install_path);
-                    if is_path_strictly_inside_root(install_path, &install_root) {
-                        let _ = std::fs::remove_dir_all(install_path);
-                    }
-                }
-                match self.runtime.remove_extension(&id) {
-                    Ok(manifest) => {
-                        self.emit("event:extensions-updated", json!(manifest));
-                        Ok(json!(manifest))
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            _ => return None,
-        };
-        Some(res)
     }
 }
 

@@ -33,15 +33,16 @@ impl BrowserEngine {
             if let Some(saved) = saved_opt {
                 if !saved.tabs.is_empty() {
                     if !saved.workspaces.is_empty() {
-                        self.workspaces = saved.workspaces;
+                        self.tab_state.workspaces = saved.workspaces;
                     }
-                    self.tab_groups = saved.tab_groups;
+                    self.tab_state.tab_groups = saved.tab_groups;
                     if self
+                        .tab_state
                         .workspaces
                         .iter()
                         .any(|w| w.id == saved.active_workspace_id)
                     {
-                        self.active_workspace_id = saved.active_workspace_id;
+                        self.tab_state.active_workspace_id = saved.active_workspace_id;
                     }
                     self.sync_scheduled_themes_if_changed();
                     for closed in saved.closed_tabs {
@@ -49,7 +50,7 @@ impl BrowserEngine {
                             && !closed.url.starts_with(INTERNAL_PROTOCOL)
                             && !forgetful::is_url_forgetful(&closed.url, &forgetful_domains)
                         {
-                            self.closed_tabs.push(ClosedTabEntry {
+                            self.tab_state.closed_tabs.push(ClosedTabEntry {
                                 url: closed.url,
                                 title: closed.title,
                                 favicon: closed.favicon,
@@ -60,10 +61,14 @@ impl BrowserEngine {
                             });
                         }
                     }
-                    self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
+                    self.tab_state.closed_tabs.truncate(super::MAX_CLOSED_TABS);
 
-                    let valid_ws: std::collections::HashSet<&str> =
-                        self.workspaces.iter().map(|w| w.id.as_str()).collect();
+                    let valid_ws: std::collections::HashSet<&str> = self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .map(|w| w.id.as_str())
+                        .collect();
                     let active_id_target = saved.active_tab_id;
 
                     let prepared_tabs: Vec<(String, aether_core::models::SavedTab)> = saved
@@ -94,7 +99,7 @@ impl BrowserEngine {
                         let ws_id = if valid_ws.contains(st.workspace_id.as_str()) {
                             st.workspace_id
                         } else {
-                            self.active_workspace_id.clone()
+                            self.tab_state.active_workspace_id.clone()
                         };
                         let is_active = chosen_active.as_deref() == Some(id.as_str());
                         let title = if st.title.trim().is_empty() {
@@ -141,23 +146,25 @@ impl BrowserEngine {
                     if !self.tabs.is_empty() {
                         if let Some(act_id) = chosen_active {
                             if let Some(t) = self.tabs.iter().find(|t| t.id == act_id).cloned() {
-                                self.active_tab_id = Some(t.id.clone());
-                                self.active_workspace_id = t.workspace_id.clone();
+                                self.tab_state.active_tab_id = Some(t.id.clone());
+                                self.tab_state.active_workspace_id = t.workspace_id.clone();
                                 if !t.url.starts_with(INTERNAL_PROTOCOL) {
                                     self.ensure_tab_webview(&t.id, &t.url, window);
                                 }
                             }
                         }
-                        self.split_view = super::fullscreen_split::restore_validated_split_view(
-                            &saved.split_view,
-                            &self.tabs,
-                        );
-                        if self.split_view.enabled {
+                        self.tab_state.split_view =
+                            super::fullscreen_split::restore_validated_split_view(
+                                &saved.split_view,
+                                &self.tabs,
+                            );
+                        if self.tab_state.split_view.enabled {
                             let split_ids: Vec<String> = self
+                                .tab_state
                                 .split_view
                                 .left_tab_id
                                 .iter()
-                                .chain(self.split_view.right_tab_id.iter())
+                                .chain(self.tab_state.split_view.right_tab_id.iter())
                                 .cloned()
                                 .collect();
                             for id in split_ids {
@@ -176,16 +183,16 @@ impl BrowserEngine {
                             }
                         }
                         self.layout_webviews(window);
-                        if self.split_view.enabled {
-                            self.emit("event:split-view-updated", json!(self.split_view));
+                        if self.tab_state.split_view.enabled {
+                            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
                         }
                         self.sync_window_title(window);
-                        self.emit("event:groups-updated", json!(self.tab_groups));
+                        self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
                         self.emit(
                             "event:workspaces-updated",
                             json!({
-                                "workspaces": self.workspaces,
-                                "activeWorkspaceId": self.active_workspace_id,
+                                "workspaces": self.tab_state.workspaces,
+                                "activeWorkspaceId": self.tab_state.active_workspace_id,
                             }),
                         );
                         self.emit_tabs_now();
@@ -211,8 +218,8 @@ impl BrowserEngine {
 
     pub fn init_detached_window_tab(&mut self, payload: &DetachedWindowPayload, window: &Window) {
         if let Some(ref ws_id) = payload.workspace_id {
-            if self.workspaces.iter().any(|w| &w.id == ws_id) {
-                self.active_workspace_id = ws_id.clone();
+            if self.tab_state.workspaces.iter().any(|w| &w.id == ws_id) {
+                self.tab_state.active_workspace_id = ws_id.clone();
                 self.sync_scheduled_themes_if_changed();
             }
         }
@@ -223,7 +230,7 @@ impl BrowserEngine {
             .unwrap_or_else(|| INTERNAL_NEW_TAB_URL.to_string());
         let tab = self.create_tab(
             Some(target_url),
-            Some(self.active_workspace_id.clone()),
+            Some(self.tab_state.active_workspace_id.clone()),
             None,
             true,
             false,
@@ -247,7 +254,7 @@ impl BrowserEngine {
                 t.scroll_y = Some(scroll_y);
             }
         }
-        if let Some(wv) = self.tab_webviews.get(&tab.id) {
+        if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
             if payload.is_muted == Some(true) {
                 webview2_hooks::set_webview_muted(wv, true);
             }

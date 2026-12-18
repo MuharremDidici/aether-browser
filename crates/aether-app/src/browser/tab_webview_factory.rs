@@ -75,32 +75,9 @@ impl TabWebView {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn url(&self) -> Result<String, String> {
-        match self {
-            #[cfg(target_os = "windows")]
-            Self::Aether(awv) => awv.url(),
-            #[cfg(not(target_os = "windows"))]
-            Self::Aether(_) => Err("WebView2 unsupported on non-Windows".to_string()),
-        }
-    }
-
     pub fn evaluate_script(&self, js: &str) -> Result<(), String> {
         match self {
             Self::Aether(awv) => awv.evaluate_script(js),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn zoom(&self, scale_factor: f64) -> Result<(), String> {
-        match self {
-            #[cfg(target_os = "windows")]
-            Self::Aether(awv) => awv.zoom(scale_factor),
-            #[cfg(not(target_os = "windows"))]
-            Self::Aether(_) => {
-                let _ = scale_factor;
-                Err("WebView2 unsupported on non-Windows".to_string())
-            }
         }
     }
 
@@ -219,7 +196,7 @@ impl BrowserEngine {
         let port = if runtime_port > 0 {
             runtime_port
         } else {
-            self.effective_proxy_port
+            self.security.effective_proxy_port
         };
         (mode, port)
     }
@@ -231,12 +208,26 @@ impl BrowserEngine {
         (want_tunneled, port, tor_ephemeral)
     }
 
+    pub(super) fn invalidate_spare_tab_if_needed(&self) {
+        if self.runtime.has_tab_env_manager() {
+            let env_mgr = self.runtime.get_or_init_tab_env_manager(0, None);
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.invalidate_spare();
+        }
+    }
+
     pub(super) fn warm_spare_tab_if_idle(&mut self, window: &Window) {
-        if self.shutdown_done
-            || self.overlay_visible
-            || self.tab_webviews.is_empty()
-            || !self.runtime.has_tab_env_manager()
-        {
+        let policy = self.hibernation_lock().policy();
+        let any_loading = self.tabs.iter().any(|t| t.is_loading);
+        if !should_warm_spare_tab(
+            self.session.shutdown_done,
+            self.overlay_visible,
+            window.is_minimized(),
+            !self.tab_state.tab_webviews.is_empty(),
+            any_loading,
+            self.runtime.has_tab_env_manager(),
+            policy.memory_usage_target_low,
+        ) {
             return;
         }
         let (mode, port) = self.current_tunnel_mode_and_port();
@@ -246,12 +237,13 @@ impl BrowserEngine {
             TunnelEnvTarget::FailClosedWaiting => return,
         };
         let active_ws_private = self
+            .tab_state
             .workspaces
             .iter()
-            .find(|w| w.id == self.active_workspace_id)
+            .find(|w| w.id == self.tab_state.active_workspace_id)
             .is_some_and(|w| w.is_private);
         let is_private = active_ws_private || self.is_tor_ephemeral_private_active();
-        let ws_id = self.active_workspace_id.clone();
+        let ws_id = self.tab_state.active_workspace_id.clone();
         let raw_hwnd = window_raw_hwnd(window);
         let env_mgr = self.runtime.get_or_init_tab_env_manager(raw_hwnd, None);
         let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
@@ -273,11 +265,11 @@ impl BrowserEngine {
             .find(|t| t.id == tab_id)
             .map(|t| (t.url.clone(), t.is_hibernated))
         else {
-            self.pending_env_migration_tabs.remove(tab_id);
+            self.tab_state.pending_env_migration_tabs.remove(tab_id);
             return;
         };
         if is_hibernated || url.starts_with(INTERNAL_PROTOCOL) {
-            self.pending_env_migration_tabs.remove(tab_id);
+            self.tab_state.pending_env_migration_tabs.remove(tab_id);
             return;
         }
         self.remove_tab_webview(tab_id);
@@ -308,14 +300,20 @@ impl BrowserEngine {
 
         let force_private = self.is_tor_ephemeral_private_active();
         let mut migrating_ids: Vec<String> = Vec::new();
-        let live_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        let live_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         for tid in live_ids {
             let (current_tunneled, current_private) = self
+                .tab_state
                 .tab_webviews
                 .get(&tid)
                 .map(|wv| (wv.is_tunneled(), wv.is_private()))
                 .unwrap_or((false, false));
-            let current_port = self.tab_env_proxy_ports.get(&tid).copied().unwrap_or(0);
+            let current_port = self
+                .tab_state
+                .tab_env_proxy_ports
+                .get(&tid)
+                .copied()
+                .unwrap_or(0);
             if tab_needs_env_migration(
                 current_tunneled,
                 current_port,
@@ -325,15 +323,15 @@ impl BrowserEngine {
             ) {
                 migrating_ids.push(tid);
             } else {
-                self.pending_env_migration_tabs.remove(&tid);
+                self.tab_state.pending_env_migration_tabs.remove(&tid);
             }
         }
 
         #[cfg(target_os = "windows")]
-        let sidebar_needs_migration = self.sidebar_webview.as_ref().is_some_and(|swv| {
+        let sidebar_needs_migration = self.sidebar.webview.as_ref().is_some_and(|swv| {
             tab_needs_env_migration(
                 swv.is_tunneled(),
-                self.sidebar_proxy_port,
+                self.sidebar.proxy_port,
                 swv.is_private(),
                 force_private,
                 target,
@@ -343,11 +341,12 @@ impl BrowserEngine {
         let sidebar_needs_migration = false;
 
         let reopen_sidebar = if sidebar_needs_migration {
-            let saved = if self.sidebar_open {
-                self.sidebar_app_id
+            let saved = if self.sidebar.open {
+                self.sidebar
+                    .app_id
                     .clone()
-                    .zip(self.sidebar_app_url.clone())
-                    .map(|(id, url)| (id, url, self.sidebar_panel_width))
+                    .zip(self.sidebar.app_url.clone())
+                    .map(|(id, url)| (id, url, self.sidebar.panel_width))
             } else {
                 None
             };
@@ -415,15 +414,16 @@ impl BrowserEngine {
 
     pub(super) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
         super::ipc_tabs::clear_pending_history_tab(tab_id);
-        self.pending_suspend_tabs.remove(tab_id);
-        self.pending_env_migration_tabs.remove(tab_id);
-        self.tab_env_proxy_ports.remove(tab_id);
-        self.last_thumbnail_capture.remove(tab_id);
-        self.password_form_tabs.remove(tab_id);
-        self.tab_certificates.remove(tab_id);
-        self.tab_media_states.remove(tab_id);
-        self.pending_allowed_local_files.remove(tab_id);
+        self.tab_state.pending_suspend_tabs.remove(tab_id);
+        self.tab_state.pending_env_migration_tabs.remove(tab_id);
+        self.tab_state.tab_env_proxy_ports.remove(tab_id);
+        self.tab_state.last_thumbnail_capture.remove(tab_id);
+        self.vault_ui.password_form_tabs.remove(tab_id);
+        self.security.tab_certificates.remove(tab_id);
+        self.tab_state.tab_media_states.remove(tab_id);
+        self.security.pending_allowed_local_files.remove(tab_id);
         if self
+            .vault_ui
             .pending_password_prompt
             .as_ref()
             .map(|p| p.tab_id.as_str())
@@ -432,13 +432,14 @@ impl BrowserEngine {
             self.clear_pending_password_prompt();
         }
         let cancelled_ai: Vec<String> = self
+            .session
             .pending_ai_jobs
             .iter()
             .filter(|(_, job)| job.tab_id == tab_id)
             .map(|(k, _)| k.clone())
             .collect();
         for token in cancelled_ai {
-            if let Some(job) = self.pending_ai_jobs.remove(&token) {
+            if let Some(job) = self.session.pending_ai_jobs.remove(&token) {
                 let _ = self.proxy.send_event(UserEvent::ResolveIpc {
                     id: job.ipc_id,
                     ok: true,
@@ -450,8 +451,9 @@ impl BrowserEngine {
                 });
             }
         }
-        self.tab_visual_state.remove(tab_id);
-        self.pending_burn_navigations
+        self.tab_state.tab_visual_state.remove(tab_id);
+        self.security
+            .pending_burn_navigations
             .retain(|_, (tid, _)| tid != tab_id);
         webview2_hooks::security_cert::clear_tab_cert_scope(tab_id);
         webview2_hooks::cleanup_tab_hooks(tab_id);
@@ -459,7 +461,8 @@ impl BrowserEngine {
 
     pub(super) fn remove_tab_webview(&mut self, tab_id: &str) {
         self.cleanup_tab_metadata_and_hooks(tab_id);
-        let removed_wv = self.tab_webviews.remove(tab_id);
+        self.telemetry.tab_pid_cache.remove_tab(tab_id);
+        let removed_wv = self.tab_state.tab_webviews.remove(tab_id);
         if let Some(wv) = removed_wv {
             webview2_hooks::invalidate_webview_region_cache(&wv);
             let env_key = webview2_hooks::get_webview_env_key(&wv);
@@ -473,7 +476,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn drain_all_tab_webviews(&mut self, extra_tab_ids: &[String]) {
-        let mut drain_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        let mut drain_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         for id in extra_tab_ids {
             if !drain_ids.contains(id) {
                 drain_ids.push(id.clone());
@@ -482,7 +485,7 @@ impl BrowserEngine {
         for id in &drain_ids {
             self.remove_tab_webview(id);
         }
-        for (_, wv) in self.pending_burn_webviews.drain() {
+        for (_, wv) in self.security.pending_burn_webviews.drain() {
             webview2_hooks::invalidate_webview_region_cache(&wv);
             let env_key = webview2_hooks::get_webview_env_key(&wv);
             webview2_hooks::close_webview(&wv);
@@ -494,14 +497,14 @@ impl BrowserEngine {
     }
 
     pub fn cleanup_private_profile_with_mode(&mut self, sync_remove: bool) {
-        let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        let all_ids: Vec<String> = self.tab_state.tab_webviews.keys().cloned().collect();
         for id in all_ids {
-            if let Some(wv) = self.tab_webviews.get(&id) {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                 webview2_hooks::clear_server_certificate_error_actions(wv);
             }
             self.remove_tab_webview(&id);
         }
-        for (_, wv) in self.pending_burn_webviews.drain() {
+        for (_, wv) in self.security.pending_burn_webviews.drain() {
             webview2_hooks::invalidate_webview_region_cache(&wv);
             webview2_hooks::close_webview(&wv);
             drop(wv);
@@ -519,11 +522,6 @@ impl BrowserEngine {
                 mgr.invalidate_spare();
             }
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn cleanup_private_profile(&mut self) {
-        self.cleanup_private_profile_with_mode(false);
     }
 
     pub(super) fn wipe_private_context_if_empty(&mut self) {
@@ -563,7 +561,7 @@ impl BrowserEngine {
         window: &Window,
         defer_nav_for_oauth: bool,
     ) {
-        if url.starts_with(INTERNAL_PROTOCOL) || self.tab_webviews.contains_key(tab_id) {
+        if url.starts_with(INTERNAL_PROTOCOL) || self.tab_state.tab_webviews.contains_key(tab_id) {
             return;
         }
 
@@ -611,16 +609,22 @@ impl BrowserEngine {
                     t.is_muted,
                 )
             })
-            .unwrap_or((false, self.active_workspace_id.clone(), None, 1.0, false));
+            .unwrap_or((
+                false,
+                self.tab_state.active_workspace_id.clone(),
+                None,
+                1.0,
+                false,
+            ));
 
         let is_private = tab_private || self.is_tor_ephemeral_private_active();
         let partition = self.workspace_partition(&ws_id);
-        if !is_private && self.mounted_partitions.insert(partition.clone()) {
+        if !is_private && self.security.mounted_partitions.insert(partition.clone()) {
             self.runtime.mount_partition(&partition);
         }
 
         let runtime = self.runtime.clone();
-        let allowed_user_local_file = self.pending_allowed_local_files.remove(tab_id);
+        let allowed_user_local_file = self.security.pending_allowed_local_files.remove(tab_id);
         let raw_hwnd = window_raw_hwnd(window);
 
         let mut spec = TabWebViewSpec::new(tab_id, &ws_id);
@@ -671,8 +675,10 @@ impl BrowserEngine {
                 let wrapped = TabWebView::Aether(awv);
                 let mut defer_nav_until_burn = false;
                 if !is_private {
-                    let local_wipe =
-                        consume_partition_wipe(&mut self.pending_partition_wipes, &partition);
+                    let local_wipe = consume_partition_wipe(
+                        &mut self.security.pending_partition_wipes,
+                        &partition,
+                    );
                     let shared_wipe = self.runtime.consume_partition_wipe(&partition);
                     let combined_wipe = match (local_wipe, shared_wipe) {
                         (Some(mut a), Some(b)) => {
@@ -765,10 +771,14 @@ impl BrowserEngine {
                     );
                 }
 
-                self.tab_webviews.insert(tab_id.to_string(), wrapped);
-                self.tab_env_proxy_ports
+                self.tab_state
+                    .tab_webviews
+                    .insert(tab_id.to_string(), wrapped);
+                self.tab_state
+                    .tab_env_proxy_ports
                     .insert(tab_id.to_string(), active_port);
-                self.pending_env_migration_tabs.remove(tab_id);
+                self.tab_state.pending_env_migration_tabs.remove(tab_id);
+                self.refresh_tab_pid_cache();
                 self.apply_eco_throttle_for_tab(tab_id);
 
                 if !defer_nav_for_oauth
@@ -776,7 +786,7 @@ impl BrowserEngine {
                     && !target_url.is_empty()
                     && target_url != "about:blank"
                 {
-                    if let Some(mounted) = self.tab_webviews.get(tab_id) {
+                    if let Some(mounted) = self.tab_state.tab_webviews.get(tab_id) {
                         let _ = mounted.load_url(&target_url);
                     }
                 }
@@ -816,6 +826,9 @@ pub(super) fn attach_tab_webview_events(
     use windows::core::PWSTR;
 
     let core = awv.core_webview2();
+    // SAFETY: `core` is a live `ICoreWebView2` COM interface owned by `awv` on the UI STA thread;
+    // the event handler COM wrappers stay alive for the lifetime of the registration token, and
+    // every `PWSTR` returned by WebView2 is freed via `take_pwstr`.
     unsafe {
         let tid_title = tab_id.to_string();
         let proxy_title = proxy.clone();
@@ -880,7 +893,7 @@ pub(super) fn attach_tab_webview_events(
 ) {
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn resolve_effective_tab_browser_args_with_env(
     tab_args: &str,
     external_webview2_args: bool,
@@ -891,6 +904,24 @@ fn resolve_effective_tab_browser_args_with_env(
     } else {
         tab_args.to_string()
     }
+}
+
+pub(super) fn should_warm_spare_tab(
+    shutdown_done: bool,
+    overlay_visible: bool,
+    window_minimized: bool,
+    has_live_web_tabs: bool,
+    any_tab_loading: bool,
+    has_tab_env_manager: bool,
+    low_memory_target: bool,
+) -> bool {
+    !shutdown_done
+        && !overlay_visible
+        && !window_minimized
+        && has_live_web_tabs
+        && !any_tab_loading
+        && has_tab_env_manager
+        && !low_memory_target
 }
 
 pub(crate) fn sanitize_and_validate_url_with_shield(

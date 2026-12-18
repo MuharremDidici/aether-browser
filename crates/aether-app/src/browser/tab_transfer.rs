@@ -129,21 +129,24 @@ impl BrowserEngine {
             return None;
         }
         let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
-        if self.active_tab_id.as_deref() == Some(tab_id) {
+        if self.tab_state.active_tab_id.as_deref() == Some(tab_id) {
             self.exit_html_fullscreen_if_active(window);
         }
         webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
-        self.pending_suspend_tabs.remove(tab_id);
-        self.tab_visual_state.remove(tab_id);
-        self.pending_allowed_local_files.remove(tab_id);
-        self.tab_env_proxy_ports.remove(tab_id);
-        self.pending_env_migration_tabs.remove(tab_id);
-        self.last_thumbnail_capture.remove(tab_id);
-        if let Some(stack) = self.tab_nav_history.remove(tab_id) {
+        self.tab_state.pending_suspend_tabs.remove(tab_id);
+        self.tab_state.tab_visual_state.remove(tab_id);
+        self.security.pending_allowed_local_files.remove(tab_id);
+        self.tab_state.tab_env_proxy_ports.remove(tab_id);
+        self.tab_state.pending_env_migration_tabs.remove(tab_id);
+        self.tab_state.last_thumbnail_capture.remove(tab_id);
+        if let Some(stack) = self.tab_state.tab_nav_history.remove(tab_id) {
             stash_nav_history(tab_id, stack);
         }
-        self.pending_ai_jobs.retain(|_, job| job.tab_id != tab_id);
+        self.session
+            .pending_ai_jobs
+            .retain(|_, job| job.tab_id != tab_id);
         if self
+            .vault_ui
             .pending_password_prompt
             .as_ref()
             .is_some_and(|p| p.tab_id == tab_id)
@@ -151,28 +154,28 @@ impl BrowserEngine {
             self.clear_pending_password_prompt();
         }
 
-        let webview = self.tab_webviews.remove(tab_id);
-        let certificate = self.tab_certificates.remove(tab_id);
-        let media_state = self.tab_media_states.remove(tab_id);
-        let has_password_form = self.password_form_tabs.remove(tab_id);
+        let webview = self.tab_state.tab_webviews.remove(tab_id);
+        let certificate = self.security.tab_certificates.remove(tab_id);
+        let media_state = self.tab_state.tab_media_states.remove(tab_id);
+        let has_password_form = self.vault_ui.password_form_tabs.remove(tab_id);
         let removed = self.tabs.remove(idx);
 
-        if self.split_view.enabled
-            && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
-                || self.split_view.right_tab_id.as_deref() == Some(tab_id))
+        if self.tab_state.split_view.enabled
+            && (self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id)
+                || self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id))
         {
-            self.split_view.enabled = false;
-            self.split_view.left_tab_id = None;
-            self.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.split_view));
+            self.tab_state.split_view.enabled = false;
+            self.tab_state.split_view.left_tab_id = None;
+            self.tab_state.split_view.right_tab_id = None;
+            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
         }
 
-        if self.active_tab_id.as_deref() == Some(tab_id) {
+        if self.tab_state.active_tab_id.as_deref() == Some(tab_id) {
             let target_ws = removed.workspace_id.clone();
             if let Some(next) = select_next_tab_in_workspace(&self.tabs, idx, &target_ws) {
                 self.activate_tab(&next, window);
             } else if allow_last_tab && self.tabs.is_empty() {
-                self.active_tab_id = None;
+                self.tab_state.active_tab_id = None;
             } else {
                 self.create_tab(
                     None,
@@ -199,7 +202,7 @@ impl BrowserEngine {
             certificate,
             media_state,
             has_password_form,
-            workspaces: self.workspaces.clone(),
+            workspaces: self.tab_state.workspaces.clone(),
             insets: self.insets,
             private_profile_dir,
             private_profile_hold,
@@ -220,17 +223,17 @@ impl BrowserEngine {
         let tab_id = tab.id.clone();
         let url = tab.url.clone();
 
-        self.workspaces = detached.workspaces;
+        self.tab_state.workspaces = detached.workspaces;
         if detached.insets.top > 0 {
             self.insets = detached.insets;
         }
-        self.active_workspace_id = tab.workspace_id.clone();
+        self.tab_state.active_workspace_id = tab.workspace_id.clone();
         self.sync_scheduled_themes_if_changed();
         self.emit(
             "event:workspaces-updated",
             json!({
-                "workspaces": self.workspaces,
-                "activeWorkspaceId": self.active_workspace_id,
+                "workspaces": self.tab_state.workspaces,
+                "activeWorkspaceId": self.tab_state.active_workspace_id,
             }),
         );
 
@@ -245,20 +248,23 @@ impl BrowserEngine {
         }
         drop(_transit_hold);
         if let Some(cert) = detached.certificate {
-            self.tab_certificates.insert(tab_id.clone(), cert);
+            self.security.tab_certificates.insert(tab_id.clone(), cert);
         }
         if let Some(media) = detached.media_state {
-            self.tab_media_states.insert(tab_id.clone(), media);
+            self.tab_state
+                .tab_media_states
+                .insert(tab_id.clone(), media);
         }
         if detached.has_password_form {
-            self.password_form_tabs.insert(tab_id.clone());
+            self.vault_ui.password_form_tabs.insert(tab_id.clone());
         }
         if let Some(stack) = take_nav_history(&tab_id) {
-            self.tab_nav_history.insert(tab_id.clone(), stack);
+            self.tab_state.tab_nav_history.insert(tab_id.clone(), stack);
         }
 
         if tab.group_id.as_ref().is_some_and(|gid| {
             !self
+                .tab_state
                 .tab_groups
                 .iter()
                 .any(|g| g.id == *gid && g.workspace_id == tab.workspace_id)
@@ -270,13 +276,13 @@ impl BrowserEngine {
         self.reattach_adopted_webview(&tab_id, adopted_wv, was_suspended, target_port, window);
 
         self.tabs.push(tab);
-        webview2_hooks::register_tab_workspace_id(&tab_id, &self.active_workspace_id);
+        webview2_hooks::register_tab_workspace_id(&tab_id, &self.tab_state.active_workspace_id);
         if aether_shield::is_safe_local_file_url(&url) {
             webview2_hooks::set_allowed_local_file_for_tab(&tab_id, Some(url.clone()));
         }
-        self.active_tab_id = Some(tab_id.clone());
+        self.tab_state.active_tab_id = Some(tab_id.clone());
         if !url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
-            && !self.tab_webviews.contains_key(&tab_id)
+            && !self.tab_state.tab_webviews.contains_key(&tab_id)
         {
             self.ensure_tab_webview(&tab_id, &url, window);
         }
@@ -299,21 +305,21 @@ impl BrowserEngine {
         let url = tab.url.clone();
 
         let (chosen_ws, effective_private, parity_mismatch) = resolve_redock_workspace_and_parity(
-            &self.workspaces,
-            &self.active_workspace_id,
+            &self.tab_state.workspaces,
+            &self.tab_state.active_workspace_id,
             &tab.workspace_id,
             tab.is_private,
         );
         tab.workspace_id = chosen_ws;
         tab.is_private = effective_private;
-        if self.active_workspace_id != tab.workspace_id {
-            self.active_workspace_id = tab.workspace_id.clone();
+        if self.tab_state.active_workspace_id != tab.workspace_id {
+            self.tab_state.active_workspace_id = tab.workspace_id.clone();
             self.sync_scheduled_themes_if_changed();
             self.emit(
                 "event:workspaces-updated",
                 json!({
-                    "workspaces": self.workspaces,
-                    "activeWorkspaceId": self.active_workspace_id,
+                    "workspaces": self.tab_state.workspaces,
+                    "activeWorkspaceId": self.tab_state.active_workspace_id,
                 }),
             );
         }
@@ -333,20 +339,23 @@ impl BrowserEngine {
         }
         drop(transit_hold);
         if let Some(cert) = detached.certificate {
-            self.tab_certificates.insert(tab_id.clone(), cert);
+            self.security.tab_certificates.insert(tab_id.clone(), cert);
         }
         if let Some(media) = detached.media_state {
-            self.tab_media_states.insert(tab_id.clone(), media);
+            self.tab_state
+                .tab_media_states
+                .insert(tab_id.clone(), media);
         }
         if detached.has_password_form {
-            self.password_form_tabs.insert(tab_id.clone());
+            self.vault_ui.password_form_tabs.insert(tab_id.clone());
         }
         if let Some(stack) = take_nav_history(&tab_id) {
-            self.tab_nav_history.insert(tab_id.clone(), stack);
+            self.tab_state.tab_nav_history.insert(tab_id.clone(), stack);
         }
 
         if tab.group_id.as_ref().is_some_and(|gid| {
             !self
+                .tab_state
                 .tab_groups
                 .iter()
                 .any(|g| g.id == *gid && g.workspace_id == tab.workspace_id)
@@ -359,21 +368,27 @@ impl BrowserEngine {
         self.reattach_adopted_webview(&tab_id, webview, was_suspended, target_port, window);
 
         self.exit_html_fullscreen_if_active(window);
-        self.overlay_cutouts
+        self.chrome
+            .overlay_cutouts
             .retain(|r| r.persistent || r.kind.as_deref() == Some("persistent"));
         self.overlay_interactive = false;
         self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
 
-        stamp_outgoing_active_tab(&mut self.tabs, self.active_tab_id.as_deref(), &tab_id, now);
+        stamp_outgoing_active_tab(
+            &mut self.tabs,
+            self.tab_state.active_tab_id.as_deref(),
+            &tab_id,
+            now,
+        );
         let insert_idx = compute_redock_insert_index(&self.tabs, &tab.workspace_id, insert_ratio);
         webview2_hooks::register_tab_workspace_id(&tab_id, &tab.workspace_id);
         if aether_shield::is_safe_local_file_url(&url) {
             webview2_hooks::set_allowed_local_file_for_tab(&tab_id, Some(url.clone()));
         }
         self.tabs.insert(insert_idx, tab);
-        self.active_tab_id = Some(tab_id.clone());
+        self.tab_state.active_tab_id = Some(tab_id.clone());
         if !url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
-            && !self.tab_webviews.contains_key(&tab_id)
+            && !self.tab_state.tab_webviews.contains_key(&tab_id)
         {
             self.ensure_tab_webview(&tab_id, &url, window);
         }
@@ -394,7 +409,7 @@ impl BrowserEngine {
         window: &Window,
     ) {
         if let Some(wv) = webview {
-            self.tab_visual_state.remove(tab_id);
+            self.tab_state.tab_visual_state.remove(tab_id);
             let _ = webview2_hooks::reparent_tab_webview(&wv, window);
             crate::window_subclass::subclass_tab_webview_child(&wv, window);
             webview2_hooks::register_tab_window_id(tab_id, window.id());
@@ -402,9 +417,10 @@ impl BrowserEngine {
                 webview2_hooks::resume_webview(&wv);
             }
             let effective_port = if wv.is_tunneled() { proxy_port } else { 0 };
-            self.tab_env_proxy_ports
+            self.tab_state
+                .tab_env_proxy_ports
                 .insert(tab_id.to_string(), effective_port);
-            self.tab_webviews.insert(tab_id.to_string(), wv);
+            self.tab_state.tab_webviews.insert(tab_id.to_string(), wv);
         }
     }
 }

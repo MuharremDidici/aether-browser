@@ -38,6 +38,8 @@ fn harden_process_dll_search_order() {
     extern "system" {
         fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
     }
+    // SAFETY: `SetDefaultDllDirectories` is a kernel32 FFI taking a plain bitmask of
+    // `LOAD_LIBRARY_SEARCH_*` flags at process startup with no pointer arguments.
     unsafe {
         let _ = SetDefaultDllDirectories(
             LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -651,12 +653,14 @@ mod tests {
             new_inner_size: &mut sf_size,
         }));
 
+        // SAFETY: `DeviceId::dummy` is only used inside this unit test to construct a synthetic event.
         let dev_id = unsafe { DeviceId::dummy() };
         assert!(!is_critical_window_event(&WindowEvent::CursorLeft {
             device_id: dev_id
         }));
 
         // Coalesce consecutive Moved/Resized/ScaleFactorChanged events per WindowId
+        // SAFETY: `WindowId::dummy` is only used inside this unit test as an opaque map/queue key.
         let wid = unsafe { tao::window::WindowId::dummy() };
         let mut q = std::collections::VecDeque::new();
         super::enqueue_reentrant_window_event(

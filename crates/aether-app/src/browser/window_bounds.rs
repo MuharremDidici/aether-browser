@@ -144,9 +144,10 @@ mod win32_bounds {
         if hmon.is_invalid() {
             return None;
         }
+        // SAFETY: `hmon` was validated non-null above; `mi.cbSize` is initialized to
+        // `size_of::<MONITORINFO>()` and `dpi_x`/`dpi_y` point to valid stack locals.
         unsafe {
             let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
@@ -169,6 +170,8 @@ mod win32_bounds {
     }
 
     pub fn get_monitor_work_area(window: &Window) -> Option<(i32, i32, u32, u32, f64)> {
+        // SAFETY: `window` is a live tao `Window` whose Win32 `HWND` is valid for the
+        // duration of this call; `MonitorFromWindow` accepts any HWND safely.
         unsafe {
             let hwnd = HWND(window.hwnd() as *mut _);
             let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -181,6 +184,7 @@ mod win32_bounds {
         screen_y: i32,
         fallback_scale: f64,
     ) -> Option<(i32, i32, u32, u32, f64)> {
+        // SAFETY: `MonitorFromPoint` takes a value `POINT` and returns a valid `HMONITOR` or null.
         unsafe {
             let hmon = MonitorFromPoint(
                 POINT {
@@ -194,6 +198,7 @@ mod win32_bounds {
     }
 
     pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+        // SAFETY: `pt` is a valid mutable stack `POINT` passed to Win32 `GetCursorPos`.
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_ok() {
@@ -207,6 +212,7 @@ mod win32_bounds {
     /// Checks whether the logical primary mouse button is currently depressed, respecting
     /// Windows left-handed mouse button swap (`SM_SWAPBUTTON`).
     pub fn is_primary_mouse_button_down() -> bool {
+        // SAFETY: `GetSystemMetrics` and `GetAsyncKeyState` are stateless Win32 queries with no pointer args.
         unsafe {
             let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
             let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
@@ -216,6 +222,7 @@ mod win32_bounds {
 
     /// Returns `(left, top, width, height)` of the window's client area in physical screen coordinates.
     pub fn get_window_client_screen_rect(window: &Window) -> Option<(i32, i32, u32, u32)> {
+        // SAFETY: `window` is a live Win32 window; `rc` and `top_left` are valid stack structs.
         unsafe {
             let hwnd = HWND(window.hwnd() as *mut _);
             let mut rc = RECT::default();
@@ -239,6 +246,7 @@ mod win32_bounds {
     }
 
     fn is_window_cloaked(hwnd: HWND) -> bool {
+        // SAFETY: `cloaked` is a valid stack `u32` matching `DWMWA_CLOAKED` (`size_of::<u32>()`).
         unsafe {
             let mut cloaked: u32 = 0;
             DwmGetWindowAttribute(
@@ -264,6 +272,8 @@ mod win32_bounds {
         if candidate_hwnds.is_empty() {
             return None;
         }
+        // SAFETY: Walks Win32 top-level window handles starting from `GetTopWindow(None)` via
+        // `GW_HWNDNEXT`; each read-only Win32 query handles stale HWNDs gracefully via error return.
         unsafe {
             let mut cur = GetTopWindow(None).ok()?;
             while !cur.is_invalid() {

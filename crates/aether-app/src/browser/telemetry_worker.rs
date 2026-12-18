@@ -187,17 +187,30 @@ pub(crate) fn collect_tab_metric_deltas(
 
 /// Resets per-tab resource telemetry and sums `memory_kb` and `cpu_percent` across all
 /// renderer processes attributed to the same `tab_id`. Returns `true` if any tab changed.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn aggregate_tab_process_metrics(tabs: &mut [Tab], processes: &[ProcessMetric]) -> bool {
     !collect_tab_metric_deltas(tabs, processes).is_empty()
 }
 
+pub(crate) fn should_run_delayed_suspend_on_tick(shutdown_done: bool, _is_minimized: bool) -> bool {
+    !shutdown_done
+}
+
+pub(crate) fn should_collect_metrics_for_window(shutdown_done: bool, is_minimized: bool) -> bool {
+    !shutdown_done && !is_minimized
+}
+
 impl super::BrowserEngine {
     pub fn request_background_metrics(&mut self, window: &tao::window::Window) {
-        if self.shutdown_done || window.is_minimized() {
+        let is_minimized = window.is_minimized();
+        if !should_run_delayed_suspend_on_tick(self.session.shutdown_done, is_minimized) {
             return;
         }
+        // Minimized windows still sweep delayed suspends so idle background tabs release RAM/CPU.
         self.sweep_delayed_suspends();
+        if !should_collect_metrics_for_window(self.session.shutdown_done, is_minimized) {
+            return;
+        }
 
         let (ram_limit_enabled, ram_limit_mb, cpu_limit_enabled) = {
             let s = self.storage_lock();
@@ -208,22 +221,30 @@ impl super::BrowserEngine {
                 lim.cpu_limit_enabled,
             )
         };
-        if !should_collect_telemetry(
-            self.renderer_telemetry_active,
+        let collect_telem = should_collect_telemetry(
+            self.telemetry.renderer_active,
             ram_limit_enabled,
             ram_limit_mb,
-        ) {
+        );
+        if !collect_telem {
             if cpu_limit_enabled {
-                let (roles, _) = self.collect_webview_roles();
+                if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
+                    self.refresh_chrome_process_pids(&*chrome_wv);
+                }
+                let (roles, tab_map) = self.collect_webview_roles();
+                self.telemetry.tab_pid_cache.update_from_tab_map(&tab_map);
                 let pids: Vec<u32> = roles.keys().copied().collect();
                 if !pids.is_empty() {
                     self.cpu_limiter_lock().assign_pids(&pids);
-                    self.tracked_pids = pids;
+                    self.telemetry.tracked_pids = pids;
                 }
             }
             return;
         }
 
+        if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
+            self.refresh_chrome_process_pids(&*chrome_wv);
+        }
         let hibernated = self.tabs.iter().filter(|t| t.is_hibernated).count();
         let active = self.tabs.len().saturating_sub(hibernated);
         let blocked = self
@@ -235,14 +256,16 @@ impl super::BrowserEngine {
             .hibernation_lock()
             .estimate_savings(hibernated, blocked);
         let (roles, tab_map) = self.collect_webview_roles();
+        self.telemetry.tab_pid_cache.update_from_tab_map(&tab_map);
         let pids: Vec<u32> = roles.keys().copied().collect();
         if !pids.is_empty() {
             self.cpu_limiter_lock().assign_pids(&pids);
-            self.tracked_pids = pids;
+            self.telemetry.tracked_pids = pids;
         }
 
         let _ = self
-            .telemetry_tx
+            .telemetry
+            .tx
             .send(TelemetryJob::Collect(TelemetryCollectJob {
                 window_id: self.window_id,
                 roles,
@@ -258,11 +281,14 @@ impl super::BrowserEngine {
     pub fn on_metrics_ready(&mut self, metrics: SystemMetrics, window: &tao::window::Window) {
         let pids: Vec<u32> = metrics.processes.iter().map(|p| p.pid).collect();
         if !pids.is_empty() {
-            self.tracked_pids = pids;
+            self.telemetry.tracked_pids = pids;
         }
+        self.telemetry
+            .tab_pid_cache
+            .update_from_metrics(&metrics.processes);
 
         let tab_deltas = collect_tab_metric_deltas(&mut self.tabs, &metrics.processes);
-        if self.renderer_telemetry_active && !tab_deltas.is_empty() {
+        if self.telemetry.renderer_active && !tab_deltas.is_empty() {
             self.emit(
                 "event:tab-metrics-updated",
                 serde_json::Value::Object(tab_deltas),
@@ -270,8 +296,8 @@ impl super::BrowserEngine {
         }
 
         let current_ram_mb = metrics.total_memory_mb;
-        self.latest_metrics = metrics.clone();
-        if self.renderer_telemetry_active {
+        self.telemetry.latest_metrics = metrics.clone();
+        if self.telemetry.renderer_active {
             self.emit("event:metrics-updated", serde_json::json!(metrics));
         }
 
@@ -282,9 +308,9 @@ impl super::BrowserEngine {
         };
         if ram_limit_enabled
             && current_ram_mb > ram_limit_mb
-            && self.last_ram_enforce.elapsed() >= Duration::from_secs(5)
+            && self.telemetry.last_ram_enforce.elapsed() >= Duration::from_secs(5)
         {
-            self.last_ram_enforce = Instant::now();
+            self.telemetry.last_ram_enforce = Instant::now();
             self.enforce_ram_limit(current_ram_mb, ram_limit_mb, ram_hard_limit, window);
         }
     }

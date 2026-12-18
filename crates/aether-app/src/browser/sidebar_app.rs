@@ -82,15 +82,15 @@ impl BrowserEngine {
     ) -> (ChromeLayoutInsets, Option<Rect>) {
         compute_effective_insets_and_sidebar_bounds(
             self.insets,
-            self.sidebar_open,
-            self.sidebar_panel_width,
+            self.sidebar.open,
+            self.sidebar.panel_width,
             logical_w,
             logical_h,
         )
     }
 
     pub(super) fn hide_sidebar_webview(&self) {
-        if let Some(ref swv) = self.sidebar_webview {
+        if let Some(ref swv) = self.sidebar.webview {
             #[cfg(target_os = "windows")]
             {
                 let _ = swv.set_visible(false);
@@ -103,7 +103,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn close_sidebar_webview_on_shutdown(&mut self) {
-        if let Some(swv) = self.sidebar_webview.take() {
+        if let Some(swv) = self.sidebar.webview.take() {
             let hook_id = swv.id().to_string();
             webview2_hooks::invalidate_webview_region_cache(&swv);
             webview2_hooks::security_cert::clear_tab_cert_scope(&hook_id);
@@ -111,8 +111,8 @@ impl BrowserEngine {
             webview2_hooks::close_webview(&swv);
             drop(swv);
         }
-        self.sidebar_open = false;
-        self.sidebar_proxy_port = 0;
+        self.sidebar.open = false;
+        self.sidebar.proxy_port = 0;
     }
 
     pub(super) fn reconcile_sidebar_tunnel_env(
@@ -121,7 +121,7 @@ impl BrowserEngine {
         proxy_port: u16,
         window: &Window,
     ) {
-        if self.sidebar_webview.is_none() {
+        if self.sidebar.webview.is_none() {
             return;
         }
         let target = resolve_tunnel_env_target(mode, proxy_port);
@@ -131,7 +131,8 @@ impl BrowserEngine {
         }
         #[cfg(target_os = "windows")]
         let (cur_tunneled, cur_private) = self
-            .sidebar_webview
+            .sidebar
+            .webview
             .as_ref()
             .map(|swv| (swv.is_tunneled(), swv.is_private()))
             .unwrap_or((false, false));
@@ -141,7 +142,7 @@ impl BrowserEngine {
         let force_private = self.is_tor_ephemeral_private_active();
         if !tab_needs_env_migration(
             cur_tunneled,
-            self.sidebar_proxy_port,
+            self.sidebar.proxy_port,
             cur_private,
             force_private,
             target,
@@ -150,8 +151,8 @@ impl BrowserEngine {
         }
 
         self.close_sidebar_webview_preserving_state();
-        if self.sidebar_open {
-            if let Some(url) = self.sidebar_app_url.clone() {
+        if self.sidebar.open {
+            if let Some(url) = self.sidebar.app_url.clone() {
                 let _ = self.ensure_sidebar_webview(&url, window);
                 self.layout_webviews(window);
             }
@@ -159,7 +160,7 @@ impl BrowserEngine {
     }
 
     fn close_sidebar_webview_preserving_state(&mut self) {
-        if let Some(swv) = self.sidebar_webview.take() {
+        if let Some(swv) = self.sidebar.webview.take() {
             let hook_id = swv.id().to_string();
             webview2_hooks::invalidate_webview_region_cache(&swv);
             webview2_hooks::security_cert::clear_tab_cert_scope(&hook_id);
@@ -167,7 +168,7 @@ impl BrowserEngine {
             webview2_hooks::close_webview(&swv);
             drop(swv);
         }
-        self.sidebar_proxy_port = 0;
+        self.sidebar.proxy_port = 0;
     }
 
     fn ensure_sidebar_webview(&mut self, url: &str, window: &Window) -> Result<(), String> {
@@ -180,7 +181,7 @@ impl BrowserEngine {
             }
         };
 
-        if let Some(ref swv) = self.sidebar_webview {
+        if let Some(ref swv) = self.sidebar.webview {
             #[cfg(target_os = "windows")]
             swv.load_url(url)?;
             #[cfg(not(target_os = "windows"))]
@@ -198,9 +199,9 @@ impl BrowserEngine {
         let size = window.inner_size().to_logical::<i32>(eff_scale);
         let (_, sidebar_rect) = self.effective_insets_and_sidebar_bounds(size.width, size.height);
         let rect = sidebar_rect.unwrap_or(Rect {
-            x: (size.width - self.sidebar_panel_width).max(0),
+            x: (size.width - self.sidebar.panel_width).max(0),
             y: self.insets.top,
-            width: clamp_sidebar_width(self.sidebar_panel_width),
+            width: clamp_sidebar_width(self.sidebar.panel_width),
             height: (size.height - self.insets.top - self.insets.bottom).max(1),
         });
 
@@ -263,23 +264,23 @@ impl BrowserEngine {
             runtime.permissions_map.clone(),
             is_private,
         );
-        let active_theme = self.effective_theme_for_workspace(&self.active_workspace_id);
+        let active_theme = self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
         webview2_hooks::set_preferred_color_scheme(&created, &active_theme);
 
         #[cfg(target_os = "windows")]
         created.load_url(url)?;
 
-        self.sidebar_webview = Some(created);
-        self.sidebar_proxy_port = active_port;
+        self.sidebar.webview = Some(created);
+        self.sidebar.proxy_port = active_port;
         Ok(())
     }
 
     pub(super) fn sidebar_state_payload(&self) -> Value {
         json!({
-            "open": self.sidebar_open,
-            "appId": self.sidebar_app_id,
-            "url": self.sidebar_app_url,
-            "width": self.sidebar_panel_width,
+            "open": self.sidebar.open,
+            "appId": self.sidebar.app_id,
+            "url": self.sidebar.app_url,
+            "width": self.sidebar.panel_width,
         })
     }
 
@@ -314,13 +315,13 @@ impl BrowserEngine {
                     return Some(Err("Sidebar URL blocked by Aether Shield".to_string()));
                 };
                 if let Some(w) = first.and_then(|v| v.get("width")).and_then(|v| v.as_i64()) {
-                    self.sidebar_panel_width = clamp_sidebar_width(w as i32);
+                    self.sidebar.panel_width = clamp_sidebar_width(w as i32);
                 }
-                self.sidebar_open = true;
-                self.sidebar_app_id = Some(app_id);
-                self.sidebar_app_url = Some(clean_url.clone());
+                self.sidebar.open = true;
+                self.sidebar.app_id = Some(app_id);
+                self.sidebar.app_url = Some(clean_url.clone());
                 if let Err(err) = self.ensure_sidebar_webview(&clean_url, window) {
-                    self.sidebar_open = false;
+                    self.sidebar.open = false;
                     self.layout_webviews(window);
                     return Some(Err(err));
                 }
@@ -330,7 +331,7 @@ impl BrowserEngine {
                 Ok(payload)
             }
             "sidebar:close-app" => {
-                self.sidebar_open = false;
+                self.sidebar.open = false;
                 self.hide_sidebar_webview();
                 self.layout_webviews(window);
                 let payload = self.sidebar_state_payload();
@@ -347,8 +348,8 @@ impl BrowserEngine {
                     .ok_or_else(|| "Missing sidebar width".to_string());
                 match requested {
                     Ok(w) => {
-                        self.sidebar_panel_width = clamp_sidebar_width(w as i32);
-                        if self.sidebar_open {
+                        self.sidebar.panel_width = clamp_sidebar_width(w as i32);
+                        if self.sidebar.open {
                             self.layout_webviews(window);
                         }
                         let payload = self.sidebar_state_payload();
@@ -370,11 +371,11 @@ impl BrowserEngine {
                 let Some(clean_url) = self.sanitize_and_validate_url(validated_url) else {
                     return Some(Err("Sidebar URL blocked by Aether Shield".to_string()));
                 };
-                self.sidebar_app_url = Some(clean_url.clone());
+                self.sidebar.app_url = Some(clean_url.clone());
                 if let Err(err) = self.ensure_sidebar_webview(&clean_url, window) {
                     return Some(Err(err));
                 }
-                if self.sidebar_open {
+                if self.sidebar.open {
                     self.layout_webviews(window);
                 }
                 let payload = self.sidebar_state_payload();

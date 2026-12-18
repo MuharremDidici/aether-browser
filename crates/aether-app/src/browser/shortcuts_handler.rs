@@ -23,24 +23,24 @@ impl BrowserEngine {
                 }
             }
             "tools.devTools" => {
-                if let Some(id) = self.active_tab_id.clone() {
-                    if let Some(wv) = self.tab_webviews.get(&id) {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                         webview2_hooks::toggle_devtools(wv);
                     }
                 }
             }
             "nav.reload" | "nav.hardReload" => {
                 let hard = shortcut_id == "nav.hardReload";
-                if let Some(id) = self.active_tab_id.clone() {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         if tab.is_suspended {
                             tab.is_suspended = false;
-                            if let Some(wv) = self.tab_webviews.get(&id) {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                                 webview2_hooks::resume_webview(wv);
                             }
                         }
                     }
-                    if let Some(wv) = self.tab_webviews.get(&id) {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                         webview2_hooks::reload(wv, hard);
                     } else {
                         self.wake_tab(&id, window);
@@ -48,30 +48,31 @@ impl BrowserEngine {
                 }
             }
             "nav.back" => {
-                if let Some(id) = self.active_tab_id.clone() {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
                     self.go_back_tab(&id, window);
                 }
             }
             "nav.forward" => {
-                if let Some(id) = self.active_tab_id.clone() {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
                     self.go_forward_tab(&id, window);
                 }
             }
             "nav.home" => {
-                if let Some(id) = self.active_tab_id.clone() {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
                     let home = self.storage_lock().settings().homepage_url;
                     self.navigate(&id, &home, window);
                 }
             }
             "tools.print" => {
-                if let Some(id) = self.active_tab_id.clone() {
-                    if let Some(wv) = self.tab_webviews.get(&id) {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                         let _ = wv.evaluate_script("window.print()");
                     }
                 }
             }
             "tools.viewSource" => {
                 if let Some(tab) = self
+                    .tab_state
                     .active_tab_id
                     .as_deref()
                     .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -95,7 +96,7 @@ impl BrowserEngine {
                 }
             }
             "view.zoomIn" | "view.zoomOut" | "view.zoomReset" => {
-                if let Some(id) = self.active_tab_id.clone() {
+                if let Some(id) = self.tab_state.active_tab_id.clone() {
                     let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         let next = match shortcut_id {
                             "view.zoomIn" => (tab.zoom_factor + 0.1).min(3.0),
@@ -109,7 +110,7 @@ impl BrowserEngine {
                         None
                     };
                     if let Some((url, is_private, rounded)) = tab_info {
-                        if let Some(wv) = self.tab_webviews.get(&id) {
+                        if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                             webview2_hooks::set_zoom_factor(wv, rounded);
                         }
                         let forgetful_domains = if is_private {

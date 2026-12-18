@@ -194,7 +194,7 @@ impl BrowserEngine {
         FullscreenTransitionState {
             html_fullscreen: self.html_fullscreen,
             f11_fullscreen: self.f11_fullscreen,
-            was_maximized_before_fullscreen: self.was_maximized_before_fullscreen,
+            was_maximized_before_fullscreen: self.chrome.was_maximized_before_fullscreen,
         }
     }
 
@@ -202,7 +202,7 @@ impl BrowserEngine {
     fn apply_fullscreen_state(&mut self, state: FullscreenTransitionState) {
         self.html_fullscreen = state.html_fullscreen;
         self.f11_fullscreen = state.f11_fullscreen;
-        self.was_maximized_before_fullscreen = state.was_maximized_before_fullscreen;
+        self.chrome.was_maximized_before_fullscreen = state.was_maximized_before_fullscreen;
     }
 
     pub(super) fn enter_borderless_fullscreen(&mut self, window: &Window) {
@@ -229,8 +229,8 @@ impl BrowserEngine {
             st.toggle(window.is_maximized(), window.fullscreen().is_some());
         self.apply_fullscreen_state(st);
         if exit_html_doc {
-            if let Some(active_id) = self.active_tab_id.clone() {
-                if let Some(wv) = self.tab_webviews.get(&active_id) {
+            if let Some(active_id) = self.tab_state.active_tab_id.clone() {
+                if let Some(wv) = self.tab_state.tab_webviews.get(&active_id) {
                     let _ = wv.evaluate_script(
                         "if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }",
                     );
@@ -262,8 +262,8 @@ impl BrowserEngine {
             return;
         }
         self.apply_fullscreen_state(st);
-        if let Some(active_id) = self.active_tab_id.clone() {
-            if let Some(wv) = self.tab_webviews.get(&active_id) {
+        if let Some(active_id) = self.tab_state.active_tab_id.clone() {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&active_id) {
                 let _ = wv.evaluate_script(
                     "if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); }",
                 );
@@ -286,7 +286,9 @@ impl BrowserEngine {
         is_fullscreen: bool,
         window: &Window,
     ) {
-        if self.active_tab_id.as_deref() != Some(&tab_id) || self.html_fullscreen == is_fullscreen {
+        if self.tab_state.active_tab_id.as_deref() != Some(&tab_id)
+            || self.html_fullscreen == is_fullscreen
+        {
             return;
         }
         let mut st = self.fullscreen_state();
@@ -298,7 +300,8 @@ impl BrowserEngine {
         self.apply_fullscreen_state(st);
 
         if is_fullscreen {
-            self.overlay_cutouts
+            self.chrome
+                .overlay_cutouts
                 .retain(|r| r.persistent || r.kind.as_deref() == Some("persistent"));
             self.overlay_interactive = false;
             self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
@@ -316,8 +319,9 @@ impl BrowserEngine {
         }
         if !self.overlay_visible && !self.overlay_interactive {
             let already_focused = is_fullscreen
-                && self.focus_owner.get() == FocusOwner::ContentTab
+                && self.chrome.focus_owner.get() == FocusOwner::ContentTab
                 && self
+                    .tab_state
                     .tab_webviews
                     .get(&tab_id)
                     .is_some_and(webview2_hooks::is_webview_focused);
@@ -350,7 +354,8 @@ impl BrowserEngine {
                         .find(|t| t.id == req_l)
                         .map(|t| t.id.clone())
                 } else {
-                    self.active_tab_id
+                    self.tab_state
+                        .active_tab_id
                         .as_ref()
                         .filter(|id| self.tabs.iter().any(|t| t.id == **id))
                         .cloned()
@@ -360,9 +365,9 @@ impl BrowserEngine {
                 };
                 let (left_ws, left_private, fallback_right) = resolve_split_fallback_right(
                     &self.tabs,
-                    &self.workspaces,
+                    &self.tab_state.workspaces,
                     Some(&left_id),
-                    &self.active_workspace_id,
+                    &self.tab_state.active_workspace_id,
                 );
                 let requested_right = args
                     .get(1)
@@ -390,38 +395,39 @@ impl BrowserEngine {
                         .find(|t| t.id == *id)
                         .map(|t| t.is_hibernated || t.is_suspended)
                         .unwrap_or(false)
-                        || self.pending_env_migration_tabs.contains(id);
+                        || self.tab_state.pending_env_migration_tabs.contains(id);
                     if needs_wake {
                         self.wake_tab(id, window);
                     }
                 }
-                let active_pane = if self.active_tab_id.as_deref() == Some(right_id.as_str()) {
-                    "right".into()
-                } else {
-                    "left".into()
-                };
+                let active_pane =
+                    if self.tab_state.active_tab_id.as_deref() == Some(right_id.as_str()) {
+                        "right".into()
+                    } else {
+                        "left".into()
+                    };
                 let enabled = validate_split_pair(&self.tabs, &left_id, &right_id);
                 let selected_tab_id = if active_pane == "right" {
                     right_id.clone()
                 } else {
                     left_id.clone()
                 };
-                self.split_view = SplitViewState {
+                self.tab_state.split_view = SplitViewState {
                     enabled,
                     left_tab_id: Some(left_id),
                     right_tab_id: Some(right_id),
                     active_pane,
-                    ratio: self.split_view.ratio,
+                    ratio: self.tab_state.split_view.ratio,
                 };
                 if enabled {
                     let now = now_millis();
                     super::stamp_outgoing_active_tab(
                         &mut self.tabs,
-                        self.active_tab_id.as_deref(),
+                        self.tab_state.active_tab_id.as_deref(),
                         &selected_tab_id,
                         now,
                     );
-                    self.active_tab_id = Some(selected_tab_id.clone());
+                    self.tab_state.active_tab_id = Some(selected_tab_id.clone());
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == selected_tab_id) {
                         t.last_active_at = now;
                     }
@@ -432,54 +438,57 @@ impl BrowserEngine {
                 }
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
-                self.emit("event:split-view-updated", json!(self.split_view));
-                Ok(json!(self.split_view))
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                Ok(json!(self.tab_state.split_view))
             }
             "split:disable" => {
-                self.split_view = SplitViewState {
+                self.tab_state.split_view = SplitViewState {
                     enabled: false,
                     left_tab_id: None,
                     right_tab_id: None,
                     active_pane: "left".into(),
-                    ratio: self.split_view.ratio,
+                    ratio: self.tab_state.split_view.ratio,
                 };
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
-                self.emit("event:split-view-updated", json!(self.split_view));
-                Ok(json!(self.split_view))
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                Ok(json!(self.tab_state.split_view))
             }
             "split:set-ratio" => {
                 let r = args.first().and_then(|v| v.as_f64()).unwrap_or(0.5);
-                self.split_view.ratio = r.clamp(0.2, 0.8);
+                self.tab_state.split_view.ratio = r.clamp(0.2, 0.8);
                 self.layout_webviews(window);
-                self.emit("event:split-view-updated", json!(self.split_view));
-                Ok(json!(self.split_view))
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                Ok(json!(self.tab_state.split_view))
             }
             "split:swap" => {
-                swap_split_panes(&mut self.split_view, self.active_tab_id.as_deref());
+                swap_split_panes(
+                    &mut self.tab_state.split_view,
+                    self.tab_state.active_tab_id.as_deref(),
+                );
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
-                self.emit("event:split-view-updated", json!(self.split_view));
-                Ok(json!(self.split_view))
+                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+                Ok(json!(self.tab_state.split_view))
             }
             "split:set-active-pane" => {
                 let pane = arg_str(args, 0);
                 if pane == "left" || pane == "right" {
-                    self.split_view.active_pane = pane.clone();
+                    self.tab_state.split_view.active_pane = pane.clone();
                     let next_active = if pane == "left" {
-                        self.split_view.left_tab_id.clone()
+                        self.tab_state.split_view.left_tab_id.clone()
                     } else {
-                        self.split_view.right_tab_id.clone()
+                        self.tab_state.split_view.right_tab_id.clone()
                     };
                     if let Some(id) = next_active {
                         let now = now_millis();
                         super::stamp_outgoing_active_tab(
                             &mut self.tabs,
-                            self.active_tab_id.as_deref(),
+                            self.tab_state.active_tab_id.as_deref(),
                             &id,
                             now,
                         );
-                        self.active_tab_id = Some(id.clone());
+                        self.tab_state.active_tab_id = Some(id.clone());
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                             t.last_active_at = now;
                         }
@@ -487,9 +496,9 @@ impl BrowserEngine {
                         self.emit_tabs_now();
                         self.emit_autofill_state_for_active_tab(false);
                     }
-                    self.emit("event:split-view-updated", json!(self.split_view));
+                    self.emit("event:split-view-updated", json!(self.tab_state.split_view));
                 }
-                Ok(json!(self.split_view))
+                Ok(json!(self.tab_state.split_view))
             }
             _ => return None,
         })

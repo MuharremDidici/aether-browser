@@ -162,6 +162,40 @@ impl BrowserEngine {
         }
     }
 
+    pub(super) fn tunnel_status_payload(&self) -> Value {
+        let cfg = self.storage_lock().settings_ref().tunnel.clone();
+        if let Some(ref tunnel) = self.tunnel {
+            enrich_tunnel_status_with_config(&tunnel.status(), &cfg)
+        } else {
+            let shield = self.storage_lock().settings_ref().shield.clone();
+            enrich_tunnel_status_with_config(
+                &TunnelStatus {
+                    mode: TunnelMode::Off,
+                    state: TunnelConnectionState::Off,
+                    proxy_port: 0,
+                    tor_bootstrap_percent: 0,
+                    tor_status_text: "Unavailable".into(),
+                    active_connections: 0,
+                    bytes_proxied: 0,
+                    doh_provider: shield.doh_provider,
+                    last_error: Some("Tunnel engine is unavailable".into()),
+                    doh_enabled: shield.doh_enabled,
+                    doh_custom_url: shield.doh_custom_url,
+                    doh_queries_total: 0,
+                    doh_cache_hits: 0,
+                    doh_last_latency_ms: None,
+                    blocked_leaks: 0,
+                    tor_circuit_generation: 0,
+                    tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
+                    dpi_active: false,
+                    tor_exit_country: String::new(),
+                    custom_proxy_display: String::new(),
+                },
+                &cfg,
+            )
+        }
+    }
+
     pub(super) fn handle_ipc_tunnel(
         &mut self,
         channel: &str,
@@ -169,39 +203,7 @@ impl BrowserEngine {
         window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
-            "tunnel:get-status" => {
-                let cfg = self.storage_lock().settings_ref().tunnel.clone();
-                if let Some(ref tunnel) = self.tunnel {
-                    Ok(enrich_tunnel_status_with_config(&tunnel.status(), &cfg))
-                } else {
-                    let shield = self.storage_lock().settings_ref().shield.clone();
-                    Ok(enrich_tunnel_status_with_config(
-                        &TunnelStatus {
-                            mode: TunnelMode::Off,
-                            state: TunnelConnectionState::Off,
-                            proxy_port: 0,
-                            tor_bootstrap_percent: 0,
-                            tor_status_text: "Unavailable".into(),
-                            active_connections: 0,
-                            bytes_proxied: 0,
-                            doh_provider: shield.doh_provider,
-                            last_error: Some("Tunnel engine is unavailable".into()),
-                            doh_enabled: shield.doh_enabled,
-                            doh_custom_url: shield.doh_custom_url,
-                            doh_queries_total: 0,
-                            doh_cache_hits: 0,
-                            doh_last_latency_ms: None,
-                            blocked_leaks: 0,
-                            tor_circuit_generation: 0,
-                            tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
-                            dpi_active: false,
-                            tor_exit_country: String::new(),
-                            custom_proxy_display: String::new(),
-                        },
-                        &cfg,
-                    ))
-                }
-            }
+            "tunnel:get-status" => Ok(self.tunnel_status_payload()),
             "tunnel:get-config" => {
                 let cfg = self
                     .storage_lock()

@@ -4,8 +4,175 @@
 use super::forgetful::normalize_domain_host;
 use super::ipc_vault::extract_origin_strict;
 use crate::webview2_hooks::ProcessExtendedInfo;
+use aether_core::models::ProcessMetric;
 use aether_core::telemetry::ProcessRole;
 use std::collections::{HashMap, HashSet};
+
+/// Lightweight PID -> tab attribution cache updated on tab lifecycle events
+/// (independent of whether the Telemetry UI or RAM limiter is active) so EcoQoS
+/// throttling and background working-set trimming run during default browsing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TabPidCache {
+    pid_to_tab: HashMap<u32, String>,
+    eco_qos_pids: HashSet<u32>,
+}
+
+impl TabPidCache {
+    /// Replaces the PID -> tab mapping from a fresh `collect_webview_roles()` pass.
+    pub(crate) fn update_from_tab_map(&mut self, tab_map: &HashMap<u32, (String, String)>) {
+        self.pid_to_tab.clear();
+        for (&pid, (tab_id, _)) in tab_map {
+            if pid > 0 && !tab_id.is_empty() {
+                self.pid_to_tab.insert(pid, tab_id.clone());
+            }
+        }
+        self.eco_qos_pids
+            .retain(|pid| self.pid_to_tab.contains_key(pid));
+    }
+
+    /// Merges renderer PIDs reported by a full `SystemMetrics` collection.
+    pub(crate) fn update_from_metrics(&mut self, processes: &[ProcessMetric]) {
+        for p in processes {
+            if p.pid > 0 && p.proc_type == "Renderer" {
+                if let Some(ref tid) = p.tab_id {
+                    if !tid.is_empty() {
+                        self.pid_to_tab.insert(p.pid, tid.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_tab(&self, tab_id: &str) -> bool {
+        self.pid_to_tab.values().any(|tid| tid == tab_id)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pid_to_tab.is_empty()
+    }
+
+    pub(crate) fn has_eco_qos_pids(&self) -> bool {
+        !self.eco_qos_pids.is_empty()
+    }
+
+    /// Removes a destroyed/hibernated tab from the attribution cache and returns
+    /// any renderer PIDs that were previously attributed exclusively to it.
+    pub(crate) fn remove_tab(&mut self, tab_id: &str) -> Vec<u32> {
+        let mut removed = Vec::new();
+        self.pid_to_tab.retain(|&pid, tid| {
+            if tid == tab_id {
+                removed.push(pid);
+                false
+            } else {
+                true
+            }
+        });
+        for pid in &removed {
+            self.eco_qos_pids.remove(pid);
+        }
+        removed
+    }
+
+    pub(crate) fn mark_eco_qos(&mut self, pid: u32, enabled: bool) {
+        if pid == 0 {
+            return;
+        }
+        if enabled {
+            self.eco_qos_pids.insert(pid);
+        } else {
+            self.eco_qos_pids.remove(&pid);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_eco_qos(&self, pid: u32) -> bool {
+        self.eco_qos_pids.contains(&pid)
+    }
+
+    /// Returns all renderer PIDs currently attributed to `tab_id` (combining the
+    /// lightweight cache and optional `fallback_metrics`), used when clearing EcoQoS
+    /// upon activating or resuming a tab.
+    pub(crate) fn pids_for_tab(
+        &self,
+        tab_id: &str,
+        fallback_metrics: &[ProcessMetric],
+    ) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for (&pid, tid) in &self.pid_to_tab {
+            if tid == tab_id && seen.insert(pid) {
+                out.push(pid);
+            }
+        }
+        for p in fallback_metrics {
+            if p.pid > 0
+                && p.proc_type == "Renderer"
+                && p.tab_id.as_deref() == Some(tab_id)
+                && seen.insert(p.pid)
+            {
+                out.push(p.pid);
+            }
+        }
+        out
+    }
+
+    /// Selects background renderer PIDs safe to EcoQoS-throttle or memory-trim,
+    /// excluding any PID hosting a currently visible tab (including shared renderers).
+    pub(crate) fn select_target_pids(
+        &self,
+        visible_tab_ids: &[String],
+        target_tab_id: Option<&str>,
+        fallback_metrics: &[ProcessMetric],
+    ) -> Vec<u32> {
+        let mut visible_pids: HashSet<u32> = HashSet::new();
+        for (&pid, tid) in &self.pid_to_tab {
+            if visible_tab_ids.iter().any(|v| v == tid) {
+                visible_pids.insert(pid);
+            }
+        }
+        for p in fallback_metrics {
+            if p.tab_id
+                .as_deref()
+                .is_some_and(|tid| visible_tab_ids.iter().any(|v| v == tid))
+            {
+                visible_pids.insert(p.pid);
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for (&pid, tid) in &self.pid_to_tab {
+            if visible_pids.contains(&pid) {
+                continue;
+            }
+            let matches = match target_tab_id {
+                Some(target) => tid == target,
+                None => !visible_tab_ids.iter().any(|v| v == tid),
+            };
+            if matches && seen.insert(pid) {
+                out.push(pid);
+            }
+        }
+        for p in fallback_metrics {
+            if p.pid == 0 || visible_pids.contains(&p.pid) {
+                continue;
+            }
+            let matches = match target_tab_id {
+                Some(target) => p.proc_type == "Renderer" && p.tab_id.as_deref() == Some(target),
+                None => {
+                    p.proc_type == "Renderer"
+                        && p.tab_id
+                            .as_deref()
+                            .is_some_and(|tid| !visible_tab_ids.iter().any(|v| v == tid))
+                }
+            };
+            if matches && seen.insert(p.pid) {
+                out.push(p.pid);
+            }
+        }
+        out
+    }
+}
 
 /// Lightweight snapshot of an open tab for renderer process attribution.
 #[derive(Debug, Clone)]
@@ -230,6 +397,24 @@ pub fn attribute_renderers_to_tabs(
 }
 
 impl super::BrowserEngine {
+    /// Refreshes the lightweight PID -> tab attribution cache from live WebView2
+    /// environments without requiring the Telemetry UI or RAM limiter to be enabled.
+    pub(super) fn refresh_tab_pid_cache(&mut self) {
+        if self.tab_state.tab_webviews.is_empty() {
+            self.telemetry
+                .tab_pid_cache
+                .update_from_tab_map(&HashMap::new());
+            return;
+        }
+        if self.telemetry.chrome_process_pids.is_empty() {
+            if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
+                self.refresh_chrome_process_pids(&*chrome_wv);
+            }
+        }
+        let (_, tab_map) = self.collect_webview_roles();
+        self.telemetry.tab_pid_cache.update_from_tab_map(&tab_map);
+    }
+
     pub(super) fn collect_webview_roles(
         &self,
     ) -> (
@@ -249,16 +434,16 @@ impl super::BrowserEngine {
                 url: t.url.clone(),
                 workspace_id: t.workspace_id.clone(),
                 is_private: t.is_private,
-                is_active: self.active_tab_id.as_deref() == Some(t.id.as_str()),
+                is_active: self.tab_state.active_tab_id.as_deref() == Some(t.id.as_str()),
             })
             .collect();
 
-        for (tid, wv) in &self.tab_webviews {
+        for (tid, wv) in &self.tab_state.tab_webviews {
             let tab_meta = self.tabs.iter().find(|t| &t.id == tid);
             let is_private = tab_meta.map(|t| t.is_private).unwrap_or(false);
             let ws_id = tab_meta
                 .map(|t| t.workspace_id.clone())
-                .unwrap_or_else(|| self.active_workspace_id.clone());
+                .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
             let ws_part = if is_private {
                 "private:ephemeral".to_string()
             } else {
@@ -288,7 +473,7 @@ impl super::BrowserEngine {
 
         // Always query chrome_webview's extended infos even when 0 web tabs are open (or when
         // all web tabs run in the Tunneled env) so direct_env roles stay populated.
-        if let Some(ref chrome_wv) = self.chrome_webview {
+        if let Some(ref chrome_wv) = self.chrome.chrome_webview {
             let should_query = match crate::webview2_hooks::get_webview_env_key(&**chrome_wv) {
                 Some(env_key) => seen_envs.insert(env_key),
                 None => batches.is_empty(),
@@ -306,7 +491,7 @@ impl super::BrowserEngine {
         }
 
         crate::webview2_hooks::prune_extended_cache(&seen_envs);
-        attribute_renderers_to_tabs(&self.chrome_process_pids, &candidates, &batches)
+        attribute_renderers_to_tabs(&self.telemetry.chrome_process_pids, &candidates, &batches)
     }
 }
 
