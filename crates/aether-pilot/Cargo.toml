@@ -1,0 +1,18 @@
+[package]
+name = "aether-pilot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dual-posture modular AI engine (Pure/Assist/Pilot), AX-Tree perception, 4-layer IPI firewall, HMAC checkpoints, Expeditions, Memory, MCP router, and CSS Boost sanitizer."
+
+[dependencies]
+hmac.workspace = true
+rand.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

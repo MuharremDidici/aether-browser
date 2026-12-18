@@ -1,0 +1,262 @@
+use hmac::{Hmac, Mac};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::collections::HashSet;
+use std::fmt;
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Browser action category classified into Risk Tiers 0–3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ActionKind {
+    /// Read sanitized AX-tree or visible text.
+    ReadDom,
+    /// Scroll viewport.
+    Scroll,
+    /// Navigate within the current origin.
+    NavigateSameOrigin,
+    /// Navigate to a different origin.
+    NavigateCrossOrigin,
+    /// Click a non-submitting UI control (e.g. tab/accordion).
+    ClickSafe,
+    /// Type into a non-sensitive input field.
+    FormInput,
+    /// Submit a form (`<form>` submit or primary action button).
+    FormSubmit,
+    /// Checkout / purchase / payment confirmation.
+    PaymentCheckout,
+    /// Sign-in / OAuth consent / password submit.
+    LoginOAuth,
+    /// Destructive delete/remove operation.
+    DeleteResource,
+    /// Upload local files.
+    FileUpload,
+    /// Download files to disk.
+    FileDownload,
+    /// Access Aether Vault credentials/passkeys.
+    VaultAccess,
+    /// Autonomous external network POST/webhook.
+    ExternalNetworkPost,
+}
+
+/// 4-level risk classification for Pilot actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RiskTier {
+    /// Tier 0: Read-only observation. No confirmation needed.
+    Tier0ReadOnly = 0,
+    /// Tier 1: Low-risk navigation or benign UI interaction.
+    Tier1LowRisk = 1,
+    /// Tier 2: Medium-risk state change (may require soft confirmation).
+    Tier2MediumConfirm = 2,
+    /// Tier 3: Hard Stop — requires privileged local HITL modal + HMAC grant + TOCTOU check.
+    Tier3HardStop = 3,
+}
+
+/// Classifies an [`ActionKind`] into Risk Tiers 0–3.
+pub fn classify_action(kind: ActionKind) -> RiskTier {
+    match kind {
+        ActionKind::ReadDom | ActionKind::Scroll => RiskTier::Tier0ReadOnly,
+        ActionKind::NavigateSameOrigin | ActionKind::ClickSafe => RiskTier::Tier1LowRisk,
+        ActionKind::NavigateCrossOrigin | ActionKind::FormInput => RiskTier::Tier2MediumConfirm,
+        ActionKind::FormSubmit
+        | ActionKind::PaymentCheckout
+        | ActionKind::LoginOAuth
+        | ActionKind::DeleteResource
+        | ActionKind::FileUpload
+        | ActionKind::FileDownload
+        | ActionKind::VaultAccess
+        | ActionKind::ExternalNetworkPost => RiskTier::Tier3HardStop,
+    }
+}
+
+/// Errors produced during checkpoint grant verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckpointError {
+    /// Grant has passed its expiration timestamp.
+    Expired,
+    /// Grant was already consumed (replay prevented).
+    AlreadyConsumed,
+    /// Grant was issued for a different tab ID.
+    TabMismatch,
+    /// Grant was issued for a different action kind.
+    ActionMismatch,
+    /// HMAC-SHA256 signature failed constant-time verification.
+    InvalidSignature,
+    /// Target DOM node changed between prompt approval and execution (TOCTOU swap blocked).
+    ToctouDomNodeChanged,
+}
+
+impl fmt::Display for CheckpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Expired => write!(f, "checkpoint grant expired"),
+            Self::AlreadyConsumed => write!(f, "checkpoint grant already consumed"),
+            Self::TabMismatch => write!(f, "checkpoint grant tab mismatch"),
+            Self::ActionMismatch => write!(f, "checkpoint grant action mismatch"),
+            Self::InvalidSignature => write!(f, "checkpoint grant HMAC signature invalid"),
+            Self::ToctouDomNodeChanged => {
+                write!(f, "TOCTOU check failed: target DOM node hash changed")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CheckpointError {}
+
+/// Single-use cryptographic HITL approval grant signed inside the privileged shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointGrant {
+    /// Unique grant identifier (UUID v4) for replay protection.
+    pub grant_id: String,
+    /// Tab ID bound to this grant.
+    pub tab_id: String,
+    /// Approved action kind.
+    pub action_kind: ActionKind,
+    /// Expected SHA-256 `dom_node_hash` of the target element at approval time.
+    pub expected_dom_node_hash: [u8; 32],
+    /// Unix timestamp (seconds) when approved.
+    pub issued_at_unix: u64,
+    /// Unix timestamp (seconds) when the grant expires.
+    pub expires_at_unix: u64,
+    /// HMAC-SHA256 tag binding all fields above.
+    pub signature: [u8; 32],
+}
+
+/// Privileged shell authority issuing and verifying single-use [`CheckpointGrant`]s.
+pub struct CheckpointAuthority {
+    signing_key: Zeroizing<[u8; 32]>,
+    consumed_grants: HashSet<String>,
+}
+
+impl Default for CheckpointAuthority {
+    fn default() -> Self {
+        Self::new_ephemeral()
+    }
+}
+
+impl CheckpointAuthority {
+    /// Creates an authority with a fresh 256-bit CSPRNG signing key (`Zeroizing`).
+    pub fn new_ephemeral() -> Self {
+        let mut key = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *key);
+        Self {
+            signing_key: key,
+            consumed_grants: HashSet::new(),
+        }
+    }
+
+    /// Creates an authority with an explicit 256-bit key (useful for deterministic tests).
+    pub fn from_key(key: [u8; 32]) -> Self {
+        Self {
+            signing_key: Zeroizing::new(key),
+            consumed_grants: HashSet::new(),
+        }
+    }
+
+    /// Issues a single-use HMAC-SHA256 signed [`CheckpointGrant`].
+    pub fn issue_grant(
+        &self,
+        tab_id: &str,
+        action_kind: ActionKind,
+        expected_dom_node_hash: [u8; 32],
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> CheckpointGrant {
+        let grant_id = Uuid::new_v4().to_string();
+        let expires_at_unix = now_unix.saturating_add(ttl_secs);
+        let signature = self.compute_mac(
+            &grant_id,
+            tab_id,
+            action_kind,
+            &expected_dom_node_hash,
+            now_unix,
+            expires_at_unix,
+        );
+        CheckpointGrant {
+            grant_id,
+            tab_id: tab_id.to_string(),
+            action_kind,
+            expected_dom_node_hash,
+            issued_at_unix: now_unix,
+            expires_at_unix,
+            signature,
+        }
+    }
+
+    /// Verifies signature (`subtle::ConstantTimeEq`), expiry, single-use replay, and TOCTOU DOM hash.
+    pub fn verify_and_consume(
+        &mut self,
+        grant: &CheckpointGrant,
+        expected_tab_id: &str,
+        expected_action: ActionKind,
+        live_dom_node_hash: &[u8; 32],
+        now_unix: u64,
+    ) -> Result<(), CheckpointError> {
+        if self.consumed_grants.contains(&grant.grant_id) {
+            return Err(CheckpointError::AlreadyConsumed);
+        }
+        if now_unix > grant.expires_at_unix {
+            return Err(CheckpointError::Expired);
+        }
+        if grant.tab_id != expected_tab_id {
+            return Err(CheckpointError::TabMismatch);
+        }
+        if grant.action_kind != expected_action {
+            return Err(CheckpointError::ActionMismatch);
+        }
+
+        let expected_mac = self.compute_mac(
+            &grant.grant_id,
+            &grant.tab_id,
+            grant.action_kind,
+            &grant.expected_dom_node_hash,
+            grant.issued_at_unix,
+            grant.expires_at_unix,
+        );
+        if !bool::from(grant.signature.ct_eq(&expected_mac)) {
+            return Err(CheckpointError::InvalidSignature);
+        }
+        if !bool::from(grant.expected_dom_node_hash.ct_eq(live_dom_node_hash)) {
+            return Err(CheckpointError::ToctouDomNodeChanged);
+        }
+
+        self.consumed_grants.insert(grant.grant_id.clone());
+        Ok(())
+    }
+
+    /// Explicitly clears consumed grant history and zeroizes key material on drop.
+    pub fn reset(&mut self) {
+        self.consumed_grants.clear();
+    }
+
+    fn compute_mac(
+        &self,
+        grant_id: &str,
+        tab_id: &str,
+        action_kind: ActionKind,
+        dom_node_hash: &[u8; 32],
+        issued_at_unix: u64,
+        expires_at_unix: u64,
+    ) -> [u8; 32] {
+        let mut mac =
+            HmacSha256::new_from_slice(&*self.signing_key).expect("HMAC accepts 32-byte key");
+        mac.update(b"aether-pilot:checkpoint-grant:v1:");
+        mac.update(grant_id.as_bytes());
+        mac.update(&[0]);
+        mac.update(tab_id.as_bytes());
+        mac.update(&[0]);
+        mac.update(&[classify_action(action_kind) as u8]);
+        let action_tag = serde_json::to_vec(&action_kind).unwrap_or_default();
+        mac.update(&action_tag);
+        mac.update(&[0]);
+        mac.update(dom_node_hash);
+        mac.update(&issued_at_unix.to_le_bytes());
+        mac.update(&expires_at_unix.to_le_bytes());
+        mac.finalize().into_bytes().into()
+    }
+}

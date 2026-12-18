@@ -1,0 +1,13 @@
+[package]
+name = "aether-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust, zero-OS-dependency platform trait contracts, DTOs, and portable in-memory test mocks."
+
+[dependencies]
+serde.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
