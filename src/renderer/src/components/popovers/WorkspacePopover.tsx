@@ -3,17 +3,42 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Fingerprint,
   Layers,
+  Lock,
+  Network,
   Palette,
   Pencil,
   Plus,
   RotateCcw,
+  Route,
   Save,
   Trash2,
+  Unlock,
 } from 'lucide-react';
-import { TAB_GROUP_COLORS } from '@shared/constants';
-import type { SessionSnapshot, TabGroupColor, ThemeMode, Workspace } from '@shared/types';
-import { useApi, useOverlayCore, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  TAB_GROUP_COLORS,
+  createDefaultSpaceRoutingRule,
+  normalizeWorkspaceRouteMode,
+} from '@shared/constants';
+import type {
+  SessionSnapshot,
+  SpaceRouteBehavior,
+  SpaceRouteMatchType,
+  SpaceRouteTestResult,
+  SpaceRoutingRule,
+  TabGroupColor,
+  ThemeMode,
+  Workspace,
+  WorkspaceRouteMode,
+} from '@shared/types';
+import {
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate, formatTime } from '../../utils/format';
 import {
@@ -32,6 +57,15 @@ import {
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
+
+const ROUTE_MODES: ReadonlyArray<{ id: WorkspaceRouteMode; label: string }> = [
+  { id: 'direct', label: 'Direct' },
+  { id: 'doh3-only', label: 'DoH3Only' },
+  { id: 'dpi-ech-bypass', label: 'DpiEchBypass' },
+  { id: 'tor', label: 'Tor' },
+  { id: 'wire-guard', label: 'WireGuard' },
+  { id: 'custom-proxy', label: 'CustomProxy' },
+];
 
 const WORKSPACE_ICONS = [
   'globe',
@@ -239,7 +273,8 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
 
 export const WorkspacePopover: React.FC = () => {
   const api = useApi();
-  const { workspaces, activeWorkspaceId, workspaceTabs, tabs } = useTabsCore();
+  const { settings } = useSettingsCore();
+  const { workspaces, activeWorkspaceId, workspaceTabs, tabs, tabStripScope } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
@@ -263,6 +298,16 @@ export const WorkspacePopover: React.FC = () => {
   const [editStrictIsolation, setEditStrictIsolation] = useState(false);
   const [editThemeOverride, setEditThemeOverride] = useState<ThemeMode | ''>('');
   const [editAccentOverride, setEditAccentOverride] = useState('');
+  const [editRouteMode, setEditRouteMode] = useState<WorkspaceRouteMode>('direct');
+  const [editBiometricLockOnBlur, setEditBiometricLockOnBlur] = useState(false);
+
+  const [routerExpanded, setRouterExpanded] = useState(false);
+  const [ruleTargetWsId, setRuleTargetWsId] = useState<string>('');
+  const [ruleMatchType, setRuleMatchType] = useState<SpaceRouteMatchType>('domain');
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleBehavior, setRuleBehavior] = useState<SpaceRouteBehavior>('switch-and-open');
+  const [testRouteUrl, setTestRouteUrl] = useState('');
+  const [testRouteResult, setTestRouteResult] = useState<SpaceRouteTestResult | null>(null);
 
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [sessionName, setSessionName] = useState('');
@@ -310,6 +355,8 @@ export const WorkspacePopover: React.FC = () => {
     setEditStrictIsolation(Boolean(ws.strictIsolation));
     setEditThemeOverride(ws.themeOverride ?? '');
     setEditAccentOverride(ws.accentOverride ?? '');
+    setEditRouteMode(normalizeWorkspaceRouteMode(ws.routeMode));
+    setEditBiometricLockOnBlur(Boolean(ws.biometricLockOnBlur));
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -325,6 +372,8 @@ export const WorkspacePopover: React.FC = () => {
         ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
         themeOverride: editThemeOverride,
         accentOverride: editAccentOverride,
+        routeMode: editRouteMode,
+        biometricLockOnBlur: editBiometricLockOnBlur,
       });
       setEditingId(null);
       showToast(`${t('common.save')}: ${trimmed}`, 'success');
@@ -378,6 +427,80 @@ export const WorkspacePopover: React.FC = () => {
   };
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
+  const currentStripScope =
+    settings.tabStripScope === 'unified' || tabStripScope === 'unified'
+      ? 'unified'
+      : 'workspace';
+  const effectiveRuleWsId =
+    ruleTargetWsId && workspaces.some((w) => w.id === ruleTargetWsId)
+      ? ruleTargetWsId
+      : activeWorkspaceId;
+  const allRoutingRules: Array<{ workspace: Workspace; rule: SpaceRoutingRule }> = workspaces.flatMap(
+    (w) => (w.routingRules ?? []).map((rule) => ({ workspace: w, rule }))
+  );
+
+  const handleToggleBiometricLock = async (ws: Workspace) => {
+    try {
+      if (ws.lockedByBiometric) {
+        await api.workspaces.unlock?.(ws.id);
+      } else {
+        await api.workspaces.lock?.(ws.id);
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleAddRoutingRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pattern = rulePattern.trim();
+    if (!pattern) return;
+    const targetWs = workspaces.find((w) => w.id === effectiveRuleWsId);
+    if (!targetWs) return;
+    const newRule = createDefaultSpaceRoutingRule(
+      targetWs.id,
+      pattern,
+      ruleMatchType,
+      ruleBehavior
+    );
+    const nextRules = [...(targetWs.routingRules ?? []), newRule];
+    try {
+      if (api.workspaces.setRoutingRules) {
+        await api.workspaces.setRoutingRules(targetWs.id, nextRules);
+      } else {
+        await api.workspaces.update(targetWs.id, { routingRules: nextRules });
+      }
+      setRulePattern('');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleRemoveRoutingRule = async (ws: Workspace, ruleId: string) => {
+    const nextRules = (ws.routingRules ?? []).filter((r) => r.id !== ruleId);
+    try {
+      if (api.workspaces.setRoutingRules) {
+        await api.workspaces.setRoutingRules(ws.id, nextRules);
+      } else {
+        await api.workspaces.update(ws.id, { routingRules: nextRules });
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleTestRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = testRouteUrl.trim();
+    if (!url) return;
+    try {
+      const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+      const res = await api.workspaces.testRoute?.(normalized, activeWorkspaceId);
+      setTestRouteResult(res ?? { action: 'no-match' });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
 
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -605,6 +728,28 @@ export const WorkspacePopover: React.FC = () => {
                         accentOverride={editAccentOverride}
                         onAccentOverrideChange={setEditAccentOverride}
                       />
+                      <label className="block space-y-1">
+                        <span className="text-[11px] font-medium text-chrome-muted">
+                          {t('spaces.routeModeLabel')}
+                        </span>
+                        <select
+                          aria-label={t('spaces.routeModeLabel')}
+                          value={editRouteMode}
+                          onChange={(e) => setEditRouteMode(e.target.value as WorkspaceRouteMode)}
+                          className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+                        >
+                          {ROUTE_MODES.map((rm) => (
+                            <option key={rm.id} value={rm.id}>
+                              {rm.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <Checkbox
+                        checked={editBiometricLockOnBlur}
+                        onChange={setEditBiometricLockOnBlur}
+                        label={t('spaces.lockOnBlur')}
+                      />
                       <div className="flex gap-1.5 pt-0.5">
                         <button
                           type="submit"
@@ -690,6 +835,31 @@ export const WorkspacePopover: React.FC = () => {
                     </button>
 
                     <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        title={
+                          ws.lockedByBiometric
+                            ? t('spaces.biometricUnlock')
+                            : t('spaces.biometricLock')
+                        }
+                        aria-label={`${
+                          ws.lockedByBiometric
+                            ? t('spaces.biometricUnlock')
+                            : t('spaces.biometricLock')
+                        }: ${displayName}`}
+                        onClick={() => void handleToggleBiometricLock(ws)}
+                        className={`btn-ghost w-7 h-7 ${
+                          ws.lockedByBiometric
+                            ? 'text-accent opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
+                        }`}
+                      >
+                        {ws.lockedByBiometric ? (
+                          <Unlock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         title={t('containers.rename')}
@@ -825,6 +995,253 @@ export const WorkspacePopover: React.FC = () => {
                 </div>
               </form>
             )}
+
+            {/* Tab Strip Scope (Active Space Only vs Unified Container Strip) */}
+            <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-surface)]/75 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-chrome">
+                  {t('spaces.stripScopeLabel')}
+                </span>
+                <div
+                  role="group"
+                  aria-label={t('spaces.stripScopeLabel')}
+                  className="inline-flex items-center rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={currentStripScope === 'workspace'}
+                    onClick={() => void api.settings.update({ tabStripScope: 'workspace' })}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                      currentStripScope === 'workspace'
+                        ? 'bg-accent-soft text-accent font-semibold'
+                        : 'text-chrome-muted hover:text-chrome'
+                    }`}
+                  >
+                    {t('spaces.scopeWorkspace')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={currentStripScope === 'unified'}
+                    onClick={() => void api.settings.update({ tabStripScope: 'unified' })}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                      currentStripScope === 'unified'
+                        ? 'bg-accent-soft text-accent font-semibold'
+                        : 'text-chrome-muted hover:text-chrome'
+                    }`}
+                  >
+                    {t('spaces.scopeUnified')}
+                  </button>
+                </div>
+              </div>
+              <p className="text-[10.5px] text-chrome-muted leading-snug">
+                {t('spaces.unifiedPrivacyNote')}
+              </p>
+            </div>
+
+            {/* Active Space Network Lane & Biometric Lock Controls */}
+            {activeWorkspace && (
+              <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-surface)]/75 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome">
+                    <Network className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <span>{t('spaces.routeModeLabel')}</span>
+                  </span>
+                  <select
+                    aria-label={t('spaces.routeModeLabel')}
+                    value={normalizeWorkspaceRouteMode(activeWorkspace.routeMode)}
+                    onChange={(e) =>
+                      void api.workspaces.update(activeWorkspace.id, {
+                        routeMode: e.target.value as WorkspaceRouteMode,
+                      })
+                    }
+                    className="aether-input px-2 py-1 text-[11px]"
+                  >
+                    {ROUTE_MODES.map((rm) => (
+                      <option key={rm.id} value={rm.id}>
+                        {rm.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-chrome/60">
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(activeWorkspace.lockedByBiometric)}
+                    onClick={() => void handleToggleBiometricLock(activeWorkspace)}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-chrome hover:text-accent"
+                  >
+                    <Fingerprint className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <span>
+                      {activeWorkspace.lockedByBiometric
+                        ? t('spaces.biometricUnlock')
+                        : t('spaces.biometricLock')}
+                    </span>
+                  </button>
+                </div>
+
+                <Checkbox
+                  checked={Boolean(activeWorkspace.biometricLockOnBlur)}
+                  onChange={(checked) =>
+                    void api.workspaces.update(activeWorkspace.id, {
+                      biometricLockOnBlur: checked,
+                    })
+                  }
+                  label={t('spaces.lockOnBlur')}
+                />
+              </div>
+            )}
+
+            {/* Collapsible Space Auto-Router & Live URL Tester */}
+            <div className="rounded-[12px] bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={routerExpanded}
+                onClick={() => setRouterExpanded((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Route className="w-3.5 h-3.5 text-accent shrink-0" />
+                  <span className="truncate">{t('router.title')}</span>
+                  {allRoutingRules.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-mono tabular-nums">
+                      {allRoutingRules.length}
+                    </span>
+                  )}
+                </span>
+                {routerExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+                )}
+              </button>
+
+              {routerExpanded && (
+                <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
+                  <p className="text-[10.5px] text-chrome-muted leading-snug">{t('router.desc')}</p>
+                  <p className="text-[10px] text-[var(--aether-tonal-teal)] leading-snug">
+                    {t('router.oauthGuardNote')}
+                  </p>
+
+                  {allRoutingRules.length > 0 && (
+                    <div className="space-y-1">
+                      {allRoutingRules.map(({ workspace: ruleWs, rule }) => (
+                        <div
+                          key={rule.id}
+                          className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono truncate text-chrome">{rule.pattern}</div>
+                            <div className="text-[10px] text-chrome-muted truncate">
+                              {getLocalizedWorkspaceName(ruleWs, t)} · {rule.matchType} · {rule.behavior}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`${t('common.delete')} ${rule.pattern}`}
+                            onClick={() => void handleRemoveRoutingRule(ruleWs, rule.id)}
+                            className="btn-ghost w-6 h-6 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)] shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={(e) => void handleAddRoutingRule(e)} className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        aria-label={t('workspace.title')}
+                        value={effectiveRuleWsId}
+                        onChange={(e) => setRuleTargetWsId(e.target.value)}
+                        className="aether-input px-2 py-1 text-[11px]"
+                      >
+                        {workspaces.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {getLocalizedWorkspaceName(w, t)}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={t('router.matchDomain')}
+                        value={ruleMatchType}
+                        onChange={(e) => setRuleMatchType(e.target.value as SpaceRouteMatchType)}
+                        className="aether-input px-2 py-1 text-[11px]"
+                      >
+                        <option value="domain">{t('router.matchDomain')}</option>
+                        <option value="glob">{t('router.matchGlob')}</option>
+                        <option value="regex">{t('router.matchRegex')}</option>
+                      </select>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        aria-label={t('router.patternPlaceholder')}
+                        value={rulePattern}
+                        onChange={(e) => setRulePattern(e.target.value)}
+                        placeholder={t('router.patternPlaceholder')}
+                        className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+                      />
+                      <select
+                        aria-label={t('router.behaviorSwitch')}
+                        value={ruleBehavior}
+                        onChange={(e) => setRuleBehavior(e.target.value as SpaceRouteBehavior)}
+                        className="aether-input px-2 py-1 text-[11px]"
+                      >
+                        <option value="switch-and-open">{t('router.behaviorSwitch')}</option>
+                        <option value="open-in-background">{t('router.behaviorBackground')}</option>
+                        <option value="ask">{t('router.behaviorAsk')}</option>
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      className="aether-btn-secondary w-full py-1 text-[11px] font-semibold"
+                    >
+                      <Plus className="w-3 h-3 text-accent" />
+                      {t('router.addRule')}
+                    </button>
+                  </form>
+
+                  <form
+                    onSubmit={(e) => void handleTestRoute(e)}
+                    className="pt-1.5 border-t border-chrome/60 space-y-1.5"
+                  >
+                    <div className="flex gap-1.5">
+                      <input
+                        aria-label={t('router.testUrl')}
+                        value={testRouteUrl}
+                        onChange={(e) => setTestRouteUrl(e.target.value)}
+                        placeholder="https://example.com"
+                        className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
+                      />
+                      <button
+                        type="submit"
+                        className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-semibold shrink-0 hover:opacity-90"
+                      >
+                        {t('router.testUrl')}
+                      </button>
+                    </div>
+                    {testRouteResult && (
+                      <div
+                        data-route-test-result="true"
+                        className="px-2 py-1 rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[10.5px] text-chrome-secondary"
+                      >
+                        {testRouteResult.action === 'no-match'
+                          ? t('router.testNoMatch')
+                          : testRouteResult.action === 'bypassed-oauth'
+                            ? t('router.oauthGuardNote')
+                            : `${testRouteResult.action}: ${
+                                getLocalizedWorkspaceName(
+                                  workspaces.find((w) => w.id === testRouteResult.targetWorkspaceId),
+                                  t
+                                )
+                              }`}
+                      </div>
+                    )}
+                  </form>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <div

@@ -29,6 +29,12 @@ pub struct ExtensionManifest {
     pub description: String,
     pub permissions: Vec<String>,
     pub host_permissions: Vec<String>,
+    #[serde(default)]
+    pub icons: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub update_url: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// Live WebView2 extension descriptor queried from `ICoreWebView2Profile7`.
@@ -97,6 +103,212 @@ pub fn strip_crx_header(archive_bytes: &[u8]) -> Result<&[u8], String> {
     } else {
         Ok(archive_bytes)
     }
+}
+
+/// Converts a raw 16-byte CRX ID slice into a 32-character Chromium `a..p` extension ID.
+pub fn chromium_id_from_raw_bytes(bytes16: &[u8]) -> Option<String> {
+    if bytes16.len() < 16 {
+        return None;
+    }
+    let mut out = String::with_capacity(32);
+    for &b in &bytes16[..16] {
+        out.push((b'a' + (b >> 4)) as char);
+        out.push((b'a' + (b & 0x0f)) as char);
+    }
+    Some(out)
+}
+
+/// Computes Chromium's 32-character `a..p` extension ID from a DER SubjectPublicKeyInfo slice.
+pub fn chromium_id_from_public_key(der_public_key: &[u8]) -> Option<String> {
+    use sha2::Digest;
+    if der_public_key.is_empty() {
+        return None;
+    }
+    let digest = sha2::Sha256::digest(der_public_key);
+    chromium_id_from_raw_bytes(&digest[..16])
+}
+
+/// Decodes a standard base64 `manifest.json` `"key"` string and derives its 32-char Chromium ID.
+pub fn chromium_id_from_manifest_key(key_b64: &str) -> Option<String> {
+    let cleaned: String = key_b64
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(4) {
+        return None;
+    }
+    let decode_val = |c: u8| -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let bytes = cleaned.as_bytes();
+    let mut der = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = decode_val(chunk[0])?;
+        let b = decode_val(chunk[1])?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if pad2 && !pad3 {
+            return None;
+        }
+        let c = if pad2 { 0 } else { decode_val(chunk[2])? };
+        let d = if pad3 { 0 } else { decode_val(chunk[3])? };
+        der.push((a << 2) | (b >> 4));
+        if !pad2 {
+            der.push((b << 4) | (c >> 2));
+        }
+        if !pad3 {
+            der.push((c << 6) | d);
+        }
+    }
+    chromium_id_from_public_key(&der)
+}
+
+fn read_protobuf_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() && shift < 64 {
+        let byte = buf[*pos];
+        *pos += 1;
+        val |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(val);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn extract_pb_field_bytes(msg: &[u8], target_field: u64) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < msg.len() {
+        let Some(tag) = read_protobuf_varint(msg, &mut pos) else {
+            break;
+        };
+        let field_num = tag >> 3;
+        let wire_type = tag & 0x07;
+        match wire_type {
+            0 => {
+                if read_protobuf_varint(msg, &mut pos).is_none() {
+                    break;
+                }
+            }
+            1 => {
+                if pos + 8 > msg.len() {
+                    break;
+                }
+                pos += 8;
+            }
+            2 => {
+                let Some(len) = read_protobuf_varint(msg, &mut pos) else {
+                    break;
+                };
+                let Ok(len) = usize::try_from(len) else {
+                    break;
+                };
+                if pos.saturating_add(len) > msg.len() {
+                    break;
+                }
+                let slice = &msg[pos..pos + len];
+                pos += len;
+                if field_num == target_field {
+                    out.push(slice);
+                }
+            }
+            5 => {
+                if pos + 4 > msg.len() {
+                    break;
+                }
+                pos += 4;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Extracts Chromium's deterministic 32-char `a..p` ID from a CRX2 or CRX3 header if present.
+pub fn extract_crx_chromium_id(archive_bytes: &[u8]) -> Option<String> {
+    if archive_bytes.len() < 12 || &archive_bytes[..4] != b"Cr24" {
+        return None;
+    }
+    let version = u32::from_le_bytes([
+        archive_bytes[4],
+        archive_bytes[5],
+        archive_bytes[6],
+        archive_bytes[7],
+    ]);
+    match version {
+        2 => {
+            if archive_bytes.len() < 16 {
+                return None;
+            }
+            let pub_key_len = u32::from_le_bytes([
+                archive_bytes[8],
+                archive_bytes[9],
+                archive_bytes[10],
+                archive_bytes[11],
+            ]) as usize;
+            let end = 16usize.checked_add(pub_key_len)?;
+            let pub_key = archive_bytes.get(16..end)?;
+            chromium_id_from_public_key(pub_key)
+        }
+        3 => {
+            let header_size = u32::from_le_bytes([
+                archive_bytes[8],
+                archive_bytes[9],
+                archive_bytes[10],
+                archive_bytes[11],
+            ]) as usize;
+            let end = 12usize.checked_add(header_size)?;
+            let header = archive_bytes.get(12..end)?;
+            // Prefer cryptographic public_key proof (field 2 = sha256_with_rsa, field 3 = sha256_with_ecdsa).
+            for proof_field in [2u64, 3u64] {
+                for proof in extract_pb_field_bytes(header, proof_field) {
+                    if let Some(pub_key) = extract_pb_field_bytes(proof, 1).into_iter().next() {
+                        if let Some(id) = chromium_id_from_public_key(pub_key) {
+                            return Some(id);
+                        }
+                    }
+                }
+            }
+            // Fallback: SignedData (field 10000) -> crx_id (field 1, 16 bytes).
+            if let Some(signed_hdr) = extract_pb_field_bytes(header, 10000).into_iter().next() {
+                if let Some(crx_id) = extract_pb_field_bytes(signed_hdr, 1).into_iter().next() {
+                    if crx_id.len() == 16 {
+                        return chromium_id_from_raw_bytes(crx_id);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Picks the best icon relative path from a `manifest.json` `"icons"` map (preferring crisp sizes).
+pub fn select_best_extension_icon(
+    icons: &std::collections::BTreeMap<String, String>,
+) -> Option<&str> {
+    for preferred in ["128", "64", "48", "96", "32", "256", "16"] {
+        if let Some(path) = icons.get(preferred).map(String::as_str) {
+            if !path.trim().is_empty() {
+                return Some(path);
+            }
+        }
+    }
+    icons
+        .iter()
+        .max_by_key(|(size, _)| size.trim().parse::<u32>().unwrap_or(0))
+        .map(|(_, path)| path.as_str())
+        .filter(|p| !p.trim().is_empty())
 }
 
 fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, String> {
@@ -434,6 +646,38 @@ pub fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
             .unwrap_or_default()
     };
 
+    let icons = obj
+        .get("icons")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| {
+                    let size = k.trim();
+                    let rel = v.as_str()?.trim();
+                    if size.is_empty() || rel.is_empty() {
+                        None
+                    } else {
+                        Some((size.to_string(), rel.to_string()))
+                    }
+                })
+                .collect::<std::collections::BTreeMap<String, String>>()
+        })
+        .unwrap_or_default();
+
+    let update_url = obj
+        .get("update_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let key = obj
+        .get("key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
     Ok(ExtensionManifest {
         name,
         version,
@@ -441,6 +685,9 @@ pub fn parse_manifest_json(raw: &str) -> Result<ExtensionManifest, String> {
         description,
         permissions: extract_str_vec("permissions"),
         host_permissions: extract_str_vec("host_permissions"),
+        icons,
+        update_url,
+        key,
     })
 }
 
@@ -450,8 +697,8 @@ mod imp {
     use super::BrowserExtensionInfo;
     use std::path::Path;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2BrowserExtension, ICoreWebView2Profile, ICoreWebView2Profile7,
-        ICoreWebView2_13,
+        ICoreWebView2BrowserExtension, ICoreWebView2BrowserExtensionList, ICoreWebView2Profile,
+        ICoreWebView2Profile7, ICoreWebView2_13,
     };
     use webview2_com::{
         take_pwstr, BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
@@ -548,10 +795,96 @@ mod imp {
         }
     }
 
-    /// Enables or disables a loaded extension on `profile` via `ICoreWebView2BrowserExtension::Enable`.
-    pub fn set_browser_extension_enabled_on_profile<F>(
+    /// Lists all extensions registered on `profile` via `ICoreWebView2Profile7::GetBrowserExtensions`.
+    #[allow(dead_code)]
+    pub fn get_browser_extensions_on_profile<F>(profile: &ICoreWebView2Profile, on_done: F)
+    where
+        F: FnOnce(Result<Vec<BrowserExtensionInfo>, String>) + Send + 'static,
+    {
+        let cb_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+        let finish = |res: Result<Vec<BrowserExtensionInfo>, String>| {
+            if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(res);
+            }
+        };
+
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            finish(Err(
+                "ICoreWebView2Profile7 unavailable (WebView2 runtime too old)".to_string(),
+            ));
+            return;
+        };
+
+        let cb_done = std::sync::Arc::clone(&cb_slot);
+        let handler =
+            ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
+                let res = if hr.is_err() {
+                    Err(format!("GetBrowserExtensions failed (hr={hr:?})"))
+                } else if let Some(list) = list {
+                    let mut out = Vec::new();
+                    unsafe {
+                        let mut count = 0u32;
+                        if list.Count(&mut count).is_ok() {
+                            for i in 0..count {
+                                if let Ok(ext) = list.GetValueAtIndex(i) {
+                                    if let Some(info) = read_extension_info(&ext) {
+                                        out.push(info);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(out)
+                } else {
+                    Ok(Vec::new())
+                };
+                if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
+                    cb(res);
+                }
+                Ok(())
+            }));
+
+        if let Err(e) = unsafe { profile7.GetBrowserExtensions(&handler) } {
+            finish(Err(format!("GetBrowserExtensions COM call failed: {e}")));
+        }
+    }
+
+    fn find_extension_match(
+        list: &ICoreWebView2BrowserExtensionList,
+        primary_id: &str,
+        fallback_name: Option<&str>,
+    ) -> Option<ICoreWebView2BrowserExtension> {
+        let mut by_name: Option<ICoreWebView2BrowserExtension> = None;
+        unsafe {
+            let mut count = 0u32;
+            if list.Count(&mut count).is_ok() {
+                for i in 0..count {
+                    if let Ok(ext) = list.GetValueAtIndex(i) {
+                        if let Some(info) = read_extension_info(&ext) {
+                            if info.id == primary_id {
+                                return Some(ext);
+                            }
+                            if by_name.is_none()
+                                && fallback_name.is_some_and(|n| {
+                                    !n.is_empty() && info.name.eq_ignore_ascii_case(n)
+                                })
+                            {
+                                by_name = Some(ext);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        by_name
+    }
+
+    /// Enables or disables a loaded extension on `profile` via `ICoreWebView2BrowserExtension::Enable`,
+    /// matching by `extension_id` (Chromium 32-char ID) first and optional `fallback_name` second.
+    pub fn set_browser_extension_enabled_on_profile_matching<F>(
         profile: &ICoreWebView2Profile,
         extension_id: &str,
+        fallback_name: Option<&str>,
         enabled: bool,
         on_done: F,
     ) where
@@ -570,6 +903,7 @@ mod imp {
         };
 
         let target_id = extension_id.to_string();
+        let target_name = fallback_name.map(str::to_string);
         let cb_done = std::sync::Arc::clone(&cb_slot);
         let handler =
             ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
@@ -579,25 +913,9 @@ mod imp {
                     }
                     return Ok(());
                 }
-                let mut matched: Option<ICoreWebView2BrowserExtension> = None;
-                if let Some(list) = list {
-                    // SAFETY: Iterates the COM extension list delivered to this STA callback.
-                    unsafe {
-                        let mut count = 0u32;
-                        if list.Count(&mut count).is_ok() {
-                            for i in 0..count {
-                                if let Ok(ext) = list.GetValueAtIndex(i) {
-                                    if read_extension_info(&ext)
-                                        .is_some_and(|info| info.id == target_id)
-                                    {
-                                        matched = Some(ext);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                let matched = list
+                    .as_ref()
+                    .and_then(|l| find_extension_match(l, &target_id, target_name.as_deref()));
                 let Some(ext) = matched else {
                     if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
                         cb(Err(format!("Extension not found: {target_id}")));
@@ -634,10 +952,31 @@ mod imp {
         }
     }
 
-    /// Removes a loaded extension from `profile` via `ICoreWebView2BrowserExtension::Remove`.
-    pub fn remove_browser_extension_on_profile<F>(
+    /// Enables or disables a loaded extension on `profile` via `ICoreWebView2BrowserExtension::Enable`.
+    #[allow(dead_code)]
+    pub fn set_browser_extension_enabled_on_profile<F>(
         profile: &ICoreWebView2Profile,
         extension_id: &str,
+        enabled: bool,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        set_browser_extension_enabled_on_profile_matching(
+            profile,
+            extension_id,
+            None,
+            enabled,
+            on_done,
+        );
+    }
+
+    /// Removes a loaded extension from `profile` via `ICoreWebView2BrowserExtension::Remove`,
+    /// matching by `extension_id` (Chromium 32-char ID) first and optional `fallback_name` second.
+    pub fn remove_browser_extension_on_profile_matching<F>(
+        profile: &ICoreWebView2Profile,
+        extension_id: &str,
+        fallback_name: Option<&str>,
         on_done: F,
     ) where
         F: FnOnce(Result<(), String>) + Send + 'static,
@@ -655,6 +994,7 @@ mod imp {
         };
 
         let target_id = extension_id.to_string();
+        let target_name = fallback_name.map(str::to_string);
         let cb_done = std::sync::Arc::clone(&cb_slot);
         let handler =
             ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list| {
@@ -664,25 +1004,9 @@ mod imp {
                     }
                     return Ok(());
                 }
-                let mut matched: Option<ICoreWebView2BrowserExtension> = None;
-                if let Some(list) = list {
-                    // SAFETY: Iterates the COM extension list delivered to this STA callback.
-                    unsafe {
-                        let mut count = 0u32;
-                        if list.Count(&mut count).is_ok() {
-                            for i in 0..count {
-                                if let Ok(ext) = list.GetValueAtIndex(i) {
-                                    if read_extension_info(&ext)
-                                        .is_some_and(|info| info.id == target_id)
-                                    {
-                                        matched = Some(ext);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                let matched = list
+                    .as_ref()
+                    .and_then(|l| find_extension_match(l, &target_id, target_name.as_deref()));
                 let Some(ext) = matched else {
                     if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
                         cb(Err(format!("Extension not found: {target_id}")));
@@ -719,6 +1043,18 @@ mod imp {
         }
     }
 
+    /// Removes a loaded extension from `profile` via `ICoreWebView2BrowserExtension::Remove`.
+    #[allow(dead_code)]
+    pub fn remove_browser_extension_on_profile<F>(
+        profile: &ICoreWebView2Profile,
+        extension_id: &str,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        remove_browser_extension_on_profile_matching(profile, extension_id, None, on_done);
+    }
+
     pub fn add_browser_extension<W: AsWebViewRef + ?Sized, F>(
         webview: &W,
         unpacked_dir: &Path,
@@ -732,6 +1068,7 @@ mod imp {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_browser_extension_enabled<W: AsWebViewRef + ?Sized, F>(
         webview: &W,
         extension_id: &str,
@@ -740,14 +1077,31 @@ mod imp {
     ) where
         F: FnOnce(Result<(), String>) + Send + 'static,
     {
+        set_browser_extension_enabled_matching(webview, extension_id, None, enabled, on_done);
+    }
+
+    pub fn set_browser_extension_enabled_matching<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        extension_id: &str,
+        fallback_name: Option<&str>,
+        enabled: bool,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
         match profile_from_webview(webview) {
-            Ok(profile) => {
-                set_browser_extension_enabled_on_profile(&profile, extension_id, enabled, on_done)
-            }
+            Ok(profile) => set_browser_extension_enabled_on_profile_matching(
+                &profile,
+                extension_id,
+                fallback_name,
+                enabled,
+                on_done,
+            ),
             Err(e) => on_done(Err(e)),
         }
     }
 
+    #[allow(dead_code)]
     pub fn remove_browser_extension<W: AsWebViewRef + ?Sized, F>(
         webview: &W,
         extension_id: &str,
@@ -755,8 +1109,24 @@ mod imp {
     ) where
         F: FnOnce(Result<(), String>) + Send + 'static,
     {
+        remove_browser_extension_matching(webview, extension_id, None, on_done);
+    }
+
+    pub fn remove_browser_extension_matching<W: AsWebViewRef + ?Sized, F>(
+        webview: &W,
+        extension_id: &str,
+        fallback_name: Option<&str>,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
         match profile_from_webview(webview) {
-            Ok(profile) => remove_browser_extension_on_profile(&profile, extension_id, on_done),
+            Ok(profile) => remove_browser_extension_on_profile_matching(
+                &profile,
+                extension_id,
+                fallback_name,
+                on_done,
+            ),
             Err(e) => on_done(Err(e)),
         }
     }
@@ -778,6 +1148,7 @@ mod imp {
         on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
     }
 
+    #[allow(dead_code)]
     pub fn set_browser_extension_enabled<W: AsWebViewRef + ?Sized, F>(
         _webview: &W,
         _extension_id: &str,
@@ -789,6 +1160,7 @@ mod imp {
         on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
     }
 
+    #[allow(dead_code)]
     pub fn remove_browser_extension<W: AsWebViewRef + ?Sized, F>(
         _webview: &W,
         _extension_id: &str,
@@ -798,9 +1170,42 @@ mod imp {
     {
         on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
     }
+
+    pub fn set_browser_extension_enabled_matching<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
+        _extension_id: &str,
+        _fallback_name: Option<&str>,
+        _enabled: bool,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
+    }
+
+    pub fn remove_browser_extension_matching<W: AsWebViewRef + ?Sized, F>(
+        _webview: &W,
+        _extension_id: &str,
+        _fallback_name: Option<&str>,
+        on_done: F,
+    ) where
+        F: FnOnce(Result<(), String>) + Send + 'static,
+    {
+        on_done(Err("WebView2 extensions unsupported on non-Windows".into()));
+    }
 }
 
-pub use imp::{add_browser_extension, remove_browser_extension, set_browser_extension_enabled};
+#[allow(unused_imports)]
+pub use imp::{
+    add_browser_extension, remove_browser_extension, remove_browser_extension_matching,
+    set_browser_extension_enabled, set_browser_extension_enabled_matching,
+};
+#[allow(unused_imports)]
+#[cfg(target_os = "windows")]
+pub use imp::{
+    add_browser_extension_on_profile, get_browser_extensions_on_profile,
+    remove_browser_extension_on_profile, set_browser_extension_enabled_on_profile,
+};
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { isSplitViewShowing } from '@shared/splitView';
-import type { ChromeLayoutInsets } from '@shared/types';
+import type { ChromeLayoutInsets, SplitPaneSlot } from '@shared/types';
 import {
   BrowserProvider,
   useApi,
@@ -16,6 +15,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { UnifiedIslandBar } from './components/UnifiedIslandBar';
 import { Sidebar } from './components/Sidebar';
 import { isInternalUrl } from './utils/format';
+import { isSplitViewShowingForTab } from './utils/splitView';
 import {
   AuraCaptionBar,
   BookmarksBar,
@@ -37,12 +37,21 @@ import { OverlayCutoutSync } from './shell/OverlayCutoutSync';
 import { SplitViewStage } from './shell/SplitViewStage';
 import { ShellOverlaysLayer } from './shell/ShellOverlaysLayer';
 
+export { ShellShortcutController };
+
 const BrowserShell: React.FC = () => {
   const api = useApi();
   const { settings, hydrated } = useSettingsCore();
   const { windowState } = useWindowState();
   const { sidebarAppState } = useSidebarApp();
-  const { tabs, activeTab, activeWorkspace, splitView } = useTabsCore();
+  const {
+    tabs,
+    activeTab,
+    activeWorkspace,
+    activeWorkspaceId,
+    lockedWorkspaceIds = [],
+    splitView,
+  } = useTabsCore();
   const omniboxDispatch = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
@@ -60,6 +69,7 @@ const BrowserShell: React.FC = () => {
     readerContent,
     tabContextMenu,
     hasOverlay,
+    glance,
     setActivePopover,
     setCommandPaletteOpen,
     setFindBarOpen,
@@ -93,7 +103,7 @@ const BrowserShell: React.FC = () => {
   const isFullScreen = windowState.isFullScreen;
   const isFullScreenRef = useRef(isFullScreen);
   isFullScreenRef.current = isFullScreen;
-  const isSplitShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
+  const isSplitShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? null);
   const isSplitActive = isSplitShowing && !isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
@@ -109,6 +119,25 @@ const BrowserShell: React.FC = () => {
   const useFramedCanvasRef = useRef(useFramedCanvas);
   useFramedCanvasRef.current = useFramedCanvas;
 
+  const autoHideActive = Boolean(
+    !edgeToEdge &&
+      settings.tabLayout === 'vertical' &&
+      settings.sidebarAutoHide &&
+      effectiveChromeStyle !== 'classic'
+  );
+  const [autoHideRevealed, setAutoHideRevealed] = useState(false);
+
+  useEffect(() => {
+    if (!autoHideActive) {
+      setAutoHideRevealed(false);
+    }
+  }, [autoHideActive]);
+
+  const isActiveWorkspaceLocked = Boolean(
+    activeWorkspace?.lockedByBiometric ||
+      (activeWorkspaceId && lockedWorkspaceIds.includes(activeWorkspaceId))
+  );
+
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
     if (isFullScreenRef.current) {
@@ -118,7 +147,7 @@ const BrowserShell: React.FC = () => {
         viewportLeftRef.current = 0;
         setViewportLeft(0);
       }
-      const fsSig = '0,0,0,0,0,none';
+      const fsSig = '0,0,0,0,0,none,none';
       if (lastInsetsSigRef.current === fsSig) return;
       lastInsetsSigRef.current = fsSig;
       const fsPayload: ChromeLayoutInsets = {
@@ -128,6 +157,7 @@ const BrowserShell: React.FC = () => {
         bottom: 0,
         cornerRadius: 0,
         maxButtonRect: null,
+        sidebarStageRect: null,
       };
       api.window.setInsets(fsPayload).catch(() => {});
       return;
@@ -162,9 +192,28 @@ const BrowserShell: React.FC = () => {
         break;
       }
     }
+    let sidebarStageRect: { x: number; y: number; width: number; height: number } | null = null;
+    const sidebarStageEl = document.querySelector<HTMLElement>(
+      '[data-aether-sidebar-app-stage="true"]'
+    );
+    if (sidebarStageEl) {
+      const sr = sidebarStageEl.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        sidebarStageRect = {
+          x: Math.round(sr.left),
+          y: Math.round(sr.top),
+          width: Math.round(sr.width),
+          height: Math.round(sr.height),
+        };
+      }
+    }
     const sig = `${top},${left},${right},${bottom},${cornerRadius},${
       maxButtonRect
         ? `${maxButtonRect.x},${maxButtonRect.y},${maxButtonRect.width},${maxButtonRect.height}`
+        : 'none'
+    },${
+      sidebarStageRect
+        ? `${sidebarStageRect.x},${sidebarStageRect.y},${sidebarStageRect.width},${sidebarStageRect.height}`
         : 'none'
     }`;
     if (sig === lastInsetsSigRef.current) return;
@@ -176,6 +225,7 @@ const BrowserShell: React.FC = () => {
       bottom,
       cornerRadius,
       maxButtonRect,
+      sidebarStageRect,
     };
     api.window.setInsets(payload).catch(() => {});
   }, [api]);
@@ -218,8 +268,10 @@ const BrowserShell: React.FC = () => {
     settings.showBookmarksBar,
     settings.compactMode,
     isSplitActive,
+    splitView.layout,
     sidebarPanel,
     sidebarAppState.open,
+    sidebarAppState.appId,
     sidebarAppState.width,
     verticalTabsCollapsed,
     glassDrawerOpen,
@@ -291,6 +343,21 @@ const BrowserShell: React.FC = () => {
     };
   }, [isPrivateMode]);
 
+  const splitPaneSlots = useMemo(() => {
+    const rawPanes: SplitPaneSlot[] =
+      splitView.panes && splitView.panes.length >= 2
+        ? splitView.panes
+        : [
+            { tabId: splitView.leftTabId ?? null },
+            { tabId: splitView.rightTabId ?? null },
+          ];
+    return rawPanes.map((slot, paneIndex) => ({
+      ...slot,
+      paneIndex,
+      tab: slot.tabId ? tabs.find((t) => t.id === slot.tabId) ?? null : null,
+    }));
+  }, [splitView.panes, splitView.leftTabId, splitView.rightTabId, tabs]);
+
   const leftSplitTab = useMemo(
     () =>
       isSplitActive && splitView.leftTabId
@@ -307,12 +374,11 @@ const BrowserShell: React.FC = () => {
   );
 
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
-  const hasVisibleWebTab = isSplitActive
-    ? Boolean(
-        (leftSplitTab && !isInternalUrl(leftSplitTab.url)) ||
-          (rightSplitTab && !isInternalUrl(rightSplitTab.url))
-      )
-    : Boolean(activeTab && !isInternalUrl(activeTab.url));
+  const hasVisibleWebTab = isActiveWorkspaceLocked
+    ? false
+    : isSplitActive
+      ? splitPaneSlots.some((slot) => slot.tab && !isInternalUrl(slot.tab.url))
+      : Boolean(activeTab && !isInternalUrl(activeTab.url));
 
   // Reset cached border-radius values when theme or density mode changes
   useEffect(() => {
@@ -320,16 +386,23 @@ const BrowserShell: React.FC = () => {
   }, [settings.theme, settings.compactMode]);
 
   const hasStaticFloatingUi =
-    activePopover !== 'none' ||
-    findBarOpen ||
-    commandPaletteOpen ||
-    clearDataModalOpen ||
-    visualSwitcherOpen ||
-    qrModalOpen ||
-    regionCaptureOpen ||
-    tabContextMenu !== null;
+    !isFullScreen &&
+    (activePopover !== 'none' ||
+      findBarOpen ||
+      commandPaletteOpen ||
+      clearDataModalOpen ||
+      visualSwitcherOpen ||
+      qrModalOpen ||
+      regionCaptureOpen ||
+      Boolean(glance?.open) ||
+      tabContextMenu !== null);
 
   const showOnboarding = Boolean(hydrated && settings.onboardingCompleted === false);
+
+  useEffect(() => {
+    window.dispatchEvent(new Event('aether:sync-insets'));
+    window.dispatchEvent(new Event('aether:sync-cutouts'));
+  }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, isSplitShowing, splitView.layout]);
 
   return (
     <div
@@ -366,6 +439,8 @@ const BrowserShell: React.FC = () => {
         zenMode={zenMode}
         splitViewEnabled={isSplitActive}
         splitViewRatio={splitView.ratio}
+        glanceOpen={Boolean(glance?.open)}
+        sidebarAutoHide={autoHideActive}
         isFullScreen={isFullScreen}
         viewportRef={viewportRef}
         viewportEl={viewportEl}
@@ -381,13 +456,44 @@ const BrowserShell: React.FC = () => {
           useVerticalAura && useFramedCanvas ? 'p-2 gap-2' : ''
         }`}
       >
-        {useVerticalAura && (
-          <div ref={verticalRegionRef} className="contents">
-            <Suspense fallback={null}>
-              <VerticalTabBar />
-            </Suspense>
-          </div>
-        )}
+        {useVerticalAura &&
+          (autoHideActive ? (
+            <>
+              {!autoHideRevealed && (
+                <div
+                  data-compact-autohide-trigger="true"
+                  data-aether-cutout="true"
+                  data-cutout-interactive="true"
+                  onMouseEnter={() => setAutoHideRevealed(true)}
+                  onFocus={() => setAutoHideRevealed(true)}
+                  aria-hidden="true"
+                  className="fixed top-2 bottom-2 left-0 w-[6px] z-30"
+                />
+              )}
+              <div
+                ref={verticalRegionRef}
+                data-compact-autohide="true"
+                data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
+                data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
+                onMouseLeave={() => setAutoHideRevealed(false)}
+                className={`fixed top-2 bottom-2 left-2 z-40 flex transition-opacity duration-150 ${
+                  autoHideRevealed
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <Suspense fallback={null}>
+                  <VerticalTabBar />
+                </Suspense>
+              </div>
+            </>
+          ) : (
+            <div ref={verticalRegionRef} className="contents">
+              <Suspense fallback={null}>
+                <VerticalTabBar />
+              </Suspense>
+            </div>
+          ))}
         <div
           className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden ${
             useVerticalAura && useFramedCanvas ? 'gap-1.5' : ''
@@ -446,20 +552,55 @@ const BrowserShell: React.FC = () => {
                 <GlassDrawer />
               </Suspense>
             )}
-            {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
-              <div ref={verticalRegionRef} className="contents">
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
-              </div>
-            )}
+            {!edgeToEdge &&
+              !useVerticalAura &&
+              settings.tabLayout === 'vertical' &&
+              (autoHideActive ? (
+                <>
+                  {!autoHideRevealed && (
+                    <div
+                      data-compact-autohide-trigger="true"
+                      data-aether-cutout="true"
+                      data-cutout-interactive="true"
+                      onMouseEnter={() => setAutoHideRevealed(true)}
+                      onFocus={() => setAutoHideRevealed(true)}
+                      aria-hidden="true"
+                      className="fixed top-12 bottom-2 left-0 w-[6px] z-30"
+                    />
+                  )}
+                  <div
+                    ref={verticalRegionRef}
+                    data-compact-autohide="true"
+                    data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
+                    data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
+                    onMouseLeave={() => setAutoHideRevealed(false)}
+                    className={`fixed top-12 bottom-2 left-0 z-40 flex transition-opacity duration-150 ${
+                      autoHideRevealed
+                        ? 'opacity-100 pointer-events-auto'
+                        : 'opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    <Suspense fallback={null}>
+                      <VerticalTabBar />
+                    </Suspense>
+                  </div>
+                </>
+              ) : (
+                <div ref={verticalRegionRef} className="contents">
+                  <Suspense fallback={null}>
+                    <VerticalTabBar />
+                  </Suspense>
+                </div>
+              ))}
             <SplitViewStage
               edgeToEdge={edgeToEdge}
               useFramedCanvas={useFramedCanvas}
               isPrivateMode={isPrivateMode}
               isFullScreen={isFullScreen}
               isSplitActive={isSplitActive}
+              isActiveWorkspaceLocked={isActiveWorkspaceLocked}
               splitView={splitView}
+              splitPaneSlots={splitPaneSlots}
               activeTab={activeTab}
               leftSplitTab={leftSplitTab}
               rightSplitTab={rightSplitTab}

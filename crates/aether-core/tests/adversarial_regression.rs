@@ -100,6 +100,10 @@ fn sample_tab(id: &str, url: &str, title: &str, workspace_id: &str, is_private: 
         media_paused: false,
         is_pip: false,
         thumbnail_url: None,
+        pin_tier: "none".to_string(),
+        essential_container_id: None,
+        folder_id: None,
+        last_touched_at: 0,
     }
 }
 

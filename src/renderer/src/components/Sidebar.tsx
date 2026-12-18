@@ -183,6 +183,11 @@ export const Sidebar: React.FC = React.memo(() => {
     setDockedUrlInput(sidebarAppState.url ?? '');
   }, [sidebarAppState.url]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new Event('aether:sync-insets'));
+  }, [isDockedAppOpen, effectiveDockedWidth, sidebarAppState.appId, showRail]);
+
   const activeInternalHost = (() => {
     const raw = activeTab?.url ?? '';
     if (!raw.toLowerCase().startsWith('aether://')) return '';
@@ -627,7 +632,7 @@ export const Sidebar: React.FC = React.memo(() => {
             className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-accent/55 transition-colors"
           />
 
-          <div className="flex items-center gap-1.5 px-2.5 h-11 border-b border-[var(--aether-border)] shrink-0 bg-[var(--aether-tonal-surface-low)]">
+          <div className="relative z-10 flex items-center gap-1.5 px-2.5 h-11 border-b border-[var(--aether-border)] shrink-0 bg-[var(--aether-tonal-surface-low)]">
             <span className="w-6 h-6 rounded-[8px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
               {renderAppIcon(activeDockedApp?.icon ?? 'globe')}
             </span>
@@ -687,10 +692,12 @@ export const Sidebar: React.FC = React.memo(() => {
           </div>
 
           {/* Clear canvas area where native Rust positions the docked AetherWebView */}
-          <div
-            data-aether-sidebar-app-stage="true"
-            className="flex-1 min-h-0 bg-transparent"
-          />
+          <div className="flex-1 min-h-0 flex pl-[5px] bg-transparent">
+            <div
+              data-aether-sidebar-app-stage="true"
+              className="flex-1 min-w-0 min-h-0 bg-transparent"
+            />
+          </div>
         </aside>
       )}
 
@@ -698,7 +705,7 @@ export const Sidebar: React.FC = React.memo(() => {
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
+          className={`relative z-10 w-11 flex flex-col items-center py-2.5 gap-1.5 bg-[var(--aether-tonal-surface-lowest)] shrink-0 select-none overflow-y-auto no-scrollbar ${
             framedCanvas ? 'aether-rail-card rounded-[16px]' : 'border-t border-l border-[var(--aether-border)]'
           }`}
         >

@@ -564,6 +564,87 @@ pub(crate) fn sanitize_boost_css(raw: &str) -> String {
     s.trim().to_string()
 }
 
+/// Sanitizes a single Element Zapper CSS selector against injection tokens.
+pub fn sanitize_boost_selector(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            cp >= 0x20 && cp != 0x7F
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return String::new();
+    }
+    if trimmed.contains(['{', '}', ';', '<', '>'])
+        || trimmed.contains("/*")
+        || trimmed.contains("*/")
+    {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("@import") || lower.contains("url(") {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+/// Sanitizes an optional Boost font-family override string.
+pub fn sanitize_boost_font_family(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            cp >= 0x20 && cp != 0x7F
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("url(")
+        || lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ,'\"".contains(c) || c == '-')
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+/// Appends a zapped CSS selector to `SiteBoostConfig::hidden_selectors` and compiles updated live CSS.
+pub fn append_zapper_selector_to_boost(
+    origin: &str,
+    existing: Option<SiteBoostConfig>,
+    raw_selector: &str,
+) -> Option<(SiteBoostConfig, String, String)> {
+    let clean_sel = sanitize_boost_selector(raw_selector);
+    if clean_sel.is_empty() {
+        return None;
+    }
+    let mut cfg = existing.unwrap_or_else(|| SiteBoostConfig {
+        host: origin.to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+    if cfg.host.is_empty() {
+        cfg.host = origin.to_string();
+    }
+    cfg.enabled = true;
+    if !cfg.hidden_selectors.iter().any(|s| s == &clean_sel) {
+        cfg.hidden_selectors.push(clean_sel.clone());
+    }
+    let effective_css = compile_boost_css(&cfg, None);
+    Some((cfg, clean_sel, effective_css))
+}
+
 /// Compiles a typed `SiteBoostConfig` into live CSS matching `aetherClient.ts::compileBoostCss`.
 pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> String {
     if !cfg.enabled {
@@ -619,8 +700,26 @@ pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> St
             rules.push(format!("html {{ font-size: {pct}% !important; }}"));
         }
     }
+    let safe_font = sanitize_boost_font_family(cfg.font_family.as_deref());
+    if !safe_font.is_empty() {
+        rules.push(format!(
+            "html, body {{ font-family: {safe_font} !important; }}"
+        ));
+    }
     if hide_images {
         rules.push("img, picture, svg, video { opacity: 0.04 !important; }".into());
+    }
+    let safe_selectors: Vec<String> = cfg
+        .hidden_selectors
+        .iter()
+        .map(|s| sanitize_boost_selector(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !safe_selectors.is_empty() {
+        rules.push(format!(
+            "{} {{ display: none !important; }}",
+            safe_selectors.join(", ")
+        ));
     }
     if !cfg.custom_css.trim().is_empty() {
         let clean = sanitize_boost_css(&cfg.custom_css);
@@ -653,6 +752,18 @@ pub fn parse_site_boost_payload(
     if let Some(ref mut raw_css) = cfg.css {
         *raw_css = sanitize_boost_css(raw_css);
     }
+    cfg.hidden_selectors = cfg
+        .hidden_selectors
+        .iter()
+        .map(|s| sanitize_boost_selector(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let safe_font = sanitize_boost_font_family(cfg.font_family.as_deref());
+    cfg.font_family = if safe_font.is_empty() {
+        None
+    } else {
+        Some(safe_font)
+    };
     Ok(cfg)
 }
 
@@ -1179,13 +1290,14 @@ impl BrowserEngine {
             .tab_state
             .workspaces
             .iter()
-            .filter(|w| w.strict_isolation || w.is_private)
+            .filter(|w| w.strict_isolation || w.is_private || w.locked_by_biometric)
             .map(|w| w.id.clone())
             .collect();
+        let redacted_tabs = self.redacted_tabs_for_ipc();
         let ws_ctx = OmniboxWorkspaceContext {
             active_workspace_id: Some(self.tab_state.active_workspace_id.as_str()),
             strict_isolation: active_ws
-                .map(|w| w.strict_isolation || w.is_private)
+                .map(|w| w.strict_isolation || w.is_private || w.locked_by_biometric)
                 .unwrap_or(false),
             isolated_workspace_ids,
         };
@@ -1195,7 +1307,7 @@ impl BrowserEngine {
             &q,
             &settings.default_search_engine_id,
             &settings.custom_search_engines,
-            &self.tabs,
+            &redacted_tabs,
             storage.bookmarks_ref(),
             storage.all_history(),
             !active_is_private,
@@ -1964,7 +2076,11 @@ impl BrowserEngine {
         }
     }
 
-    fn handle_ipc_boosts(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    fn handle_ipc_boosts(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
         let res = match channel {
             "tab:apply-boost" => {
                 let (id, raw_css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
@@ -2039,6 +2155,103 @@ impl BrowserEngine {
                 }
                 self.apply_boost_css_to_origin_tabs(&origin, "");
                 Ok(json!(self.storage_lock().delete_boost(&origin)))
+            }
+            "boost:start-zapper" => {
+                let target_tab_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("tabId")
+                            .and_then(|t| t.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| self.tab_state.active_tab_id.clone());
+                let Some(tid) = target_tab_id else {
+                    return Some(Ok(
+                        json!({ "ok": false, "active": false, "error": "No active tab" }),
+                    ));
+                };
+                let is_web =
+                    self.tabs.iter().find(|t| t.id == tid).is_some_and(|t| {
+                        t.url.starts_with("http://") || t.url.starts_with("https://")
+                    });
+                if !is_web {
+                    return Some(Ok(json!({
+                        "ok": false,
+                        "active": false,
+                        "error": "Element Zapper is only available on web pages"
+                    })));
+                }
+                let ok = self
+                    .tab_state
+                    .tab_webviews
+                    .get(&tid)
+                    .is_some_and(|wv| webview2_hooks::start_element_zapper(wv, &tid));
+                Ok(json!({ "ok": ok, "active": ok }))
+            }
+            "boost:stop-zapper" => {
+                let target_tab_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("tabId")
+                            .and_then(|t| t.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| self.tab_state.active_tab_id.clone());
+                if let Some(tid) = target_tab_id {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&tid) {
+                        webview2_hooks::stop_element_zapper(wv, &tid);
+                    }
+                } else {
+                    for (tid, wv) in &self.tab_state.tab_webviews {
+                        webview2_hooks::stop_element_zapper(wv, tid);
+                    }
+                }
+                Ok(json!({ "ok": true, "active": false }))
+            }
+            "tab:copy-clean-url" => {
+                let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| self.tab_state.active_tab_id.clone())
+                } else {
+                    args.first()
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .or_else(|| self.tab_state.active_tab_id.clone())
+                };
+                let raw_url = id
+                    .as_deref()
+                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                let mut stripped_any = false;
+                let clean = self
+                    .shield
+                    .lock()
+                    .map(|mut s| {
+                        let (url, stripped) = s.sanitize_url_with_count(&raw_url);
+                        if stripped > 0 {
+                            stripped_any = true;
+                        }
+                        aether_shield::sanitize_copied_url(&url)
+                    })
+                    .unwrap_or_else(|_| aether_shield::sanitize_copied_url(&raw_url));
+                if stripped_any {
+                    self.session.coalesce.shield_stats_dirty = true;
+                    self.mark_coalesced_dirty();
+                }
+                let ok = if !clean.is_empty() {
+                    webview2_hooks::write_text_to_clipboard(&clean)
+                } else {
+                    false
+                };
+                Ok(json!({ "ok": ok, "url": clean }))
             }
             _ => return None,
         };
@@ -2121,6 +2334,10 @@ impl BrowserEngine {
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }
     }
 
@@ -2411,7 +2628,78 @@ impl BrowserEngine {
                 webview2_hooks::apply_user_agent_preset(wv, &ipc_safe.user_agent_preset);
             }
         }
+        if prev.global_launcher_enabled != ipc_safe.global_launcher_enabled {
+            crate::window_subclass::sync_global_launcher_hotkey(
+                window,
+                ipc_safe.global_launcher_enabled,
+            );
+        }
         self.sync_download_settings();
+    }
+
+    pub(crate) fn on_zapper_element_selected(
+        &mut self,
+        tab_id: &str,
+        selector: String,
+        stopped: bool,
+    ) {
+        let origin = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| url::Url::parse(&t.url).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default();
+
+        if !selector.is_empty() && !origin.is_empty() {
+            let existing = self.storage_lock().list_boost_configs().remove(&origin);
+            if let Some((cfg, clean_sel, effective_css)) =
+                append_zapper_selector_to_boost(&origin, existing, &selector)
+            {
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
+                    if effective_css.trim().is_empty() {
+                        map.remove(&origin);
+                    } else {
+                        map.insert(origin.clone(), effective_css.clone());
+                    }
+                }
+                for tab in &self.tabs {
+                    if let Ok(parsed) = url::Url::parse(&tab.url) {
+                        if parsed.origin().ascii_serialization() == origin {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                                webview2_hooks::apply_site_boost_css(wv, &effective_css);
+                            }
+                        }
+                    }
+                }
+                let _ = self
+                    .storage_lock()
+                    .save_boost_config(origin.clone(), cfg.clone());
+                self.emit(
+                    "event:zapper-selected",
+                    json!({
+                        "tabId": tab_id,
+                        "origin": origin,
+                        "selector": clean_sel,
+                        "stopped": stopped,
+                        "config": cfg,
+                    }),
+                );
+                return;
+            }
+        }
+        if stopped {
+            self.emit(
+                "event:zapper-selected",
+                json!({
+                    "tabId": tab_id,
+                    "origin": origin,
+                    "selector": "",
+                    "stopped": true,
+                }),
+            );
+        }
     }
 
     pub(super) fn resolve_download_dir(&self) -> PathBuf {
@@ -2513,6 +2801,10 @@ pub(super) fn build_session_data_from_parts(input: SessionBuildInput<'_>) -> Ses
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: c.closed_at,
         })
         .collect();
 
@@ -2750,5 +3042,40 @@ mod tests {
         );
         pids.sort_unstable();
         assert_eq!(pids, vec![2003, 2004, 2005]);
+    }
+
+    #[test]
+    fn zapper_selector_sanitizes_and_compiles_display_none_boost_css() {
+        use super::{append_zapper_selector_to_boost, compile_boost_css, sanitize_boost_selector};
+        use aether_core::models::SiteBoostConfig;
+
+        assert_eq!(sanitize_boost_selector("  .ad-banner  "), ".ad-banner");
+        assert!(sanitize_boost_selector(".evil { color: red; }").is_empty());
+        assert!(sanitize_boost_selector("@import url(https://evil.test)").is_empty());
+        assert!(sanitize_boost_selector("</style><script>").is_empty());
+
+        let (cfg, sel, css) = append_zapper_selector_to_boost(
+            "https://example.com",
+            Some(SiteBoostConfig {
+                host: "https://example.com".into(),
+                enabled: false,
+                font_family: Some("Inter, sans-serif".into()),
+                ..Default::default()
+            }),
+            "#cookie-wall",
+        )
+        .expect("valid zapper selector compiles");
+        assert!(cfg.enabled);
+        assert_eq!(sel, "#cookie-wall");
+        assert_eq!(cfg.hidden_selectors, vec!["#cookie-wall".to_string()]);
+        assert!(css.contains("#cookie-wall { display: none !important; }"));
+        assert!(css.contains("font-family: Inter, sans-serif !important;"));
+
+        // Duplicate selector is not added twice
+        let (cfg2, _, _) =
+            append_zapper_selector_to_boost("https://example.com", Some(cfg), "#cookie-wall")
+                .unwrap();
+        assert_eq!(cfg2.hidden_selectors.len(), 1);
+        assert!(!compile_boost_css(&cfg2, None).is_empty());
     }
 }

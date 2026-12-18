@@ -14,6 +14,9 @@ use tao::window::Window;
 
 pub(crate) const SIDEBAR_MIN_WIDTH: i32 = 260;
 pub(crate) const SIDEBAR_MAX_WIDTH: i32 = 640;
+pub(crate) const SIDEBAR_HEADER_HEIGHT: i32 = 44;
+pub(crate) const SIDEBAR_RESIZE_HANDLE_WIDTH: i32 = 5;
+pub(crate) const SIDEBAR_DEFAULT_RAIL_WIDTH: i32 = 44;
 pub(crate) const SIDEBAR_WORKSPACE_ID: &str = "sidebar";
 
 pub(crate) fn clamp_sidebar_width(width: i32) -> i32 {
@@ -34,6 +37,16 @@ pub(crate) fn validate_sidebar_app_url(raw: &str) -> Result<String, String> {
     }
 }
 
+fn resolve_rail_right(base_right: i32, panel_w: i32) -> i32 {
+    if base_right > panel_w {
+        (base_right - panel_w).min(96)
+    } else if base_right > 0 && base_right < SIDEBAR_MIN_WIDTH {
+        base_right
+    } else {
+        SIDEBAR_DEFAULT_RAIL_WIDTH
+    }
+}
+
 pub(crate) fn compute_effective_insets_and_sidebar_bounds(
     base: ChromeLayoutInsets,
     sidebar_open: bool,
@@ -45,17 +58,48 @@ pub(crate) fn compute_effective_insets_and_sidebar_bounds(
         return (base, None);
     }
     let panel_w = clamp_sidebar_width(sidebar_width);
-    // Preserve thin Chrome rail if present, or absorb full inset when Chrome already set >= min width.
-    let rail_right = if base.right > 0 && base.right < SIDEBAR_MIN_WIDTH {
-        base.right
-    } else {
-        0
-    };
+    let rail_right = resolve_rail_right(base.right, panel_w);
     let max_right = (logical_w - base.left - 180).max(0);
+
+    if let Some(stage) = base
+        .sidebar_stage_rect
+        .filter(|s| s.width > 0 && s.height > 0)
+    {
+        let effective_right = base.right.max(rail_right + panel_w).min(max_right);
+        let min_x = base.left.max(0);
+        let min_y = base.top.max(0);
+        let max_x = logical_w.max(min_x + 1);
+        let max_y = (logical_h - base.bottom).max(min_y + 1);
+
+        let stage_x = stage.x.clamp(min_x, max_x - 1);
+        let stage_y = stage.y.clamp(min_y, max_y - 1);
+        let stage_w = stage.width.clamp(1, (max_x - stage_x).max(1));
+        let stage_h = stage.height.clamp(1, (max_y - stage_y).max(1));
+
+        let mut effective = base;
+        effective.right = effective_right;
+        return (
+            effective,
+            Some(Rect {
+                x: stage_x,
+                y: stage_y,
+                width: stage_w,
+                height: stage_h,
+            }),
+        );
+    }
+
     let effective_right = (rail_right + panel_w).min(max_right);
-    let sidebar_w = (effective_right - rail_right).max(1);
-    let sidebar_x = (logical_w - rail_right - sidebar_w).max(base.left);
-    let sidebar_h = (logical_h - base.top - base.bottom).max(1);
+    let panel_total_w = (effective_right - rail_right).max(1);
+    let panel_left = (logical_w - rail_right - panel_total_w).max(base.left);
+    let handle_w = SIDEBAR_RESIZE_HANDLE_WIDTH.min((panel_total_w - 1).max(0));
+    let sidebar_x = panel_left + handle_w;
+    let sidebar_w = (panel_total_w - handle_w).max(1);
+
+    let avail_h = (logical_h - base.top - base.bottom).max(1);
+    let header_h = SIDEBAR_HEADER_HEIGHT.min((avail_h - 1).max(0));
+    let sidebar_y = base.top + header_h;
+    let sidebar_h = (avail_h - header_h).max(1);
 
     let mut effective = base;
     effective.right = effective_right;
@@ -63,7 +107,7 @@ pub(crate) fn compute_effective_insets_and_sidebar_bounds(
         effective,
         Some(Rect {
             x: sidebar_x,
-            y: base.top,
+            y: sidebar_y,
             width: sidebar_w,
             height: sidebar_h,
         }),
@@ -199,10 +243,12 @@ impl BrowserEngine {
         let size = window.inner_size().to_logical::<i32>(eff_scale);
         let (_, sidebar_rect) = self.effective_insets_and_sidebar_bounds(size.width, size.height);
         let rect = sidebar_rect.unwrap_or(Rect {
-            x: (size.width - self.sidebar.panel_width).max(0),
-            y: self.insets.top,
-            width: clamp_sidebar_width(self.sidebar.panel_width),
-            height: (size.height - self.insets.top - self.insets.bottom).max(1),
+            x: (size.width - self.sidebar.panel_width + SIDEBAR_RESIZE_HANDLE_WIDTH).max(0),
+            y: self.insets.top + SIDEBAR_HEADER_HEIGHT,
+            width: (clamp_sidebar_width(self.sidebar.panel_width) - SIDEBAR_RESIZE_HANDLE_WIDTH)
+                .max(1),
+            height: (size.height - self.insets.top - SIDEBAR_HEADER_HEIGHT - self.insets.bottom)
+                .max(1),
         });
 
         let is_private = self.is_tor_ephemeral_private_active();
@@ -392,10 +438,11 @@ impl BrowserEngine {
 mod tests {
     use super::{
         clamp_sidebar_width, compute_effective_insets_and_sidebar_bounds, validate_sidebar_app_url,
-        SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+        SIDEBAR_DEFAULT_RAIL_WIDTH, SIDEBAR_HEADER_HEIGHT, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+        SIDEBAR_RESIZE_HANDLE_WIDTH,
     };
     use aether_core::layout::compute_single_bounds;
-    use aether_core::models::ChromeLayoutInsets;
+    use aether_core::models::{ChromeLayoutInsets, SidebarStageRect};
 
     #[test]
     fn sidebar_width_clamping_enforces_260_to_640() {
@@ -418,12 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn docked_sidebar_inset_coordinates_do_not_overlap_content_webview() {
+    fn docked_sidebar_inset_coordinates_preserve_header_rail_and_resize_handle() {
         let base = ChromeLayoutInsets {
             top: 40,
             left: 60,
             right: 48,
             bottom: 24,
+            sidebar_stage_rect: None,
         };
         let (eff_closed, rect_closed) =
             compute_effective_insets_and_sidebar_bounds(base, false, 360, 1280, 800);
@@ -434,12 +482,89 @@ mod tests {
             compute_effective_insets_and_sidebar_bounds(base, true, 360, 1280, 800);
         let rect = rect_open.expect("open sidebar rect");
         assert_eq!(eff_open.right, 408);
-        assert_eq!(rect.x, 872);
-        assert_eq!(rect.y, 40);
-        assert_eq!(rect.width, 360);
-        assert_eq!(rect.height, 736);
+        assert_eq!(rect.x, 872 + SIDEBAR_RESIZE_HANDLE_WIDTH);
+        assert_eq!(rect.y, 40 + SIDEBAR_HEADER_HEIGHT);
+        assert_eq!(rect.width, 360 - SIDEBAR_RESIZE_HANDLE_WIDTH);
+        assert_eq!(rect.height, 736 - SIDEBAR_HEADER_HEIGHT);
 
         let content = compute_single_bounds(1280, 800, eff_open);
-        assert_eq!(content.x + content.width, rect.x);
+        assert_eq!(
+            content.x + content.width + SIDEBAR_RESIZE_HANDLE_WIDTH,
+            rect.x
+        );
+        assert_eq!(1280 - (rect.x + rect.width), 48);
+    }
+
+    #[test]
+    fn docked_sidebar_preserves_right_rail_when_base_right_already_includes_panel() {
+        let base = ChromeLayoutInsets {
+            top: 40,
+            left: 0,
+            right: 404, // 360px docked panel + 44px right rail
+            bottom: 0,
+            sidebar_stage_rect: None,
+        };
+        let (eff_open, rect_open) =
+            compute_effective_insets_and_sidebar_bounds(base, true, 360, 1280, 800);
+        let rect = rect_open.expect("open sidebar rect");
+        assert_eq!(eff_open.right, 404);
+        assert_eq!(rect.x, 876 + SIDEBAR_RESIZE_HANDLE_WIDTH);
+        assert_eq!(rect.y, 40 + SIDEBAR_HEADER_HEIGHT);
+        assert_eq!(rect.width, 360 - SIDEBAR_RESIZE_HANDLE_WIDTH);
+        assert_eq!(rect.height, 760 - SIDEBAR_HEADER_HEIGHT);
+        // Right utility rail (44px) stays completely uncovered
+        assert_eq!(1280 - (rect.x + rect.width), SIDEBAR_DEFAULT_RAIL_WIDTH);
+
+        // Even when base.right is 0, default 44px rail is reserved
+        let zero_right = ChromeLayoutInsets { right: 0, ..base };
+        let (eff_zero, rect_zero) =
+            compute_effective_insets_and_sidebar_bounds(zero_right, true, 360, 1280, 800);
+        let rz = rect_zero.expect("open sidebar rect");
+        assert_eq!(eff_zero.right, 360 + SIDEBAR_DEFAULT_RAIL_WIDTH);
+        assert_eq!(1280 - (rz.x + rz.width), SIDEBAR_DEFAULT_RAIL_WIDTH);
+    }
+
+    #[test]
+    fn docked_sidebar_uses_exact_clamped_sidebar_stage_rect_when_present() {
+        let stage = SidebarStageRect {
+            x: 865,
+            y: 92,
+            width: 355,
+            height: 692,
+        };
+        let base = ChromeLayoutInsets {
+            top: 40,
+            left: 60,
+            right: 420, // 360px panel + 8px gap + 44px rail + 8px outer pad
+            bottom: 8,
+            sidebar_stage_rect: Some(stage),
+        };
+        let (eff_open, rect_open) =
+            compute_effective_insets_and_sidebar_bounds(base, true, 360, 1280, 800);
+        let rect = rect_open.expect("stage rect");
+        assert_eq!(eff_open.right, 420);
+        assert_eq!(rect.x, stage.x);
+        assert_eq!(rect.y, stage.y);
+        assert_eq!(rect.width, stage.width);
+        assert_eq!(rect.height, stage.height);
+
+        // Out-of-bounds stage rect is safely clamped inside [base.left..logical_w, base.top..logical_h - base.bottom]
+        let oob_base = ChromeLayoutInsets {
+            sidebar_stage_rect: Some(SidebarStageRect {
+                x: 10,
+                y: 10,
+                width: 2000,
+                height: 2000,
+            }),
+            ..base
+        };
+        let (eff_oob, rect_oob) =
+            compute_effective_insets_and_sidebar_bounds(oob_base, true, 360, 1280, 800);
+        let roob = rect_oob.expect("clamped oob stage rect");
+        assert_eq!(eff_oob.right, 420);
+        assert_eq!(roob.x, 60);
+        assert_eq!(roob.y, 40);
+        assert_eq!(roob.width, 1220);
+        assert_eq!(roob.height, 752);
     }
 }

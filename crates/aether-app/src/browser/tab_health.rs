@@ -1,10 +1,117 @@
 //! Tab health handlers: process crash recovery, TLS certificates, navigation errors, and zoom sync.
 
-use super::{ipc_vault, BrowserEngine};
+use super::{extract_origin_strict, BrowserEngine};
 use crate::webview2_hooks;
 use aether_core::models::{CertificateSummary, INTERNAL_PROTOCOL};
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tao::window::Window;
+
+const RELOAD_ZOOM_GUARD_TTL: Duration = Duration::from_secs(15);
+const RELOAD_ZOOM_SETTLE_TTL: Duration = Duration::from_millis(450);
+
+static RELOAD_ZOOM_GUARDS: OnceLock<Mutex<HashMap<String, (f64, Instant)>>> = OnceLock::new();
+
+fn reload_zoom_guards() -> &'static Mutex<HashMap<String, (f64, Instant)>> {
+    RELOAD_ZOOM_GUARDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn normalize_zoom_factor(factor: f64) -> f64 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
+    (factor.clamp(0.25, 3.0) * 100.0).round() / 100.0
+}
+
+pub(super) fn arm_reload_zoom_guard_with_ttl(tab_id: &str, expected_zoom: f64, ttl: Duration) {
+    let normalized = normalize_zoom_factor(expected_zoom);
+    let mut guards = reload_zoom_guards()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if (normalized - 1.0).abs() <= 0.005 {
+        guards.remove(tab_id);
+    } else {
+        guards.insert(tab_id.to_string(), (normalized, Instant::now() + ttl));
+    }
+}
+
+pub(super) fn arm_reload_zoom_guard(tab_id: &str, expected_zoom: f64) {
+    arm_reload_zoom_guard_with_ttl(tab_id, expected_zoom, RELOAD_ZOOM_GUARD_TTL);
+}
+
+pub(super) fn arm_reload_zoom_guard_settle(tab_id: &str, expected_zoom: f64) {
+    arm_reload_zoom_guard_with_ttl(tab_id, expected_zoom, RELOAD_ZOOM_SETTLE_TTL);
+}
+
+pub(super) fn clear_reload_zoom_guard(tab_id: &str) {
+    let mut guards = reload_zoom_guards()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guards.remove(tab_id);
+}
+
+pub(super) fn active_reload_zoom_guard(tab_id: &str) -> Option<f64> {
+    let mut guards = reload_zoom_guards()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match guards.get(tab_id).copied() {
+        Some((zoom, expires_at)) if Instant::now() <= expires_at => Some(zoom),
+        Some(_) => {
+            guards.remove(tab_id);
+            None
+        }
+        None => None,
+    }
+}
+
+pub(crate) fn should_ignore_transient_default_zoom(
+    current_tab_zoom: f64,
+    incoming_factor: f64,
+    is_loading: bool,
+    reload_guard_zoom: Option<f64>,
+) -> Option<f64> {
+    if !incoming_factor.is_finite() || (incoming_factor - 1.0).abs() > 0.005 {
+        return None;
+    }
+    if let Some(guard_zoom) = reload_guard_zoom {
+        let normalized_guard = normalize_zoom_factor(guard_zoom);
+        if (normalized_guard - 1.0).abs() > 0.005 {
+            return Some(normalized_guard);
+        }
+    }
+    if is_loading && current_tab_zoom.is_finite() {
+        let normalized_current = normalize_zoom_factor(current_tab_zoom);
+        if (normalized_current - 1.0).abs() > 0.005 {
+            return Some(normalized_current);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_navigation_zoom(
+    origin_changed: bool,
+    is_internal: bool,
+    current_tab_zoom: f64,
+    persisted_origin_zoom: Option<f64>,
+    allow_persisted_same_origin_lookup: bool,
+) -> f64 {
+    let raw = if is_internal {
+        1.0
+    } else if !origin_changed {
+        if current_tab_zoom.is_finite() && (current_tab_zoom - 1.0).abs() > 0.005 {
+            current_tab_zoom
+        } else if allow_persisted_same_origin_lookup {
+            persisted_origin_zoom.unwrap_or(1.0)
+        } else {
+            1.0
+        }
+    } else {
+        persisted_origin_zoom.unwrap_or(1.0)
+    };
+    normalize_zoom_factor(raw)
+}
 
 impl BrowserEngine {
     pub fn on_tab_process_failed(&mut self, tab_id: &str, code: &str, window: &Window) {
@@ -41,6 +148,7 @@ impl BrowserEngine {
                     self.exit_html_fullscreen_if_active(window);
                 }
                 self.security.tab_certificates.remove(&tid);
+                clear_reload_zoom_guard(&tid);
                 self.remove_tab_webview(&tid);
                 let (can_back, can_fwd) = self.compute_error_tab_nav_flags(&tid);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
@@ -64,6 +172,7 @@ impl BrowserEngine {
                 self.exit_html_fullscreen_if_active(window);
             }
             self.security.tab_certificates.remove(tab_id);
+            clear_reload_zoom_guard(tab_id);
             self.remove_tab_webview(tab_id);
             let (can_back, can_fwd) = self.compute_error_tab_nav_flags(tab_id);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -138,6 +247,7 @@ impl BrowserEngine {
             tab.title = "Page Error".into();
         }
         self.security.tab_certificates.remove(&tab_id);
+        clear_reload_zoom_guard(&tab_id);
         self.remove_tab_webview(&tab_id);
         self.layout_webviews(window);
         self.sync_window_title(window);
@@ -166,8 +276,99 @@ impl BrowserEngine {
         (can_back, stack.can_go_forward())
     }
 
+    pub(super) fn persist_tab_origin_zoom(&self, is_private: bool, url: &str, factor: f64) {
+        let forgetful_domains = if is_private {
+            Vec::new()
+        } else {
+            self.storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone()
+        };
+        if super::forgetful::should_persist_origin_zoom(is_private, url, &forgetful_domains) {
+            if let Some(origin) = extract_origin_strict(url) {
+                let _ = self.runtime.set_origin_zoom(&origin, factor);
+            }
+        }
+    }
+
+    pub(super) fn arm_reload_zoom_guard_for_tab(&mut self, tab_id: &str) -> Option<f64> {
+        let tab_snapshot = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| (t.zoom_factor, t.is_private, t.url.clone()))?;
+        let (current_zoom, is_private, url) = tab_snapshot;
+        let normalized_current = normalize_zoom_factor(current_zoom);
+        if (normalized_current - 1.0).abs() > 0.005 {
+            arm_reload_zoom_guard(tab_id, normalized_current);
+            return Some(normalized_current);
+        }
+        let forgetful_domains = if is_private {
+            Vec::new()
+        } else {
+            self.storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone()
+        };
+        if super::forgetful::should_persist_origin_zoom(is_private, &url, &forgetful_domains) {
+            if let Some(persisted) = extract_origin_strict(&url)
+                .and_then(|o| self.runtime.get_origin_zoom(&o))
+                .map(normalize_zoom_factor)
+                .filter(|&z| (z - 1.0).abs() > 0.005)
+            {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.zoom_factor = persisted;
+                }
+                arm_reload_zoom_guard(tab_id, persisted);
+                return Some(persisted);
+            }
+        }
+        None
+    }
+
+    pub(super) fn apply_explicit_tab_zoom(&mut self, tab_id: &str, factor: f64) -> f64 {
+        clear_reload_zoom_guard(tab_id);
+        let clamped = normalize_zoom_factor(factor);
+        let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.zoom_factor = clamped;
+            Some((tab.is_private, tab.url.clone()))
+        } else {
+            None
+        };
+        if let Some((is_private, url)) = tab_info {
+            self.persist_tab_origin_zoom(is_private, &url, clamped);
+        }
+        if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+            webview2_hooks::set_zoom_factor(wv, clamped);
+        }
+        self.emit_tabs_now();
+        clamped
+    }
+
     pub fn on_tab_zoom_changed(&mut self, tab_id: String, factor: f64) {
-        let clamped = (factor.clamp(0.25, 3.0) * 100.0).round() / 100.0;
+        if !factor.is_finite() {
+            return;
+        }
+        let clamped = normalize_zoom_factor(factor);
+        let reload_guard_zoom = active_reload_zoom_guard(&tab_id);
+        let ignored_desired = self.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
+            should_ignore_transient_default_zoom(
+                tab.zoom_factor,
+                clamped,
+                tab.is_loading,
+                reload_guard_zoom,
+            )
+        });
+        if let Some(desired_zoom) = ignored_desired {
+            if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
+                webview2_hooks::set_zoom_factor(wv, desired_zoom);
+            }
+            return;
+        }
         let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if (tab.zoom_factor - clamped).abs() <= 0.005 {
                 return;
@@ -178,21 +379,108 @@ impl BrowserEngine {
             None
         };
         if let Some((url, is_private)) = tab_info {
-            let forgetful_domains = if is_private {
-                Vec::new()
-            } else {
-                self.storage_lock()
-                    .settings_ref()
-                    .shield
-                    .forgetful_domains
-                    .clone()
-            };
-            if super::forgetful::should_persist_origin_zoom(is_private, &url, &forgetful_domains) {
-                if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
-                    let _ = self.runtime.set_origin_zoom(&origin, clamped);
-                }
+            if (clamped - 1.0).abs() <= 0.005 {
+                clear_reload_zoom_guard(&tab_id);
+            } else if reload_guard_zoom.is_some() {
+                arm_reload_zoom_guard(&tab_id, clamped);
             }
+            self.persist_tab_origin_zoom(is_private, &url, clamped);
             self.emit_tabs_now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        active_reload_zoom_guard, arm_reload_zoom_guard, arm_reload_zoom_guard_with_ttl,
+        clear_reload_zoom_guard, resolve_navigation_zoom, should_ignore_transient_default_zoom,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn transient_default_zoom_is_ignored_when_loading_or_guarded() {
+        // Reloading with guard armed protects non-default zoom against 1.0 reset.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.5, 1.0, true, Some(1.5)),
+            Some(1.5)
+        );
+        // Settle window after loading=false still ignores late 1.0 while guard is active.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.5, 1.0, false, Some(1.5)),
+            Some(1.5)
+        );
+        // In-page refresh during loading ignores transient 1.0 even without pre-armed guard.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.25, 1.0, true, None),
+            Some(1.25)
+        );
+        // Intentional non-1.0 zoom change while loading is never ignored.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.25, 1.4, true, Some(1.25)),
+            None
+        );
+        // Outside loading and without an active guard, 1.0 is accepted.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.5, 1.0, false, None),
+            None
+        );
+        // When tab is already at 1.0 and guard is cleared, incoming 1.0 is not ignored.
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.0, 1.0, true, None),
+            None
+        );
+    }
+
+    #[test]
+    fn explicit_reset_clears_reload_zoom_guard_immediately() {
+        let tab_id = "test-explicit-reset-clears-guard";
+        arm_reload_zoom_guard(tab_id, 1.5);
+        assert_eq!(active_reload_zoom_guard(tab_id), Some(1.5));
+
+        // Explicit reset clears guard so subsequent 1.0 is accepted even while loading.
+        clear_reload_zoom_guard(tab_id);
+        assert_eq!(active_reload_zoom_guard(tab_id), None);
+        assert_eq!(
+            should_ignore_transient_default_zoom(1.0, 1.0, true, active_reload_zoom_guard(tab_id)),
+            None
+        );
+
+        // Arming with 1.0 also clears any existing guard.
+        arm_reload_zoom_guard(tab_id, 1.3);
+        assert_eq!(active_reload_zoom_guard(tab_id), Some(1.3));
+        arm_reload_zoom_guard(tab_id, 1.0);
+        assert_eq!(active_reload_zoom_guard(tab_id), None);
+    }
+
+    #[test]
+    fn reload_zoom_guard_expires_after_ttl() {
+        let tab_id = "test-guard-ttl-expiry";
+        arm_reload_zoom_guard_with_ttl(tab_id, 1.4, Duration::from_millis(10));
+        assert_eq!(active_reload_zoom_guard(tab_id), Some(1.4));
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(active_reload_zoom_guard(tab_id), None);
+    }
+
+    #[test]
+    fn navigation_zoom_preserves_same_origin_and_looks_up_cross_origin() {
+        // Same-origin reload preserves active non-default zoom (even if persisted lookup is None, e.g. private/forgetful).
+        assert_eq!(resolve_navigation_zoom(false, false, 1.5, None, false), 1.5);
+        // Same-origin navigation with default tab zoom picks up persisted origin zoom when allowed.
+        assert_eq!(
+            resolve_navigation_zoom(false, false, 1.0, Some(1.25), true),
+            1.25
+        );
+        // Cross-origin navigation uses the new origin's persisted zoom (or 1.0 if none).
+        assert_eq!(
+            resolve_navigation_zoom(true, false, 1.5, Some(1.3), true),
+            1.3
+        );
+        assert_eq!(resolve_navigation_zoom(true, false, 1.5, None, true), 1.0);
+        // Internal pages always reset to 1.0.
+        assert_eq!(
+            resolve_navigation_zoom(true, true, 1.5, Some(1.3), true),
+            1.0
+        );
     }
 }

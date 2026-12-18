@@ -8,6 +8,7 @@ import type {
   SiteBoostConfig,
   SplitViewState,
   Tab,
+  TabFolder,
   TabGroup,
   TranslateStatePayload,
   WindowState,
@@ -15,7 +16,13 @@ import type {
 } from '@shared/types';
 import type { SiteSecurityInfo } from '@shared/security-types';
 import { normalizeBoostConfig } from '../../services/aetherClient';
-import { pruneClosedIslandDomains } from '../tabIslands';
+import {
+  getEssentialsTabs,
+  getTodayTabs,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  pruneClosedIslandDomains,
+} from '../tabIslands';
 import {
   collectDownloadNotifications,
   seedDownloadNotificationSets,
@@ -31,6 +38,7 @@ import {
   DownloadsContext,
   FindResultContext,
   OverlayDispatchContext,
+  SettingsCoreContext,
   SettingsDispatchContext,
   SiteSecurityContext,
   TabsCoreContext,
@@ -113,6 +121,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [tabGroups, setTabGroups] = useState<TabGroup[]>([]);
+  const [tabFolders, setTabFolders] = useState<TabFolder[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>(DEFAULT_WORKSPACES);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
     DEFAULT_WORKSPACES[0]?.id ?? 'ws-default'
@@ -204,6 +213,47 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     [workspaces, activeWorkspaceId]
   );
 
+  const settingsCore = useContext(SettingsCoreContext);
+  const tabStripScope: 'workspace' | 'unified' =
+    settingsCore?.settings.tabStripScope === 'unified' ? 'unified' : 'workspace';
+
+  const lockedWorkspaceIds = useMemo(
+    () => workspaces.filter((w) => Boolean(w.lockedByBiometric)).map((w) => w.id),
+    [workspaces]
+  );
+
+  const lockedWorkspaceIdSet = useMemo(
+    () => new Set(lockedWorkspaceIds),
+    [lockedWorkspaceIds]
+  );
+
+  const visibleTabs = useMemo(
+    () =>
+      getVisibleTabStripTabs(
+        tabs,
+        workspaces,
+        activeWorkspaceId,
+        tabStripScope,
+        lockedWorkspaceIdSet
+      ),
+    [tabs, workspaces, activeWorkspaceId, tabStripScope, lockedWorkspaceIdSet]
+  );
+
+  const essentialsTabs = useMemo(
+    () => getEssentialsTabs(tabs, workspaces, lockedWorkspaceIdSet),
+    [tabs, workspaces, lockedWorkspaceIdSet]
+  );
+
+  const workspacePinnedTabs = useMemo(
+    () => getWorkspacePinnedTabs(tabs, activeWorkspaceId),
+    [tabs, activeWorkspaceId]
+  );
+
+  const todayTabs = useMemo(
+    () => getTodayTabs(tabs, activeWorkspaceId),
+    [tabs, activeWorkspaceId]
+  );
+
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const workspaceTabsRef = useRef(workspaceTabs);
@@ -228,6 +278,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
   }, []);
   const tabsEpochRef = useRef(0);
   const groupsEpochRef = useRef(0);
+  const foldersEpochRef = useRef(0);
   const workspacesListEpochRef = useRef(0);
   const activeWorkspaceEpochRef = useRef(0);
   const splitViewEpochRef = useRef(0);
@@ -295,6 +346,7 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     async function bootstrap() {
       const startTabsEpoch = tabsEpochRef.current;
       const startGroupsEpoch = groupsEpochRef.current;
+      const startFoldersEpoch = foldersEpochRef.current;
       const startWorkspacesListEpoch = workspacesListEpochRef.current;
       const startActiveWorkspaceEpoch = activeWorkspaceEpochRef.current;
       const startSplitEpoch = splitViewEpochRef.current;
@@ -336,6 +388,9 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
         }
         if (groupsEpochRef.current === startGroupsEpoch) {
           setTabGroups(snapshot.tabGroups);
+        }
+        if (snapshot.tabFolders && foldersEpochRef.current === startFoldersEpoch) {
+          setTabFolders(snapshot.tabFolders);
         }
         if (workspacesListEpochRef.current === startWorkspacesListEpoch) {
           workspacesRef.current = snapshot.workspaces;
@@ -605,6 +660,14 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
         if (!payload?.tabId) return;
         setTranslateStates((prev) => ({ ...prev, [payload.tabId]: payload }));
       }),
+      ...(api.on.foldersUpdated
+        ? [
+            api.on.foldersUpdated((folders) => {
+              foldersEpochRef.current += 1;
+              setTabFolders(folders);
+            }),
+          ]
+        : []),
     ];
 
     void bootstrap();
@@ -787,6 +850,13 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       ready,
       tabs,
       workspaceTabs,
+      visibleTabs,
+      essentialsTabs,
+      workspacePinnedTabs,
+      todayTabs,
+      tabFolders,
+      tabStripScope,
+      lockedWorkspaceIds,
       activeTabId,
       activeTab,
       tabGroups,
@@ -806,6 +876,13 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       ready,
       tabs,
       workspaceTabs,
+      visibleTabs,
+      essentialsTabs,
+      workspacePinnedTabs,
+      todayTabs,
+      tabFolders,
+      tabStripScope,
+      lockedWorkspaceIds,
       activeTabId,
       activeTab,
       tabGroups,

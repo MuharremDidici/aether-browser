@@ -250,6 +250,22 @@ export function sanitizeBoostCustomCss(raw: string): string {
   return restored.trim();
 }
 
+export function sanitizeBoostSelector(raw: string): string {
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!trimmed || trimmed.length > 256) return '';
+  if (/[{};<>]|\/\*|\*\/|@import|\burl\s*\(/i.test(trimmed)) return '';
+  return trimmed;
+}
+
+export function sanitizeBoostFontFamily(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!trimmed || trimmed.length > 128) return '';
+  if (/[{};<>]|\/\*|\*\/|\burl\s*\(|javascript:|vbscript:/i.test(trimmed)) return '';
+  if (!/^[a-zA-Z0-9\s,'"-]+$/.test(trimmed)) return '';
+  return trimmed;
+}
+
 /** Compiles a `SiteBoostConfig` into an injected CSS stylesheet string. */
 export function compileBoostCss(cfg: SiteBoostConfig): string {
   if (cfg.enabled === false) return '';
@@ -272,8 +288,18 @@ export function compileBoostCss(cfg: SiteBoostConfig): string {
       rules.push(`html { font-size: ${pct}% !important; }`);
     }
   }
+  const safeFont = sanitizeBoostFontFamily(cfg.fontFamily);
+  if (safeFont) {
+    rules.push(`html, body { font-family: ${safeFont} !important; }`);
+  }
   if (cfg.hideImages) {
     rules.push(`img, picture, svg, video { opacity: 0.04 !important; }`);
+  }
+  const safeSelectors = (cfg.hiddenSelectors ?? [])
+    .map(sanitizeBoostSelector)
+    .filter((s) => s.length > 0);
+  if (safeSelectors.length > 0) {
+    rules.push(`${safeSelectors.join(', ')} { display: none !important; }`);
   }
   if (cfg.customCss && cfg.customCss.trim()) {
     const cleanCss = sanitizeBoostCustomCss(cfg.customCss);
@@ -293,6 +319,8 @@ export function isBoostActive(cfg?: SiteBoostConfig | null): boolean {
     cfg.sepiaTint ||
     cfg.grayscale ||
     cfg.hideImages ||
+    Boolean(cfg.fontFamily && cfg.fontFamily.trim().length > 0) ||
+    Boolean(cfg.hiddenSelectors && cfg.hiddenSelectors.length > 0) ||
     Boolean(cfg.customCss && cfg.customCss.trim().length > 0)
   );
 }
@@ -320,6 +348,11 @@ export function normalizeBoostConfig(
   const readerTint =
     rest.readerTint ?? (sepiaTint ? 'sepia' : grayscale ? 'grayscale' : 'none');
   const fontScale = clampFontScale(rest.fontScale);
+  const hiddenSelectors = Array.isArray(rest.hiddenSelectors)
+    ? rest.hiddenSelectors.map(sanitizeBoostSelector).filter((s) => s.length > 0)
+    : undefined;
+  const fontFamily =
+    rest.fontFamily !== undefined ? sanitizeBoostFontFamily(rest.fontFamily) || undefined : undefined;
 
   return {
     ...DEFAULT_BOOST_CONFIG,
@@ -332,5 +365,7 @@ export function normalizeBoostConfig(
     hideImages: Boolean(rest.hideImages),
     readerTint,
     customCss,
+    ...(hiddenSelectors && hiddenSelectors.length > 0 ? { hiddenSelectors } : {}),
+    ...(fontFamily ? { fontFamily } : {}),
   };
 }

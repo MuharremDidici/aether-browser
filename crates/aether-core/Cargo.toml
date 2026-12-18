@@ -9,6 +9,7 @@ aes-gcm.workspace = true
 base64.workspace = true
 hmac.workspace = true
 rand.workspace = true
+regex = "1"
 scrypt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,6 +21,7 @@ url.workspace = true
 sysinfo.workspace = true
 dirs.workspace = true
 zeroize.workspace = true
+zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.60", features = [

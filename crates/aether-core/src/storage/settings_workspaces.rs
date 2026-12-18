@@ -399,6 +399,8 @@ mod tests {
                 reader_tint: "sepia".into(),
                 custom_css: "body { color: red; }".into(),
                 css: None,
+                hidden_selectors: Vec::new(),
+                font_family: None,
             },
         );
         store.flush();
@@ -448,15 +450,14 @@ mod tests {
             store.flush();
         }
 
-        let on_disk_raw = fs::read_to_string(dir.join("settings.json")).unwrap();
-        let on_disk_val: Value = serde_json::from_str(&on_disk_raw).unwrap();
-        let stored_key = on_disk_val
-            .get("aiApiKey")
-            .and_then(|v| v.as_str())
-            .unwrap();
-
         #[cfg(windows)]
         {
+            let on_disk_raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+            let on_disk_val: Value = serde_json::from_str(&on_disk_raw).unwrap();
+            let stored_key = on_disk_val
+                .get("aiApiKey")
+                .and_then(|v| v.as_str())
+                .unwrap();
             assert!(
                 !on_disk_raw.contains(secret),
                 "plaintext secret must never hit disk"
@@ -486,9 +487,9 @@ mod tests {
         assert_eq!(migrated_store.settings_ref().ai_api_key, legacy_secret);
         assert_eq!(migrated_store.settings_ref().theme, "nord");
 
-        let migrated_raw = fs::read_to_string(legacy_dir.join("settings.json")).unwrap();
         #[cfg(windows)]
         {
+            let migrated_raw = fs::read_to_string(legacy_dir.join("settings.json")).unwrap();
             assert!(!migrated_raw.contains(legacy_secret));
             let migrated_val: Value = serde_json::from_str(&migrated_raw).unwrap();
             assert!(migrated_val["aiApiKey"]
@@ -568,12 +569,11 @@ mod tests {
             store.flush();
         }
 
-        let on_disk_raw = fs::read_to_string(dir.join("settings.json")).unwrap();
-        let on_disk_val: Value = serde_json::from_str(&on_disk_raw).unwrap();
-        let stored_proxy = on_disk_val["tunnel"]["customProxyUrl"].as_str().unwrap();
-
         #[cfg(windows)]
         {
+            let on_disk_raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+            let on_disk_val: Value = serde_json::from_str(&on_disk_raw).unwrap();
+            let stored_proxy = on_disk_val["tunnel"]["customProxyUrl"].as_str().unwrap();
             assert!(!on_disk_raw.contains("s3cr3tPass"));
             assert!(stored_proxy.starts_with("dpapi:v1:"));
         }

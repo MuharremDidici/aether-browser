@@ -1,0 +1,419 @@
+use crate::checkpoints::ActionKind;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use url::Url;
+use uuid::Uuid;
+
+/// Lifecycle state of an isolated background [`Expedition`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExpeditionStatus {
+    /// Created and ready to start.
+    Pending,
+    /// Actively executing steps within its step budget.
+    Running,
+    /// Paused awaiting Tier-3 HITL checkpoint approval.
+    PausedForCheckpoint,
+    /// Finished successfully.
+    Completed,
+    /// Halted because `steps_used` reached `max_steps`.
+    BudgetExhausted,
+    /// Cancelled by the user or posture downgrade.
+    Cancelled,
+}
+
+/// Recorded step inside an [`Expedition`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpeditionStep {
+    /// 1-based step counter.
+    pub step_index: u32,
+    /// Action performed.
+    pub action: ActionKind,
+    /// Target URL visited or acted upon.
+    pub target_url: String,
+    /// Short human-readable summary.
+    pub summary: String,
+    /// Unix timestamp in seconds.
+    pub timestamp_unix: u64,
+}
+
+/// Isolated background agent task running inside a `ws-pilot-<id>` container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expedition {
+    /// Unique expedition identifier.
+    pub id: String,
+    /// Isolated container ID (`ws-pilot-<id>`).
+    pub container_id: String,
+    /// User goal prompt.
+    pub goal: String,
+    /// Hard maximum step budget.
+    pub max_steps: u32,
+    /// Number of steps consumed so far.
+    pub steps_used: u32,
+    /// Current lifecycle state.
+    pub status: ExpeditionStatus,
+    /// Distinct origins visited during this expedition.
+    pub visited_origins: Vec<String>,
+    /// Chronological execution log.
+    pub steps: Vec<ExpeditionStep>,
+}
+
+/// Errors produced by [`ExpeditionManager`] and [`WorkCanvasBuilder`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpeditionError {
+    /// Requested expedition ID does not exist.
+    NotFound(String),
+    /// Invalid configuration (e.g. zero step budget or empty goal).
+    InvalidSpec(String),
+    /// Operation cannot proceed in the expedition's current state.
+    InvalidState(ExpeditionStatus),
+    /// Step budget has been exhausted.
+    BudgetExhausted {
+        /// Expedition ID.
+        id: String,
+        /// Configured budget cap.
+        max_steps: u32,
+    },
+}
+
+impl fmt::Display for ExpeditionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(f, "expedition not found: {id}"),
+            Self::InvalidSpec(msg) => write!(f, "invalid expedition spec: {msg}"),
+            Self::InvalidState(st) => write!(f, "invalid expedition state: {st:?}"),
+            Self::BudgetExhausted { id, max_steps } => {
+                write!(f, "expedition {id} exhausted step budget ({max_steps})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExpeditionError {}
+
+/// Manages step-budgeted background expeditions in isolated `ws-pilot-*` containers.
+#[derive(Debug, Default)]
+pub struct ExpeditionManager {
+    expeditions: HashMap<String, Expedition>,
+}
+
+impl ExpeditionManager {
+    /// Creates an empty expedition manager.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts a new expedition with a strict `max_steps` budget and isolated `ws-pilot-<id>` container.
+    pub fn start_expedition(
+        &mut self,
+        goal: &str,
+        max_steps: u32,
+    ) -> Result<Expedition, ExpeditionError> {
+        if goal.trim().is_empty() {
+            return Err(ExpeditionError::InvalidSpec(
+                "expedition goal cannot be empty".to_string(),
+            ));
+        }
+        if max_steps == 0 {
+            return Err(ExpeditionError::InvalidSpec(
+                "expedition max_steps must be >= 1".to_string(),
+            ));
+        }
+        let id = Uuid::new_v4().to_string();
+        let exp = Expedition {
+            container_id: format!("ws-pilot-{id}"),
+            id: id.clone(),
+            goal: goal.trim().to_string(),
+            max_steps,
+            steps_used: 0,
+            status: ExpeditionStatus::Running,
+            visited_origins: Vec::new(),
+            steps: Vec::new(),
+        };
+        self.expeditions.insert(id, exp.clone());
+        Ok(exp)
+    }
+
+    /// Records one step against the expedition's budget, transitioning to `BudgetExhausted` at the cap.
+    pub fn record_step(
+        &mut self,
+        id: &str,
+        action: ActionKind,
+        target_url: &str,
+        summary: &str,
+        timestamp_unix: u64,
+    ) -> Result<ExpeditionStatus, ExpeditionError> {
+        let exp = self
+            .expeditions
+            .get_mut(id)
+            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+
+        if exp.status == ExpeditionStatus::BudgetExhausted {
+            return Err(ExpeditionError::BudgetExhausted {
+                id: exp.id.clone(),
+                max_steps: exp.max_steps,
+            });
+        }
+        if exp.status != ExpeditionStatus::Running {
+            return Err(ExpeditionError::InvalidState(exp.status));
+        }
+        if exp.steps_used >= exp.max_steps {
+            exp.status = ExpeditionStatus::BudgetExhausted;
+            return Err(ExpeditionError::BudgetExhausted {
+                id: exp.id.clone(),
+                max_steps: exp.max_steps,
+            });
+        }
+
+        exp.steps_used += 1;
+        if let Ok(parsed) = Url::parse(target_url) {
+            if parsed.origin().is_tuple() {
+                let origin = parsed.origin().ascii_serialization();
+                if !exp.visited_origins.contains(&origin) {
+                    exp.visited_origins.push(origin);
+                }
+            }
+        }
+        exp.steps.push(ExpeditionStep {
+            step_index: exp.steps_used,
+            action,
+            target_url: target_url.to_string(),
+            summary: summary.to_string(),
+            timestamp_unix,
+        });
+
+        if exp.steps_used >= exp.max_steps {
+            exp.status = ExpeditionStatus::BudgetExhausted;
+        }
+        Ok(exp.status)
+    }
+
+    /// Pauses a running expedition awaiting HITL checkpoint confirmation.
+    pub fn pause_for_checkpoint(&mut self, id: &str) -> Result<(), ExpeditionError> {
+        let exp = self
+            .expeditions
+            .get_mut(id)
+            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+        if exp.status != ExpeditionStatus::Running {
+            return Err(ExpeditionError::InvalidState(exp.status));
+        }
+        exp.status = ExpeditionStatus::PausedForCheckpoint;
+        Ok(())
+    }
+
+    /// Resumes an expedition after HITL approval if budget remains.
+    pub fn resume(&mut self, id: &str) -> Result<ExpeditionStatus, ExpeditionError> {
+        let exp = self
+            .expeditions
+            .get_mut(id)
+            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+        if exp.status != ExpeditionStatus::PausedForCheckpoint {
+            return Err(ExpeditionError::InvalidState(exp.status));
+        }
+        if exp.steps_used >= exp.max_steps {
+            exp.status = ExpeditionStatus::BudgetExhausted;
+        } else {
+            exp.status = ExpeditionStatus::Running;
+        }
+        Ok(exp.status)
+    }
+
+    /// Marks an expedition completed.
+    pub fn complete(&mut self, id: &str) -> Result<(), ExpeditionError> {
+        let exp = self
+            .expeditions
+            .get_mut(id)
+            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+        if matches!(
+            exp.status,
+            ExpeditionStatus::Cancelled | ExpeditionStatus::Completed
+        ) {
+            return Err(ExpeditionError::InvalidState(exp.status));
+        }
+        exp.status = ExpeditionStatus::Completed;
+        Ok(())
+    }
+
+    /// Cancels an expedition.
+    pub fn cancel(&mut self, id: &str) -> Result<(), ExpeditionError> {
+        let exp = self
+            .expeditions
+            .get_mut(id)
+            .ok_or_else(|| ExpeditionError::NotFound(id.to_string()))?;
+        exp.status = ExpeditionStatus::Cancelled;
+        Ok(())
+    }
+
+    /// Cancels all active expeditions (e.g. when downgrading posture to `Pure`).
+    pub fn cancel_all(&mut self) {
+        for exp in self.expeditions.values_mut() {
+            if matches!(
+                exp.status,
+                ExpeditionStatus::Pending
+                    | ExpeditionStatus::Running
+                    | ExpeditionStatus::PausedForCheckpoint
+            ) {
+                exp.status = ExpeditionStatus::Cancelled;
+            }
+        }
+    }
+
+    /// Returns a snapshot of expedition `id`.
+    pub fn get(&self, id: &str) -> Option<&Expedition> {
+        self.expeditions.get(id)
+    }
+}
+
+/// Clickable source citation chip attached to a [`WorkCanvas`] cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCitation {
+    /// Source tab ID.
+    pub tab_id: String,
+    /// Source page URL.
+    pub url: String,
+    /// Human-readable page title.
+    pub title: String,
+    /// Short quoted excerpt supporting the cell value.
+    pub excerpt: String,
+}
+
+/// Single comparison cell with zero or more verifiable source citations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparisonCell {
+    /// Synthesized cell value.
+    pub value: String,
+    /// Supporting tab citations.
+    pub citations: Vec<SourceCitation>,
+}
+
+/// One row (comparison criterion) inside a [`WorkCanvas`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparisonRow {
+    /// Comparison attribute/criterion label (e.g. `"Idle RAM"`, `"License"`).
+    pub criterion: String,
+    /// Cell values matching `WorkCanvas.columns` order.
+    pub cells: Vec<ComparisonCell>,
+}
+
+/// Multi-tab comparison matrix rendered inside `aether://work`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCanvas {
+    /// Matrix title.
+    pub title: String,
+    /// Column headers (e.g. compared products/papers/tabs).
+    pub columns: Vec<String>,
+    /// Comparison rows.
+    pub rows: Vec<ComparisonRow>,
+}
+
+impl WorkCanvas {
+    /// Renders the comparison matrix as GitHub-Flavored Markdown with clickable citation chips.
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!("# {}\n\n", self.title);
+        out.push_str("| Criterion |");
+        for col in &self.columns {
+            out.push(' ');
+            out.push_str(col);
+            out.push_str(" |");
+        }
+        out.push('\n');
+
+        out.push_str("| :--- |");
+        for _ in &self.columns {
+            out.push_str(" :--- |");
+        }
+        out.push('\n');
+
+        for row in &self.rows {
+            out.push_str("| ");
+            out.push_str(&row.criterion);
+            out.push_str(" |");
+            for cell in &row.cells {
+                out.push(' ');
+                out.push_str(&cell.value);
+                for citation in &cell.citations {
+                    out.push_str(&format!(" [{}]({})", citation.title, citation.url));
+                }
+                out.push_str(" |");
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Builder validating column alignment for [`WorkCanvas`] matrices.
+#[derive(Debug, Clone)]
+pub struct WorkCanvasBuilder {
+    title: String,
+    columns: Vec<String>,
+    rows: Vec<ComparisonRow>,
+}
+
+impl WorkCanvasBuilder {
+    /// Starts a new comparison matrix with `title`.
+    pub fn new(title: impl Into<String>) -> Result<Self, ExpeditionError> {
+        let title = title.into();
+        if title.trim().is_empty() {
+            return Err(ExpeditionError::InvalidSpec(
+                "work canvas title cannot be empty".to_string(),
+            ));
+        }
+        Ok(Self {
+            title,
+            columns: Vec::new(),
+            rows: Vec::new(),
+        })
+    }
+
+    /// Appends a comparison column header.
+    pub fn add_column(&mut self, name: impl Into<String>) -> Result<&mut Self, ExpeditionError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(ExpeditionError::InvalidSpec(
+                "column name cannot be empty".to_string(),
+            ));
+        }
+        self.columns.push(name);
+        Ok(self)
+    }
+
+    /// Appends a row whose cell count must equal the declared column count.
+    pub fn add_row(
+        &mut self,
+        criterion: impl Into<String>,
+        cells: Vec<ComparisonCell>,
+    ) -> Result<&mut Self, ExpeditionError> {
+        if self.columns.is_empty() {
+            return Err(ExpeditionError::InvalidSpec(
+                "declare columns before adding rows".to_string(),
+            ));
+        }
+        if cells.len() != self.columns.len() {
+            return Err(ExpeditionError::InvalidSpec(format!(
+                "row cell count ({}) does not match column count ({})",
+                cells.len(),
+                self.columns.len()
+            )));
+        }
+        self.rows.push(ComparisonRow {
+            criterion: criterion.into(),
+            cells,
+        });
+        Ok(self)
+    }
+
+    /// Finalizes the [`WorkCanvas`].
+    pub fn build(self) -> Result<WorkCanvas, ExpeditionError> {
+        if self.columns.is_empty() {
+            return Err(ExpeditionError::InvalidSpec(
+                "work canvas requires at least one column".to_string(),
+            ));
+        }
+        Ok(WorkCanvas {
+            title: self.title,
+            columns: self.columns,
+            rows: self.rows,
+        })
+    }
+}

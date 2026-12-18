@@ -2,8 +2,10 @@
 
 use super::BrowserEngine;
 use crate::webview2_hooks;
-use aether_core::layout::{compute_single_bounds, compute_split_bounds};
+use aether_core::layout::compute_single_bounds;
 use aether_core::models::{now_millis, INTERNAL_PROTOCOL};
+use aether_shell_native::compute_split_bounds_n;
+use aether_shell_native::layout::SPLIT_DIVIDER_WIDTH;
 use serde_json::json;
 use std::time::{Duration, Instant};
 use tao::window::Window;
@@ -216,28 +218,28 @@ impl BrowserEngine {
         let size = window.inner_size().to_logical::<i32>(scale);
         let (eff_insets, sidebar_rect) =
             self.effective_insets_and_sidebar_bounds(size.width, size.height);
-        if self.is_split_view_showing() && !self.f11_fullscreen && !self.html_fullscreen {
-            let split = compute_split_bounds(
+        if self.is_split_view_visible() && !self.f11_fullscreen && !self.html_fullscreen {
+            let bounds_n = compute_split_bounds_n(
                 size.width,
                 size.height,
                 eff_insets,
+                self.tab_state.split_view.layout,
                 self.tab_state.split_view.ratio,
-                6,
+                self.tab_state.split_view.secondary_ratio,
+                self.tab_state.split_view.cross_ratio,
+                SPLIT_DIVIDER_WIDTH as i32,
+                self.is_ui_rtl(),
             );
-            for (opt_id, rect) in [
-                (&self.tab_state.split_view.left_tab_id, split.left),
-                (&self.tab_state.split_view.right_tab_id, split.right),
-            ] {
-                if let Some(id) = opt_id.as_deref() {
-                    self.apply_cutout_to_tab(
-                        id,
-                        rect.x as f64,
-                        rect.y as f64,
-                        rect.width as f64,
-                        rect.height as f64,
-                        scale,
-                    );
-                }
+            let pane_ids = self.split_pane_tab_ids();
+            for (id, rect) in pane_ids.iter().zip(bounds_n.panes.iter()) {
+                self.apply_cutout_to_tab(
+                    id,
+                    rect.x as f64,
+                    rect.y as f64,
+                    rect.width as f64,
+                    rect.height as f64,
+                    scale,
+                );
             }
         } else if let Some(active_id) = self.tab_state.active_tab_id.as_deref() {
             let rect = compute_single_bounds(size.width, size.height, eff_insets);
@@ -283,16 +285,12 @@ impl BrowserEngine {
             self.apply_cutouts_to_visible(window);
             self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
         }
-        if self.is_split_view_showing() && !self.f11_fullscreen && !self.html_fullscreen {
-            let new_pane = if self.tab_state.split_view.left_tab_id.as_deref() == Some(&tab_id) {
-                Some("left")
-            } else if self.tab_state.split_view.right_tab_id.as_deref() == Some(&tab_id) {
-                Some("right")
-            } else {
-                None
-            };
-            if let Some(pane) = new_pane {
-                if self.tab_state.split_view.active_pane != pane
+        if self.is_split_view_visible() && !self.f11_fullscreen && !self.html_fullscreen {
+            let pane_ids = self.split_pane_tab_ids();
+            if let Some(idx) = pane_ids.iter().position(|id| id == &tab_id) {
+                let pane = if idx == 1 { "right" } else { "left" };
+                if self.tab_state.split_view.active_pane_index != idx
+                    || self.tab_state.split_view.active_pane != pane
                     || self.tab_state.active_tab_id.as_deref() != Some(&tab_id)
                 {
                     let now = now_millis();
@@ -303,6 +301,7 @@ impl BrowserEngine {
                         now,
                     );
                     self.tab_state.split_view.active_pane = pane.into();
+                    self.tab_state.split_view.active_pane_index = idx;
                     self.tab_state.active_tab_id = Some(tab_id.clone());
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         t.last_active_at = now;

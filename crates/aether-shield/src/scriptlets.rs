@@ -14,36 +14,6 @@ use adblock::resources::{
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
-/// Thread-safe shared wrapper over a single `InMemoryResourceStorage` instance so all
-/// `adblock::Engine`s (ad, tracker, annoyance) share one process-wide decoded copy of
-/// `standard_ubo_scriptlets()` without cloning or re-encoding resources per engine.
-#[derive(Clone)]
-pub(crate) struct SharedResourceStorage(Arc<InMemoryResourceStorage>);
-
-impl SharedResourceStorage {
-    #[cfg(test)]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl ResourceStorageBackend for SharedResourceStorage {
-    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
-        self.0.get_resource(resource_ident)
-    }
-}
-
-/// Returns a lightweight `Arc`-backed `ResourceStorageBackend` sharing one process-wide
-/// decoded copy of `standard_ubo_scriptlets()`.
-pub(crate) fn shared_ubo_resource_storage() -> SharedResourceStorage {
-    static STORAGE: OnceLock<Arc<InMemoryResourceStorage>> = OnceLock::new();
-    SharedResourceStorage(Arc::clone(STORAGE.get_or_init(|| {
-        Arc::new(InMemoryResourceStorage::from_resources(
-            standard_ubo_scriptlets(),
-        ))
-    })))
-}
-
 /// Permission bit required by high-privilege scriptlets (`trusted-replace-fetch-response`,
 /// `trusted-replace-xhr-response`) so untrusted custom filter lists cannot activate them.
 pub const TRUSTED_SCRIPTLET_PERMISSION: PermissionMask = PermissionMask::from_bits(1);
@@ -99,9 +69,48 @@ const TRANSPARENT_1X1_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
+static STANDARD_UBO_SCRIPTLETS: OnceLock<Vec<Resource>> = OnceLock::new();
+static STANDARD_RESOURCE_STORAGE: OnceLock<Arc<InMemoryResourceStorage>> = OnceLock::new();
+
+/// Shared `ResourceStorageBackend` backed by a single process-wide `Arc<InMemoryResourceStorage>`.
+/// Allows multiple `adblock::Engine` instances (ad, tracker, annoyance) to share decoded
+/// scriptlets and `$redirect` surrogates without duplicating allocations.
+#[derive(Clone)]
+pub struct SharedResourceStorage(Arc<InMemoryResourceStorage>);
+
+impl SharedResourceStorage {
+    /// Returns a lightweight `Arc`-cloned handle to the shared standard uBO/Brave resource store.
+    pub fn standard() -> Self {
+        let store = STANDARD_RESOURCE_STORAGE.get_or_init(|| {
+            Arc::new(InMemoryResourceStorage::from_resources(
+                standard_ubo_scriptlets_shared().iter().cloned(),
+            ))
+        });
+        Self(Arc::clone(store))
+    }
+}
+
+impl ResourceStorageBackend for SharedResourceStorage {
+    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
+        self.0.get_resource(resource_ident)
+    }
+}
+
+/// Returns a static slice of 35+ standard uBlock Origin / Brave scriptlets AND `$redirect`
+/// surrogate resources cached once per process.
+pub fn standard_ubo_scriptlets_shared() -> &'static [Resource] {
+    STANDARD_UBO_SCRIPTLETS
+        .get_or_init(build_standard_ubo_scriptlets)
+        .as_slice()
+}
+
 /// Returns 35+ standard uBlock Origin / Brave scriptlets AND `$redirect` surrogate resources
 /// registered with `adblock::Engine::use_resources`.
 pub fn standard_ubo_scriptlets() -> Vec<Resource> {
+    standard_ubo_scriptlets_shared().to_vec()
+}
+
+fn build_standard_ubo_scriptlets() -> Vec<Resource> {
     let mut resources = vec![
         // --- 1..10: JSON & Fetch/XHR Response Pruning ---
         js_scriptlet(
@@ -2582,12 +2591,20 @@ assert.strictEqual(Object.getOwnPropertySymbols(d1).length, 0);
     }
 
     #[test]
-    fn shared_ubo_resource_storage_reuses_single_allocation_across_engines() {
-        let s1 = shared_ubo_resource_storage();
-        let s2 = shared_ubo_resource_storage();
-        assert!(s1.ptr_eq(&s2));
+    fn standard_scriptlets_and_storage_are_deduplicated_via_oncelock() {
+        let a = standard_ubo_scriptlets_shared();
+        let b = standard_ubo_scriptlets_shared();
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(a.len(), b.len());
+        assert!(a.len() >= 35);
+        assert_eq!(standard_ubo_scriptlets().len(), a.len());
+
+        let s1 = SharedResourceStorage::standard();
+        let s2 = SharedResourceStorage::standard();
+        assert!(Arc::ptr_eq(&s1.0, &s2.0));
+        assert!(s1.get_resource("noopjs").is_some());
+        assert!(s1.get_resource("json-prune.js").is_some());
         assert!(s1.get_resource("set-constant.js").is_some());
-        assert!(s2.get_resource("noopjs").is_some());
     }
 
     #[test]

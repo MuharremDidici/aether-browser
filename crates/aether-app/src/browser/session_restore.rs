@@ -140,6 +140,10 @@ impl BrowserEngine {
                             blocked_count: None,
                             island_id: st.island_id,
                             thumbnail_url: None,
+                            pin_tier: "none".into(),
+                            essential_container_id: None,
+                            folder_id: None,
+                            last_touched_at: now_millis(),
                         });
                     }
 

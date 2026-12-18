@@ -124,3 +124,12 @@ export const RegionCaptureOverlay = lazy(() =>
 export const OnboardingModal = lazy(() =>
   import('../components/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
 );
+export const GlanceOverlay = lazy(() =>
+  import('../components/GlanceOverlay').then((m) => ({ default: m.GlanceOverlay }))
+);
+export const CheckpointModal = lazy(() =>
+  import('../components/CheckpointModal').then((m) => ({ default: m.CheckpointModal }))
+);
+export const LockedSpaceGate = lazy(() =>
+  import('../components/LockedSpaceGate').then((m) => ({ default: m.LockedSpaceGate }))
+);

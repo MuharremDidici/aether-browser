@@ -1,19 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Clock,
   Contrast,
   Globe,
   Image as ImageIcon,
   Palette,
+  Plus,
   RotateCcw,
+  Sliders,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { DEFAULT_STUDIO_PALETTE } from '@shared/constants';
 import type {
+  AetherModManifest,
   BrowserSettings,
   ChromeStyleMode,
   NtpWidgetConfig,
+  StudioPaletteConfig,
   ThemeMode,
 } from '@shared/types';
 import { translateCached, useI18n } from '../../i18n';
@@ -29,14 +35,18 @@ import {
 import {
   ACCENT_PRESETS,
   THEME_DEFINITIONS,
+  applyAetherModsToDocument,
   applyMicaBackdrop,
   applyThemeToDocument,
+  computeStudioPaletteTokens,
   getContrastTextColor,
+  getEffectiveSurfaceHex,
   getSavedCustomAccentHex,
   isDarkTheme,
   normalizeHexColor,
   resolveActiveAccent,
   resolveScheduledTheme,
+  resolveThemePolarity,
   shouldReduceMotionForEco,
   saveAccentId,
   saveCustomAccentHex,
@@ -86,6 +96,13 @@ export const ThemeAppearanceSection: React.FC<{
   const [wallpaperInvalidAttempt, setWallpaperInvalidAttempt] = useState(false);
   const [wallpaperUploadError, setWallpaperUploadError] = useState('');
   const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => loadBackdrop());
+  const [mods, setMods] = useState<AetherModManifest[]>(() => settings.aetherMods ?? []);
+  const [modName, setModName] = useState('');
+  const [modTokenKey, setModTokenKey] = useState('--mod-radius');
+  const [modTokenValue, setModTokenValue] = useState('14px');
+  const [grainIntensity, setGrainIntensity] = useState<number>(() =>
+    settings.studioPalette?.microGrain ? 35 : 0
+  );
   const colorPickerTimerRef = useRef<number | null>(null);
   const colorPickerRafRef = useRef<number | null>(null);
   const wallpaperFileRef = useRef<HTMLInputElement>(null);
@@ -118,6 +135,33 @@ export const ThemeAppearanceSection: React.FC<{
       }
     };
   }, []);
+
+  useEffect(() => {
+    setMods(settings.aetherMods ?? []);
+  }, [settings.aetherMods]);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof api.mods?.list === 'function') {
+      void api.mods
+        .list()
+        .then((list) => {
+          if (active && Array.isArray(list)) {
+            setMods(list);
+          }
+        })
+        .catch(() => {});
+    }
+    const unsub = api.on?.modsUpdated?.((next) => {
+      if (active && Array.isArray(next)) {
+        setMods(next);
+      }
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [api]);
 
   useEffect(() => {
     const onBackdropChanged = (e: Event) => {
@@ -280,6 +324,95 @@ export const ThemeAppearanceSection: React.FC<{
   const activeWsDisplayName = activeWorkspace
     ? getLocalizedWorkspaceName(activeWorkspace, t)
     : '';
+
+  const studioPalette: StudioPaletteConfig = {
+    ...DEFAULT_STUDIO_PALETTE,
+    ...(settings.studioPalette ?? {}),
+  };
+  const studioDarkPolarity = resolveThemePolarity(displayedTheme) === 'dark';
+  const studioSurfaceHex = getEffectiveSurfaceHex(displayedTheme, highContrast);
+  const studioTokens = computeStudioPaletteTokens(
+    studioPalette,
+    studioDarkPolarity,
+    studioSurfaceHex
+  );
+
+  const updateStudioPalette = (patch: Partial<StudioPaletteConfig>) => {
+    const next: StudioPaletteConfig = { ...studioPalette, ...patch };
+    if (!wsAccentOverride) {
+      applyThemeToDocument(
+        displayedTheme,
+        effectivePreviewAccentId,
+        ecoReduced,
+        effectivePreviewCustomHex,
+        highContrast,
+        undefined,
+        undefined,
+        undefined,
+        next
+      );
+    }
+    updateSetting({ studioPalette: next });
+  };
+
+  const handleCreateMod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = modName.trim();
+    const cleanKey = modTokenKey.trim();
+    const cleanVal = modTokenValue.trim();
+    if (!trimmedName || !/^--mod-[a-z0-9-]+$/i.test(cleanKey) || !cleanVal) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
+    const newMod: AetherModManifest = {
+      id: `mod-${Date.now()}`,
+      name: trimmedName,
+      version: '1.0.0',
+      enabled: true,
+      tokens: { [cleanKey]: cleanVal },
+    };
+    try {
+      if (typeof api.mods?.save === 'function') {
+        const next = await api.mods.save(newMod);
+        setMods(next);
+        applyAetherModsToDocument(next, Boolean(settings.safeMode));
+      } else {
+        const next = [...mods, newMod];
+        setMods(next);
+        updateSetting({ aetherMods: next });
+      }
+      setModName('');
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleToggleMod = async (id: string, enabled: boolean) => {
+    try {
+      if (typeof api.mods?.toggle === 'function') {
+        const next = await api.mods.toggle(id, enabled);
+        setMods(next);
+        applyAetherModsToDocument(next, Boolean(settings.safeMode));
+      }
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleRemoveMod = async (id: string) => {
+    try {
+      if (typeof api.mods?.remove === 'function') {
+        const next = await api.mods.remove(id);
+        setMods(next);
+        applyAetherModsToDocument(next, Boolean(settings.safeMode));
+      }
+      onSettingSaved?.();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
 
   return (
     <>
@@ -658,6 +791,326 @@ export const ThemeAppearanceSection: React.FC<{
         {hexError && (
           <p className="text-[11px] text-[var(--aether-danger-fg)] text-right">{hexError}</p>
         )}
+      </SettingCard>
+
+      {/* OKLCH 2D Studio Palette */}
+      <SettingCard
+        title={t('studio.title')}
+        headerAction={
+          <div className="flex items-center gap-2">
+            <span
+              className="w-4 h-4 rounded-full border border-[var(--aether-border)] shrink-0"
+              style={{ backgroundColor: studioTokens.accentHex }}
+              title={studioTokens.accentHex}
+            />
+            <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono tabular-nums">
+              {t('studio.contrastPass', { ratio: studioTokens.wcagRatio.toFixed(1) })}
+            </span>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sliders className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
+              <span className="text-[13px] font-semibold text-chrome">
+                {t('studio.customOklch')}
+              </span>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t('studio.customOklch')}
+              checked={Boolean(studioPalette.customOklch)}
+              onChange={(v) => updateStudioPalette({ customOklch: v })}
+            />
+          </div>
+
+          {/* 2D Hue × Chroma Studio Pad */}
+          <div
+            role="group"
+            aria-label={t('studio.title')}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const xRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              const yRatio = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / rect.height));
+              updateStudioPalette({
+                customOklch: true,
+                hue: Math.round(xRatio * 360),
+                chroma: Number((yRatio * 0.32).toFixed(2)),
+              });
+            }}
+            className="relative h-24 w-full rounded-[14px] cursor-crosshair overflow-hidden border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)]"
+            style={{
+              background:
+                'linear-gradient(to top, rgba(128,128,128,0.85), transparent), linear-gradient(to right, #ef4444, #f59e0b, #10b981, #06b6d4, #6366f1, #ec4899, #ef4444)',
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow"
+              style={{
+                left: `${Math.max(0, Math.min(100, (studioPalette.hue / 360) * 100))}%`,
+                top: `${Math.max(0, Math.min(100, (1 - studioPalette.chroma / 0.32) * 100))}%`,
+                backgroundColor: studioTokens.accentHex,
+              }}
+            />
+          </div>
+
+          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+                <span>{t('studio.hue')}</span>
+                <span className="font-mono tabular-nums">{Math.round(studioPalette.hue)}°</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={360}
+                step={1}
+                aria-label={t('studio.hue')}
+                value={studioPalette.hue}
+                onChange={(e) =>
+                  updateStudioPalette({ customOklch: true, hue: Number(e.target.value) })
+                }
+                className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+                <span>{t('studio.chroma')}</span>
+                <span className="font-mono tabular-nums">{studioPalette.chroma.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.32}
+                step={0.01}
+                aria-label={t('studio.chroma')}
+                value={studioPalette.chroma}
+                onChange={(e) =>
+                  updateStudioPalette({ customOklch: true, chroma: Number(e.target.value) })
+                }
+                className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-chrome-secondary">
+                <span>{t('studio.luminance')}</span>
+                <span className="font-mono tabular-nums">{studioPalette.luminance.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0.25}
+                max={0.85}
+                step={0.01}
+                aria-label={t('studio.luminance')}
+                value={studioPalette.luminance}
+                onChange={(e) =>
+                  updateStudioPalette({ customOklch: true, luminance: Number(e.target.value) })
+                }
+                className="w-full accent-[var(--aether-accent)] h-1.5 cursor-pointer"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--aether-border)]">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-chrome-muted mr-1">Polarity:</span>
+              {(['dark', 'light', 'system'] as const).map((pol) => (
+                <button
+                  key={pol}
+                  type="button"
+                  aria-pressed={settings.theme === pol}
+                  onClick={() => updateSetting({ theme: pol })}
+                  className={`px-2.5 py-1 rounded-[10px] text-[11px] font-medium transition-colors ${
+                    settings.theme === pol
+                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
+                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'
+                  }`}
+                >
+                  {getPolarityLabel(pol)}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-chrome-muted">{t('studio.wcagLevel')}:</span>
+              {(['AA', 'AAA'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  aria-pressed={studioPalette.wcagLevel === lvl}
+                  onClick={() => updateStudioPalette({ wcagLevel: lvl })}
+                  className={`px-2.5 py-1 rounded-[10px] text-[11px] font-mono font-semibold transition-colors ${
+                    studioPalette.wcagLevel === lvl
+                      ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary'
+                  }`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--aether-border)]">
+            <div className="flex items-center gap-2">
+              <ToggleSwitch
+                size="sm"
+                ariaLabel={t('studio.microGrain')}
+                checked={Boolean(studioPalette.microGrain)}
+                onChange={(v) => {
+                  setGrainIntensity(v ? Math.max(20, grainIntensity || 35) : 0);
+                  updateStudioPalette({ microGrain: v });
+                }}
+              />
+              <span className="text-[12px] font-medium text-chrome">{t('studio.microGrain')}</span>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-chrome-muted">
+              <span>Grain</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                aria-label="Grain Intensity"
+                value={studioPalette.microGrain ? Math.max(5, grainIntensity || 35) : 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setGrainIntensity(val);
+                  if (typeof document !== 'undefined') {
+                    document.documentElement.style.setProperty(
+                      '--aether-grain-opacity',
+                      (val / 1000).toFixed(3)
+                    );
+                  }
+                  updateStudioPalette({ microGrain: val > 0 });
+                }}
+                className="w-24 accent-[var(--aether-accent)] h-1.5 cursor-pointer"
+              />
+              <span className="font-mono tabular-nums w-8 text-right">
+                {studioPalette.microGrain ? `${Math.max(5, grainIntensity || 35)}%` : '0%'}
+              </span>
+            </label>
+          </div>
+        </div>
+      </SettingCard>
+
+      {/* Declarative Aether Mods Manager */}
+      <SettingCard
+        title={t('mods.title')}
+        description={t('mods.desc')}
+        headerAction={
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-chrome-muted">{t('mods.safeMode')}</span>
+            <ToggleSwitch
+              size="sm"
+              ariaLabel={t('mods.safeMode')}
+              checked={Boolean(settings.safeMode)}
+              onChange={(v) => {
+                applyAetherModsToDocument(mods, v);
+                updateSetting({ safeMode: v });
+              }}
+            />
+          </div>
+        }
+      >
+        {settings.safeMode && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11.5px]">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('mods.safeModeActive')}</span>
+          </div>
+        )}
+
+        {mods.length === 0 ? (
+          <p className="text-[12px] text-chrome-muted py-2">{t('mods.empty')}</p>
+        ) : (
+          <div className="space-y-2">
+            {mods.map((mod) => (
+              <div
+                key={mod.id}
+                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Sliders className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />
+                    <span className="text-[12.5px] font-semibold text-chrome truncate">
+                      {mod.name}
+                    </span>
+                    <span className="text-[10.5px] font-mono text-chrome-muted">v{mod.version}</span>
+                    {mod.safeModeDisabled && (
+                      <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px]">
+                        {t('mods.crashDisabled')}
+                      </span>
+                    )}
+                  </div>
+                  {mod.description && (
+                    <p className="text-[11px] text-chrome-muted truncate mt-0.5">
+                      {mod.description}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <ToggleSwitch
+                    size="sm"
+                    ariaLabel={`${t('mods.toggle')}: ${mod.name}`}
+                    checked={mod.enabled}
+                    onChange={(next) => void handleToggleMod(mod.id, next)}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`${t('mods.remove')}: ${mod.name}`}
+                    title={t('mods.remove')}
+                    onClick={() => void handleRemoveMod(mod.id)}
+                    className="p-1.5 rounded-[10px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => void handleCreateMod(e)}
+          className="pt-2 border-t border-[var(--aether-border)] grid grid-cols-1 sm:grid-cols-4 gap-2"
+        >
+          <input
+            type="text"
+            aria-label={t('mods.title')}
+            value={modName}
+            onChange={(e) => setModName(e.target.value)}
+            placeholder="Mod name"
+            className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[11.5px] outline-none"
+          />
+          <input
+            type="text"
+            aria-label="Mod CSS Token"
+            value={modTokenKey}
+            onChange={(e) => setModTokenKey(e.target.value)}
+            placeholder="--mod-radius"
+            className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[11.5px] font-mono outline-none"
+          />
+          <input
+            type="text"
+            aria-label="Mod Token Value"
+            value={modTokenValue}
+            onChange={(e) => setModTokenValue(e.target.value)}
+            placeholder="14px"
+            className="px-2.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] text-[11.5px] font-mono outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!modName.trim()}
+            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold disabled:opacity-45"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{t('common.add')}</span>
+          </button>
+        </form>
       </SettingCard>
 
       {/* Shell Architecture (One-Bar Island / Spatial Rail / Floating Deck) + Framed Stage */}

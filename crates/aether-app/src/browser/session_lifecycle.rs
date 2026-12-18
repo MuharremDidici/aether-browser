@@ -162,11 +162,13 @@ impl BrowserEngine {
 
     pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
         let shield_stats = self.shield.read().map(|s| s.stats()).unwrap_or_default();
+        let locked_ws = self.locked_workspace_ids();
         let active_site_security = self
             .tab_state
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .filter(|tab| !locked_ws.contains(tab.workspace_id.as_str()))
             .map(|tab| self.site_security_with_permissions(&tab.url, Some(&tab.id)));
 
         let settings = {
@@ -177,7 +179,7 @@ impl BrowserEngine {
         };
 
         BrowserSnapshot {
-            tabs: self.tabs.clone(),
+            tabs: self.redacted_tabs_for_ipc(),
             active_tab_id: self.tab_state.active_tab_id.clone(),
             tab_groups: self.tab_state.tab_groups.clone(),
             workspaces: self.tab_state.workspaces.clone(),
@@ -193,10 +195,11 @@ impl BrowserEngine {
     pub(super) fn emit_tabs_now(&mut self) {
         self.session.coalesce.tabs_dirty = false;
         self.session.coalesce.last_tabs_emit = Instant::now();
+        let safe_tabs = self.redacted_tabs_for_ipc();
         self.emit(
             "event:tabs-updated",
             json!({
-                "tabs": self.tabs,
+                "tabs": safe_tabs,
                 "activeTabId": self.tab_state.active_tab_id,
                 "activeWorkspaceId": self.tab_state.active_workspace_id,
             }),
@@ -367,6 +370,10 @@ mod tests {
             parent_tab_id: None,
             scroll_y: None,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }
     }
 

@@ -306,8 +306,17 @@ impl BrowserEngine {
             let storage = self.storage_lock();
             is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains)
         };
+        let is_internal = url.starts_with(INTERNAL_PROTOCOL);
+        let persisted_origin_zoom = if is_internal {
+            None
+        } else {
+            new_origin
+                .as_deref()
+                .and_then(|o| self.runtime.get_origin_zoom(o))
+        };
         let mut base_url_changed = false;
         let mut tab_is_private = None;
+        let mut applied_zoom: Option<f64> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             base_url_changed = tab.url.split('#').next() != url.split('#').next();
             if base_url_changed {
@@ -322,7 +331,30 @@ impl BrowserEngine {
                 }
             }
             tab.url = url.clone();
+            let desired_zoom = super::tab_health::resolve_navigation_zoom(
+                origin_changed,
+                is_internal,
+                tab.zoom_factor,
+                persisted_origin_zoom,
+                !tab.is_private && !is_forgetful,
+            );
+            tab.zoom_factor = desired_zoom;
+            if (desired_zoom - 1.0).abs() > 0.005 {
+                if tab.is_loading {
+                    super::tab_health::arm_reload_zoom_guard(tab_id, desired_zoom);
+                } else {
+                    super::tab_health::arm_reload_zoom_guard_settle(tab_id, desired_zoom);
+                }
+            } else {
+                super::tab_health::clear_reload_zoom_guard(tab_id);
+            }
+            applied_zoom = Some(desired_zoom);
             tab_is_private = Some(tab.is_private);
+        }
+        if let Some(desired_zoom) = applied_zoom.filter(|_| !is_internal) {
+            if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+                webview2_hooks::set_zoom_factor(wv, desired_zoom);
+            }
         }
         if let Some(is_private) = tab_is_private {
             if !is_private && !is_forgetful && !url.starts_with(INTERNAL_PROTOCOL) {
@@ -382,8 +414,22 @@ impl BrowserEngine {
 
     pub fn on_tab_loading_changed(&mut self, tab_id: &str, loading: bool, window: &Window) {
         let mut flush_info: Option<(String, String, Option<String>, String)> = None;
+        let mut reapply_zoom: Option<f64> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = loading;
+            if loading {
+                if (tab.zoom_factor - 1.0).abs() > 0.005 {
+                    super::tab_health::arm_reload_zoom_guard(tab_id, tab.zoom_factor);
+                }
+            } else {
+                let finished_zoom = super::tab_health::normalize_zoom_factor(tab.zoom_factor);
+                if (finished_zoom - 1.0).abs() > 0.005 {
+                    super::tab_health::arm_reload_zoom_guard_settle(tab_id, finished_zoom);
+                } else {
+                    super::tab_health::clear_reload_zoom_guard(tab_id);
+                }
+                reapply_zoom = Some(finished_zoom);
+            }
             if !loading && !tab.is_private {
                 let favicon = if tab.favicon.is_empty() {
                     None
@@ -398,6 +444,11 @@ impl BrowserEngine {
                 ));
             }
             self.emit_tabs_now();
+        }
+        if let Some(zoom) = reapply_zoom {
+            if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+                webview2_hooks::set_zoom_factor(wv, zoom);
+            }
         }
         if let Some((url, title, favicon, ws_id)) = flush_info {
             let should_flush = PENDING_HISTORY_TABS.with(|cell| {
@@ -691,6 +742,7 @@ impl BrowserEngine {
             right_tab_id: Some(new_tab.id),
             active_pane: "right".into(),
             ratio: self.tab_state.split_view.ratio,
+            ..Default::default()
         };
         self.layout_webviews(window);
         self.sync_window_title(window);
@@ -790,13 +842,13 @@ impl BrowserEngine {
         let now = now_millis();
         let mut closed_active = false;
         let mut closed_private = false;
-        let mut split_broken = false;
+        let mut removed_ids_for_split: Vec<String> = Vec::with_capacity(removed.len());
         for tab in &removed {
-            let (was_active, was_private, broke_split) =
+            removed_ids_for_split.push(tab.id.clone());
+            let (was_active, was_private, _broke_split) =
                 self.cleanup_closed_tab_state(tab, &forgetful_domains, now);
             closed_active |= was_active;
             closed_private |= was_private;
-            split_broken |= broke_split;
         }
         self.tab_state.closed_tabs.truncate(super::MAX_CLOSED_TABS);
 
@@ -804,11 +856,9 @@ impl BrowserEngine {
             self.wipe_private_context_if_empty();
             self.purge_private_downloads_if_empty();
         }
-        if split_broken {
-            self.tab_state.split_view.enabled = false;
-            self.tab_state.split_view.left_tab_id = None;
-            self.tab_state.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+        if self.tab_state.split_view.enabled && !removed_ids_for_split.is_empty() {
+            let refs: Vec<&str> = removed_ids_for_split.iter().map(String::as_str).collect();
+            self.handle_removed_tabs_in_split(&refs);
         }
 
         self.finalize_workspace_after_batch_close(
@@ -1419,6 +1469,72 @@ impl BrowserEngine {
                 self.persist_session();
                 Ok(json!(updated))
             }
+            "tab:set-pin-tier" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let id = obj
+                    .and_then(|o| {
+                        o.get("tabId")
+                            .or_else(|| o.get("id"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 0));
+                let tier = obj
+                    .and_then(|o| {
+                        o.get("pinTier")
+                            .or_else(|| o.get("tier"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 1));
+                let normalized = match tier.trim() {
+                    "essential" | "workspace" | "none" => tier.trim().to_string(),
+                    other => {
+                        return Some(Err(format!("Invalid pin tier: {other}")));
+                    }
+                };
+                let container_id = obj
+                    .and_then(|o| o.get("essentialContainerId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
+                    t.pin_tier = normalized.clone();
+                    t.is_pinned = normalized != "none";
+                    if let Some(cid) = container_id {
+                        t.essential_container_id = Some(cid);
+                    }
+                    t.clone()
+                });
+                self.emit_tabs_now();
+                self.persist_session();
+                Ok(json!(updated))
+            }
+            "tab:set-folder" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let id = obj
+                    .and_then(|o| {
+                        o.get("tabId")
+                            .or_else(|| o.get("id"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 0));
+                let folder_id = obj
+                    .and_then(|o| o.get("folderId").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        let s = arg_str(args, 1);
+                        (!s.trim().is_empty()).then_some(s)
+                    });
+                let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
+                    t.folder_id = folder_id.clone();
+                    t.clone()
+                });
+                self.emit_tabs_now();
+                self.persist_session();
+                Ok(json!(updated))
+            }
             "tab:mute-toggle" => {
                 let id = arg_str(args, 0);
                 let mut muted = false;
@@ -1633,6 +1749,7 @@ impl BrowserEngine {
             "tab:reload" => {
                 let id = arg_str(args, 0);
                 let ignore_cache = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+                let _ = self.arm_reload_zoom_guard_for_tab(&id);
                 let retry_url = self
                     .tabs
                     .iter()
@@ -1799,42 +1916,10 @@ impl BrowserEngine {
 
     fn handle_tab_set_zoom(&mut self, args: &[Value]) -> Value {
         let id = arg_str(args, 0);
-        let factor = args
-            .get(1)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0)
-            .clamp(0.25, 3.0);
-        let mut tab_info = None;
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.zoom_factor = factor;
-            tab_info = Some((t.is_private, t.url.clone()));
-        }
-        if let Some((is_private, tab_url)) = tab_info {
-            let forgetful_domains = if is_private {
-                Vec::new()
-            } else {
-                self.storage_lock()
-                    .settings_ref()
-                    .shield
-                    .forgetful_domains
-                    .clone()
-            };
-            if super::forgetful::should_persist_origin_zoom(
-                is_private,
-                &tab_url,
-                &forgetful_domains,
-            ) {
-                if let Some(ref origin) = extract_origin_strict(&tab_url) {
-                    self.runtime.set_origin_zoom(origin, factor);
-                }
-            }
-        }
-        if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
-            webview2_hooks::set_zoom_factor(wv, factor);
-        }
-        self.emit_tabs_now();
+        let factor = args.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let applied = self.apply_explicit_tab_zoom(&id, factor);
         self.persist_session();
-        json!(factor)
+        json!(applied)
     }
 
     fn handle_origin_zoom_set(&mut self, args: &[Value]) -> Result<Value, String> {
@@ -1872,6 +1957,7 @@ impl BrowserEngine {
             }
         }
         for id in &matched_ids {
+            super::tab_health::clear_reload_zoom_guard(id);
             if let Some(wv) = self.tab_state.tab_webviews.get(id) {
                 webview2_hooks::set_zoom_factor(wv, factor);
             }
@@ -2163,6 +2249,10 @@ mod tests {
             parent_tab_id: None,
             scroll_y: None,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }
     }
 

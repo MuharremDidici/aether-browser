@@ -31,6 +31,344 @@ export type ThemeMode =
   | 'paper';
 export type TabLayoutMode = 'horizontal' | 'vertical';
 export type ChromeStyleMode = 'island' | 'spatial' | 'classic';
+
+export type PersonaPreset = 'minimal' | 'spatial' | 'privacy' | 'gamer' | 'ai-studio' | 'custom';
+export type AiPosture = 'pure' | 'assist' | 'pilot';
+
+export interface FeatureCapabilities {
+  persona?: PersonaPreset;
+  chromeStyle?: ChromeStyleMode;
+  spacesEnabled: boolean;
+  spaceRouterEnabled: boolean;
+  essentialsAndTodayEnabled: boolean;
+  glanceEnabled: boolean;
+  splitMaxPanes: number;
+  nestedAndLiveFoldersEnabled: boolean;
+  tunnelUiEnabled: boolean;
+  aggressiveShieldDefault: boolean;
+  ecoHudEnabled: boolean;
+  gameDetectionEnabled: boolean;
+  workCanvasEnabled: boolean;
+  biometricSpaceLockEnabled: boolean;
+  aiPosture: AiPosture;
+}
+
+export const FEATURE_CAPABILITIES_BY_PRESET: Record<PersonaPreset, FeatureCapabilities> = {
+  minimal: {
+    persona: 'minimal',
+    chromeStyle: 'island',
+    spacesEnabled: false,
+    spaceRouterEnabled: false,
+    essentialsAndTodayEnabled: false,
+    glanceEnabled: false,
+    splitMaxPanes: 2,
+    nestedAndLiveFoldersEnabled: false,
+    tunnelUiEnabled: false,
+    aggressiveShieldDefault: false,
+    ecoHudEnabled: false,
+    gameDetectionEnabled: false,
+    workCanvasEnabled: false,
+    biometricSpaceLockEnabled: false,
+    aiPosture: 'pure',
+  },
+  spatial: {
+    persona: 'spatial',
+    chromeStyle: 'spatial',
+    spacesEnabled: true,
+    spaceRouterEnabled: true,
+    essentialsAndTodayEnabled: true,
+    glanceEnabled: true,
+    splitMaxPanes: 4,
+    nestedAndLiveFoldersEnabled: true,
+    tunnelUiEnabled: false,
+    aggressiveShieldDefault: false,
+    ecoHudEnabled: false,
+    gameDetectionEnabled: false,
+    workCanvasEnabled: false,
+    biometricSpaceLockEnabled: true,
+    aiPosture: 'assist',
+  },
+  privacy: {
+    persona: 'privacy',
+    chromeStyle: 'island',
+    spacesEnabled: true,
+    spaceRouterEnabled: false,
+    essentialsAndTodayEnabled: false,
+    glanceEnabled: true,
+    splitMaxPanes: 2,
+    nestedAndLiveFoldersEnabled: false,
+    tunnelUiEnabled: true,
+    aggressiveShieldDefault: true,
+    ecoHudEnabled: false,
+    gameDetectionEnabled: false,
+    workCanvasEnabled: false,
+    biometricSpaceLockEnabled: true,
+    aiPosture: 'pure',
+  },
+  gamer: {
+    persona: 'gamer',
+    chromeStyle: 'island',
+    spacesEnabled: true,
+    spaceRouterEnabled: false,
+    essentialsAndTodayEnabled: false,
+    glanceEnabled: false,
+    splitMaxPanes: 2,
+    nestedAndLiveFoldersEnabled: false,
+    tunnelUiEnabled: false,
+    aggressiveShieldDefault: false,
+    ecoHudEnabled: true,
+    gameDetectionEnabled: true,
+    workCanvasEnabled: false,
+    biometricSpaceLockEnabled: false,
+    aiPosture: 'pure',
+  },
+  'ai-studio': {
+    persona: 'ai-studio',
+    chromeStyle: 'spatial',
+    spacesEnabled: true,
+    spaceRouterEnabled: true,
+    essentialsAndTodayEnabled: true,
+    glanceEnabled: true,
+    splitMaxPanes: 4,
+    nestedAndLiveFoldersEnabled: true,
+    tunnelUiEnabled: false,
+    aggressiveShieldDefault: false,
+    ecoHudEnabled: false,
+    gameDetectionEnabled: false,
+    workCanvasEnabled: true,
+    biometricSpaceLockEnabled: true,
+    aiPosture: 'pilot',
+  },
+  custom: {
+    persona: 'custom',
+    chromeStyle: 'spatial',
+    spacesEnabled: true,
+    spaceRouterEnabled: true,
+    essentialsAndTodayEnabled: true,
+    glanceEnabled: true,
+    splitMaxPanes: 4,
+    nestedAndLiveFoldersEnabled: true,
+    tunnelUiEnabled: true,
+    aggressiveShieldDefault: false,
+    ecoHudEnabled: true,
+    gameDetectionEnabled: false,
+    workCanvasEnabled: true,
+    biometricSpaceLockEnabled: true,
+    aiPosture: 'assist',
+  },
+};
+
+export type SpaceRouteMatchType = 'domain' | 'glob' | 'regex';
+export type SpaceRouteBehavior = 'switch-and-open' | 'open-in-background' | 'ask';
+
+export interface SpaceRoutingRule {
+  id: string;
+  targetWorkspaceId: string;
+  matchType: SpaceRouteMatchType;
+  pattern: string;
+  behavior: SpaceRouteBehavior;
+  enabled: boolean;
+  priority: number;
+  label?: string;
+}
+
+export type WorkspaceRouteMode =
+  | 'direct'
+  | 'doh3-only'
+  | 'dpi-ech-bypass'
+  | 'tor'
+  | 'wireguard'
+  | 'wire-guard'
+  | 'custom-proxy'
+  | (string & {});
+
+export type ExternalAgentPolicy =
+  | 'blocked'
+  | 'read-only'
+  | 'interactive-with-checkpoints'
+  | 'autonomous-localhost';
+
+export type TabPinTier = 'none' | 'workspace' | 'essential';
+
+export interface LiveFolderConfig {
+  sourceType: 'rss' | 'atom' | 'github-prs' | 'github-issues' | 'linear' | 'webhook' | (string & {});
+  feedUrl: string;
+  pollIntervalSecs: number;
+  etag?: string;
+  lastModified?: string;
+  lastPolledAt: number;
+  maxItems: number;
+  enabled: boolean;
+}
+
+export interface LiveFolderItem {
+  id: string;
+  folderId: string;
+  title: string;
+  url: string;
+  summary?: string;
+  publishedAt: number;
+  unread: boolean;
+}
+
+export interface TabFolder {
+  id: string;
+  name: string;
+  workspaceId: string;
+  parentFolderId?: string | null;
+  color?: TabGroupColor | string | null;
+  collapsed: boolean;
+  order: number;
+  liveConfig?: LiveFolderConfig | null;
+}
+
+export type SplitLayoutPreset =
+  | 'cols-2'
+  | 'rows-2'
+  | 'cols-3'
+  | 'rows-3'
+  | 'main-left-3'
+  | 'main-top-3'
+  | 'grid-4';
+
+export interface SplitPaneSlot {
+  tabId?: string | null;
+  workspaceId?: string | null;
+}
+
+export interface StudioPaletteConfig {
+  customOklch: boolean;
+  hue: number;
+  chroma: number;
+  luminance: number;
+  microGrain: boolean;
+  wcagLevel: 'AA' | 'AAA';
+}
+
+export interface AetherModManifest {
+  id: string;
+  name: string;
+  version: string;
+  author?: string;
+  description?: string;
+  enabled: boolean;
+  safeModeDisabled?: boolean;
+  tokens: Record<string, string>;
+  crashCount?: number;
+}
+
+export interface GlanceState {
+  open: boolean;
+  url: string | null;
+  title?: string | null;
+  sourceTabId: string | null;
+  workspaceId?: string | null;
+  loading?: boolean;
+}
+
+export type PilotRiskTier = 0 | 1 | 2 | 3;
+
+export type PilotActionKind =
+  | 'ReadDom'
+  | 'Scroll'
+  | 'NavigateSameOrigin'
+  | 'NavigateCrossOrigin'
+  | 'ClickSafe'
+  | 'FormInput'
+  | 'FormSubmit'
+  | 'PaymentCheckout'
+  | 'LoginOAuth'
+  | 'DeleteResource'
+  | 'FileUpload'
+  | 'FileDownload'
+  | 'VaultAccess'
+  | 'ExternalNetworkPost';
+
+export interface CheckpointChallenge {
+  id: string;
+  tabId: string;
+  origin: string;
+  actionKind: PilotActionKind | string;
+  riskTier: PilotRiskTier;
+  summary: string;
+  targetLabel?: string;
+  domNodeHash?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface MemoryFact {
+  id: string;
+  key: string;
+  value: string;
+  sourceOrigin?: string | null;
+  tags: string[];
+  userVerified: boolean;
+  createdAtUnix: number;
+  updatedAtUnix: number;
+}
+
+export interface PilotStatus {
+  posture: AiPosture;
+  dormant: boolean;
+  activeSubprocessCount: number;
+  activeExpeditions: number;
+  pendingCheckpoint: CheckpointChallenge | null;
+}
+
+export interface PilotTidyGroup {
+  name: string;
+  color: TabGroupColor;
+  tabIds: string[];
+}
+
+export interface PilotTidyResult {
+  ok: boolean;
+  groups: PilotTidyGroup[];
+  error?: string;
+}
+
+export interface PilotBoostResult {
+  ok: boolean;
+  css: string;
+  origin?: string;
+  error?: string;
+}
+
+export interface PwaManifestSummary {
+  appId: string;
+  manifestUrl: string;
+  startUrl: string;
+  scope: string;
+  name: string;
+  shortName?: string;
+  display: string;
+  windowControlsOverlay: boolean;
+  themeColor?: string;
+  backgroundColor?: string;
+  iconUrl?: string;
+  workspaceId: string;
+  installedAt?: number;
+}
+
+export interface SpaceRouteTestResult {
+  action: 'no-match' | 'already-in-target' | 'bypassed-oauth' | 'route';
+  ruleId?: string;
+  targetWorkspaceId?: string;
+  behavior?: SpaceRouteBehavior;
+  matchType?: SpaceRouteMatchType;
+  reason?: string;
+}
+
+export type SyncTier = 'tier1-spake2' | 'tier2-byoc' | 'tier3-byos';
+export type ByocProvider = 'onedrive' | 'icloud' | 'gdrive' | 'dropbox' | 's3' | 'webdav';
+
+export interface SyncPairingResult {
+  ok: boolean;
+  code?: string;
+  expiresAt?: number;
+  error?: string;
+}
 export type SidebarPanel =
   | 'none'
   | 'bookmarks'
@@ -82,6 +420,10 @@ export interface Tab {
   mediaPaused?: boolean;
   isPip?: boolean;
   thumbnailUrl?: string;
+  pinTier?: TabPinTier;
+  essentialContainerId?: string | null;
+  folderId?: string | null;
+  lastTouchedAt?: number;
 }
 
 export interface ClosedTabEntry {
@@ -112,6 +454,12 @@ export interface Workspace {
   strictIsolation?: boolean;
   themeOverride?: ThemeMode | '';
   accentOverride?: string;
+  routeMode?: WorkspaceRouteMode;
+  lockedByBiometric?: boolean;
+  biometricAutoLockMinutes?: number;
+  biometricLockOnBlur?: boolean;
+  externalAgentPolicy?: ExternalAgentPolicy;
+  routingRules?: SpaceRoutingRule[];
 }
 
 export interface WorkspaceUpdate {
@@ -122,6 +470,12 @@ export interface WorkspaceUpdate {
   strictIsolation?: boolean;
   themeOverride?: ThemeMode | '';
   accentOverride?: string;
+  routeMode?: WorkspaceRouteMode;
+  lockedByBiometric?: boolean;
+  biometricAutoLockMinutes?: number;
+  biometricLockOnBlur?: boolean;
+  externalAgentPolicy?: ExternalAgentPolicy;
+  routingRules?: SpaceRoutingRule[];
 }
 
 export interface SplitViewState {
@@ -130,6 +484,11 @@ export interface SplitViewState {
   rightTabId: string | null;
   activePane: 'left' | 'right';
   ratio: number; // 0.2 to 0.8
+  layout?: SplitLayoutPreset;
+  panes?: SplitPaneSlot[];
+  activePaneIndex?: number;
+  secondaryRatio?: number;
+  crossRatio?: number;
 }
 
 export interface ChromeLayoutInsets {
@@ -139,6 +498,7 @@ export interface ChromeLayoutInsets {
   bottom: number;
   cornerRadius?: number;
   maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
+  sidebarStageRect?: { x: number; y: number; width: number; height: number } | null;
 }
 
 export interface OverlayCutoutRect {
@@ -369,6 +729,10 @@ export interface InstalledExtension {
   installPath: string;
   installedAt: number;
   iconUrl?: string;
+  chromiumId?: string | null;
+  chromiumIdsByProfile?: Record<string, string>;
+  updateUrl?: string | null;
+  pinnedToToolbar?: boolean;
 }
 
 export interface ExtensionsManifest {
@@ -402,6 +766,8 @@ export interface SiteBoostConfig {
   readerTint?: string;
   customCss: string;
   css?: string; // compiled CSS snapshot persisted for Rust auto-injection
+  hiddenSelectors?: string[];
+  fontFamily?: string | null;
 }
 
 export interface ReadingListItem {
@@ -606,6 +972,21 @@ export interface BrowserSettings {
   onboardingCompleted?: boolean;
   micaBackdrop?: boolean;
   extensionsEnabled?: boolean;
+  personaPreset?: PersonaPreset;
+  aiPosture?: AiPosture;
+  featureCapabilitiesOverride?: Partial<FeatureCapabilities>;
+  studioPalette?: StudioPaletteConfig;
+  tabStripScope?: 'workspace' | 'unified';
+  unifiedGroupBySpace?: boolean;
+  sidebarAutoHide?: boolean;
+  compactTopBarAutoHide?: boolean;
+  todayAutoArchiveHours?: number;
+  littleAetherEnabled?: boolean;
+  globalLauncherEnabled?: boolean;
+  toolbarSlots?: string[];
+  gestureBindings?: Record<string, string>;
+  aetherMods?: AetherModManifest[];
+  safeMode?: boolean;
 }
 
 export type AppUpdateStatus =
@@ -679,6 +1060,9 @@ export interface BrowserSnapshot {
   activeSiteSecurity?: SiteSecurityInfo;
   uncleanShutdown?: boolean;
   bootstrap?: BrowserSnapshotBootstrap;
+  tabFolders?: TabFolder[];
+  glance?: GlanceState;
+  lockedWorkspaceIds?: string[];
 }
 
 export interface SessionData {
@@ -698,7 +1082,7 @@ export interface KeyboardShortcut {
   id: string;
   label: string;
   accelerator: string;
-  category: 'tabs' | 'navigation' | 'view' | 'tools' | 'privacy';
+  category: 'tabs' | 'navigation' | 'view' | 'tools' | 'privacy' | 'workspaces';
 }
 
 export interface AppInstallStatus {
@@ -708,4 +1092,41 @@ export interface AppInstallStatus {
   hasStartMenuShortcut: boolean;
   hasDesktopShortcut: boolean;
   isRegisteredBrowser: boolean;
+}
+
+export type PasskeyAlgorithm = 'ES256' | 'EdDSA';
+
+export interface VaultPasskeySummary {
+  id: string;
+  credentialId: string;
+  rpId: string;
+  userName: string;
+  userHandle: string;
+  algorithm: PasskeyAlgorithm;
+  signCount: number;
+  createdAt: number;
+  lastUsedAt?: number;
+  publicKeyB64: string;
+}
+
+export type SshKeyAlgorithm = 'ssh-ed25519' | 'ecdsa-sha2-nistp256';
+
+export interface VaultSshKeySummary {
+  id: string;
+  label: string;
+  algorithm: SshKeyAlgorithm;
+  publicKeyOpenssh: string;
+  fingerprintSha256: string;
+  comment: string;
+  workspaceScope?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt?: number;
+}
+
+export interface SpaceRouteEventPayload {
+  tabId: string;
+  url: string;
+  ruleId: string;
+  targetWorkspaceId: string;
 }

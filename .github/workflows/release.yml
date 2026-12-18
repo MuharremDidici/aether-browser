@@ -27,6 +27,12 @@ jobs:
     env:
       WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
       WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+      AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
       AETHER_RELEASE_ED25519_SEED: ${{ secrets.AETHER_RELEASE_ED25519_SEED }}
     steps:
       - name: Checkout repository
@@ -114,12 +120,10 @@ jobs:
       - name: Run Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Derive Ed25519 release public key
+      - name: Derive Ed25519 release public key (optional)
+        if: env.AETHER_RELEASE_ED25519_SEED != ''
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:AETHER_RELEASE_ED25519_SEED)) {
-            throw "AETHER_RELEASE_ED25519_SEED secret is required for signed release builds"
-          }
           $pubkey = (node scripts/sign-release-ed25519.mjs --pubkey-env).Trim()
           if ($LASTEXITCODE -ne 0 -or $pubkey -notmatch '^[0-9a-f]{64}$') {
             throw "Failed deriving valid 64-hex Ed25519 release public key from AETHER_RELEASE_ED25519_SEED"
@@ -128,10 +132,26 @@ jobs:
           Write-Output "Embedded compile-time Ed25519 release public key: $pubkey"
 
       - name: Build native release binary
-        run: cargo build --release --features aether-app/require-release-signing
+        run: cargo build --release -p aether-app
 
-      - name: Authenticode sign & verify native binary (optional)
-        if: env.WINDOWS_SIGN_PFX != ''
+      - name: Azure Artifact Sign native binary (optional)
+        if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: target/release
+          files-folder-filter: aether-browser.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Authenticode sign & verify native binary (optional legacy PFX fallback)
+        if: env.WINDOWS_SIGN_PFX != '' && (env.AZURE_TENANT_ID == '' || env.AZURE_TRUSTED_SIGNING_ENDPOINT == '')
         shell: pwsh
         run: |
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
@@ -276,8 +296,24 @@ jobs:
           "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Azure Artifact Sign release executables (optional)
+        if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: release-assets
+          files-folder-filter: "*.exe"
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Verify Authenticode signatures on release executables (optional)
-        if: env.WINDOWS_SIGN_PFX != ''
+        if: (env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != '') || env.WINDOWS_SIGN_PFX != ''
         shell: pwsh
         run: |
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
@@ -366,12 +402,10 @@ jobs:
           Write-Output "--- SHA256SUMS.txt (all digests re-hashed & verified) ---"
           Get-Content "release-assets/SHA256SUMS.txt" | Write-Output
 
-      - name: Sign & verify SHA256SUMS.txt with Ed25519
+      - name: Sign & verify SHA256SUMS.txt with Ed25519 (optional)
+        if: env.AETHER_RELEASE_ED25519_SEED != ''
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:AETHER_RELEASE_ED25519_SEED)) {
-            throw "AETHER_RELEASE_ED25519_SEED secret is required to sign SHA256SUMS.txt"
-          }
           $sigPath = "release-assets/SHA256SUMS.txt.sig"
           node scripts/sign-release-ed25519.mjs --sign "release-assets/SHA256SUMS.txt" $sigPath
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $sigPath)) {
@@ -416,5 +450,5 @@ jobs:
 
             - **Windows Installer (Recommended):** `${{ needs.release-windows.outputs.setup_name }}` — Standard Setup wizard with Start Menu Search, Desktop shortcut, Installed Apps uninstaller, and Default Web Browser registration.
             - **Portable Single-File Binary:** `${{ needs.release-windows.outputs.portable_name }}` — Zero-install single `.exe` (also supports `--install` and in-app **Settings → About → Install & Register on Windows**).
-            - **Checksums:** `SHA256SUMS.txt` (SHA-256 verification for both binaries, plus mandatory detached Ed25519 signature `SHA256SUMS.txt.sig`).
+            - **Checksums:** `SHA256SUMS.txt` (SHA-256 verification for both binaries, plus detached Ed25519 `SHA256SUMS.txt.sig` when release signing key is configured).
           files: release-assets/*

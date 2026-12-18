@@ -289,6 +289,28 @@ fn handle_window_and_chrome_event(
                 bw.engine.handle_shortcut(&shortcut_id, &bw.window);
             }
         }
+        UserEvent::OpenCommandPalette { window_id } => {
+            let target_wid = window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .or(state.focused_window_id)
+                .or_else(|| state.window_z_order.last().copied())
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                if bw.window.is_minimized() {
+                    bw.window.set_minimized(false);
+                }
+                if !bw.window.is_visible() {
+                    bw.window.set_visible(true);
+                }
+                bw.window.set_focus();
+                bw.engine.focus_chrome_ui();
+                emit_to_chrome(
+                    &bw.chrome_webview,
+                    "event:open-command-palette",
+                    &serde_json::json!({ "source": "global-hotkey" }),
+                );
+            }
+        }
         other => return Some(other),
     }
     None

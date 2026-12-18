@@ -657,6 +657,7 @@ mod imp {
         controller: ICoreWebView2Controller,
         webview: ICoreWebView2,
         env: ICoreWebView2Environment,
+        profile_name: String,
         is_private: bool,
         is_tunneled: bool,
         closed: Cell<bool>,
@@ -694,6 +695,10 @@ mod imp {
 
         pub fn parent_hwnd(&self) -> HWND {
             self.parent.get()
+        }
+
+        pub fn profile_name(&self) -> &str {
+            &self.profile_name
         }
 
         pub fn is_private(&self) -> bool {
@@ -2133,6 +2138,7 @@ mod imp {
                 controller,
                 webview,
                 env,
+                profile_name: profile_name.clone(),
                 is_private,
                 is_tunneled: use_tunneled_env,
                 closed: Cell::new(false),
@@ -2231,6 +2237,7 @@ mod imp {
                 controller,
                 webview,
                 env,
+                profile_name,
                 is_private: spec.is_private,
                 is_tunneled: spec.use_tunneled_env,
                 closed: Cell::new(false),
@@ -2330,6 +2337,7 @@ mod imp {
                 controller,
                 webview,
                 env,
+                profile_name: CHROME_PROFILE_NAME.to_string(),
                 is_private: false,
                 is_tunneled: false,
                 closed: Cell::new(false),

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CornerUpLeft,
   ExternalLink,
   Globe,
   Headphones,
@@ -46,7 +47,11 @@ const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
   return <Globe className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />;
 };
 
-export const MediaHubPopover: React.FC = () => {
+export interface MediaHubPopoverProps {
+  onSelectTab?: (tabId: string) => void;
+}
+
+export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab }) => {
   const api = useApi();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlayCore();
@@ -92,7 +97,38 @@ export const MediaHubPopover: React.FC = () => {
       if (session.workspaceId && session.workspaceId !== activeWorkspaceId) {
         await api.workspaces.switch(session.workspaceId);
       }
-      await api.tabs.activate(session.tabId);
+      if (onSelectTab) {
+        onSelectTab(session.tabId);
+      } else {
+        await api.tabs.activate(session.tabId);
+      }
+      setActivePopover('none');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleReturnToTab = async (session: MediaSessionInfo, redockPip = true) => {
+    try {
+      if (redockPip && session.isPip && typeof api.media.redockPip === 'function') {
+        await api.media.redockPip(session.tabId);
+        if (onSelectTab) {
+          onSelectTab(session.tabId);
+        }
+        setActivePopover('none');
+        return;
+      }
+      if (session.workspaceId && session.workspaceId !== activeWorkspaceId) {
+        await api.workspaces.switch(session.workspaceId);
+      }
+      if (redockPip && session.isPip) {
+        await api.media.control(session.tabId, 'pip');
+      }
+      if (onSelectTab) {
+        onSelectTab(session.tabId);
+      } else {
+        await api.tabs.activate(session.tabId);
+      }
       setActivePopover('none');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -271,6 +307,18 @@ export const MediaHubPopover: React.FC = () => {
                     {t('media.pipShort')}
                   </button>
                 </div>
+
+                {s.isPip && (
+                  <button
+                    type="button"
+                    onClick={() => void handleReturnToTab(s, true)}
+                    aria-label={`Return to Tab: ${s.title}`}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-semibold text-chrome transition-colors"
+                  >
+                    <CornerUpLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
+                    <span>Return to Tab</span>
+                  </button>
+                )}
               </div>
             ))}
           </div>

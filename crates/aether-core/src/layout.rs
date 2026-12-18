@@ -1,6 +1,7 @@
 use crate::models::ChromeLayoutInsets;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -8,7 +9,7 @@ pub struct Rect {
     pub height: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitBounds {
     pub left: Rect,
     pub right: Rect,
@@ -83,6 +84,7 @@ mod tests {
             left: 200,
             right: 0,
             bottom: 0,
+            sidebar_stage_rect: None,
         };
         let bounds = compute_split_bounds(1204, 884, insets, 0.5, 4);
         assert_eq!(
@@ -112,6 +114,7 @@ mod tests {
                 left: -20,
                 right: -5,
                 bottom: -15,
+                sidebar_stage_rect: None,
             },
         );
         assert_eq!(
@@ -132,6 +135,7 @@ mod tests {
                 left: 0,
                 right: 0,
                 bottom: 0,
+                sidebar_stage_rect: None,
             },
             0.99,
             4,
@@ -147,6 +151,7 @@ mod tests {
                 left: 0,
                 right: 0,
                 bottom: 0,
+                sidebar_stage_rect: None,
             },
             f64::NAN,
             4,
@@ -162,6 +167,7 @@ mod tests {
                 left: 0,
                 right: 0,
                 bottom: 0,
+                sidebar_stage_rect: None,
             },
             f64::INFINITY,
             4,
@@ -177,6 +183,7 @@ mod tests {
                 left: i32::MAX,
                 right: 10,
                 bottom: 10,
+                sidebar_stage_rect: None,
             },
             0.5,
             i32::MAX,

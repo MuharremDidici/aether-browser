@@ -14,7 +14,6 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
-import { isSplitViewShowing } from '@shared/splitView';
 import {
   ProfilesContext,
   useApi,
@@ -31,9 +30,11 @@ import {
   normalizeHexColor,
   shouldReduceMotionForEco,
 } from '../utils/theme';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { getLocalizedWorkspaceName } from './TabItem';
+import { ToolbarExtensionStrip } from './Toolbar';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -82,7 +83,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const { t } = useI18n();
 
   const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
-  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
+  const splitViewShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? null);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
@@ -205,6 +206,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
       {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
       <div className="relative z-10 flex items-center gap-1 shrink-0">
+        <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
         {mediaTabCount > 0 && (
           <span className="hidden min-[1080px]:inline-flex items-center">
@@ -395,8 +397,11 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
             onClick={() => {
               setOverflowMenuOpen(false);
-              if (splitViewShowing) void api.splitView.disable();
-              else void api.splitView.enable();
+              if (splitViewShowing) {
+                void api.splitView.disable();
+              } else {
+                void api.splitView.enable(activeTab?.id);
+              }
             }}
           />
           <OverflowItem

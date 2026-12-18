@@ -10,10 +10,12 @@ import {
   resolveEffectiveShortcuts,
   type ShortcutActionId,
 } from '@shared/shortcuts';
-import { isSplitViewShowing } from '@shared/splitView';
+import type { SplitLayoutPreset } from '@shared/types';
 import {
   useApi,
   useBookmarksActions,
+  useBoosts,
+  useCapabilities,
   useOmniboxOverlayDispatch,
   useOverlayCore,
   usePermissionPrompt,
@@ -27,6 +29,7 @@ import {
 import { hasActiveFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { isInternalUrl } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 
 export interface ShellShortcutControllerProps {
   fullscreenChromeRevealed?: boolean;
@@ -37,6 +40,7 @@ export interface ShellShortcutControllerProps {
 export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = React.memo(
   ({ fullscreenChromeRevealed = false, onDismissFullscreenChrome }) => {
     const api = useApi();
+    const capabilities = useCapabilities();
     const { settings } = useSettingsCore();
     const { windowState } = useWindowState();
     const {
@@ -75,6 +79,9 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       setFindBarOpen,
       setClearDataModalOpen,
       closeAllOverlays,
+      glance,
+      openGlance,
+      closeGlance,
     } = useOverlayCore();
     const { showToast } = useToast();
     const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
@@ -106,7 +113,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         ? 'island'
         : rawChromeStyle;
 
-    const splitViewShowing = isSplitViewShowing(splitView, activeTabId);
+    const splitViewShowing = isSplitViewShowingForTab(splitView, activeTabId);
 
     const shellStateRef = useRef({
       activeTabId,
@@ -126,6 +133,12 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       zenMode,
       visualSwitcherOpen,
       currentPrompt,
+      sidebarAutoHide: Boolean(settings.sidebarAutoHide),
+      glanceOpen: Boolean(glance?.open),
+      glanceEnabled: capabilities.glanceEnabled,
+      splitLayout: splitView.layout ?? ('cols-2' as SplitLayoutPreset),
+      splitMaxPanes: capabilities.splitMaxPanes ?? 2,
+      globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
     });
     shellStateRef.current = {
       activeTabId,
@@ -145,6 +158,12 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       zenMode,
       visualSwitcherOpen,
       currentPrompt,
+      sidebarAutoHide: Boolean(settings.sidebarAutoHide),
+      glanceOpen: Boolean(glance?.open),
+      glanceEnabled: capabilities.glanceEnabled,
+      splitLayout: splitView.layout ?? ('cols-2' as SplitLayoutPreset),
+      splitMaxPanes: capabilities.splitMaxPanes ?? 2,
+      globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
     };
 
     const runShortcut = useCallback(
@@ -314,7 +333,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
                 await api.splitView.disable();
                 showToast(tr('split.exit'), 'info');
               } else {
-                await api.splitView.enable();
+                await api.splitView.enable(s.activeTabId ?? undefined);
                 showToast(tr('toolbar.splitView'), 'info');
               }
               break;
@@ -468,6 +487,64 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
                 }
               }
               break;
+            case 'workspace.next': {
+              if (s.workspaces.length < 2) break;
+              const idx = s.workspaces.findIndex((w) => w.id === s.activeWorkspaceId);
+              const next = s.workspaces[(idx + 1 + s.workspaces.length) % s.workspaces.length];
+              if (next && next.id !== s.activeWorkspaceId) {
+                await api.workspaces.switch(next.id);
+              }
+              break;
+            }
+            case 'workspace.prev': {
+              if (s.workspaces.length < 2) break;
+              const idx = s.workspaces.findIndex((w) => w.id === s.activeWorkspaceId);
+              const prev = s.workspaces[(idx - 1 + s.workspaces.length) % s.workspaces.length];
+              if (prev && prev.id !== s.activeWorkspaceId) {
+                await api.workspaces.switch(prev.id);
+              }
+              break;
+            }
+            case 'workspace.lock':
+              if (s.activeWorkspaceId) {
+                await api.workspaces.lock?.(s.activeWorkspaceId);
+              }
+              break;
+            case 'view.compactSidebar':
+              await api.settings.update({ sidebarAutoHide: !s.sidebarAutoHide });
+              break;
+            case 'view.glance':
+              if (!s.glanceEnabled) break;
+              if (s.glanceOpen) {
+                await closeGlance?.();
+              } else if (currentActiveTab && !isInternalUrl(currentActiveTab.url)) {
+                await openGlance?.(currentActiveTab.url, currentActiveTab.id);
+              }
+              break;
+            case 'view.splitCycleLayout': {
+              const presets: SplitLayoutPreset[] =
+                s.splitMaxPanes >= 4
+                  ? ['cols-2', 'rows-2', 'cols-3', 'rows-3', 'main-left-3', 'main-top-3', 'grid-4']
+                  : ['cols-2', 'rows-2'];
+              const next =
+                presets[(presets.indexOf(s.splitLayout) + 1) % presets.length] ?? 'cols-2';
+              await api.splitView.setLayout?.(next);
+              break;
+            }
+            case 'tab.pinEssential':
+              if (currentActiveTab) {
+                await api.tabs.setPinTier?.(
+                  currentActiveTab.id,
+                  currentActiveTab.pinTier === 'essential' ? 'none' : 'essential',
+                  currentActiveTab.workspaceId
+                );
+              }
+              break;
+            case 'tools.globalLauncher':
+              if (s.globalLauncherEnabled && !s.isFullScreen) {
+                setCommandPaletteOpen(true);
+              }
+              break;
           }
         } catch (err) {
           console.warn('[App] Shortcut failed:', shortcutId, err);
@@ -492,6 +569,8 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         openInternalPage,
         closeAllOverlays,
         respondPermissionPrompt,
+        openGlance,
+        closeGlance,
         showToast,
       ]
     );
@@ -521,9 +600,48 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
     };
 
     // Subscribe to shortcuts forwarded by native Rust WebView2 or mouse gestures
+    const { boosts, updateSiteBoost } = useBoosts();
+    const boostsRef = useRef(boosts);
+    boostsRef.current = boosts;
+    const updateSiteBoostRef = useRef(updateSiteBoost);
+    updateSiteBoostRef.current = updateSiteBoost;
+
     useEffect(() => {
       const unsubIpc = api.on.shortcutTriggered((shortcutId) => {
         void runShortcutRef.current(shortcutId);
+      });
+      const unsubOpenCmdPalette = api.on.openCommandPalette?.(() => {
+        setCommandPaletteOpen(true);
+      });
+      const unsubZapper = api.on.zapperSelected?.((payload) => {
+        if (payload.origin && payload.selector) {
+          const cur = boostsRef.current[payload.origin];
+          const existing = cur?.hiddenSelectors ?? [];
+          if (!existing.includes(payload.selector)) {
+            const nextSelectors = payload.config?.hiddenSelectors
+              ? Array.from(new Set([...existing, ...payload.config.hiddenSelectors]))
+              : [...existing, payload.selector];
+            void updateSiteBoostRef
+              .current(
+                payload.origin,
+                {
+                  enabled: true,
+                  forceDark: cur?.forceDark ?? false,
+                  fontScale: cur?.fontScale ?? 100,
+                  sepiaTint: cur?.sepiaTint ?? false,
+                  grayscale: cur?.grayscale ?? false,
+                  hideImages: cur?.hideImages ?? false,
+                  readerTint: cur?.readerTint ?? 'none',
+                  customCss: cur?.customCss ?? '',
+                  ...cur,
+                  ...(payload.config ?? {}),
+                  hiddenSelectors: nextSelectors,
+                },
+                payload.tabId
+              )
+              .catch(() => {});
+          }
+        }
       });
       const onCustomShortcut = (ev: Event) => {
         const id = (ev as CustomEvent<string>).detail;
@@ -534,9 +652,11 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       window.addEventListener('aether:run-shortcut', onCustomShortcut);
       return () => {
         unsubIpc();
+        unsubOpenCmdPalette?.();
+        unsubZapper?.();
         window.removeEventListener('aether:run-shortcut', onCustomShortcut);
       };
-    }, [api]);
+    }, [api, setCommandPaletteOpen]);
 
     const comboToActionMap = useMemo(() => {
       const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);

@@ -33,6 +33,8 @@ export interface OverlayCutoutSyncProps {
   zenMode: boolean;
   splitViewEnabled: boolean;
   splitViewRatio: number;
+  glanceOpen?: boolean;
+  sidebarAutoHide?: boolean;
   isFullScreen: boolean;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   viewportEl: HTMLDivElement | null;
@@ -58,6 +60,8 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     zenMode,
     splitViewEnabled,
     splitViewRatio,
+    glanceOpen = false,
+    sidebarAutoHide = false,
     isFullScreen: isFullScreenProp,
     viewportRef,
     viewportEl,
@@ -166,6 +170,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         for (const region of regions) {
           if (!region) continue;
           region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
+            if (el.closest('[data-aether-cutout-suppress="true"]')) return;
             nodes.push(el);
           });
         }
@@ -333,6 +338,8 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       zenMode,
       cutoutCacheVersion,
       splitViewEnabled,
+      glanceOpen,
+      sidebarAutoHide,
       isFullScreenProp,
     ]);
 
@@ -355,6 +362,8 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       cutoutCacheVersion,
       splitViewEnabled,
       splitViewRatio,
+      glanceOpen,
+      sidebarAutoHide,
       isFullScreenProp,
       viewportEl,
     ]);

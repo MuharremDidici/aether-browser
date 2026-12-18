@@ -20,7 +20,6 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { isSplitViewShowing } from '@shared/splitView';
 import {
   useApi,
   useOverlayCore,
@@ -32,6 +31,7 @@ import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 
@@ -125,7 +125,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     [tabs]
   );
   const isVerticalLayout = settings.tabLayout === 'vertical';
-  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? activeTabId);
+  const splitViewShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? activeTabId);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   if (!zenMode) return null;
@@ -332,7 +332,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               onClick={() => {
                 const op = splitViewShowing
                   ? api.splitView.disable()
-                  : api.splitView.enable();
+                  : api.splitView.enable(activeTab?.id ?? activeTabId ?? undefined);
                 void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
               className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitViewShowing ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}

@@ -1,9 +1,11 @@
 import React, { Suspense } from 'react';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
 import { ToastContainer } from '../components/ToastContainer';
+import { CapabilityGate } from '../store/CapabilityGate';
 import {
   BoostPopover,
   BrowserMenuPopover,
+  CheckpointModal,
   ClearDataModal,
   CommandPalette,
   ControlCenterPopover,
@@ -11,6 +13,7 @@ import {
   EcoPopover,
   FindBar,
   FocusTimerPopover,
+  GlanceOverlay,
   MediaHubPopover,
   MouseGestureOverlay,
   OnboardingModal,
@@ -111,6 +114,12 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
               {visualSwitcherOpen && <VisualTabSwitcher />}
               {clearDataModalOpen && <ClearDataModal />}
               {tabContextMenu && <TabContextMenu />}
+              <CapabilityGate feature="glanceEnabled">
+                <GlanceOverlay />
+              </CapabilityGate>
+              <CapabilityGate when={(caps) => caps.aiPosture !== 'pure'}>
+                <CheckpointModal />
+              </CapabilityGate>
               {showOnboarding && <OnboardingModal />}
               <PermissionPromptRegion isFullScreen={isFullScreen} />
               <UpdateBannerRegion isFullScreen={isFullScreen} />

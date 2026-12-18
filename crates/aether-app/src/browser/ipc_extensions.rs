@@ -53,6 +53,7 @@ fn manifest_to_installed_extension(
     id: String,
     manifest: webview2_hooks::extensions::ExtensionManifest,
     install_path: &Path,
+    precomputed_chromium_id: Option<String>,
 ) -> InstalledExtension {
     let mut perms: Vec<ExtensionPermission> = manifest
         .permissions
@@ -61,6 +62,15 @@ fn manifest_to_installed_extension(
         .map(|s| ExtensionPermission::from(s.as_str()))
         .collect();
     perms.dedup();
+    let icon_url = webview2_hooks::select_best_extension_icon(&manifest.icons).and_then(|rel| {
+        crate::assets::register_extension_icon_from_install_dir(&id, install_path, rel)
+    });
+    let chromium_id = precomputed_chromium_id.or_else(|| {
+        manifest
+            .key
+            .as_deref()
+            .and_then(webview2_hooks::chromium_id_from_manifest_key)
+    });
     InstalledExtension {
         id,
         name: manifest.name,
@@ -71,8 +81,51 @@ fn manifest_to_installed_extension(
         permissions: perms,
         install_path: install_path.to_string_lossy().into_owned(),
         installed_at: now_millis(),
-        icon_url: None,
+        icon_url,
+        chromium_id,
+        chromium_ids_by_profile: std::collections::HashMap::new(),
+        update_url: manifest.update_url,
+        pinned_to_toolbar: false,
     }
+}
+
+pub(crate) fn ensure_extension_icon_warmed(ext: &mut InstalledExtension) -> bool {
+    if ext.install_path.trim().is_empty() {
+        return false;
+    }
+    let install_path = Path::new(&ext.install_path);
+    let Ok(raw) = std::fs::read_to_string(install_path.join("manifest.json")) else {
+        return false;
+    };
+    let Ok(parsed) = webview2_hooks::parse_manifest_json(&raw) else {
+        return false;
+    };
+    let mut changed = false;
+    if ext.chromium_id.is_none() {
+        if let Some(cid) = parsed
+            .key
+            .as_deref()
+            .and_then(webview2_hooks::chromium_id_from_manifest_key)
+        {
+            ext.chromium_id = Some(cid);
+            changed = true;
+        }
+    }
+    if ext.update_url.is_none() && parsed.update_url.is_some() {
+        ext.update_url = parsed.update_url.clone();
+        changed = true;
+    }
+    if let Some(rel) = webview2_hooks::select_best_extension_icon(&parsed.icons) {
+        if let Some(url) =
+            crate::assets::register_extension_icon_from_install_dir(&ext.id, install_path, rel)
+        {
+            if ext.icon_url.as_deref() != Some(url.as_str()) {
+                ext.icon_url = Some(url);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 pub(crate) fn validate_and_parse_unpacked_extension_dir(
@@ -94,7 +147,7 @@ pub(crate) fn validate_and_parse_unpacked_extension_dir(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&parsed.name);
     let id = sanitize_extension_id(&format!("{}-{folder_hint}", parsed.name));
-    Ok(manifest_to_installed_extension(id, parsed, dir))
+    Ok(manifest_to_installed_extension(id, parsed, dir, None))
 }
 
 pub(crate) fn install_archive_into_root(
@@ -121,6 +174,7 @@ pub(crate) fn install_archive_into_root(
     }
     let bytes = std::fs::read(archive_path)
         .map_err(|e| format!("Failed to read archive {}: {e}", archive_path.display()))?;
+    let crx_chromium_id = webview2_hooks::extract_crx_chromium_id(&bytes);
 
     std::fs::create_dir_all(install_root)
         .map_err(|e| format!("Failed to create extensions directory: {e}"))?;
@@ -158,7 +212,12 @@ pub(crate) fn install_archive_into_root(
         ));
     }
 
-    Ok(manifest_to_installed_extension(id, parsed, &final_dir))
+    Ok(manifest_to_installed_extension(
+        id,
+        parsed,
+        &final_dir,
+        crx_chromium_id,
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -212,13 +271,16 @@ fn pick_extension_archive_dialog() -> Option<String> {
 
 impl BrowserEngine {
     pub(crate) fn on_extension_installed(
-        &self,
+        &mut self,
         ipc_id: String,
         extension: InstalledExtension,
         manifest: ExtensionsManifest,
         include_canceled: bool,
     ) {
-        self.register_extension_with_live_webviews(Path::new(&extension.install_path));
+        self.register_extension_with_live_webviews(
+            &extension.id,
+            Path::new(&extension.install_path),
+        );
         self.emit("event:extensions-updated", json!(manifest));
         let payload = if include_canceled {
             json!({
@@ -239,58 +301,166 @@ impl BrowserEngine {
         });
     }
 
-    fn register_extension_with_live_webviews(&self, install_path: &Path) {
-        let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_state.tab_webviews {
+    fn register_single_extension_on_webview(
+        &self,
+        wv: &super::tab_webview_factory::TabWebView,
+        ext_id: &str,
+        install_path: &Path,
+        profile_key: &str,
+    ) {
+        let proxy = self.proxy.clone();
+        let ext_id_owned = ext_id.to_string();
+        let profile_key_owned = profile_key.to_string();
+        webview2_hooks::add_browser_extension(wv, install_path, move |res| {
+            if let Ok(info) = res {
+                let _ = proxy.send_event(UserEvent::ExtensionRegisteredInProfile {
+                    ext_id: ext_id_owned,
+                    profile_key: profile_key_owned,
+                    chromium_id: info.id,
+                });
+            }
+        });
+    }
+
+    /// Registers an extension on every live non-private profile and invalidates stale
+    /// `synced_extension_profiles` entries (essential for 0-tab installs so the next
+    /// non-private profile init picks up all persisted extensions cleanly).
+    pub(crate) fn register_extension_with_live_webviews(
+        &mut self,
+        ext_id: &str,
+        install_path: &Path,
+    ) {
+        let mut applied_profiles = std::collections::HashSet::new();
+        for wv in self.tab_state.tab_webviews.values() {
             if wv.is_private() {
                 continue;
             }
-            let ws_id = self
-                .tabs
-                .iter()
-                .find(|t| &t.id == tid)
-                .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.tab_state.active_workspace_id.as_str());
-            if applied_ws.insert(ws_id.to_string()) {
-                webview2_hooks::add_browser_extension(wv, install_path, |_| {});
+            let profile_key = wv.profile_name().to_string();
+            if applied_profiles.insert(profile_key.clone()) {
+                self.register_single_extension_on_webview(wv, ext_id, install_path, &profile_key);
+            }
+        }
+        if applied_profiles.is_empty() {
+            // 0-tab install: invalidate any parked spare WebView and clear synced profile
+            // tracking so the next non-private tab/profile creation syncs this extension.
+            self.synced_extension_profiles.clear();
+            if self.runtime.has_tab_env_manager() {
+                let mgr_arc = self.runtime.get_or_init_tab_env_manager(0, None);
+                let locked = mgr_arc.lock();
+                if let Ok(mut mgr) = locked {
+                    mgr.invalidate_spare();
+                }
+            }
+        } else {
+            self.synced_extension_profiles
+                .retain(|p| applied_profiles.contains(p));
+        }
+    }
+
+    /// Syncs all persisted `extensions.json` entries onto a newly initialized non-private
+    /// profile WebView (`synced_extension_profiles` prevents redundant per-tab COM work).
+    pub(crate) fn sync_persisted_extensions_for_tab(&mut self, tab_id: &str) {
+        if !self.storage_lock().settings_ref().extensions_enabled {
+            return;
+        }
+        let Some(wv) = self.tab_state.tab_webviews.get(tab_id) else {
+            return;
+        };
+        if wv.is_private() {
+            return;
+        }
+        let profile_key = wv.profile_name().to_string();
+        if self.synced_extension_profiles.contains(&profile_key) {
+            return;
+        }
+        self.synced_extension_profiles.insert(profile_key.clone());
+        let manifest = self.runtime.get_extensions();
+        for ext in &manifest.extensions {
+            if ext.install_path.trim().is_empty() {
+                continue;
+            }
+            let path = Path::new(&ext.install_path);
+            if path.is_dir() {
+                self.register_single_extension_on_webview(wv, &ext.id, path, &profile_key);
             }
         }
     }
 
-    fn toggle_extension_with_live_webviews(&self, id: &str, enabled: bool) {
-        let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_state.tab_webviews {
+    pub(crate) fn toggle_extension_on_profile(
+        &self,
+        ext: &InstalledExtension,
+        profile_key: &str,
+        enabled: bool,
+    ) {
+        for wv in self.tab_state.tab_webviews.values() {
+            if wv.is_private() || wv.profile_name() != profile_key {
+                continue;
+            }
+            let target_id = ext
+                .chromium_ids_by_profile
+                .get(profile_key)
+                .or(ext.chromium_id.as_ref())
+                .map(String::as_str)
+                .unwrap_or(ext.id.as_str());
+            webview2_hooks::set_browser_extension_enabled_matching(
+                wv,
+                target_id,
+                Some(&ext.name),
+                enabled,
+                |_| {},
+            );
+            break;
+        }
+    }
+
+    fn toggle_extension_with_live_webviews(&self, ext: &InstalledExtension, enabled: bool) {
+        let mut applied_profiles = std::collections::HashSet::new();
+        for wv in self.tab_state.tab_webviews.values() {
             if wv.is_private() {
                 continue;
             }
-            let ws_id = self
-                .tabs
-                .iter()
-                .find(|t| &t.id == tid)
-                .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.tab_state.active_workspace_id.as_str());
-            if applied_ws.insert(ws_id.to_string()) {
-                webview2_hooks::set_browser_extension_enabled(wv, id, enabled, |_| {});
+            let profile_key = wv.profile_name().to_string();
+            if applied_profiles.insert(profile_key.clone()) {
+                let target_id = ext
+                    .chromium_ids_by_profile
+                    .get(&profile_key)
+                    .or(ext.chromium_id.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or(ext.id.as_str());
+                webview2_hooks::set_browser_extension_enabled_matching(
+                    wv,
+                    target_id,
+                    Some(&ext.name),
+                    enabled,
+                    |_| {},
+                );
             }
         }
     }
 
-    fn remove_extension_with_live_webviews(&self, id: &str) {
-        let mut applied_ws = std::collections::HashSet::new();
-        for (tid, wv) in &self.tab_state.tab_webviews {
+    fn remove_extension_with_live_webviews(&self, ext: &InstalledExtension) {
+        let mut applied_profiles = std::collections::HashSet::new();
+        for wv in self.tab_state.tab_webviews.values() {
             if wv.is_private() {
                 continue;
             }
-            let ws_id = self
-                .tabs
-                .iter()
-                .find(|t| &t.id == tid)
-                .map(|t| t.workspace_id.as_str())
-                .unwrap_or(self.tab_state.active_workspace_id.as_str());
-            if applied_ws.insert(ws_id.to_string()) {
-                webview2_hooks::remove_browser_extension(wv, id, |_| {});
+            let profile_key = wv.profile_name().to_string();
+            if applied_profiles.insert(profile_key.clone()) {
+                let target_id = ext
+                    .chromium_ids_by_profile
+                    .get(&profile_key)
+                    .or(ext.chromium_id.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or(ext.id.as_str());
+                webview2_hooks::remove_browser_extension_matching(
+                    wv,
+                    target_id,
+                    Some(&ext.name),
+                    |_| {},
+                );
             }
         }
+        crate::assets::remove_extension_icon(&ext.id);
     }
 
     fn spawn_extension_install_worker(&self, msg: &IpcMessage, is_archive: bool) -> IpcReply {
@@ -378,15 +548,15 @@ impl BrowserEngine {
                 json!("Expected { id, enabled } for extensions:toggle"),
             );
         };
-        if self.runtime.get_extensions().get(&id).is_none() {
+        let Some(ext) = self.runtime.get_extensions().get(&id).cloned() else {
             return IpcReply::Immediate(
                 msg.id.clone(),
                 false,
                 json!(format!("Extension not found: {id}")),
             );
-        }
+        };
         // WebView2 COM calls must run on the UI thread; persist manifest off-thread.
-        self.toggle_extension_with_live_webviews(&id, enabled);
+        self.toggle_extension_with_live_webviews(&ext, enabled);
         let ext_store = self.runtime.extensions_store_handle();
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
@@ -439,7 +609,7 @@ impl BrowserEngine {
             );
         };
         // Unregister from live WebView2 profiles on UI thread; perform directory deletion + manifest write off-thread.
-        self.remove_extension_with_live_webviews(&id);
+        self.remove_extension_with_live_webviews(&ext);
         let ext_store = self.runtime.extensions_store_handle();
         let install_root = extensions_install_root(&ext_store.data_dir);
         let install_path = ext.install_path;
@@ -497,12 +667,49 @@ impl BrowserEngine {
     pub(super) fn handle_ipc_extensions(
         &mut self,
         channel: &str,
-        _args: &[Value],
+        args: &[Value],
     ) -> Option<Result<Value, String>> {
-        match channel {
-            "extensions:list" => Some(Ok(json!(self.runtime.get_extensions()))),
-            _ => None,
-        }
+        let res = match channel {
+            "extensions:list" => {
+                let mut manifest = self.runtime.get_extensions();
+                let mut warmed_any = false;
+                for ext in &mut manifest.extensions {
+                    if ensure_extension_icon_warmed(ext) {
+                        warmed_any = true;
+                    }
+                }
+                if warmed_any {
+                    let _ = self.runtime.set_extensions(manifest.clone());
+                }
+                Ok(json!(manifest))
+            }
+            "extensions:pin" => {
+                let id = args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|s| s.as_str())))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let pinned = args
+                    .first()
+                    .and_then(|v| v.get("pinned").and_then(|b| b.as_bool()))
+                    .or_else(|| args.get(1).and_then(|b| b.as_bool()));
+                match (id, pinned) {
+                    (Some(id), Some(pinned)) => {
+                        match self.runtime.set_extension_pinned(&id, pinned) {
+                            Ok(manifest) => {
+                                self.emit("event:extensions-updated", json!(manifest));
+                                Ok(json!(manifest))
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                    _ => Err("Expected { id, pinned } for extensions:pin".to_string()),
+                }
+            }
+            _ => return None,
+        };
+        Some(res)
     }
 }
 
@@ -638,6 +845,66 @@ mod tests {
         let bad_dir = base.join("missing");
         assert!(validate_and_parse_unpacked_extension_dir(&bad_dir).is_err());
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extension_manifest_icons_crx_id_and_canonical_icon_serving_work() {
+        let base = std::env::temp_dir().join(format!("aether-ext-icon-{}", Uuid::new_v4()));
+        let unpacked = base.join("my-ext");
+        let icons_dir = unpacked.join("icons");
+        let outside = base.join("outside.png");
+        std::fs::create_dir_all(&icons_dir).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nicon-bytes";
+        std::fs::write(icons_dir.join("icon48.png"), png).unwrap();
+        std::fs::write(&outside, png).unwrap();
+        std::fs::write(
+            unpacked.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Icon Ext","version":"1.0.0","icons":{"16":"../outside.png","48":"icons/icon48.png"}}"#,
+        )
+        .unwrap();
+
+        let ext = validate_and_parse_unpacked_extension_dir(&unpacked).unwrap();
+        let expected_url = format!("aether-chrome://localhost/ext-icon/{}", ext.id);
+        assert_eq!(ext.icon_url.as_deref(), Some(expected_url.as_str()));
+
+        let resp = crate::assets::handle_aether_protocol(&expected_url);
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        assert_eq!(resp.body().as_ref(), png);
+
+        // Traversal outside install_path MUST be rejected
+        assert!(crate::assets::register_extension_icon_from_install_dir(
+            "evil-traversal",
+            &unpacked,
+            "../outside.png"
+        )
+        .is_none());
+        assert_eq!(
+            crate::assets::handle_aether_protocol(
+                "aether-chrome://localhost/ext-icon/evil-traversal"
+            )
+            .status(),
+            http::StatusCode::NOT_FOUND
+        );
+
+        // Synthetic CRX2 header derives deterministic 32-char a..p Chromium ID
+        let pub_key = b"mock-der-spki-public-key-bytes";
+        let expected_cid =
+            crate::webview2_hooks::extensions::chromium_id_from_public_key(pub_key).unwrap();
+        assert_eq!(expected_cid.len(), 32);
+        assert!(expected_cid.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+        let mut crx2 = Vec::new();
+        crx2.extend_from_slice(b"Cr24");
+        crx2.extend_from_slice(&2u32.to_le_bytes());
+        crx2.extend_from_slice(&(pub_key.len() as u32).to_le_bytes());
+        crx2.extend_from_slice(&0u32.to_le_bytes());
+        crx2.extend_from_slice(pub_key);
+        assert_eq!(
+            crate::webview2_hooks::extract_crx_chromium_id(&crx2).as_deref(),
+            Some(expected_cid.as_str())
+        );
+
+        crate::assets::remove_extension_icon(&ext.id);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1,18 +1,28 @@
-import type {
-  BangDefinition,
-  BrowserSettings,
-  EcoMode,
-  EcoPolicy,
-  KeyboardShortcut,
-  NtpWidgetConfig,
-  ResourceLimiterConfig,
-  SearchEngine,
-  SidebarApp,
-  SupportedLocale,
-  TabGroupColor,
-  Workspace,
+import {
+  FEATURE_CAPABILITIES_BY_PRESET,
+  type BangDefinition,
+  type BrowserSettings,
+  type EcoMode,
+  type EcoPolicy,
+  type FeatureCapabilities,
+  type KeyboardShortcut,
+  type NtpWidgetConfig,
+  type PersonaPreset,
+  type ResourceLimiterConfig,
+  type SearchEngine,
+  type SidebarApp,
+  type SpaceRouteBehavior,
+  type SpaceRouteMatchType,
+  type SpaceRoutingRule,
+  type StudioPaletteConfig,
+  type SupportedLocale,
+  type TabGroupColor,
+  type Workspace,
+  type WorkspaceRouteMode,
 } from './types';
 import type { ShieldConfig } from './security-types';
+
+export { FEATURE_CAPABILITIES_BY_PRESET };
 
 /**
  * Detects the initial UI locale from `navigator.language`, mapping supported
@@ -31,7 +41,7 @@ export function detectBrowserLanguage(): SupportedLocale {
 }
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '3.1.0';
+export const APP_VERSION = '4.0.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_EXTENSIONS_URL = 'aether://extensions';
 export const INTERNAL_PROFILES_URL = 'aether://profiles';
@@ -151,6 +161,172 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
   },
 };
 
+export const DEFAULT_STUDIO_PALETTE: StudioPaletteConfig = {
+  customOklch: false,
+  hue: 260,
+  chroma: 0.14,
+  luminance: 0.58,
+  microGrain: false,
+  wcagLevel: 'AA',
+};
+
+export const DEFAULT_FEATURE_CAPABILITIES: FeatureCapabilities = {
+  ...FEATURE_CAPABILITIES_BY_PRESET.minimal,
+};
+
+export interface PersonaPresetMeta {
+  id: PersonaPreset;
+  labelKey: string;
+  descKey: string;
+  capabilities: FeatureCapabilities;
+}
+
+export const PERSONA_PRESETS: ReadonlyArray<PersonaPresetMeta> = [
+  {
+    id: 'minimal',
+    labelKey: 'persona.minimal',
+    descKey: 'persona.minimalDesc',
+    capabilities: FEATURE_CAPABILITIES_BY_PRESET.minimal,
+  },
+  {
+    id: 'spatial',
+    labelKey: 'persona.spatial',
+    descKey: 'persona.spatialDesc',
+    capabilities: FEATURE_CAPABILITIES_BY_PRESET.spatial,
+  },
+  {
+    id: 'privacy',
+    labelKey: 'persona.privacy',
+    descKey: 'persona.privacyDesc',
+    capabilities: FEATURE_CAPABILITIES_BY_PRESET.privacy,
+  },
+  {
+    id: 'gamer',
+    labelKey: 'persona.gamer',
+    descKey: 'persona.gamerDesc',
+    capabilities: FEATURE_CAPABILITIES_BY_PRESET.gamer,
+  },
+  {
+    id: 'ai-studio',
+    labelKey: 'persona.aiStudio',
+    descKey: 'persona.aiStudioDesc',
+    capabilities: FEATURE_CAPABILITIES_BY_PRESET['ai-studio'],
+  },
+];
+
+export const VMP_PROTECTED_DOMAINS: ReadonlyArray<string> = [
+  'netflix.com',
+  'open.spotify.com',
+  'spotify.com',
+  'primevideo.com',
+  'disneyplus.com',
+  'max.com',
+  'tv.apple.com',
+];
+
+export const DEFAULT_OAUTH_BYPASS_HOSTS: ReadonlyArray<string> = [
+  'accounts.google.com',
+  'login.microsoftonline.com',
+  'okta.com',
+  'auth0.com',
+];
+
+export function normalizePersonaPreset(raw?: string | null): PersonaPreset {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'spatial':
+    case 'productivity':
+      return 'spatial';
+    case 'privacy':
+    case 'freedom':
+      return 'privacy';
+    case 'gamer':
+    case 'gaming':
+    case 'performance':
+      return 'gamer';
+    case 'ai-studio':
+    case 'research':
+    case 'studio':
+    case 'ai':
+      return 'ai-studio';
+    case 'custom':
+      return 'custom';
+    case 'minimal':
+    default:
+      return 'minimal';
+  }
+}
+
+export function normalizeWorkspaceRouteMode(raw?: string | null): WorkspaceRouteMode {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'doh3-only':
+    case 'doh3':
+    case 'doh':
+      return 'doh3-only';
+    case 'dpi-ech-bypass':
+    case 'fast-dpi':
+    case 'dpi':
+      return 'dpi-ech-bypass';
+    case 'tor':
+      return 'tor';
+    case 'wireguard':
+    case 'wire-guard':
+    case 'wg':
+      return 'wire-guard';
+    case 'custom-proxy':
+    case 'proxy':
+      return 'custom-proxy';
+    case 'direct':
+    case 'off':
+    default:
+      return 'direct';
+  }
+}
+
+export function isDefaultOAuthBypassUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'accounts.google.com' ||
+      host === 'login.microsoftonline.com' ||
+      host === 'okta.com' ||
+      host.endsWith('.okta.com') ||
+      host === 'auth0.com' ||
+      host.endsWith('.auth0.com') ||
+      (host === 'github.com' && u.pathname.toLowerCase().startsWith('/login/oauth'))
+    ) {
+      return true;
+    }
+    const q = u.search.toLowerCase();
+    const f = u.hash.toLowerCase();
+    return (
+      q.includes('redirect_uri=') ||
+      q.includes('samlrequest=') ||
+      f.includes('redirect_uri=') ||
+      f.includes('samlrequest=')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function createDefaultSpaceRoutingRule(
+  targetWorkspaceId: string,
+  pattern: string,
+  matchType: SpaceRouteMatchType = 'domain',
+  behavior: SpaceRouteBehavior = 'switch-and-open'
+): SpaceRoutingRule {
+  return {
+    id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    targetWorkspaceId,
+    matchType,
+    pattern: pattern.trim(),
+    behavior,
+    enabled: true,
+    priority: 0,
+  };
+}
+
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',
   accentId: 'cobalt',
@@ -203,6 +379,20 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   onboardingCompleted: false,
   micaBackdrop: false,
   extensionsEnabled: true,
+  personaPreset: 'minimal',
+  aiPosture: 'pure',
+  studioPalette: { ...DEFAULT_STUDIO_PALETTE },
+  tabStripScope: 'workspace',
+  unifiedGroupBySpace: true,
+  sidebarAutoHide: false,
+  compactTopBarAutoHide: false,
+  todayAutoArchiveHours: 24,
+  littleAetherEnabled: true,
+  globalLauncherEnabled: true,
+  toolbarSlots: [],
+  gestureBindings: {},
+  aetherMods: [],
+  safeMode: false,
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [
@@ -316,6 +506,16 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'tab.hibernateAll', label: 'Hibernate Inactive Tabs', accelerator: 'Ctrl+Shift+E', category: 'tabs' },
   { id: 'tab.visual-switcher', label: 'Visual Tab Switcher', accelerator: 'Ctrl+Shift+Y', category: 'tabs' },
   { id: 'tab.mute', label: 'Mute / Unmute Tab', accelerator: 'Ctrl+M', category: 'tabs' },
+  { id: 'tab.pinEssential', label: 'Pin Tab as Essential', accelerator: 'Alt+Shift+P', category: 'tabs' },
+  { id: 'tab.select-1', label: 'Select Tab 1', accelerator: 'Ctrl+1', category: 'tabs' },
+  { id: 'tab.select-2', label: 'Select Tab 2', accelerator: 'Ctrl+2', category: 'tabs' },
+  { id: 'tab.select-3', label: 'Select Tab 3', accelerator: 'Ctrl+3', category: 'tabs' },
+  { id: 'tab.select-4', label: 'Select Tab 4', accelerator: 'Ctrl+4', category: 'tabs' },
+  { id: 'tab.select-5', label: 'Select Tab 5', accelerator: 'Ctrl+5', category: 'tabs' },
+  { id: 'tab.select-6', label: 'Select Tab 6', accelerator: 'Ctrl+6', category: 'tabs' },
+  { id: 'tab.select-7', label: 'Select Tab 7', accelerator: 'Ctrl+7', category: 'tabs' },
+  { id: 'tab.select-8', label: 'Select Tab 8', accelerator: 'Ctrl+8', category: 'tabs' },
+  { id: 'tab.select-9', label: 'Select Tab 9', accelerator: 'Ctrl+9', category: 'tabs' },
   { id: 'nav.focusOmnibox', label: 'Focus Address Bar', accelerator: 'Ctrl+L', category: 'navigation' },
   { id: 'nav.focusSearch', label: 'Focus Web Search', accelerator: 'Ctrl+E', category: 'navigation' },
   { id: 'nav.reload', label: 'Reload Page', accelerator: 'Ctrl+R', category: 'navigation' },
@@ -326,7 +526,10 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'nav.copy-clean-url', label: 'Copy Clean URL', accelerator: 'Ctrl+Shift+C', category: 'navigation' },
   { id: 'view.commandPalette', label: 'Open Command Palette', accelerator: 'Ctrl+K', category: 'view' },
   { id: 'view.splitView', label: 'Toggle Split View', accelerator: 'Ctrl+\\', category: 'view' },
+  { id: 'view.splitCycleLayout', label: 'Cycle Split View Layout', accelerator: 'Ctrl+Alt+\\', category: 'view' },
   { id: 'view.sidebar', label: 'Toggle Sidebar', accelerator: 'Ctrl+B', category: 'view' },
+  { id: 'view.compactSidebar', label: 'Toggle Auto-Hide Compact Sidebar', accelerator: 'Alt+S', category: 'view' },
+  { id: 'view.glance', label: 'Open Link in Glance', accelerator: 'Alt+G', category: 'view' },
   { id: 'view.bookmarksBar', label: 'Toggle Bookmarks Bar', accelerator: 'Ctrl+Shift+B', category: 'view' },
   { id: 'view.verticalTabs', label: 'Toggle Vertical Tabs', accelerator: 'Alt+Shift+V', category: 'view' },
   { id: 'view.readerMode', label: 'Toggle Reader Mode', accelerator: 'Ctrl+Alt+R', category: 'view' },
@@ -348,9 +551,22 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'tools.print', label: 'Print Page', accelerator: 'Ctrl+P', category: 'tools' },
   { id: 'tools.screenshot', label: 'Capture Screenshot', accelerator: 'Ctrl+Shift+S', category: 'tools' },
   { id: 'tools.viewSource', label: 'View Page Source', accelerator: 'Ctrl+U', category: 'tools' },
+  { id: 'tools.globalLauncher', label: 'Open Global Launcher', accelerator: 'Ctrl+Shift+Space', category: 'tools' },
   { id: 'privacy.privateTab', label: 'New Private Tab', accelerator: 'Ctrl+Shift+N', category: 'privacy' },
   { id: 'privacy.shieldPanel', label: 'Open Security Shield', accelerator: 'Ctrl+Shift+U', category: 'privacy' },
   { id: 'privacy.clear-data', label: 'Clear Browsing Data', accelerator: 'Ctrl+Shift+Delete', category: 'privacy' },
+  { id: 'workspace.select-1', label: 'Switch to Workspace 1', accelerator: 'Alt+1', category: 'workspaces' },
+  { id: 'workspace.select-2', label: 'Switch to Workspace 2', accelerator: 'Alt+2', category: 'workspaces' },
+  { id: 'workspace.select-3', label: 'Switch to Workspace 3', accelerator: 'Alt+3', category: 'workspaces' },
+  { id: 'workspace.select-4', label: 'Switch to Workspace 4', accelerator: 'Alt+4', category: 'workspaces' },
+  { id: 'workspace.select-5', label: 'Switch to Workspace 5', accelerator: 'Alt+5', category: 'workspaces' },
+  { id: 'workspace.select-6', label: 'Switch to Workspace 6', accelerator: 'Alt+6', category: 'workspaces' },
+  { id: 'workspace.select-7', label: 'Switch to Workspace 7', accelerator: 'Alt+7', category: 'workspaces' },
+  { id: 'workspace.select-8', label: 'Switch to Workspace 8', accelerator: 'Alt+8', category: 'workspaces' },
+  { id: 'workspace.select-9', label: 'Switch to Workspace 9', accelerator: 'Alt+9', category: 'workspaces' },
+  { id: 'workspace.next', label: 'Next Workspace', accelerator: 'Alt+Down', category: 'workspaces' },
+  { id: 'workspace.prev', label: 'Previous Workspace', accelerator: 'Alt+Up', category: 'workspaces' },
+  { id: 'workspace.lock', label: 'Lock Active Workspace', accelerator: 'Alt+L', category: 'workspaces' },
 ];
 
 export const DANGEROUS_DOWNLOAD_EXTENSIONS = new Set<string>([

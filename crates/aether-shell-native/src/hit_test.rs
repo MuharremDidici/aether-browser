@@ -1,8 +1,11 @@
-//! Deterministic synchronous `WM_NCHITTEST` frameless window hit-testing.
+//! Deterministic synchronous `WM_NCHITTEST` frameless window and native shell hit-testing.
 //!
-//! Resolves the 8 frameless resize borders (when restored) and Windows 11 Snap Layouts
-//! (`HTMAXBUTTON`) over the maximize/restore button in both restored and maximized states.
+//! Resolves the 8 frameless resize borders (when restored), Windows 11 Snap Layouts
+//! (`HTMAXBUTTON`) over the maximize/restore button in both restored and maximized states,
+//! interactive chrome exclusions, and `HTCAPTION` window dragging directly from [`ShellLayout`].
 
+pub use crate::layout::ShellRect;
+use crate::layout::{sanitize_dpi, InteractiveKind, ShellLayout};
 use serde::{Deserialize, Serialize};
 
 /// Win32 `WM_NCHITTEST` `HTCLIENT` return code (`1`).
@@ -27,77 +30,6 @@ pub const HT_BOTTOM: isize = 15;
 pub const HT_BOTTOMLEFT: isize = 16;
 /// Win32 `WM_NCHITTEST` `HTBOTTOMRIGHT` return code (`17`).
 pub const HT_BOTTOMRIGHT: isize = 17;
-
-#[inline]
-fn sanitize_dpi(dpi_scale: f32) -> f32 {
-    if dpi_scale.is_finite() && dpi_scale > 0.0 {
-        dpi_scale.clamp(0.5, 4.0)
-    } else {
-        1.0
-    }
-}
-
-/// Logical DIP rectangle (`width >= 0.0`, `height >= 0.0`) for DPI-aware client hit-testing.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct ShellRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl ShellRect {
-    /// Creates a sanitized rectangle with non-negative, finite dimensions.
-    #[inline]
-    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
-        Self {
-            x: if x.is_finite() { x } else { 0.0 },
-            y: if y.is_finite() { y } else { 0.0 },
-            width: if width.is_finite() {
-                width.max(0.0)
-            } else {
-                0.0
-            },
-            height: if height.is_finite() {
-                height.max(0.0)
-            } else {
-                0.0
-            },
-        }
-    }
-
-    /// Returns `true` when the rectangle has zero area.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.width <= 0.0 || self.height <= 0.0
-    }
-
-    /// Converts to rounded physical client pixel bounds `(left, top, right, bottom)`.
-    #[inline]
-    pub fn to_physical_bounds(&self, dpi_scale: f32) -> (i32, i32, i32, i32) {
-        let scale = sanitize_dpi(dpi_scale);
-        let left = (self.x * scale).round() as i32;
-        let top = (self.y * scale).round() as i32;
-        let right = ((self.x + self.width) * scale).round() as i32;
-        let bottom = ((self.y + self.height) * scale).round() as i32;
-        (left, top, right, bottom)
-    }
-
-    /// Half-open physical pixel containment check (`[left, right) x [top, bottom)`).
-    #[inline]
-    pub fn contains_physical(&self, phys_x: i32, phys_y: i32, dpi_scale: f32) -> bool {
-        if self.is_empty() {
-            return false;
-        }
-        let (left, top, right, bottom) = self.to_physical_bounds(dpi_scale);
-        right > left
-            && bottom > top
-            && phys_x >= left
-            && phys_x < right
-            && phys_y >= top
-            && phys_y < bottom
-    }
-}
 
 /// Eight frameless window resize borders matching Win32 `HTTOPLEFT..HTBOTTOMRIGHT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,13 +61,23 @@ impl ResizeEdge {
     }
 }
 
-/// Non-client hit-test result produced by [`hit_test_frameless_window`].
+/// Result of synchronous shell or frameless window hit-testing for a client-relative point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HitTestResult {
     /// Frameless resize border (disabled when maximized or fullscreen).
     ResizeBorder(ResizeEdge),
     /// Native maximize/restore button (`HTMAXBUTTON`, enables Windows 11 Snap Layouts).
     MaximizeButton,
+    /// Window minimize button (`HTCLIENT`).
+    MinimizeButton,
+    /// Window close button (`HTCLIENT`).
+    CloseButton,
+    /// Interactive chrome control excluded from caption dragging (`HTCLIENT`).
+    ClientInteractive(InteractiveKind),
+    /// Empty caption bar or draggable header area (`HTCAPTION`).
+    CaptionDrag,
+    /// Web content, vertical rail client space, or non-caption area (`HTCLIENT`).
+    ClientContent,
 }
 
 impl HitTestResult {
@@ -145,6 +87,11 @@ impl HitTestResult {
         match self {
             Self::ResizeBorder(edge) => edge.to_win32_ht(),
             Self::MaximizeButton => HT_MAXBUTTON,
+            Self::CaptionDrag => HT_CAPTION,
+            Self::MinimizeButton
+            | Self::CloseButton
+            | Self::ClientInteractive(_)
+            | Self::ClientContent => HT_CLIENT,
         }
     }
 }
@@ -235,6 +182,110 @@ pub fn hit_test_frameless_window(
         }
     }
     None
+}
+
+/// Synchronously hit-tests a physical client-relative point `(phys_x, phys_y)` against `layout`.
+///
+/// Order of precedence (zero heap allocations):
+/// 1. 8 frameless resize borders (only when `!layout.is_maximized && !layout.is_fullscreen`).
+/// 2. Window controls (`HTMAXBUTTON`, `MinimizeButton`, `CloseButton`) and `interactive_exclusions`.
+/// 3. `CaptionDrag` (`HTCAPTION`) anywhere inside `caption_rect` not claimed by steps 1–2.
+/// 4. `ClientContent` (`HTCLIENT`) everywhere else.
+pub fn hit_test_shell(layout: &ShellLayout, phys_x: i32, phys_y: i32) -> HitTestResult {
+    let (phys_w, phys_h) = layout.physical_viewport_size();
+    if phys_w <= 0
+        || phys_h <= 0
+        || phys_x < 0
+        || phys_y < 0
+        || phys_x >= phys_w
+        || phys_y >= phys_h
+    {
+        return HitTestResult::ClientContent;
+    }
+
+    if !layout.is_maximized && !layout.is_fullscreen {
+        if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, layout.dpi_scale)
+        {
+            return HitTestResult::ResizeBorder(edge);
+        }
+    }
+
+    let scale = layout.dpi_scale;
+
+    if !layout.is_fullscreen && !layout.modal_overlay_active {
+        if layout
+            .window_controls
+            .maximize
+            .contains_physical(phys_x, phys_y, scale)
+        {
+            return HitTestResult::MaximizeButton;
+        }
+        if layout
+            .window_controls
+            .minimize
+            .contains_physical(phys_x, phys_y, scale)
+        {
+            return HitTestResult::MinimizeButton;
+        }
+        if layout
+            .window_controls
+            .close
+            .contains_physical(phys_x, phys_y, scale)
+        {
+            return HitTestResult::CloseButton;
+        }
+    }
+
+    for region in &layout.interactive_exclusions {
+        if region.rect.contains_physical(phys_x, phys_y, scale) {
+            return match region.kind {
+                InteractiveKind::MaximizeButton => {
+                    if layout.is_fullscreen || layout.modal_overlay_active {
+                        HitTestResult::ClientContent
+                    } else {
+                        HitTestResult::MaximizeButton
+                    }
+                }
+                InteractiveKind::MinimizeButton => {
+                    if layout.modal_overlay_active {
+                        HitTestResult::ClientContent
+                    } else {
+                        HitTestResult::MinimizeButton
+                    }
+                }
+                InteractiveKind::CloseButton => {
+                    if layout.modal_overlay_active {
+                        HitTestResult::ClientContent
+                    } else {
+                        HitTestResult::CloseButton
+                    }
+                }
+                other => HitTestResult::ClientInteractive(other),
+            };
+        }
+    }
+
+    if layout.caption_rect.contains_physical(phys_x, phys_y, scale) {
+        return HitTestResult::CaptionDrag;
+    }
+
+    HitTestResult::ClientContent
+}
+
+/// Convenience wrapper converting logical DIP coordinates `(logical_x, logical_y)` to physical
+/// client pixels using `layout.dpi_scale` before calling [`hit_test_shell`].
+#[inline]
+pub fn hit_test_shell_logical(
+    layout: &ShellLayout,
+    logical_x: f32,
+    logical_y: f32,
+) -> HitTestResult {
+    if !logical_x.is_finite() || !logical_y.is_finite() {
+        return HitTestResult::ClientContent;
+    }
+    let phys_x = (logical_x * layout.dpi_scale).round() as i32;
+    let phys_y = (logical_y * layout.dpi_scale).round() as i32;
+    hit_test_shell(layout, phys_x, phys_y)
 }
 
 #[cfg(test)]
@@ -434,4 +485,20 @@ mod tests {
         assert_eq!(hit_test_resize_border(-1, 0, 1280, 800, 1.0), None);
         assert_eq!(hit_test_resize_border(0, 0, 0, 0, 1.0), None);
     }
+}
+
+/// Returns the 0-based index of the split-view pane containing `(logical_x, logical_y)`.
+pub fn hit_test_split_pane_n(
+    panes: &[aether_core::layout::Rect],
+    logical_x: i32,
+    logical_y: i32,
+) -> Option<usize> {
+    panes.iter().position(|r| {
+        r.width > 0
+            && r.height > 0
+            && logical_x >= r.x
+            && logical_x < r.x.saturating_add(r.width)
+            && logical_y >= r.y
+            && logical_y < r.y.saturating_add(r.height)
+    })
 }

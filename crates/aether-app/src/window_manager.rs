@@ -393,7 +393,7 @@ impl WindowManagerState {
         } else {
             "Aether Browser"
         };
-        let (mica_requested, initial_theme, theme_modifiers) = self
+        let (mica_requested, initial_theme, theme_modifiers, global_launcher_enabled) = self
             .runtime
             .storage
             .lock()
@@ -408,6 +408,7 @@ impl WindowManagerState {
                     cfg.mica_backdrop,
                     theme,
                     compositor::theme_modifiers_from_settings(cfg, is_private_window),
+                    cfg.global_launcher_enabled,
                 )
             })
             .unwrap_or_else(|_| {
@@ -416,6 +417,7 @@ impl WindowManagerState {
                     false,
                     "dark".into(),
                     compositor::theme_modifiers_from_settings(&default_cfg, is_private_window),
+                    true,
                 )
             });
         let mica_active =
@@ -479,6 +481,7 @@ impl WindowManagerState {
             mica_requested,
         );
         window_subclass::install_frameless_subclasses(&window);
+        window_subclass::sync_global_launcher_hotkey(&window, global_launcher_enabled);
         // Reveal the HWND immediately with the theme-matched GDI brush already painted so
         // cold visibility stays well inside the UI E2E latency budget with zero white flash,
         // and without forcing DWM Mica behind an opaque window when `mica_active == false`.
@@ -869,6 +872,21 @@ impl WindowManagerState {
             .telemetry_tx
             .send(browser::TelemetryJob::RemoveWindow(window_id));
         drop(bw);
+        if is_app_quit || is_last_window {
+            window_subclass::unregister_global_launcher_hotkey();
+        } else {
+            let launcher_enabled = self
+                .runtime
+                .storage
+                .lock()
+                .map(|s| s.settings_ref().global_launcher_enabled)
+                .unwrap_or(false);
+            if launcher_enabled {
+                if let Some(remaining) = self.windows.values().next() {
+                    window_subclass::sync_global_launcher_hotkey(&remaining.window, true);
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         if is_last_window && chrome_browser_pid != 0 {
             let _ = webview2_hooks::env_manager::wait_for_browser_pid_exit(
@@ -1145,6 +1163,10 @@ mod tests {
                 media_paused: false,
                 is_pip: false,
                 thumbnail_url: None,
+                pin_tier: "none".into(),
+                essential_container_id: None,
+                folder_id: None,
+                last_touched_at: 0,
             },
             webview: None,
             certificate: None,

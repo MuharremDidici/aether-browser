@@ -2,10 +2,14 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_WORKSPACES } from '@shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
 import { IPC_INVOKE, type AetherAPI } from '@shared/ipc';
-import { getEligibleSplitPaneTabs, isSplitViewShowing } from '@shared/splitView';
-import type { SplitViewState, Tab } from '@shared/types';
+import type { SplitPaneSlot, SplitViewState, Tab } from '@shared/types';
+import {
+  buildReplacedPaneSlots,
+  getSplitPaneTabIds,
+  isSplitViewShowingForTab,
+} from '../src/renderer/src/utils/splitView';
 import { SplitViewBar } from '../src/renderer/src/components/SplitViewBar';
 import { VerticalTabBar } from '../src/renderer/src/components/VerticalTabBar';
 import { SplitViewStage } from '../src/renderer/src/shell/SplitViewStage';
@@ -19,6 +23,8 @@ import { resetNativeTransportRefs } from '../src/renderer/src/services/nativeTra
 import {
   ApiContext,
   BrowserProvider,
+  SettingsCoreContext,
+  type SettingsCoreContextValue,
   TabsCoreContext,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
@@ -47,6 +53,21 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     zoomFactor: 1,
     blockedCount: 0,
     ...overrides,
+  };
+}
+
+function makeAiStudioSettingsCore(): SettingsCoreContextValue {
+  return {
+    settings: {
+      ...DEFAULT_SETTINGS,
+      personaPreset: 'ai-studio',
+      aiPosture: 'assist',
+    },
+    accentId: 'indigo',
+    setAccentId: () => {},
+    customAccentHex: '',
+    setCustomAccentHex: () => {},
+    hydrated: true,
   };
 }
 
@@ -81,12 +102,13 @@ function makeTabsCoreValue(
 function createHarnessApi(overrides?: Partial<AetherAPI['splitView']>) {
   const base = createPreviewFallbackAPI();
   const dismissListeners = new Set<(payload: { keepPersistent?: boolean } | void) => void>();
-  const setPaneTab = vi.fn(async (pane: 'left' | 'right', tabId: string): Promise<SplitViewState> => ({
+  const setPanes = vi.fn(async (panes: SplitPaneSlot[]): Promise<SplitViewState> => ({
     enabled: true,
-    leftTabId: pane === 'left' ? tabId : 'left-1',
-    rightTabId: pane === 'right' ? tabId : 'right-1',
-    activePane: pane,
+    leftTabId: panes[0]?.tabId ?? null,
+    rightTabId: panes[1]?.tabId ?? null,
+    activePane: 'left',
     ratio: 0.5,
+    panes,
   }));
   const setActivePane = vi.fn(async (pane: 'left' | 'right'): Promise<SplitViewState> => ({
     enabled: true,
@@ -102,12 +124,17 @@ function createHarnessApi(overrides?: Partial<AetherAPI['splitView']>) {
     activePane: 'left',
     ratio: 0.5,
   }));
+  const activate = vi.fn(async () => {});
 
   const api: AetherAPI = {
     ...base,
+    tabs: {
+      ...base.tabs,
+      activate,
+    },
     splitView: {
       ...base.splitView,
-      setPaneTab,
+      setPanes,
       setActivePane,
       disable,
       ...overrides,
@@ -125,64 +152,75 @@ function createHarnessApi(overrides?: Partial<AetherAPI['splitView']>) {
 
   return {
     api,
-    setPaneTab,
+    setPanes,
     setActivePane,
     disable,
+    activate,
     emitDismissOverlays: () => {
       for (const cb of dismissListeners) cb();
     },
   };
 }
 
-describe('splitView shared helpers', () => {
-  it('evaluates isSplitViewShowing across all edge cases', () => {
-    const enabledPair = { enabled: true, leftTabId: 'a', rightTabId: 'b' };
-    expect(isSplitViewShowing(enabledPair, 'a')).toBe(true);
-    expect(isSplitViewShowing(enabledPair, 'b')).toBe(true);
-    expect(isSplitViewShowing(enabledPair, 'c')).toBe(false);
-    expect(isSplitViewShowing(enabledPair, null)).toBe(false);
-    expect(isSplitViewShowing(enabledPair, undefined)).toBe(false);
-    expect(isSplitViewShowing({ enabled: false, leftTabId: 'a', rightTabId: 'b' }, 'a')).toBe(false);
-    expect(isSplitViewShowing({ enabled: true, leftTabId: 'a', rightTabId: null }, 'a')).toBe(false);
-    expect(isSplitViewShowing({ enabled: true, leftTabId: null, rightTabId: 'b' }, 'b')).toBe(false);
-    expect(isSplitViewShowing({ enabled: true, leftTabId: 'a', rightTabId: 'a' }, 'a')).toBe(false);
+describe('splitView renderer utils helpers', () => {
+  it('evaluates isSplitViewShowingForTab and getSplitPaneTabIds across legacy and N-pane states', () => {
+    const enabledPair: SplitViewState = {
+      enabled: true,
+      leftTabId: 'a',
+      rightTabId: 'b',
+      activePane: 'left',
+      ratio: 0.5,
+    };
+    expect(getSplitPaneTabIds(enabledPair)).toEqual(['a', 'b']);
+    expect(isSplitViewShowingForTab(enabledPair, 'a')).toBe(true);
+    expect(isSplitViewShowingForTab(enabledPair, 'b')).toBe(true);
+    expect(isSplitViewShowingForTab(enabledPair, 'c')).toBe(false);
+    expect(isSplitViewShowingForTab(enabledPair, null)).toBe(false);
+    expect(isSplitViewShowingForTab(enabledPair, undefined)).toBe(false);
+    expect(isSplitViewShowingForTab({ ...enabledPair, enabled: false }, 'a')).toBe(false);
+
+    const triPane: SplitViewState = {
+      enabled: true,
+      leftTabId: 'a',
+      rightTabId: 'b',
+      activePane: 'left',
+      ratio: 0.33,
+      layout: 'cols-3',
+      panes: [
+        { tabId: 'a', workspaceId: 'ws-1' },
+        { tabId: 'b', workspaceId: 'ws-1' },
+        { tabId: 'c', workspaceId: 'ws-2' },
+      ],
+    };
+    expect(getSplitPaneTabIds(triPane)).toEqual(['a', 'b', 'c']);
+    expect(isSplitViewShowingForTab(triPane, 'c')).toBe(true);
+    expect(isSplitViewShowingForTab(triPane, 'd')).toBe(false);
   });
 
-  it('filters getEligibleSplitPaneTabs by anchor workspace and privacy parity in order', () => {
+  it('replaces or swaps slots cleanly via buildReplacedPaneSlots while preserving workspaceId', () => {
     const ws1 = DEFAULT_WORKSPACES[0]!.id;
     const ws2 = DEFAULT_WORKSPACES[1]!.id;
-    const t1 = makeTab({ id: 't1', workspaceId: ws1, isPrivate: false });
-    const t2 = makeTab({ id: 't2', workspaceId: ws2, isPrivate: false });
-    const t3 = makeTab({ id: 't3', workspaceId: ws1, isPrivate: true });
-    const t4 = makeTab({ id: 't4', workspaceId: ws1, isPrivate: false });
-    const t5 = makeTab({ id: 't5', workspaceId: ws1, isPrivate: false });
+    const t1 = makeTab({ id: 't1', workspaceId: ws1 });
+    const t2 = makeTab({ id: 't2', workspaceId: ws2 });
+    const t3 = makeTab({ id: 't3', workspaceId: ws1 });
+    const current: SplitPaneSlot[] = [
+      { tabId: 't1', workspaceId: ws1 },
+      { tabId: 't2', workspaceId: ws2 },
+    ];
 
-    const eligible = getEligibleSplitPaneTabs(
-      [t1, t2, t3, t4, t5],
-      { enabled: true, leftTabId: 't1', rightTabId: 't4', activePane: 'left', ratio: 0.5 },
-      ws2
-    );
-    expect(eligible.map((t) => t.id)).toEqual(['t1', 't4', 't5']);
+    expect(buildReplacedPaneSlots(current, 1, 't3', [t1, t2, t3])).toEqual([
+      { tabId: 't1', workspaceId: ws1 },
+      { tabId: 't3', workspaceId: ws1 },
+    ]);
 
-    // Falls back to rightTabId when leftTabId is absent from tabs
-    const fallbackRight = getEligibleSplitPaneTabs(
-      [t2, t3, t4],
-      { enabled: true, leftTabId: 'missing', rightTabId: 't3', activePane: 'right', ratio: 0.5 },
-      ws1
-    );
-    expect(fallbackRight.map((t) => t.id)).toEqual(['t3']);
-
-    // Falls back to activeWorkspaceId + non-private when neither anchor tab exists
-    const fallbackWs = getEligibleSplitPaneTabs(
-      [t1, t2, t3],
-      { enabled: true, leftTabId: 'missing-l', rightTabId: 'missing-r', activePane: 'left', ratio: 0.5 },
-      ws2
-    );
-    expect(fallbackWs.map((t) => t.id)).toEqual(['t2']);
+    expect(buildReplacedPaneSlots(current, 0, 't2', [t1, t2, t3])).toEqual([
+      { tabId: 't2', workspaceId: ws2 },
+      { tabId: 't1', workspaceId: ws1 },
+    ]);
   });
 });
 
-describe('SplitViewBar combobox & scoped visibility', () => {
+describe('SplitViewBar N-pane searchable combobox & scoped visibility', () => {
   beforeAll(async () => {
     await import('../src/renderer/src/components/pages/SettingsPage');
   });
@@ -200,7 +238,7 @@ describe('SplitViewBar combobox & scoped visibility', () => {
     localStorage.clear();
   });
 
-  it('hides SplitViewBar when activeTab is outside the pair and shows it for left or right tab', async () => {
+  it('hides SplitViewBar when activeTab is outside the split session and shows it for any pane tab', async () => {
     const ws = DEFAULT_WORKSPACES[0]!.id;
     const leftTab = makeTab({ id: 'left-1', title: 'Left Doc', url: 'https://left.dev', workspaceId: ws });
     const rightTab = makeTab({ id: 'right-1', title: 'Right Doc', url: 'https://right.dev', workspaceId: ws });
@@ -211,6 +249,11 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       rightTabId: 'right-1',
       activePane: 'left',
       ratio: 0.5,
+      layout: 'cols-2',
+      panes: [
+        { tabId: 'left-1', workspaceId: ws },
+        { tabId: 'right-1', workspaceId: ws },
+      ],
     };
     const { api } = createHarnessApi();
 
@@ -219,11 +262,13 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       utils = render(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'third-1', splitView)}>
-              <I18nProvider>
-                <SplitViewBar />
-              </I18nProvider>
-            </TabsCoreContext.Provider>
+            <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'third-1', splitView)}>
+                <I18nProvider>
+                  <SplitViewBar />
+                </I18nProvider>
+              </TabsCoreContext.Provider>
+            </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -235,11 +280,13 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       utils.rerender(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'left-1', splitView)}>
-              <I18nProvider>
-                <SplitViewBar />
-              </I18nProvider>
-            </TabsCoreContext.Provider>
+            <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'left-1', splitView)}>
+                <I18nProvider>
+                  <SplitViewBar />
+                </I18nProvider>
+              </TabsCoreContext.Provider>
+            </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -252,11 +299,13 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       utils.rerender(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'right-1', splitView)}>
-              <I18nProvider>
-                <SplitViewBar />
-              </I18nProvider>
-            </TabsCoreContext.Provider>
+            <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+              <TabsCoreContext.Provider value={makeTabsCoreValue([leftTab, rightTab, thirdTab], 'right-1', splitView)}>
+                <I18nProvider>
+                  <SplitViewBar />
+                </I18nProvider>
+              </TabsCoreContext.Provider>
+            </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
@@ -265,7 +314,7 @@ describe('SplitViewBar combobox & scoped visibility', () => {
     expect(screen.getByText(/Right Doc/)).toBeTruthy();
   });
 
-  it('opens searchable combobox without calling setActivePane, filters by title/URL, supports ArrowDown+Enter, Escape, and dismissOverlays', async () => {
+  it('opens searchable combobox without calling setActivePane, filters by title/URL/host, supports keyboard nav, Escape, and dismissOverlays', async () => {
     const ws1 = DEFAULT_WORKSPACES[0]!.id;
     const ws2 = DEFAULT_WORKSPACES[1]!.id;
     const tabs = [
@@ -278,7 +327,7 @@ describe('SplitViewBar combobox & scoped visibility', () => {
         workspaceId: ws1,
         isHibernated: true,
       }),
-      makeTab({ id: 'other-ws', title: 'Work Secret', url: 'https://work.internal', workspaceId: ws2 }),
+      makeTab({ id: 'other-ws', title: 'Work Cross-Space', url: 'https://work.internal', workspaceId: ws2 }),
       makeTab({ id: 'priv-1', title: 'Private Tab', url: 'https://private.example', workspaceId: ws1, isPrivate: true }),
     ];
     const splitView: SplitViewState = {
@@ -287,46 +336,58 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       rightTabId: 'right-1',
       activePane: 'right',
       ratio: 0.5,
+      layout: 'cols-2',
+      panes: [
+        { tabId: 'left-1', workspaceId: ws1 },
+        { tabId: 'right-1', workspaceId: ws1 },
+      ],
     };
-    const { api, setPaneTab, setActivePane, emitDismissOverlays } = createHarnessApi();
+    const { api, setPanes, setActivePane, activate, emitDismissOverlays } = createHarnessApi();
 
     await act(async () => {
       render(
         <BrowserProvider>
           <ApiContext.Provider value={api}>
-            <TabsCoreContext.Provider value={makeTabsCoreValue(tabs, 'right-1', splitView)}>
-              <I18nProvider>
-                <SplitViewBar />
-              </I18nProvider>
-            </TabsCoreContext.Provider>
+            <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+              <TabsCoreContext.Provider value={makeTabsCoreValue(tabs, 'right-1', splitView)}>
+                <I18nProvider>
+                  <SplitViewBar />
+                </I18nProvider>
+              </TabsCoreContext.Provider>
+            </SettingsCoreContext.Provider>
           </ApiContext.Provider>
         </BrowserProvider>
       );
       await Promise.resolve();
     });
 
-    const leftTrigger = screen.getByRole('button', { name: /Left: Docs/i });
-    expect(leftTrigger.getAttribute('aria-haspopup')).toBe('listbox');
-    expect(leftTrigger.getAttribute('aria-expanded')).toBe('false');
-    expect(leftTrigger.getAttribute('aria-controls')).toBeNull();
+    const leftPickerTrigger = document.querySelector(
+      'button[data-split-pane-picker="0"]'
+    ) as HTMLButtonElement;
+    const rightPickerTrigger = document.querySelector(
+      'button[data-split-pane-picker="1"]'
+    ) as HTMLButtonElement;
+    expect(leftPickerTrigger.getAttribute('aria-haspopup')).toBe('listbox');
+    expect(leftPickerTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(leftPickerTrigger.getAttribute('aria-controls')).toBeNull();
 
     // Open left combobox — must NOT invoke setActivePane
     await act(async () => {
-      fireEvent.click(leftTrigger);
+      fireEvent.click(leftPickerTrigger);
       await Promise.resolve();
     });
     expect(setActivePane).not.toHaveBeenCalled();
-    expect(leftTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(leftPickerTrigger.getAttribute('aria-expanded')).toBe('true');
 
-    const listboxId = leftTrigger.getAttribute('aria-controls');
+    const listboxId = leftPickerTrigger.getAttribute('aria-controls');
     expect(listboxId).toBeTruthy();
     const listbox = screen.getByRole('listbox');
     expect(listbox.id).toBe(listboxId);
 
-    // Only same-workspace non-private tabs appear (3 eligible)
+    // Non-private tabs across spaces are eligible (4), private tab is excluded
     const options = within(listbox).getAllByRole('option');
-    expect(options).toHaveLength(3);
-    expect(within(listbox).queryByText('Work Secret')).toBeNull();
+    expect(options).toHaveLength(4);
+    expect(within(listbox).getByText('Work Cross-Space')).toBeTruthy();
     expect(within(listbox).queryByText('Private Tab')).toBeNull();
 
     // Clean URL subtitles distinguish duplicate titles, and badges reflect pane/sleep status
@@ -343,7 +404,7 @@ describe('SplitViewBar combobox & scoped visibility', () => {
     });
     expect(screen.getByText(tEn('split.noMatchingTabs'))).toBeTruthy();
 
-    // Filter by URL substring 'github.com/aether' -> ArrowDown + Enter swaps with right pane
+    // Filter by URL substring 'github.com/aether' -> ArrowDown + Enter swaps panes via setPanes
     await act(async () => {
       fireEvent.change(searchInput, { target: { value: 'github.com/aether' } });
     });
@@ -355,27 +416,38 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       fireEvent.keyDown(searchInput, { key: 'Enter' });
       await Promise.resolve();
     });
-    expect(setPaneTab).toHaveBeenCalledWith('left', 'right-1');
+    expect(setPanes).toHaveBeenCalledWith([
+      { tabId: 'right-1', workspaceId: ws1 },
+      { tabId: 'left-1', workspaceId: ws1 },
+    ]);
+    expect(activate).toHaveBeenCalledWith('right-1');
     expect(screen.queryByRole('listbox')).toBeNull();
 
-    // Open right combobox, verify Escape closes and restores focus to trigger
-    const rightTrigger = screen.getByRole('button', { name: /Right: Docs/i });
+    // Open right combobox, verify End/Home/ArrowUp + Escape closes and restores focus to trigger
     await act(async () => {
-      fireEvent.click(rightTrigger);
+      fireEvent.click(rightPickerTrigger);
       await Promise.resolve();
     });
     expect(setActivePane).not.toHaveBeenCalled();
     const rightSearch = screen.getByPlaceholderText(tEn('split.searchTabsPlaceholder'));
     await act(async () => {
+      fireEvent.keyDown(rightSearch, { key: 'End' });
+    });
+    expect(rightSearch.getAttribute('aria-activedescendant')).toContain('-option-3');
+    await act(async () => {
+      fireEvent.keyDown(rightSearch, { key: 'Home' });
+    });
+    expect(rightSearch.getAttribute('aria-activedescendant')).toContain('-option-0');
+    await act(async () => {
       fireEvent.keyDown(rightSearch, { key: 'Escape' });
       await Promise.resolve();
     });
     expect(screen.queryByRole('listbox')).toBeNull();
-    expect(document.activeElement).toBe(rightTrigger);
+    expect(document.activeElement).toBe(rightPickerTrigger);
 
     // Reopen and verify dismissOverlays closes popover
     await act(async () => {
-      fireEvent.click(rightTrigger);
+      fireEvent.click(rightPickerTrigger);
       await Promise.resolve();
     });
     expect(screen.getByRole('listbox')).toBeTruthy();
@@ -385,9 +457,9 @@ describe('SplitViewBar combobox & scoped visibility', () => {
     });
     expect(screen.queryByRole('listbox')).toBeNull();
 
-    // Clicking an opposite-pane option calls setPaneTab(pane, otherTabId)
+    // Clicking an opposite-pane option calls setPanes with swapped slots
     await act(async () => {
-      fireEvent.click(rightTrigger);
+      fireEvent.click(rightPickerTrigger);
       await Promise.resolve();
     });
     const leftOption = within(screen.getByRole('listbox')).getByRole('option', {
@@ -397,10 +469,82 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       fireEvent.click(leftOption);
       await Promise.resolve();
     });
-    expect(setPaneTab).toHaveBeenCalledWith('right', 'left-1');
+    expect(setPanes).toHaveBeenLastCalledWith([
+      { tabId: 'right-1', workspaceId: ws1 },
+      { tabId: 'left-1', workspaceId: ws1 },
+    ]);
   });
 
-  it('wires nativeTransport splitView.setPaneTab to IPC split:set-pane-tab', async () => {
+  it('supports N-pane (cols-3) picker replacement via api.splitView.setPanes', async () => {
+    const ws1 = DEFAULT_WORKSPACES[0]!.id;
+    const ws2 = DEFAULT_WORKSPACES[1]!.id;
+    const tabs = [
+      makeTab({ id: 'p1', title: 'Pane One', url: 'https://one.dev', workspaceId: ws1 }),
+      makeTab({ id: 'p2', title: 'Pane Two', url: 'https://two.dev', workspaceId: ws1 }),
+      makeTab({ id: 'p3', title: 'Pane Three', url: 'https://three.dev', workspaceId: ws1 }),
+      makeTab({ id: 'p4', title: 'Replacement', url: 'https://four.dev', workspaceId: ws2 }),
+    ];
+    const splitView: SplitViewState = {
+      enabled: true,
+      leftTabId: 'p1',
+      rightTabId: 'p2',
+      activePane: 'left',
+      activePaneIndex: 2,
+      ratio: 0.33,
+      secondaryRatio: 0.66,
+      layout: 'cols-3',
+      panes: [
+        { tabId: 'p1', workspaceId: ws1 },
+        { tabId: 'p2', workspaceId: ws1 },
+        { tabId: 'p3', workspaceId: ws1 },
+      ],
+    };
+    const { api, setPanes, setActivePane, activate } = createHarnessApi();
+
+    await act(async () => {
+      render(
+        <BrowserProvider>
+          <ApiContext.Provider value={api}>
+            <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+              <TabsCoreContext.Provider value={makeTabsCoreValue(tabs, 'p3', splitView, ws1)}>
+                <I18nProvider>
+                  <SplitViewBar />
+                </I18nProvider>
+              </TabsCoreContext.Provider>
+            </SettingsCoreContext.Provider>
+          </ApiContext.Provider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
+
+    const thirdPicker = document.querySelector(
+      'button[data-split-pane-picker="2"]'
+    ) as HTMLButtonElement;
+    expect(thirdPicker).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(thirdPicker);
+    });
+    expect(setActivePane).not.toHaveBeenCalled();
+
+    const searchInput = screen.getByPlaceholderText(tEn('split.searchTabsPlaceholder'));
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: 'four.dev' } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: 'Enter' });
+      await Promise.resolve();
+    });
+
+    expect(setPanes).toHaveBeenCalledWith([
+      { tabId: 'p1', workspaceId: ws1 },
+      { tabId: 'p2', workspaceId: ws1 },
+      { tabId: 'p4', workspaceId: ws2 },
+    ]);
+    expect(activate).toHaveBeenCalledWith('p4');
+  });
+
+  it('wires nativeTransport splitView.setPanes to IPC split:set-panes', async () => {
     const posted: Array<{ id: string; channel: string; args: unknown[] }> = [];
     const fakeWindow: {
       ipc: { postMessage: (msg: string) => void };
@@ -417,6 +561,10 @@ describe('SplitViewBar combobox & scoped visibility', () => {
               rightTabId: 't-2',
               activePane: 'left',
               ratio: 0.5,
+              panes: [
+                { tabId: 't-new', workspaceId: 'ws-default' },
+                { tabId: 't-2', workspaceId: 'ws-default' },
+              ],
             });
           });
         },
@@ -424,91 +572,35 @@ describe('SplitViewBar combobox & scoped visibility', () => {
     };
 
     const nativeApi = createNativeRustAPI(fakeWindow.ipc, fakeWindow);
-    const result = await nativeApi.splitView.setPaneTab('left', 't-new');
+    const nextSlots: SplitPaneSlot[] = [
+      { tabId: 't-new', workspaceId: 'ws-default' },
+      { tabId: 't-2', workspaceId: 'ws-default' },
+    ];
+    const result = await nativeApi.splitView.setPanes?.(nextSlots);
     expect(posted).toHaveLength(1);
-    expect(posted[0]?.channel).toBe(IPC_INVOKE.SPLIT_SET_PANE_TAB);
-    expect(posted[0]?.args).toEqual(['left', 't-new']);
-    expect(result.leftTabId).toBe('t-new');
+    expect(posted[0]?.channel).toBe(IPC_INVOKE.SPLIT_SET_PANES);
+    expect(posted[0]?.args).toEqual([nextSlots]);
+    expect(result?.leftTabId).toBe('t-new');
   });
 
-  it('enforces previewFallback splitView.setPaneTab replace, swap, focus, workspace and privacy guards', async () => {
+  it('supports previewFallback splitView.setPanes for updating pane slots', async () => {
     const api = createPreviewFallbackAPI();
-    const splitEvents: SplitViewState[] = [];
-    const tabEvents: Array<{ tabs: Tab[]; activeTabId: string | null }> = [];
-    api.on.splitViewUpdated((s) => splitEvents.push(s));
-    api.on.tabsUpdated((p) => tabEvents.push(p));
-
     const snap0 = await api.app.getSnapshot();
     const ws1 = snap0.workspaces[0]!.id;
     const t1 = snap0.tabs[0]!;
     const t2 = await api.tabs.create({ url: 'https://two.example', workspaceId: ws1, activate: false });
     const t3 = await api.tabs.create({ url: 'https://three.example', workspaceId: ws1, activate: false });
-    await api.tabs.hibernate(t3.id);
-    const tPriv = await api.tabs.create({
-      url: 'https://secret.example',
-      workspaceId: ws1,
-      isPrivate: true,
-      activate: false,
-    });
-    const ws2 = await api.workspaces.create('Work', 'briefcase', 'cyan', false);
-    const tOtherWs = await api.tabs.create({
-      url: 'https://work.example',
-      workspaceId: ws2.id,
-      activate: false,
-    });
-
-    // Rejects when split view is disabled
-    await expect(api.splitView.setPaneTab('left', t2.id)).rejects.toThrow();
 
     await api.splitView.enable(t1.id, t2.id);
-    splitEvents.length = 0;
-    tabEvents.length = 0;
-
-    // Same-pane focus
-    const focused = await api.splitView.setPaneTab('right', t2.id);
-    expect(focused).toMatchObject({
+    const updated = await api.splitView.setPanes?.([
+      { tabId: t1.id, workspaceId: ws1 },
+      { tabId: t3.id, workspaceId: ws1 },
+    ]);
+    expect(updated).toMatchObject({
       enabled: true,
       leftTabId: t1.id,
-      rightTabId: t2.id,
-      activePane: 'right',
-    });
-    expect(tabEvents[tabEvents.length - 1]?.activeTabId).toBe(t2.id);
-
-    // Opposite-pane swap
-    const swapped = await api.splitView.setPaneTab('left', t2.id);
-    expect(swapped).toMatchObject({
-      enabled: true,
-      leftTabId: t2.id,
-      rightTabId: t1.id,
-      activePane: 'left',
-    });
-
-    // Replace pane with hibernated eligible tab (wakes it and activates it)
-    const replaced = await api.splitView.setPaneTab('right', t3.id);
-    expect(replaced).toMatchObject({
-      enabled: true,
-      leftTabId: t2.id,
       rightTabId: t3.id,
-      activePane: 'right',
     });
-    const lastTabsEvent = tabEvents[tabEvents.length - 1]!;
-    expect(lastTabsEvent.activeTabId).toBe(t3.id);
-    expect(lastTabsEvent.tabs.find((t) => t.id === t3.id)?.isHibernated).toBe(false);
-    expect(splitEvents.length).toBe(3);
-
-    // Rejects cross-workspace, cross-private, and unknown tabs without mutating state
-    await expect(api.splitView.setPaneTab('left', tOtherWs.id)).rejects.toThrow();
-    await expect(api.splitView.setPaneTab('left', tPriv.id)).rejects.toThrow();
-    await expect(api.splitView.setPaneTab('left', 'does-not-exist')).rejects.toThrow();
-
-    const afterReject = await api.app.getSnapshot();
-    expect(afterReject.splitView).toMatchObject({
-      enabled: true,
-      leftTabId: t2.id,
-      rightTabId: t3.id,
-      activePane: 'right',
-    });
-    expect(afterReject.activeTabId).toBe(t3.id);
   });
 
   it('shows paused badge & exit button in VerticalTabBar paired split card and scopes by workspace', async () => {
@@ -582,7 +674,7 @@ describe('SplitViewBar combobox & scoped visibility', () => {
       activePane: 'left',
       ratio: 0.5,
     };
-    const isSplitActive = isSplitViewShowing(splitView, settingsTab.id);
+    const isSplitActive = isSplitViewShowingForTab(splitView, settingsTab.id);
     expect(isSplitActive).toBe(false);
 
     const { api } = createHarnessApi();

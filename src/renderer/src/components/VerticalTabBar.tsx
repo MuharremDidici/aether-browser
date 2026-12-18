@@ -1,19 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  Folder,
+  FolderPlus,
   Globe,
   Headphones,
   Layers,
+  Lock,
   Moon,
   PanelLeftClose,
+  PanelLeftDashed,
   PanelLeftOpen,
   Pause,
   Play,
   Plus,
+  RotateCcw,
   RotateCw,
+  Rss,
   Search,
   Settings,
   Shield,
@@ -22,10 +29,10 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { isSplitViewShowing } from '@shared/splitView';
-import type { Tab, TabGroup } from '@shared/types';
+import type { ClosedTabEntry, Tab, TabFolder, TabGroup } from '@shared/types';
 import {
   useApi,
+  useCapabilities,
   useOmniboxOverlay,
   useOverlayCore,
   useSettingsCore,
@@ -33,7 +40,16 @@ import {
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
-import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
+import {
+  buildTabFolderTree,
+  getEssentialsTabs,
+  getTabsInFolder,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  segmentUnpinnedIntoIslands,
+  useTabIslands,
+  type TabFolderTreeNode,
+} from '../store/tabIslands';
 import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
@@ -44,8 +60,10 @@ import {
   shouldReduceMotionForEco,
 } from '../utils/theme';
 import { getHostname } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { SiteFavicon } from './chrome/SiteFavicon';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
+import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -101,10 +119,14 @@ VerticalRailShieldStrip.displayName = 'VerticalRailShieldStrip';
 
 export const VerticalTabBar: React.FC = React.memo(() => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
+    tabFolders,
+    tabStripScope,
+    lockedWorkspaceIds,
     activeTab,
     activeTabId,
     tabGroups,
@@ -152,8 +174,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     active: boolean;
     ratio?: number;
   }>({ active: false });
+  const [archivedDrawerOpen, setArchivedDrawerOpen] = useState(false);
+  const [archivedEntries, setArchivedEntries] = useState<ClosedTabEntry[]>([]);
+  const [creatingFolderKind, setCreatingFolderKind] = useState<'folder' | 'live' | null>(null);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newLiveFeedUrl, setNewLiveFeedUrl] = useState('');
   const hoverTimerRef = useRef<number | null>(null);
   const lastHoverClosedAtRef = useRef<number>(0);
+  const lastWheelWorkspaceSwitchRef = useRef<number>(0);
 
   useEffect(() => {
     return api.on.tabDropPreview((payload) => {
@@ -175,11 +203,6 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     },
     [clearHoverTimer]
   );
-
-  useEffect(() => {
-    const validIds = new Set(workspaceTabs.map((tab) => tab.id));
-    pruneTabSelection(validIds);
-  }, [workspaceTabs]);
 
   useEffect(() => {
     const onBlur = () => {
@@ -309,17 +332,99 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [clearHoverTimer]
   );
 
+  const lockedIdSet = useMemo(
+    () => new Set(lockedWorkspaceIds ?? []),
+    [lockedWorkspaceIds]
+  );
+  const effectiveScope =
+    settings.tabStripScope === 'unified' || tabStripScope === 'unified'
+      ? 'unified'
+      : 'workspace';
+  const isUnifiedStrip = Boolean(
+    effectiveScope === 'unified' &&
+      activeWorkspace &&
+      !activeWorkspace.isPrivate &&
+      !activeWorkspace.strictIsolation &&
+      !activeWorkspace.lockedByBiometric &&
+      !lockedIdSet.has(activeWorkspace.id)
+  );
+  const baseStripTabs = useMemo(
+    () =>
+      isUnifiedStrip
+        ? getVisibleTabStripTabs(tabs, workspaces, activeWorkspaceId, 'unified', lockedIdSet)
+        : workspaceTabs,
+    [isUnifiedStrip, tabs, workspaces, activeWorkspaceId, lockedIdSet, workspaceTabs]
+  );
+
+  useEffect(() => {
+    const validIds = new Set(baseStripTabs.map((tab) => tab.id));
+    pruneTabSelection(validIds);
+  }, [baseStripTabs]);
+  const workspaceColorById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ws of workspaces) {
+      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+    }
+    return map;
+  }, [workspaces]);
+
   const filteredTabs = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return workspaceTabs;
-    return workspaceTabs.filter(
+    if (!q) return baseStripTabs;
+    return baseStripTabs.filter(
       (tab) => tab.title.toLowerCase().includes(q) || tab.url.toLowerCase().includes(q)
     );
-  }, [workspaceTabs, filter]);
+  }, [baseStripTabs, filter]);
 
-  const pinnedTabs = useMemo(() => filteredTabs.filter((tab) => tab.isPinned), [filteredTabs]);
-  const unpinnedTabs = useMemo(() => filteredTabs.filter((tab) => !tab.isPinned), [filteredTabs]);
-  const pinnedIds = useMemo(() => pinnedTabs.map((tab) => tab.id), [pinnedTabs]);
+  const essentialsTabs = useMemo(() => {
+    const raw = getEssentialsTabs(tabs, workspaces, lockedIdSet);
+    const q = filter.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (tab) => tab.title.toLowerCase().includes(q) || tab.url.toLowerCase().includes(q)
+    );
+  }, [tabs, workspaces, lockedIdSet, filter]);
+
+  const pinnedTabs = useMemo(() => {
+    const essentialIds = new Set(essentialsTabs.map((t) => t.id));
+    if (isUnifiedStrip) {
+      return filteredTabs.filter(
+        (tab) => !essentialIds.has(tab.id) && (tab.pinTier === 'workspace' || tab.isPinned)
+      );
+    }
+    return getWorkspacePinnedTabs(filteredTabs, activeWorkspaceId).filter(
+      (tab) => !essentialIds.has(tab.id)
+    );
+  }, [filteredTabs, essentialsTabs, isUnifiedStrip, activeWorkspaceId]);
+
+  const workspaceFolders = useMemo(
+    () => (tabFolders ?? []).filter((f) => f.workspaceId === activeWorkspaceId),
+    [tabFolders, activeWorkspaceId]
+  );
+  const folderIdSet = useMemo(
+    () => new Set(workspaceFolders.map((f) => f.id)),
+    [workspaceFolders]
+  );
+  const folderTree = useMemo(
+    () => buildTabFolderTree(tabFolders ?? [], activeWorkspaceId),
+    [tabFolders, activeWorkspaceId]
+  );
+
+  const unpinnedTabs = useMemo(
+    () =>
+      filteredTabs.filter(
+        (tab) =>
+          tab.pinTier !== 'essential' &&
+          !tab.isPinned &&
+          tab.pinTier !== 'workspace' &&
+          (!tab.folderId || !folderIdSet.has(tab.folderId))
+      ),
+    [filteredTabs, folderIdSet]
+  );
+  const pinnedIds = useMemo(
+    () => [...essentialsTabs.map((tab) => tab.id), ...pinnedTabs.map((tab) => tab.id)],
+    [essentialsTabs, pinnedTabs]
+  );
   const workspaceGroups = useMemo(
     () => tabGroups.filter((g) => g.workspaceId === activeWorkspaceId),
     [tabGroups, activeWorkspaceId]
@@ -600,6 +705,103 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     window.addEventListener('blur', onUp);
   };
 
+  const cycleWorkspaceByWheel = useCallback(
+    (e: React.WheelEvent<HTMLElement>) => {
+      if (workspaces.length < 2) return;
+      const now = Date.now();
+      if (now - lastWheelWorkspaceSwitchRef.current < 180) return;
+      lastWheelWorkspaceSwitchRef.current = now;
+      const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId);
+      if (idx === -1) return;
+      const delta = e.deltaY > 0 ? 1 : -1;
+      const next = workspaces[(idx + delta + workspaces.length) % workspaces.length];
+      if (next && next.id !== activeWorkspaceId) {
+        void api.workspaces.switch(next.id);
+      }
+    },
+    [workspaces, activeWorkspaceId, api]
+  );
+
+  const handleToggleArchivedDrawer = useCallback(async () => {
+    const nextOpen = !archivedDrawerOpen;
+    setArchivedDrawerOpen(nextOpen);
+    if (nextOpen) {
+      try {
+        const closed = await api.tabs.getClosed();
+        setArchivedEntries(
+          closed.filter((entry) => entry.workspaceId === activeWorkspaceId)
+        );
+      } catch {
+        setArchivedEntries([]);
+      }
+    }
+  }, [archivedDrawerOpen, api, activeWorkspaceId]);
+
+  const handleArchiveToday = useCallback(async () => {
+    try {
+      const count = (await api.tabs.archiveToday?.(settings.todayAutoArchiveHours ?? 24)) ?? 0;
+      showToast(t('spaces.archivedToast', { count }), count > 0 ? 'success' : 'info');
+      if (archivedDrawerOpen) {
+        const closed = await api.tabs.getClosed();
+        setArchivedEntries(closed.filter((entry) => entry.workspaceId === activeWorkspaceId));
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  }, [api, settings.todayAutoArchiveHours, showToast, t, archivedDrawerOpen, activeWorkspaceId]);
+
+  const handleCreateFolder = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const name = newFolderName.trim();
+      if (!name) return;
+      const isLive = creatingFolderKind === 'live';
+      const feedUrl = newLiveFeedUrl.trim();
+      if (isLive && !/^https:\/\//i.test(feedUrl)) {
+        showToast(t('spaces.liveFeedInvalid'), 'error');
+        return;
+      }
+      const folder: TabFolder = {
+        id: `fld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        workspaceId: activeWorkspaceId,
+        parentFolderId: null,
+        color: activeWorkspace?.color ?? 'indigo',
+        collapsed: false,
+        order: workspaceFolders.length,
+        liveConfig: isLive
+          ? {
+              sourceType: 'rss',
+              feedUrl,
+              pollIntervalSecs: 300,
+              lastPolledAt: 0,
+              maxItems: 10,
+              enabled: true,
+            }
+          : null,
+      };
+      try {
+        await api.folders?.upsert(folder);
+        setNewFolderName('');
+        setNewLiveFeedUrl('');
+        setCreatingFolderKind(null);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [
+      newFolderName,
+      creatingFolderKind,
+      newLiveFeedUrl,
+      activeWorkspaceId,
+      activeWorkspace?.color,
+      workspaceFolders.length,
+      api,
+      showToast,
+      t,
+    ]
+  );
+
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const isClassicVertical =
     (settings.chromeStyle ?? 'island') === 'classic' && settings.tabLayout === 'vertical';
@@ -718,6 +920,22 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               <PanelLeftClose className="w-4 h-4" />
             )}
           </button>
+          {!verticalTabsCollapsed && (
+            <button
+              type="button"
+              aria-label={t('compact.autoHideSidebar')}
+              aria-pressed={Boolean(settings.sidebarAutoHide)}
+              title={t('compact.autoHideSidebarDesc')}
+              onClick={() =>
+                void api.settings.update({ sidebarAutoHide: !settings.sidebarAutoHide })
+              }
+              className={`btn-ghost w-7 h-7 shrink-0 ${
+                settings.sidebarAutoHide ? 'bg-accent-soft text-accent' : ''
+              }`}
+            >
+              <PanelLeftDashed className="w-3.5 h-3.5" />
+            </button>
+          )}
           {verticalTabsCollapsed && (
             <button
               type="button"
@@ -751,6 +969,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               title={t('workspace.title')}
               aria-expanded={activePopover === 'workspace'}
               data-popover-trigger="workspace"
+              onWheel={cycleWorkspaceByWheel}
               onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
               className={`surface-specular flex items-center gap-2 flex-1 min-w-0 h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
                 activePopover === 'workspace'
@@ -778,28 +997,37 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             <div
               role="group"
               aria-label={t('workspace.title')}
-              className="grid gap-1 p-1 rounded-lg bg-[var(--aether-tonal-surface)]"
-              style={{
-                gridTemplateColumns: `repeat(${Math.min(3, workspaces.length)}, minmax(0, 1fr))`,
-              }}
+              data-space-rail="true"
+              onWheel={cycleWorkspaceByWheel}
+              className="flex items-center gap-1 p-1 rounded-lg bg-[var(--aether-tonal-surface)] overflow-x-auto no-scrollbar"
             >
-              {workspaces.slice(0, 3).map((ws) => {
+              {workspaces.map((ws) => {
                 const isSelectedWs = ws.id === activeWorkspaceId;
+                const wsColor =
+                  normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+                const wsLabel = getLocalizedWorkspaceName(ws, t);
                 return (
                   <button
                     key={ws.id}
                     type="button"
+                    aria-label={wsLabel}
+                    aria-pressed={isSelectedWs}
                     onClick={() => {
                       if (!isSelectedWs) void api.workspaces.switch(ws.id);
                     }}
-                    title={getLocalizedWorkspaceName(ws, t)}
-                    className={`px-1.5 py-1 rounded-md text-[11px] font-semibold truncate text-center transition-[background-color,color] ${
+                    title={wsLabel}
+                    className={`relative flex items-center justify-center gap-1 min-w-[28px] h-6 px-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-[background-color,color] ${
                       isSelectedWs
                         ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
                         : 'text-chrome-muted hover:text-chrome'
                     }`}
                   >
-                    {getLocalizedWorkspaceName(ws, t)}
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: wsColor }}
+                    />
+                    {renderWorkspaceIcon(ws.icon, 'w-3 h-3 shrink-0')}
+                    {ws.lockedByBiometric && <Lock className="w-2.5 h-2.5 shrink-0" />}
                   </button>
                 );
               })}
@@ -889,7 +1117,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           ) {
             return null;
           }
-          const isSplitShowing = isSplitViewShowing(splitView, activeTabId);
+          const isSplitShowing = isSplitViewShowingForTab(splitView, activeTabId);
           return (
             <div className="mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5">
               <div className="flex items-center justify-between gap-1.5 text-[11px]">
@@ -948,12 +1176,77 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
         {!verticalTabsCollapsed && (
           <div className="flex items-center justify-between px-1.5 pb-1">
-            <span className="text-[11px] font-semibold tracking-wider text-chrome-muted">
-              {t('shell.openTabsHeading')}
+            <span className="text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
+              {capabilities.essentialsAndTodayEnabled ? t('spaces.today') : t('shell.openTabsHeading')}
             </span>
-            <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
-              {workspaceTabs.length}
-            </span>
+            <div className="flex items-center gap-1">
+              {capabilities.essentialsAndTodayEnabled && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={t('spaces.archiveToday')}
+                    title={t('spaces.archiveToday')}
+                    onClick={() => void handleArchiveToday()}
+                    className="btn-ghost px-1.5 h-5 rounded text-[10px] text-chrome-muted hover:text-chrome gap-1"
+                  >
+                    <Archive className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-expanded={archivedDrawerOpen}
+                    aria-label={`${t('spaces.today')} · ${t('tabs.reopenClosed')}`}
+                    title={t('tabs.reopenClosed')}
+                    onClick={() => void handleToggleArchivedDrawer()}
+                    className={`btn-ghost px-1.5 h-5 rounded text-[10px] ${
+                      archivedDrawerOpen ? 'bg-accent-soft text-accent' : 'text-chrome-muted hover:text-chrome'
+                    }`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+              <span className="font-mono text-[10.5px] tabular-nums text-chrome-muted">
+                {baseStripTabs.length}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {!verticalTabsCollapsed && archivedDrawerOpen && (
+          <div
+            data-today-archived-drawer="true"
+            className="mx-1 mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1"
+          >
+            <div className="flex items-center justify-between text-[10px] font-semibold text-chrome-muted uppercase">
+              <span>{t('tabs.reopenClosed')}</span>
+              <span className="font-mono tabular-nums">{archivedEntries.length}</span>
+            </div>
+            {archivedEntries.length === 0 ? (
+              <p className="text-[11px] text-chrome-muted py-1">{t('tabs.noFilterMatches')}</p>
+            ) : (
+              <div className="space-y-1 max-h-32 overflow-y-auto">
+                {archivedEntries.slice(0, 8).map((entry, idx) => (
+                  <button
+                    key={`${entry.url}-${entry.closedAt}-${idx}`}
+                    type="button"
+                    onClick={() =>
+                      void api.tabs.create({
+                        url: entry.url,
+                        workspaceId: entry.workspaceId,
+                        activate: true,
+                      })
+                    }
+                    className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-md text-[11px] text-left text-chrome-secondary hover:text-chrome hover:bg-chrome-hover"
+                  >
+                    <SiteFavicon
+                      src={entry.favicon}
+                      className="w-3 h-3 rounded-sm object-contain shrink-0"
+                    />
+                    <span className="truncate flex-1">{entry.title || entry.url}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -986,55 +1279,309 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           }}
           className="space-y-1.5"
         >
+        {/* Global Essentials 4-col Dock */}
+        {essentialsTabs.length > 0 && (
+          <div data-section="essentials" className="space-y-1 pb-2 border-b border-chrome">
+            {!verticalTabsCollapsed && (
+              <div className="px-1.5 text-[10px] font-semibold tracking-wider text-chrome-muted uppercase">
+                {t('spaces.essentials')}
+              </div>
+            )}
+            <div
+              className={
+                verticalTabsCollapsed
+                  ? 'space-y-1.5'
+                  : `grid grid-cols-4 ${isNarrowWidth ? 'gap-1' : 'gap-1.5'}`
+              }
+            >
+              {essentialsTabs.map((tab) => (
+                <TabItem
+                  key={tab.id}
+                  tab={tab}
+                  isActive={tab.id === activeTabId}
+                  isSelected={selectedSet.has(tab.id)}
+                  tabIndex={tab.id === focusableTabId ? 0 : -1}
+                  isInSplit={
+                    splitView.enabled &&
+                    (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                  }
+                  variant="vertical"
+                  collapsed={verticalTabsCollapsed}
+                  favoriteTile={!verticalTabsCollapsed}
+                  reducedMotion={ecoReducedMotion}
+                  workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                  onActivate={handleActivate}
+                  onMultiSelect={handleMultiSelect}
+                  onClose={handleClose}
+                  onToggleMute={handleToggleMute}
+                  onContextMenu={handleContextMenu}
+                  onPointerDownTab={handleTabPointerDown}
+                  isDragging={dragState?.tabId === tab.id}
+                  isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                  dragStyle={getTabDragTransformStyle(
+                    dragState,
+                    tab.id,
+                    true,
+                    'vertical',
+                    pinnedIds
+                  )}
+                  dropIndicator={
+                    dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                      ? dragState.dropTarget.placeAfter
+                        ? 'after'
+                        : 'before'
+                      : null
+                  }
+                  onHoverStart={handleHoverStart}
+                  onHoverEnd={handleHoverEnd}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Workspace Pinned Section */}
         {pinnedTabs.length > 0 && (
-          <div
-            className={
-              verticalTabsCollapsed
-                ? 'space-y-1.5 pb-2 border-b border-chrome'
-                : `grid grid-cols-4 pb-2.5 mb-1 border-b border-chrome ${isNarrowWidth ? 'gap-1' : 'gap-1.5'}`
-            }
-          >
-            {pinnedTabs.map((tab) => (
-              <TabItem
-                key={tab.id}
-                tab={tab}
-                isActive={tab.id === activeTabId}
-                isSelected={selectedSet.has(tab.id)}
-                tabIndex={tab.id === focusableTabId ? 0 : -1}
-                isInSplit={
-                  splitView.enabled &&
-                  (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-                }
-                variant="vertical"
-                collapsed={verticalTabsCollapsed}
-                favoriteTile={!verticalTabsCollapsed}
-                reducedMotion={ecoReducedMotion}
-                onActivate={handleActivate}
-                onMultiSelect={handleMultiSelect}
-                onClose={handleClose}
-                onToggleMute={handleToggleMute}
-                onContextMenu={handleContextMenu}
-                onPointerDownTab={handleTabPointerDown}
-                isDragging={dragState?.tabId === tab.id}
-                isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-                dragStyle={getTabDragTransformStyle(
-                  dragState,
-                  tab.id,
-                  true,
-                  'vertical',
-                  pinnedIds
+          <div data-section="workspace-pinned" className="space-y-1 pb-2 border-b border-chrome">
+            {!verticalTabsCollapsed && capabilities.essentialsAndTodayEnabled && (
+              <div className="px-1.5 text-[10px] font-semibold tracking-wider text-chrome-muted uppercase">
+                {t('spaces.pinned')}
+              </div>
+            )}
+            <div
+              className={
+                verticalTabsCollapsed
+                  ? 'space-y-1.5'
+                  : `grid grid-cols-4 ${isNarrowWidth ? 'gap-1' : 'gap-1.5'}`
+              }
+            >
+              {pinnedTabs.map((tab) => (
+                <TabItem
+                  key={tab.id}
+                  tab={tab}
+                  isActive={tab.id === activeTabId}
+                  isSelected={selectedSet.has(tab.id)}
+                  tabIndex={tab.id === focusableTabId ? 0 : -1}
+                  isInSplit={
+                    splitView.enabled &&
+                    (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                  }
+                  variant="vertical"
+                  collapsed={verticalTabsCollapsed}
+                  favoriteTile={!verticalTabsCollapsed}
+                  reducedMotion={ecoReducedMotion}
+                  workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                  unifiedMode={isUnifiedStrip}
+                  onActivate={handleActivate}
+                  onMultiSelect={handleMultiSelect}
+                  onClose={handleClose}
+                  onToggleMute={handleToggleMute}
+                  onContextMenu={handleContextMenu}
+                  onPointerDownTab={handleTabPointerDown}
+                  isDragging={dragState?.tabId === tab.id}
+                  isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                  dragStyle={getTabDragTransformStyle(
+                    dragState,
+                    tab.id,
+                    true,
+                    'vertical',
+                    pinnedIds
+                  )}
+                  dropIndicator={
+                    dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                      ? dragState.dropTarget.placeAfter
+                        ? 'after'
+                        : 'before'
+                      : null
+                  }
+                  onHoverStart={handleHoverStart}
+                  onHoverEnd={handleHoverEnd}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Nested & Live Folders Tree (up to visual depth 4) */}
+        {(capabilities.nestedAndLiveFoldersEnabled || folderTree.length > 0) && (
+          <div data-section="folders" className="space-y-1">
+            {!verticalTabsCollapsed && capabilities.nestedAndLiveFoldersEnabled && (
+              <div className="flex items-center justify-between px-1.5">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={t('spaces.newFolder')}
+                    title={t('spaces.newFolder')}
+                    onClick={() =>
+                      setCreatingFolderKind((k) => (k === 'folder' ? null : 'folder'))
+                    }
+                    className="btn-ghost px-1.5 h-5 rounded text-[10px] text-chrome-muted hover:text-chrome gap-1"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>{t('spaces.newFolder')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('spaces.newLiveFolder')}
+                    title={t('spaces.newLiveFolder')}
+                    onClick={() => setCreatingFolderKind((k) => (k === 'live' ? null : 'live'))}
+                    className="btn-ghost px-1.5 h-5 rounded text-[10px] text-chrome-muted hover:text-chrome gap-1"
+                  >
+                    <Rss className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!verticalTabsCollapsed && creatingFolderKind && (
+              <form
+                onSubmit={(e) => void handleCreateFolder(e)}
+                className="mx-1 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
+              >
+                <input
+                  autoFocus
+                  aria-label={t('spaces.folderPlaceholder')}
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder={t('spaces.folderPlaceholder')}
+                  className="aether-input w-full px-2 py-1 text-[11px]"
+                />
+                {creatingFolderKind === 'live' && (
+                  <input
+                    aria-label={t('spaces.liveFeedUrl')}
+                    value={newLiveFeedUrl}
+                    onChange={(e) => setNewLiveFeedUrl(e.target.value)}
+                    placeholder={t('spaces.liveFeedUrl')}
+                    className="aether-input w-full px-2 py-1 text-[11px] font-mono"
+                  />
                 )}
-                dropIndicator={
-                  dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
-                    ? dragState.dropTarget.placeAfter
-                      ? 'after'
-                      : 'before'
-                    : null
-                }
-                onHoverStart={handleHoverStart}
-                onHoverEnd={handleHoverEnd}
-              />
-            ))}
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setCreatingFolderKind(null)}
+                    className="px-2 py-0.5 rounded text-[10.5px] text-chrome-muted hover:text-chrome"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-2 py-0.5 rounded bg-accent text-[var(--aether-accent-fg)] text-[10.5px] font-semibold"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {(() => {
+              const renderFolderNode = (node: TabFolderTreeNode): React.ReactNode => {
+                const folder = node.folder;
+                const folderTabs = getTabsInFolder(filteredTabs, folder.id);
+                const isLive = Boolean(folder.liveConfig?.enabled);
+                const unreadCount = isLive
+                  ? Math.max(folderTabs.length, folder.liveConfig?.maxItems ?? 0)
+                  : folderTabs.length;
+                const folderHex = folder.color
+                  ? getGroupColorHex(folder.color as never)
+                  : 'var(--aether-accent)';
+                return (
+                  <div
+                    key={folder.id}
+                    data-folder-id={folder.id}
+                    data-folder-depth={node.visualDepth}
+                    style={
+                      !verticalTabsCollapsed && node.visualDepth > 0
+                        ? { paddingLeft: `${node.visualDepth * 12}px` }
+                        : undefined
+                    }
+                    className="space-y-1"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={!folder.collapsed}
+                      onClick={() =>
+                        void api.folders?.upsert({ ...folder, collapsed: !folder.collapsed })
+                      }
+                      title={isLive && folder.liveConfig ? folder.liveConfig.feedUrl : folder.name}
+                      className={`flex items-center gap-1.5 w-full px-2 py-1 rounded-[8px] border border-chrome bg-[var(--aether-tonal-surface)]/80 text-[11px] font-semibold text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors ${
+                        verticalTabsCollapsed ? 'justify-center px-0 w-9 mx-auto' : ''
+                      }`}
+                    >
+                      {!verticalTabsCollapsed &&
+                        (folder.collapsed ? (
+                          <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+                        ))}
+                      {isLive ? (
+                        <Rss
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: folderHex }}
+                        />
+                      ) : (
+                        <Folder
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: folderHex }}
+                        />
+                      )}
+                      {!verticalTabsCollapsed && (
+                        <>
+                          <span className="truncate flex-1 text-left">{folder.name}</span>
+                          {unreadCount > 0 && (
+                            <span
+                              data-folder-badge={isLive ? 'live' : 'count'}
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums shrink-0 ${
+                                isLive
+                                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                                  : 'bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted'
+                              }`}
+                            >
+                              {unreadCount}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </button>
+                    {!folder.collapsed && (
+                      <>
+                        {folderTabs.map((tab) => (
+                          <TabItem
+                            key={tab.id}
+                            tab={tab}
+                            isActive={tab.id === activeTabId}
+                            isSelected={selectedSet.has(tab.id)}
+                            tabIndex={tab.id === focusableTabId ? 0 : -1}
+                            isInSplit={
+                              splitView.enabled &&
+                              (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                            }
+                            variant="vertical"
+                            collapsed={verticalTabsCollapsed}
+                            reducedMotion={ecoReducedMotion}
+                            workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                            unifiedMode={isUnifiedStrip}
+                            onActivate={handleActivate}
+                            onMultiSelect={handleMultiSelect}
+                            onClose={handleClose}
+                            onToggleMute={handleToggleMute}
+                            onContextMenu={handleContextMenu}
+                            onPointerDownTab={handleTabPointerDown}
+                            isDragging={dragState?.tabId === tab.id}
+                            isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                            dragStyle={VERTICAL_ROW_CONTAINMENT}
+                            dropIndicator={null}
+                            onHoverStart={handleHoverStart}
+                            onHoverEnd={handleHoverEnd}
+                          />
+                        ))}
+                        {node.children.map((child) => renderFolderNode(child))}
+                      </>
+                    )}
+                  </div>
+                );
+              };
+              return folderTree.map((node) => renderFolderNode(node));
+            })()}
           </div>
         )}
 
@@ -1131,6 +1678,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       collapsed={verticalTabsCollapsed}
                       reducedMotion={ecoReducedMotion}
                       groupColorHex={hex}
+                      workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                      unifiedMode={isUnifiedStrip}
                       onActivate={handleActivate}
                       onMultiSelect={handleMultiSelect}
                       onClose={handleClose}
@@ -1181,6 +1730,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 variant="vertical"
                 collapsed={verticalTabsCollapsed}
                 reducedMotion={ecoReducedMotion}
+                workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                unifiedMode={isUnifiedStrip}
                 onActivate={handleActivate}
                 onMultiSelect={handleMultiSelect}
                 onClose={handleClose}
@@ -1302,6 +1853,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     collapsed={verticalTabsCollapsed}
                     reducedMotion={ecoReducedMotion}
                     islandColorHex={entry.colorHex}
+                    workspaceColorHex={workspaceColorById.get(tab.workspaceId)}
+                    unifiedMode={isUnifiedStrip}
                     onActivate={handleActivate}
                     onMultiSelect={handleMultiSelect}
                     onClose={handleClose}

@@ -1,5 +1,23 @@
 export type LanguageCode = 'tr' | 'en' | 'de' | 'fr' | 'es';
 
+export type ExtendedLocaleCode =
+  | LanguageCode
+  | 'ar'
+  | 'he'
+  | 'fa'
+  | 'ja'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'ko'
+  | 'ru'
+  | 'uk'
+  | 'pl';
+
+export function isRtlLocaleCode(code?: string | null): boolean {
+  const primary = (code ?? '').trim().split(/[-_]/)[0]?.toLowerCase() ?? '';
+  return primary === 'ar' || primary === 'he' || primary === 'fa' || primary === 'iw';
+}
+
 export interface LanguageOption {
   code: LanguageCode;
   nativeName: string;

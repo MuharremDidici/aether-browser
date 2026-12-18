@@ -1,5 +1,6 @@
 use crate::models::{
     now_millis, Bookmark, DetectedBrowser, HistoryEntry, ImportOptions, ImportedCredential,
+    TabFolder, Workspace,
 };
 use crate::storage::{is_transient_auth_or_redirect_url, parse_netscape_bookmarks_html};
 use serde_json::Value;
@@ -134,10 +135,145 @@ fn is_safe_profile_dir_name(name: &str) -> bool {
         && !matches!(trimmed, "Guest Profile" | "System Profile")
 }
 
+fn join_rel_segments(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .filter(|s| !s.is_empty())
+        .fold(root.to_path_buf(), |p, s| p.join(s))
+}
+
+const CHROMIUM_BOOKMARK_PAIRS: &[(&str, &str)] = &[
+    ("Bookmarks", "Bookmarks.bak"),
+    ("AccountBookmarks", "AccountBookmarks.bak"),
+];
+
+fn has_chromium_bookmark_file(dir: &Path) -> bool {
+    CHROMIUM_BOOKMARK_PAIRS
+        .iter()
+        .any(|(primary, backup)| dir.join(primary).is_file() || dir.join(backup).is_file())
+}
+
 fn has_chromium_profile_artifacts(dir: &Path) -> bool {
-    dir.join("Bookmarks").is_file()
+    has_chromium_bookmark_file(dir)
         || dir.join("History").is_file()
         || dir.join("Login Data").is_file()
+}
+
+fn dedup_bookmarks_by_url(bookmarks: Vec<Bookmark>) -> Vec<Bookmark> {
+    let mut seen = HashSet::with_capacity(bookmarks.len());
+    let mut out = Vec::with_capacity(bookmarks.len());
+    for bm in bookmarks {
+        if seen.insert(bm.url.clone()) {
+            out.push(bm);
+        }
+    }
+    out
+}
+
+fn read_chromium_bookmark_pair(
+    dir: &Path,
+    primary: &str,
+    backup: &str,
+    max_bytes: u64,
+) -> Option<Result<Vec<Bookmark>, String>> {
+    let primary_path = dir.join(primary);
+    let backup_path = dir.join(backup);
+    if primary_path.is_file() {
+        let res = read_bounded_file_string(&primary_path, max_bytes)
+            .and_then(|raw| parse_chromium_bookmarks_json(&raw));
+        if res.is_ok() || !backup_path.is_file() {
+            return Some(res);
+        }
+        return Some(
+            read_bounded_file_string(&backup_path, max_bytes)
+                .and_then(|raw| parse_chromium_bookmarks_json(&raw)),
+        );
+    }
+    if backup_path.is_file() {
+        return Some(
+            read_bounded_file_string(&backup_path, max_bytes)
+                .and_then(|raw| parse_chromium_bookmarks_json(&raw)),
+        );
+    }
+    None
+}
+
+fn estimate_chromium_bookmarks_count(profile_dir: &Path) -> usize {
+    let mut exact_bookmarks = Vec::new();
+    let mut large_file_estimate = 0usize;
+
+    for (primary, backup) in CHROMIUM_BOOKMARK_PAIRS {
+        let primary_path = profile_dir.join(primary);
+        let backup_path = profile_dir.join(backup);
+        let candidate = if primary_path.is_file() {
+            Some(primary_path)
+        } else if backup_path.is_file() {
+            Some(backup_path)
+        } else {
+            None
+        };
+        let Some(path) = candidate else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_DETECT_EXACT_BYTES {
+            large_file_estimate =
+                large_file_estimate.saturating_add((meta.len() / 220).clamp(1, 50_000) as usize);
+            continue;
+        }
+        if let Some(Ok(bms)) =
+            read_chromium_bookmark_pair(profile_dir, primary, backup, MAX_DETECT_EXACT_BYTES)
+        {
+            exact_bookmarks.extend(bms);
+        }
+    }
+
+    dedup_bookmarks_by_url(exact_bookmarks)
+        .len()
+        .saturating_add(large_file_estimate)
+}
+
+fn import_chromium_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookmark>, String> {
+    let mut merged = Vec::new();
+    let mut found_any_file = false;
+    let mut success_count = 0usize;
+    let mut last_err: Option<String> = None;
+
+    for (primary, backup) in CHROMIUM_BOOKMARK_PAIRS {
+        match read_chromium_bookmark_pair(profile_dir, primary, backup, MAX_IMPORT_TEXT_BYTES) {
+            Some(Ok(bms)) => {
+                found_any_file = true;
+                success_count += 1;
+                merged.extend(bms);
+            }
+            Some(Err(err)) => {
+                found_any_file = true;
+                last_err = Some(err);
+            }
+            None => {}
+        }
+    }
+
+    if !found_any_file {
+        if profile_dir.is_dir()
+            && (profile_dir.join("History").is_file() || profile_dir.join("Login Data").is_file())
+        {
+            return Ok(Vec::new());
+        }
+        return Err(format!(
+            "No Chromium bookmarks file found in {}",
+            profile_dir.display()
+        ));
+    }
+
+    if success_count == 0 {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+
+    Ok(dedup_bookmarks_by_url(merged))
 }
 
 fn discover_chromium_profiles(user_data_dir: &Path) -> Vec<(String, String, PathBuf)> {
@@ -277,29 +413,12 @@ pub fn detect_browsers_in_roots(
         let Some(root) = base else {
             continue;
         };
-        let user_data_dir = root.join(spec.rel_user_data_dir);
+        let user_data_dir = join_rel_segments(root, spec.rel_user_data_dir);
         let profiles = discover_chromium_profiles(&user_data_dir);
         let multi = profiles.len() > 1;
 
         for (profile_key, profile_label, profile_dir) in profiles {
-            let bookmarks_file = profile_dir.join("Bookmarks");
-            let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
-                if bookmarks_file.is_file() {
-                    if meta.len() > MAX_DETECT_EXACT_BYTES {
-                        (meta.len() / 220).clamp(1, 50_000) as usize
-                    } else {
-                        read_bounded_file_string(&bookmarks_file, MAX_DETECT_EXACT_BYTES)
-                            .ok()
-                            .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
-                            .map(|v| v.len())
-                            .unwrap_or(0)
-                    }
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
+            let bookmark_count = estimate_chromium_bookmarks_count(&profile_dir);
 
             let history_file = profile_dir.join("History");
             let has_history = history_file.is_file();
@@ -334,7 +453,7 @@ pub fn detect_browsers_in_roots(
                 id: browser_id,
                 name: display_name,
                 profile_path: profile_dir.to_string_lossy().to_string(),
-                has_bookmarks: bookmarks_file.is_file() && bookmark_count > 0,
+                has_bookmarks: bookmark_count > 0,
                 bookmark_count_estimate: bookmark_count,
                 has_history,
                 history_count_estimate,
@@ -344,7 +463,7 @@ pub fn detect_browsers_in_roots(
     }
 
     if let Some(roaming) = roaming_app_data {
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         if let Some((profile_dir, bookmark_count)) =
             find_best_firefox_profile_for_detect(&profiles_dir)
         {
@@ -395,16 +514,14 @@ pub fn import_bookmarks_from_browser_in_roots(
 ) -> Result<Vec<Bookmark>, String> {
     if browser_id == "firefox" {
         let roaming = roaming_app_data.ok_or_else(|| "AppData directory not found".to_string())?;
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         let (_profile_dir, bookmarks) = find_best_firefox_profile(&profiles_dir)
             .ok_or_else(|| "No Firefox profile found".to_string())?;
         return Ok(bookmarks);
     }
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
-    let bookmarks_file = profile_dir.join("Bookmarks");
-    let raw = read_bounded_file_string(&bookmarks_file, MAX_IMPORT_TEXT_BYTES)?;
-    parse_chromium_bookmarks_json(&raw)
+    import_chromium_bookmarks_from_profile(&profile_dir)
 }
 
 /// Imports recent history entries from a detected browser without locking its active SQLite file.
@@ -421,7 +538,7 @@ pub fn import_history_from_browser_in_roots(
 ) -> Result<Vec<HistoryEntry>, String> {
     if browser_id == "firefox" {
         let roaming = roaming_app_data.ok_or_else(|| "AppData directory not found".to_string())?;
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         let (profile_dir, _) = find_best_firefox_profile(&profiles_dir)
             .ok_or_else(|| "No Firefox profile found".to_string())?;
         let places = profile_dir.join("places.sqlite");
@@ -430,6 +547,9 @@ pub fn import_history_from_browser_in_roots(
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
     let history_db = profile_dir.join("History");
+    if !history_db.is_file() && has_chromium_profile_artifacts(&profile_dir) {
+        return Ok(Vec::new());
+    }
     parse_chromium_history_sqlite(&history_db)
 }
 
@@ -452,7 +572,7 @@ pub fn import_from_browser_in_roots(
         match roaming_app_data
             .ok_or_else(|| "AppData directory not found".to_string())
             .and_then(|roaming| {
-                let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+                let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
                 find_best_firefox_profile(&profiles_dir)
                     .ok_or_else(|| "No Firefox profile found".to_string())
             }) {
@@ -542,7 +662,7 @@ fn resolve_chromium_profile_dir(
     }
     .ok_or_else(|| "Application data directory not found".to_string())?;
 
-    let user_data_dir = base.join(spec.rel_user_data_dir);
+    let user_data_dir = join_rel_segments(base, spec.rel_user_data_dir);
     if let Some(profile_key) = profile_opt {
         if !is_safe_profile_dir_name(profile_key) {
             return Err(format!("Invalid browser profile name: {profile_key}"));
@@ -957,6 +1077,7 @@ fn walk_firefox_node(node: &Value, current_folder: &str, depth: usize, out: &mut
 // ============================================================================
 
 struct TempDbCopy {
+    dir: PathBuf,
     path: PathBuf,
     wal_path: Option<PathBuf>,
     shm_path: Option<PathBuf>,
@@ -1016,10 +1137,27 @@ impl TempDbCopy {
             ));
         }
 
-        let temp_path =
-            std::env::temp_dir().join(format!("aether-sqlite-import-{}.db", Uuid::new_v4()));
-        copy_file_shared(source, &temp_path)
-            .map_err(|e| format!("Could not copy SQLite database {}: {e}", source.display()))?;
+        let temp_dir =
+            std::env::temp_dir().join(format!("aether-sqlite-import-{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).map_err(|e| {
+            format!(
+                "Could not create temp directory for SQLite database {}: {e}",
+                source.display()
+            )
+        })?;
+        let file_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("db.sqlite");
+        let temp_path = temp_dir.join(file_name);
+        if let Err(e) = copy_file_shared(source, &temp_path) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(format!(
+                "Could not copy SQLite database {}: {e}",
+                source.display()
+            ));
+        }
 
         let src_wal = sidecar_path(source, "-wal");
         let wal_path = if src_wal.is_file() {
@@ -1064,6 +1202,7 @@ impl TempDbCopy {
         };
 
         Ok(Self {
+            dir: temp_dir,
             path: temp_path,
             wal_path,
             shm_path,
@@ -1080,6 +1219,7 @@ impl Drop for TempDbCopy {
         if let Some(ref shm) = self.shm_path {
             let _ = fs::remove_file(shm);
         }
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1993,12 +2133,19 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             .position(|h| candidates.iter().any(|c| h == c))
     };
 
-    let title_col = find_col(&["name", "title"]);
-    let url_col = find_col(&["url", "login_uri", "origin", "website"]);
-    let user_col = find_col(&["username", "login_username", "user"]);
+    let title_col = find_col(&["name", "title", "account"]);
+    let url_col = find_col(&["url", "login_uri", "origin", "website", "web site"]);
+    let user_col = find_col(&["username", "login_username", "user", "login name"]);
     let pass_col = find_col(&["password", "login_password", "pass"]);
-    let note_col = find_col(&["note", "notes", "comment"]);
-    let totp_col = find_col(&["login_totp", "totp", "totp_secret", "otpauth"]);
+    let note_col = find_col(&["note", "notes", "comment", "comments"]);
+    let totp_col = find_col(&[
+        "login_totp",
+        "totp",
+        "totp_secret",
+        "otpauth",
+        "one-time password",
+        "otp",
+    ]);
 
     let Some(pass_idx) = pass_col else {
         return Err("CSV header is missing a 'password' column".into());
@@ -2060,6 +2207,766 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
     }
 
     Ok(out)
+}
+
+// ============================================================================
+// Universal Importers: Zen, Arc, Ardia, Compass, Bitwarden/1Password/KeePass
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct UniversalImportBundle {
+    pub bookmarks: Vec<Bookmark>,
+    pub workspaces: Vec<Workspace>,
+    pub tab_folders: Vec<TabFolder>,
+    pub credentials: Vec<ImportedCredential>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZenContainerEntry {
+    pub user_context_id: u32,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub public: bool,
+}
+
+fn make_imported_workspace(id: String, name: String, icon: String, color: String) -> Workspace {
+    let safe_id = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>();
+    let ws_id = if safe_id.is_empty() {
+        format!("ws-imp-{}", Uuid::new_v4())
+    } else {
+        safe_id
+    };
+    Workspace {
+        id: ws_id.clone(),
+        name: if name.trim().is_empty() {
+            "Imported Space".to_string()
+        } else {
+            name.trim().to_string()
+        },
+        icon: if icon.trim().is_empty() {
+            "globe".to_string()
+        } else {
+            icon.trim().to_string()
+        },
+        color: if color.trim().is_empty() {
+            "indigo".to_string()
+        } else {
+            color.trim().to_string()
+        },
+        partition: format!("persist:{ws_id}"),
+        is_private: false,
+        strict_isolation: false,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "read-only".into(),
+        routing_rules: Vec::new(),
+    }
+}
+
+/// Parses Firefox / Zen Browser `containers.json` (`identities` array).
+pub fn parse_zen_containers_json(raw: &str) -> Result<Vec<ZenContainerEntry>, String> {
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid Zen containers.json: {e}"))?;
+    let identities = root
+        .get("identities")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing 'identities' array in containers.json".to_string())?;
+    let mut out = Vec::new();
+    for entry in identities {
+        let public = entry.get("public").and_then(Value::as_bool).unwrap_or(true);
+        if !public {
+            continue;
+        }
+        let user_context_id = entry
+            .get("userContextId")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Container")
+            .to_string();
+        let icon = entry
+            .get("icon")
+            .and_then(Value::as_str)
+            .unwrap_or("globe")
+            .to_string();
+        let color = entry
+            .get("color")
+            .and_then(Value::as_str)
+            .unwrap_or("indigo")
+            .to_string();
+        out.push(ZenContainerEntry {
+            user_context_id,
+            name,
+            icon,
+            color,
+            public,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses Zen Browser `zen-workspaces.json` (array or `{ "workspaces": [...] }`) into Aether [`Workspace`]s.
+pub fn parse_zen_workspaces_json(
+    raw: &str,
+    containers: &[ZenContainerEntry],
+) -> Result<Vec<Workspace>, String> {
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid zen-workspaces.json: {e}"))?;
+    let items = if let Some(arr) = root.as_array() {
+        arr
+    } else if let Some(arr) = root.get("workspaces").and_then(Value::as_array) {
+        arr
+    } else {
+        return Err("Expected workspaces array in zen-workspaces.json".to_string());
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let raw_id = item
+            .get("uuid")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Zen Space");
+        let container_id = item
+            .get("containerTabId")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let matched_container =
+            container_id.and_then(|cid| containers.iter().find(|c| c.user_context_id == cid));
+
+        let icon = item
+            .get("icon")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| matched_container.map(|c| c.icon.as_str()))
+            .unwrap_or("globe");
+        let color = item
+            .get("color")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| matched_container.map(|c| c.color.as_str()))
+            .unwrap_or("indigo");
+        let ws_id = if raw_id.is_empty() {
+            format!("zen-{}", out.len() + 1)
+        } else {
+            format!("zen-{raw_id}")
+        };
+        out.push(make_imported_workspace(
+            ws_id,
+            name.to_string(),
+            icon.to_string(),
+            color.to_string(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Imports workspaces, containers, and bookmarks from a Zen Browser profile directory.
+pub fn import_zen_profile_dir(profile_dir: &Path) -> Result<UniversalImportBundle, String> {
+    let mut bundle = UniversalImportBundle::default();
+    let containers_path = profile_dir.join("containers.json");
+    let containers = if containers_path.is_file() {
+        let raw = read_bounded_file_string(&containers_path, MAX_IMPORT_TEXT_BYTES)?;
+        parse_zen_containers_json(&raw)?
+    } else {
+        Vec::new()
+    };
+
+    let ws_path = profile_dir.join("zen-workspaces.json");
+    if ws_path.is_file() {
+        let raw = read_bounded_file_string(&ws_path, MAX_IMPORT_TEXT_BYTES)?;
+        bundle.workspaces = parse_zen_workspaces_json(&raw, &containers)?;
+    } else {
+        for c in &containers {
+            bundle.workspaces.push(make_imported_workspace(
+                format!("zen-ctx-{}", c.user_context_id),
+                c.name.clone(),
+                c.icon.clone(),
+                c.color.clone(),
+            ));
+        }
+    }
+
+    if let Ok(bms) = import_firefox_bookmarks_from_profile(profile_dir) {
+        bundle.bookmarks = bms;
+    }
+    Ok(bundle)
+}
+
+/// Parses an Arc Browser `StorableSidebar.json` into Spaces (`Workspace`), nested `TabFolder`s,
+/// and pinned/saved tabs (`Bookmark`).
+pub fn parse_arc_storable_sidebar_json(raw: &str) -> Result<UniversalImportBundle, String> {
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid Arc StorableSidebar.json: {e}"))?;
+    let mut bundle = UniversalImportBundle::default();
+    let containers = root
+        .get("sidebar")
+        .and_then(|s| s.get("containers"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing 'sidebar.containers' array in StorableSidebar.json".to_string())?;
+
+    for container in containers {
+        if let Some(spaces) = container.get("spaces").and_then(Value::as_array) {
+            for sp in spaces {
+                if let Some(obj) = sp.as_object() {
+                    let id = obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                    let title = obj
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Arc Space")
+                        .trim();
+                    let icon = obj
+                        .get("customInfo")
+                        .and_then(|c| c.get("iconType"))
+                        .and_then(|i| i.get("icon"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("sparkles");
+                    let ws_id = if id.is_empty() {
+                        format!("arc-{}", bundle.workspaces.len() + 1)
+                    } else {
+                        format!("arc-{id}")
+                    };
+                    bundle.workspaces.push(make_imported_workspace(
+                        ws_id,
+                        title.to_string(),
+                        icon.to_string(),
+                        "indigo".into(),
+                    ));
+                }
+            }
+        }
+
+        let mut by_id: std::collections::HashMap<String, &Value> = std::collections::HashMap::new();
+        if let Some(items) = container.get("items").and_then(Value::as_array) {
+            for item in items {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    by_id.insert(id.to_string(), item);
+                }
+            }
+            for item in items {
+                let is_root_list = item.get("parentID").is_some_and(Value::is_null)
+                    || item.get("parentID").is_none();
+                if is_root_list {
+                    walk_arc_item(item, "Arc Imported", None, 0, &by_id, &mut bundle);
+                }
+            }
+        }
+    }
+
+    Ok(bundle)
+}
+
+fn walk_arc_item(
+    item: &Value,
+    current_folder: &str,
+    parent_folder_id: Option<&str>,
+    depth: usize,
+    by_id: &std::collections::HashMap<String, &Value>,
+    bundle: &mut UniversalImportBundle,
+) {
+    if depth > MAX_BOOKMARK_TREE_DEPTH {
+        return;
+    }
+    if let Some(tab) = item.get("data").and_then(|d| d.get("tab")) {
+        if let Some(url) = tab.get("savedURL").and_then(Value::as_str) {
+            let trimmed = url.trim();
+            if is_safe_import_http_url(trimmed) {
+                let title = tab
+                    .get("savedTitle")
+                    .or_else(|| item.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(trimmed);
+                bundle.bookmarks.push(Bookmark {
+                    id: Uuid::new_v4().to_string(),
+                    title: title.to_string(),
+                    url: trimmed.to_string(),
+                    favicon: None,
+                    folder: current_folder.to_string(),
+                    created_at: now_millis(),
+                });
+            }
+        }
+        return;
+    }
+
+    let folder_title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(current_folder);
+
+    let this_folder_id = if item.get("childrenIds").is_some()
+        && item
+            .get("title")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        let fid = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|s| format!("arc-f-{s}"))
+            .unwrap_or_else(|| format!("arc-f-{}", Uuid::new_v4()));
+        bundle.tab_folders.push(TabFolder {
+            id: fid.clone(),
+            name: folder_title.to_string(),
+            workspace_id: "ws-default".into(),
+            parent_folder_id: parent_folder_id.map(str::to_string),
+            color: None,
+            collapsed: false,
+            order: bundle.tab_folders.len() as u32,
+            live_config: None,
+        });
+        Some(fid)
+    } else {
+        parent_folder_id.map(str::to_string)
+    };
+
+    if let Some(child_ids) = item.get("childrenIds").and_then(Value::as_array) {
+        for cid_val in child_ids {
+            if let Some(cid) = cid_val.as_str() {
+                if let Some(child) = by_id.get(cid) {
+                    walk_arc_item(
+                        child,
+                        folder_title,
+                        this_folder_id.as_deref(),
+                        depth + 1,
+                        by_id,
+                        bundle,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn parse_spaces_and_bookmarks_json(
+    raw: &str,
+    prefix: &str,
+    default_folder: &str,
+) -> Result<UniversalImportBundle, String> {
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid {prefix} export JSON: {e}"))?;
+    let mut bundle = UniversalImportBundle::default();
+
+    if root.get("roots").is_some() {
+        bundle.bookmarks = parse_chromium_bookmarks_json(raw)?;
+    }
+
+    if let Some(spaces) = root
+        .get("spaces")
+        .or_else(|| root.get("workspaces"))
+        .and_then(Value::as_array)
+    {
+        for (idx, sp) in spaces.iter().enumerate() {
+            let id = sp
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("{prefix}-{s}"))
+                .unwrap_or_else(|| format!("{prefix}-{}", idx + 1));
+            let name = sp
+                .get("name")
+                .or_else(|| sp.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("Imported Space");
+            let icon = sp.get("icon").and_then(Value::as_str).unwrap_or("globe");
+            let color = sp.get("color").and_then(Value::as_str).unwrap_or("indigo");
+            bundle.workspaces.push(make_imported_workspace(
+                id,
+                name.to_string(),
+                icon.to_string(),
+                color.to_string(),
+            ));
+        }
+    }
+
+    for list_key in ["bookmarks", "pinnedTabs", "tabs"] {
+        if let Some(items) = root.get(list_key).and_then(Value::as_array) {
+            for item in items {
+                if let Some(url) = item.get("url").and_then(Value::as_str) {
+                    let trimmed = url.trim();
+                    if is_safe_import_http_url(trimmed) {
+                        let title = item
+                            .get("title")
+                            .or_else(|| item.get("name"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(trimmed);
+                        let folder = item
+                            .get("folder")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(default_folder);
+                        bundle.bookmarks.push(Bookmark {
+                            id: Uuid::new_v4().to_string(),
+                            title: title.to_string(),
+                            url: trimmed.to_string(),
+                            favicon: None,
+                            folder: folder.to_string(),
+                            created_at: now_millis(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(bundle)
+}
+
+/// Parses an Ardia browser export JSON (Chromium `roots` and/or Ardia `spaces`/`bookmarks`/`tabs`).
+pub fn parse_ardia_export_json(raw: &str) -> Result<UniversalImportBundle, String> {
+    parse_spaces_and_bookmarks_json(raw, "ardia", "Ardia")
+}
+
+/// Parses a Compass browser export JSON (spaces, pinned tabs, and bookmarks).
+pub fn parse_compass_export_json(raw: &str) -> Result<UniversalImportBundle, String> {
+    parse_spaces_and_bookmarks_json(raw, "compass", "Compass")
+}
+
+/// Parses an unencrypted Bitwarden JSON export (`{ "items": [...] }`).
+pub fn parse_bitwarden_json(raw: &str) -> Result<Vec<ImportedCredential>, String> {
+    if raw.len() > MAX_CSV_BYTES * 3 {
+        return Err("Bitwarden JSON export exceeds maximum allowed size".to_string());
+    }
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid Bitwarden JSON: {e}"))?;
+    if root.get("encrypted").and_then(Value::as_bool) == Some(true) {
+        return Err(
+            "Encrypted Bitwarden JSON cannot be imported directly; export unencrypted JSON or CSV"
+                .to_string(),
+        );
+    }
+    let items = root
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing 'items' array in Bitwarden JSON".to_string())?;
+
+    let mut out = Vec::new();
+    for item in items {
+        let Some(login) = item.get("login").and_then(Value::as_object) else {
+            continue;
+        };
+        let password = login.get("password").and_then(Value::as_str).unwrap_or("");
+        if password.is_empty() {
+            continue;
+        }
+        let username = login
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let totp_secret = login
+            .get("totp")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let origin = login
+            .get("uris")
+            .and_then(Value::as_array)
+            .and_then(|uris| {
+                uris.iter()
+                    .filter_map(|u| u.get("uri").and_then(Value::as_str))
+                    .map(str::trim)
+                    .find(|u| !u.is_empty())
+            })
+            .unwrap_or("");
+        let raw_title = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let effective_origin = if origin.is_empty() { raw_title } else { origin };
+        if !is_safe_password_origin(effective_origin) {
+            continue;
+        }
+        let title = if raw_title.is_empty() {
+            fallback_title_from_origin(effective_origin)
+        } else {
+            raw_title.to_string()
+        };
+        let notes = item
+            .get("notes")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(ImportedCredential {
+            title,
+            origin: effective_origin.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+            notes,
+            totp_secret,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses a 1Password 1PUX (`export.data` JSON) or flat 1Password JSON items export.
+pub fn parse_1password_json(raw: &str) -> Result<Vec<ImportedCredential>, String> {
+    if raw.len() > MAX_CSV_BYTES * 3 {
+        return Err("1Password JSON export exceeds maximum allowed size".to_string());
+    }
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid 1Password JSON: {e}"))?;
+    let mut item_nodes: Vec<&Value> = Vec::new();
+    if let Some(accounts) = root.get("accounts").and_then(Value::as_array) {
+        for acc in accounts {
+            if let Some(vaults) = acc.get("vaults").and_then(Value::as_array) {
+                for vault in vaults {
+                    if let Some(items) = vault.get("items").and_then(Value::as_array) {
+                        item_nodes.extend(items.iter());
+                    }
+                }
+            }
+        }
+    } else if let Some(items) = root.get("items").and_then(Value::as_array) {
+        item_nodes.extend(items.iter());
+    } else {
+        return Err("Unrecognized 1Password JSON structure".to_string());
+    }
+
+    let mut out = Vec::new();
+    for item in item_nodes {
+        let overview = item.get("overview");
+        let details = item.get("details");
+        let raw_title = overview
+            .and_then(|o| o.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let origin = overview
+            .and_then(|o| o.get("url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                overview
+                    .and_then(|o| o.get("urls"))
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .filter_map(|u| u.get("url").and_then(Value::as_str))
+                            .map(str::trim)
+                            .find(|s| !s.is_empty())
+                    })
+            })
+            .unwrap_or("");
+
+        let mut username = String::new();
+        let mut password = String::new();
+        if let Some(fields) = details
+            .and_then(|d| d.get("loginFields"))
+            .and_then(Value::as_array)
+        {
+            for f in fields {
+                let desig = f
+                    .get("designation")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let val = f.get("value").and_then(Value::as_str).unwrap_or("");
+                if desig == "username" && username.is_empty() {
+                    username = val.trim().to_string();
+                } else if desig == "password" && password.is_empty() {
+                    password = val.to_string();
+                }
+            }
+        }
+        if password.is_empty() {
+            continue;
+        }
+        let totp_secret = details
+            .and_then(|d| d.get("sections"))
+            .and_then(Value::as_array)
+            .and_then(|secs| {
+                secs.iter().find_map(|sec| {
+                    sec.get("fields")
+                        .and_then(Value::as_array)
+                        .and_then(|fields| {
+                            fields.iter().find_map(|f| {
+                                f.get("value")
+                                    .and_then(|v| v.get("totp"))
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                            })
+                        })
+                })
+            });
+        let notes = details
+            .and_then(|d| d.get("notesPlain"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let effective_origin = if origin.is_empty() { raw_title } else { origin };
+        if !is_safe_password_origin(effective_origin) {
+            continue;
+        }
+        let title = if raw_title.is_empty() {
+            fallback_title_from_origin(effective_origin)
+        } else {
+            raw_title.to_string()
+        };
+        out.push(ImportedCredential {
+            title,
+            origin: effective_origin.to_string(),
+            username,
+            password,
+            notes,
+            totp_secret,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses a KeePass JSON export (`entries` array or `{ "root": { "groups": [...] } }`).
+pub fn parse_keepass_json(raw: &str) -> Result<Vec<ImportedCredential>, String> {
+    if raw.len() > MAX_CSV_BYTES * 3 {
+        return Err("KeePass JSON export exceeds maximum allowed size".to_string());
+    }
+    let root: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid KeePass JSON: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(entries) = root.get("entries").and_then(Value::as_array) {
+        collect_keepass_entries(entries, &mut out);
+    } else if let Some(root_group) = root.get("root") {
+        walk_keepass_group(root_group, 0, &mut out);
+    } else {
+        return Err("Unrecognized KeePass JSON structure".to_string());
+    }
+    Ok(out)
+}
+
+fn walk_keepass_group(node: &Value, depth: usize, out: &mut Vec<ImportedCredential>) {
+    if depth > MAX_BOOKMARK_TREE_DEPTH {
+        return;
+    }
+    if let Some(entries) = node.get("entries").and_then(Value::as_array) {
+        collect_keepass_entries(entries, out);
+    }
+    if let Some(groups) = node.get("groups").and_then(Value::as_array) {
+        for g in groups {
+            walk_keepass_group(g, depth + 1, out);
+        }
+    }
+}
+
+fn collect_keepass_entries(entries: &[Value], out: &mut Vec<ImportedCredential>) {
+    for e in entries {
+        let password = e
+            .get("password")
+            .or_else(|| e.get("Password"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if password.is_empty() {
+            continue;
+        }
+        let raw_title = e
+            .get("title")
+            .or_else(|| e.get("Title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let origin = e
+            .get("url")
+            .or_else(|| e.get("URL"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let effective_origin = if origin.is_empty() { raw_title } else { origin };
+        if !is_safe_password_origin(effective_origin) {
+            continue;
+        }
+        let username = e
+            .get("username")
+            .or_else(|| e.get("UserName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let notes = e
+            .get("notes")
+            .or_else(|| e.get("Notes"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let totp_secret = e
+            .get("totp")
+            .or_else(|| e.get("otp"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let title = if raw_title.is_empty() {
+            fallback_title_from_origin(effective_origin)
+        } else {
+            raw_title.to_string()
+        };
+        out.push(ImportedCredential {
+            title,
+            origin: effective_origin.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+            notes,
+            totp_secret,
+        });
+    }
+}
+
+/// Auto-detecting password importer supporting Bitwarden JSON, 1Password 1PUX/JSON,
+/// KeePass JSON, and Chrome/Firefox/Bitwarden/1Password/KeePass CSV exports.
+pub fn parse_passwords_import(raw: &str) -> Result<Vec<ImportedCredential>, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if val.get("accounts").is_some()
+                || val
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.first().is_some_and(|i| i.get("overview").is_some()))
+            {
+                return parse_1password_json(trimmed);
+            }
+            if val.get("entries").is_some() || val.get("root").is_some() {
+                return parse_keepass_json(trimmed);
+            }
+            return parse_bitwarden_json(trimmed);
+        }
+    }
+    parse_passwords_csv(raw)
 }
 
 #[cfg(test)]
@@ -2673,6 +3580,318 @@ mod tests {
             import_bookmarks_from_browser_in_roots("chrome:../Profile 1", Some(&local), None)
                 .is_err()
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn universal_importers_zen_arc_ardia_compass_and_password_managers() {
+        let zen_containers = r#"{
+            "identities": [
+                { "userContextId": 1, "name": "Work", "icon": "briefcase", "color": "blue", "public": true },
+                { "userContextId": 2, "name": "Internal", "icon": "circle", "color": "red", "public": false }
+            ]
+        }"#;
+        let containers = parse_zen_containers_json(zen_containers).unwrap();
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].name, "Work");
+
+        let zen_ws = r#"{
+            "workspaces": [
+                { "uuid": "w1", "name": "Engineering", "containerTabId": 1 }
+            ]
+        }"#;
+        let workspaces = parse_zen_workspaces_json(zen_ws, &containers).unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].id, "zen-w1");
+        assert_eq!(workspaces[0].icon, "briefcase");
+
+        let arc_json = r#"{
+            "sidebar": {
+                "containers": [{
+                    "spaces": [{ "id": "sp1", "title": "Research", "customInfo": { "iconType": { "icon": "book" } } }],
+                    "items": [
+                        { "id": "folder1", "title": "Papers", "parentID": null, "childrenIds": ["tab1", "tab2"] },
+                        { "id": "tab1", "parentID": "folder1", "data": { "tab": { "savedTitle": "arXiv", "savedURL": "https://arxiv.org" } } },
+                        { "id": "tab2", "parentID": "folder1", "data": { "tab": { "savedTitle": "Bad", "savedURL": "javascript:alert(1)" } } }
+                    ]
+                }]
+            }
+        }"#;
+        let arc = parse_arc_storable_sidebar_json(arc_json).unwrap();
+        assert_eq!(arc.workspaces.len(), 1);
+        assert_eq!(arc.workspaces[0].name, "Research");
+        assert_eq!(arc.tab_folders.len(), 1);
+        assert_eq!(arc.bookmarks.len(), 1);
+        assert_eq!(arc.bookmarks[0].url, "https://arxiv.org");
+        assert_eq!(arc.bookmarks[0].folder, "Papers");
+
+        let ardia_json = r#"{
+            "spaces": [{ "id": "dev", "name": "Dev" }],
+            "bookmarks": [{ "title": "Aether", "url": "https://aether.example", "folder": "Pinned" }]
+        }"#;
+        let ardia = parse_ardia_export_json(ardia_json).unwrap();
+        assert_eq!(ardia.workspaces.len(), 1);
+        assert_eq!(ardia.bookmarks.len(), 1);
+
+        let compass_json = r#"{
+            "spaces": [{ "id": "c1", "name": "Reading" }],
+            "pinnedTabs": [{ "title": "LWN", "url": "https://lwn.net" }]
+        }"#;
+        let compass = parse_compass_export_json(compass_json).unwrap();
+        assert_eq!(compass.workspaces.len(), 1);
+        assert_eq!(compass.bookmarks.len(), 1);
+
+        let bw_json = r#"{
+            "encrypted": false,
+            "items": [{
+                "name": "GitHub",
+                "notes": "work",
+                "login": {
+                    "username": "alice",
+                    "password": "bw-json-password",
+                    "totp": "JBSWY3DPEHPK3PXP",
+                    "uris": [{ "uri": "https://github.com" }]
+                }
+            }]
+        }"#;
+        let bw_creds = parse_passwords_import(bw_json).unwrap();
+        assert_eq!(bw_creds.len(), 1);
+        assert_eq!(bw_creds[0].totp_secret.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+
+        let onepass_json = r#"{
+            "accounts": [{
+                "vaults": [{
+                    "items": [{
+                        "overview": { "title": "Linear", "url": "https://linear.app" },
+                        "details": {
+                            "loginFields": [
+                                { "designation": "username", "value": "bob@ex.com" },
+                                { "designation": "password", "value": "1p-secret" }
+                            ],
+                            "notesPlain": "team"
+                        }
+                    }]
+                }]
+            }]
+        }"#;
+        let op_creds = parse_passwords_import(onepass_json).unwrap();
+        assert_eq!(op_creds.len(), 1);
+        assert_eq!(op_creds[0].origin, "https://linear.app");
+        assert_eq!(op_creds[0].password, "1p-secret");
+
+        let keepass_csv = "\"Account\",\"Login Name\",\"Password\",\"Web Site\",\"Comments\"\n\
+            \"Router\",\"admin\",\"kp-pass\",\"https://router.example\",\"home\"";
+        let kp_csv_creds = parse_passwords_import(keepass_csv).unwrap();
+        assert_eq!(kp_csv_creds.len(), 1);
+        assert_eq!(kp_csv_creds[0].username, "admin");
+
+        let keepass_json = r#"{"root":{"groups":[{"entries":[{"title":"SSH","username":"root","password":"kp-json-pass","url":"https://ssh.example"}]}]}}"#;
+        let kp_json_creds = parse_passwords_import(keepass_json).unwrap();
+        assert_eq!(kp_json_creds.len(), 1);
+        assert_eq!(kp_json_creds[0].password, "kp-json-pass");
+    }
+
+    #[test]
+    fn imports_account_bookmarks_only_and_bak_fallbacks() {
+        let root = std::env::temp_dir().join(format!("aether-account-bm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let account_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Google", "url": "https://www.google.com" },
+                        {
+                            "type": "folder",
+                            "name": "Cloud",
+                            "children": [
+                                { "type": "url", "name": "Drive", "url": "https://drive.google.com" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        fs::write(chrome_dir.join("AccountBookmarks"), account_json).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected.len(), 1);
+        assert!(detected[0].has_bookmarks);
+        assert_eq!(detected[0].bookmark_count_estimate, 2);
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms.len(), 2);
+        assert_eq!(bms[0].url, "https://www.google.com");
+        assert_eq!(bms[0].folder, "Bookmarks Bar");
+        assert_eq!(bms[1].url, "https://drive.google.com");
+        assert_eq!(bms[1].folder, "Cloud");
+
+        // .bak fallback when primary AccountBookmarks is absent
+        fs::remove_file(chrome_dir.join("AccountBookmarks")).unwrap();
+        fs::write(chrome_dir.join("AccountBookmarks.bak"), account_json).unwrap();
+        let detected_bak = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected_bak[0].bookmark_count_estimate, 2);
+        let bms_bak = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms_bak.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merges_and_deduplicates_bookmarks_and_account_bookmarks_preserving_folders() {
+        let root = std::env::temp_dir().join(format!("aether-merge-bm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let local_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Shared", "url": "https://shared.example" },
+                        { "type": "url", "name": "Local Only", "url": "https://local.example" }
+                    ]
+                }
+            }
+        }"#;
+        let account_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Shared Duplicate", "url": "https://shared.example" },
+                        {
+                            "type": "folder",
+                            "name": "Synced Folder",
+                            "children": [
+                                { "type": "url", "name": "Account Only", "url": "https://account.example" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        fs::write(chrome_dir.join("Bookmarks"), local_json).unwrap();
+        fs::write(chrome_dir.join("AccountBookmarks"), account_json).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected.len(), 1);
+        assert!(detected[0].has_bookmarks);
+        assert_eq!(detected[0].bookmark_count_estimate, 3);
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms.len(), 3);
+        assert_eq!(bms[0].url, "https://shared.example");
+        assert_eq!(bms[0].folder, "Bookmarks Bar");
+        assert_eq!(bms[1].url, "https://local.example");
+        assert_eq!(bms[1].folder, "Bookmarks Bar");
+        assert_eq!(bms[2].url, "https://account.example");
+        assert_eq!(bms[2].folder, "Synced Folder");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_with_history_only_and_no_bookmark_files_succeeds_cleanly() {
+        let root = std::env::temp_dir().join(format!("aether-hist-only-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let webkit_ts = (1_700_000_000_000i64 + WEBKIT_TO_UNIX_EPOCH_MS) * 1_000;
+        let history_bytes = build_minimal_sqlite_fixture(
+            "urls",
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0, last_visit_time INTEGER NOT NULL)",
+            vec![(
+                1,
+                vec![
+                    SqlValue::Int(1),
+                    SqlValue::Text("https://example.org/history-only".into()),
+                    SqlValue::Text("History Only".into()),
+                    SqlValue::Int(3),
+                    SqlValue::Int(webkit_ts),
+                ],
+            )],
+        );
+        fs::write(chrome_dir.join("History"), history_bytes).unwrap();
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert!(bms.is_empty());
+
+        let opts = ImportOptions {
+            bookmarks: true,
+            history: true,
+            passwords: false,
+            passwords_csv: None,
+        };
+        let bundle = import_from_browser_in_roots("chrome", &opts, Some(&local), None);
+        assert!(
+            bundle.errors.is_empty(),
+            "unexpected errors: {:?}",
+            bundle.errors
+        );
+        assert!(bundle.bookmarks.is_empty());
+        assert_eq!(bundle.history.len(), 1);
+        assert_eq!(bundle.history[0].url, "https://example.org/history-only");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_separators_are_native_and_sqlite_temp_dir_is_cleaned_up() {
+        let root = std::env::temp_dir().join(format!("aether-sep-norm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let roaming = root.join("Roaming");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        let ff_profile = join_rel_segments(&roaming, "Mozilla/Firefox/Profiles/test.default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+        fs::create_dir_all(&ff_profile).unwrap();
+
+        let history_bytes = build_minimal_sqlite_fixture(
+            "urls",
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0, last_visit_time INTEGER NOT NULL)",
+            vec![],
+        );
+        let history_path = chrome_dir.join("History");
+        fs::write(&history_path, &history_bytes).unwrap();
+        fs::write(sidecar_path(&history_path, "-wal"), b"wal-bytes").unwrap();
+        fs::write(sidecar_path(&history_path, "-shm"), b"shm-bytes").unwrap();
+        fs::write(ff_profile.join("places.sqlite"), &history_bytes).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), Some(&roaming));
+        assert_eq!(detected.len(), 2);
+
+        #[cfg(windows)]
+        for browser in &detected {
+            assert!(
+                !browser.profile_path.contains('/'),
+                "Windows profile_path must not contain '/': {}",
+                browser.profile_path
+            );
+            assert!(
+                browser.profile_path.contains('\\'),
+                "Windows profile_path must contain '\\': {}",
+                browser.profile_path
+            );
+        }
+
+        // TempDbCopy uses a dedicated temp directory and removes it on Drop
+        let temp_copy = TempDbCopy::copy_from(&history_path).unwrap();
+        let temp_dir = temp_copy.dir.clone();
+        assert!(temp_dir.is_dir());
+        assert!(temp_copy.path.is_file());
+        assert!(temp_copy.wal_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(temp_copy.shm_path.as_ref().is_some_and(|p| p.is_file()));
+        drop(temp_copy);
+        assert!(!temp_dir.exists());
 
         let _ = fs::remove_dir_all(&root);
     }

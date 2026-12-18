@@ -7,10 +7,19 @@ members = [
   "crates/aether-tunnel",
   "crates/aether-app",
   "crates/aether-shell-native",
+  "crates/aether-platform",
+  "crates/aether-engine-api",
+  "crates/aether-engine-cef",
+  "crates/aether-pilot",
+  "crates/aether-chrome-gpui",
+  "crates/aether-sync-server",
+  "crates/aether-cli",
+  "crates/aether-platform-win",
+  "crates/aether-platform-linux",
 ]
 
 [workspace.package]
-version = "3.1.0"
+version = "4.0.0"
 edition = "2021"
 license = "MIT"
 

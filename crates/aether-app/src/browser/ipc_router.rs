@@ -157,6 +157,9 @@ impl BrowserEngine {
         if let Some(res) = self.handle_ipc_profiles(channel, args) {
             return res;
         }
+        if let Some(res) = self.handle_ipc_v4(channel, args, window) {
+            return res;
+        }
         Err(format!("Unknown IPC channel: {channel}"))
     }
 }

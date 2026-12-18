@@ -1,6 +1,6 @@
 //! Global accelerator & keyboard shortcut dispatch for `BrowserEngine`.
 
-use super::{ipc_vault, BrowserEngine};
+use super::BrowserEngine;
 use crate::webview2_hooks;
 use aether_core::models::INTERNAL_PROTOCOL;
 use serde_json::json;
@@ -32,6 +32,7 @@ impl BrowserEngine {
             "nav.reload" | "nav.hardReload" => {
                 let hard = shortcut_id == "nav.hardReload";
                 if let Some(id) = self.tab_state.active_tab_id.clone() {
+                    let _ = self.arm_reload_zoom_guard_for_tab(&id);
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         if tab.is_suspended {
                             tab.is_suspended = false;
@@ -97,41 +98,15 @@ impl BrowserEngine {
             }
             "view.zoomIn" | "view.zoomOut" | "view.zoomReset" => {
                 if let Some(id) = self.tab_state.active_tab_id.clone() {
-                    let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    if let Some(current_zoom) =
+                        self.tabs.iter().find(|t| t.id == id).map(|t| t.zoom_factor)
+                    {
                         let next = match shortcut_id {
-                            "view.zoomIn" => (tab.zoom_factor + 0.1).min(3.0),
-                            "view.zoomOut" => (tab.zoom_factor - 0.1).max(0.25),
+                            "view.zoomIn" => (current_zoom + 0.1).min(3.0),
+                            "view.zoomOut" => (current_zoom - 0.1).max(0.25),
                             _ => 1.0,
                         };
-                        let rounded = (next * 100.0).round() / 100.0;
-                        tab.zoom_factor = rounded;
-                        Some((tab.url.clone(), tab.is_private, rounded))
-                    } else {
-                        None
-                    };
-                    if let Some((url, is_private, rounded)) = tab_info {
-                        if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
-                            webview2_hooks::set_zoom_factor(wv, rounded);
-                        }
-                        let forgetful_domains = if is_private {
-                            Vec::new()
-                        } else {
-                            self.storage_lock()
-                                .settings_ref()
-                                .shield
-                                .forgetful_domains
-                                .clone()
-                        };
-                        if super::forgetful::should_persist_origin_zoom(
-                            is_private,
-                            &url,
-                            &forgetful_domains,
-                        ) {
-                            if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
-                                let _ = self.runtime.set_origin_zoom(&origin, rounded);
-                            }
-                        }
-                        self.emit_tabs_now();
+                        let _ = self.apply_explicit_tab_zoom(&id, next);
                     }
                 }
             }

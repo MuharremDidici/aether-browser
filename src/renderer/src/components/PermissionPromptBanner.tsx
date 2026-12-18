@@ -100,6 +100,10 @@ export const PermissionPromptBanner: React.FC = () => {
   if (!currentPrompt) return null;
 
   const { label, icon } = getPermissionMeta(currentPrompt.permission, t);
+  const displayLabel =
+    currentPrompt.permission === 'openExternal' && currentPrompt.targetAppName
+      ? t('permissions.openExternalApp', { app: currentPrompt.targetAppName })
+      : label;
 
   return (
     <div
@@ -132,7 +136,7 @@ export const PermissionPromptBanner: React.FC = () => {
             )}
           </div>
           <div id={descId} className="text-[11px] text-chrome-muted font-mono truncate">
-            {currentPrompt.origin} — {label}
+            {currentPrompt.origin} — {displayLabel}
           </div>
         </div>
         <button
@@ -146,8 +150,13 @@ export const PermissionPromptBanner: React.FC = () => {
         </button>
       </div>
 
-      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium">
-        <span className="truncate">{label}</span>
+      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium">
+        <span className="truncate">{displayLabel}</span>
+        {currentPrompt.permission === 'openExternal' && currentPrompt.protocolScheme && (
+          <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] shrink-0">
+            {currentPrompt.protocolScheme}://
+          </span>
+        )}
       </div>
 
       <Checkbox

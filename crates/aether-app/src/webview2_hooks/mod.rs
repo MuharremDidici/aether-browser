@@ -245,12 +245,17 @@ pub use env_manager::{
     set_webview_transparent_background, AetherWebView, ChromeWebViewSpec, CustomSchemeConfig,
     SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
 };
+#[allow(unused_imports)]
 pub use extensions::{
-    add_browser_extension, remove_browser_extension, set_browser_extension_enabled,
+    add_browser_extension, chromium_id_from_manifest_key, extract_crx_chromium_id,
+    extract_extension_archive, parse_manifest_json, remove_browser_extension,
+    remove_browser_extension_matching, select_best_extension_icon, set_browser_extension_enabled,
+    set_browser_extension_enabled_matching, BrowserExtensionInfo, ExtensionManifest,
 };
 pub use ipc_bridge::{
     fill_credentials_in_tab, format_ipc_response_json, paste_text_in_tab, post_chrome_event,
-    post_chrome_json, show_selection_translation, write_text_to_clipboard,
+    post_chrome_json, show_selection_translation, start_element_zapper, stop_element_zapper,
+    write_text_to_clipboard,
 };
 pub use navigation_gate::{
     build_aether_error_url, complete_oauth_popup, register_tab_workspace_id,
@@ -274,7 +279,7 @@ pub use theme_eco::{
     clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
     clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
     set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
-    suspend_webview,
+    suspend_webview, toggle_pip_for_tab,
 };
 
 pub(crate) fn escape_html(raw: &str) -> String {

@@ -823,7 +823,7 @@ describe('fe-pages fixes verification', () => {
     const privateTab = makeTab({ id: 'tab-p', isPrivate: true, url: 'https://secret.example/page' });
 
     const { rerender } = render(
-      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-n', settings: { aiProvider: 'ollama' } }}>
+      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-n', settings: { personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'ollama' } }}>
         <AiAssistantPanel />
       </TestWrapper>
     );
@@ -845,7 +845,7 @@ describe('fe-pages fixes verification', () => {
 
     // Switch to Private tab -> Normal chat hidden, page context checkbox hidden
     rerender(
-      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-p', settings: { aiProvider: 'ollama' } }}>
+      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-p', settings: { personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'ollama' } }}>
         <AiAssistantPanel />
       </TestWrapper>
     );
@@ -854,7 +854,7 @@ describe('fe-pages fixes verification', () => {
 
     // Switch back to Normal tab -> Normal chat restored
     rerender(
-      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-n', settings: { aiProvider: 'ollama' } }}>
+      <TestWrapper options={{ api, tabs: [normalTab, privateTab], activeTabId: 'tab-n', settings: { personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'ollama' } }}>
         <AiAssistantPanel />
       </TestWrapper>
     );
@@ -863,7 +863,7 @@ describe('fe-pages fixes verification', () => {
     // Custom provider without valid aiEndpoint blocks input/send
     cleanup();
     render(
-      <TestWrapper options={{ api, settings: { aiProvider: 'custom', aiEndpoint: '' } }}>
+      <TestWrapper options={{ api, settings: { personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'custom', aiEndpoint: '' } }}>
         <AiAssistantPanel />
       </TestWrapper>
     );

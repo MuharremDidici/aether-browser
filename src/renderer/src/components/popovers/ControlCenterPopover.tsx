@@ -18,7 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { isSplitViewShowing } from '@shared/splitView';
+import { isSplitViewShowingForTab } from '../../utils/splitView';
 import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
   useApi,
@@ -136,7 +136,7 @@ export const ControlCenterPopover: React.FC = () => {
   if (!isOpen) return null;
 
   const shieldEnabled = settings.shield.enabled;
-  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
+  const splitViewShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? null);
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const blockedCount = isInternal ? shieldStats.totalBlocked : (activeTab?.blockedCount ?? 0);
   const readerActive = readerContent !== null;
@@ -599,7 +599,9 @@ export const ControlCenterPopover: React.FC = () => {
                 if (!isInternal) {
                   void toggleReaderMode();
                 } else {
-                  const op = splitViewShowing ? api.splitView.disable() : api.splitView.enable();
+                  const op = splitViewShowing
+                    ? api.splitView.disable()
+                    : api.splitView.enable(activeTab?.id);
                   void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                 }
               }}
@@ -642,7 +644,9 @@ export const ControlCenterPopover: React.FC = () => {
               title={t('controlCenter.quickSplit')}
               onClick={() => {
                 setActivePopover('none');
-                const op = splitViewShowing ? api.splitView.disable() : api.splitView.enable();
+                const op = splitViewShowing
+                  ? api.splitView.disable()
+                  : api.splitView.enable(activeTab?.id);
                 void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
               className={`absolute top-2 right-2 w-6 h-6 rounded-[8px] inline-flex items-center justify-center transition-colors ${

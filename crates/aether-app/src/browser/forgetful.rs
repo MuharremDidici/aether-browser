@@ -989,6 +989,10 @@ mod tests {
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 1000,
         }
     }
 

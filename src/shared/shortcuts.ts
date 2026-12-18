@@ -8,6 +8,16 @@ export type ShortcutActionId =
   | 'tab.hibernateAll'
   | 'tab.visual-switcher'
   | 'tab.mute'
+  | 'tab.pinEssential'
+  | 'tab.select-1'
+  | 'tab.select-2'
+  | 'tab.select-3'
+  | 'tab.select-4'
+  | 'tab.select-5'
+  | 'tab.select-6'
+  | 'tab.select-7'
+  | 'tab.select-8'
+  | 'tab.select-9'
   | 'nav.focusOmnibox'
   | 'nav.focusSearch'
   | 'nav.reload'
@@ -18,7 +28,10 @@ export type ShortcutActionId =
   | 'nav.copy-clean-url'
   | 'view.commandPalette'
   | 'view.splitView'
+  | 'view.splitCycleLayout'
   | 'view.sidebar'
+  | 'view.compactSidebar'
+  | 'view.glance'
   | 'view.bookmarksBar'
   | 'view.verticalTabs'
   | 'view.readerMode'
@@ -40,9 +53,22 @@ export type ShortcutActionId =
   | 'tools.print'
   | 'tools.screenshot'
   | 'tools.viewSource'
+  | 'tools.globalLauncher'
   | 'privacy.privateTab'
   | 'privacy.shieldPanel'
-  | 'privacy.clear-data';
+  | 'privacy.clear-data'
+  | 'workspace.select-1'
+  | 'workspace.select-2'
+  | 'workspace.select-3'
+  | 'workspace.select-4'
+  | 'workspace.select-5'
+  | 'workspace.select-6'
+  | 'workspace.select-7'
+  | 'workspace.select-8'
+  | 'workspace.select-9'
+  | 'workspace.next'
+  | 'workspace.prev'
+  | 'workspace.lock';
 
 export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'tab.new': 'Ctrl+T',
@@ -54,6 +80,16 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'tab.hibernateAll': 'Ctrl+Shift+E',
   'tab.visual-switcher': 'Ctrl+Shift+Y',
   'tab.mute': 'Ctrl+M',
+  'tab.pinEssential': 'Alt+Shift+P',
+  'tab.select-1': 'Ctrl+1',
+  'tab.select-2': 'Ctrl+2',
+  'tab.select-3': 'Ctrl+3',
+  'tab.select-4': 'Ctrl+4',
+  'tab.select-5': 'Ctrl+5',
+  'tab.select-6': 'Ctrl+6',
+  'tab.select-7': 'Ctrl+7',
+  'tab.select-8': 'Ctrl+8',
+  'tab.select-9': 'Ctrl+9',
   'nav.focusOmnibox': 'Ctrl+L',
   'nav.focusSearch': 'Ctrl+E',
   'nav.reload': 'Ctrl+R',
@@ -64,7 +100,10 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'nav.copy-clean-url': 'Ctrl+Shift+C',
   'view.commandPalette': 'Ctrl+K',
   'view.splitView': 'Ctrl+\\',
+  'view.splitCycleLayout': 'Ctrl+Alt+\\',
   'view.sidebar': 'Ctrl+B',
+  'view.compactSidebar': 'Alt+S',
+  'view.glance': 'Alt+G',
   'view.bookmarksBar': 'Ctrl+Shift+B',
   'view.verticalTabs': 'Alt+Shift+V',
   'view.readerMode': 'Ctrl+Alt+R',
@@ -86,9 +125,22 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'tools.print': 'Ctrl+P',
   'tools.screenshot': 'Ctrl+Shift+S',
   'tools.viewSource': 'Ctrl+U',
+  'tools.globalLauncher': 'Ctrl+Shift+Space',
   'privacy.privateTab': 'Ctrl+Shift+N',
   'privacy.shieldPanel': 'Ctrl+Shift+U',
   'privacy.clear-data': 'Ctrl+Shift+Delete',
+  'workspace.select-1': 'Alt+1',
+  'workspace.select-2': 'Alt+2',
+  'workspace.select-3': 'Alt+3',
+  'workspace.select-4': 'Alt+4',
+  'workspace.select-5': 'Alt+5',
+  'workspace.select-6': 'Alt+6',
+  'workspace.select-7': 'Alt+7',
+  'workspace.select-8': 'Alt+8',
+  'workspace.select-9': 'Alt+9',
+  'workspace.next': 'Alt+Down',
+  'workspace.prev': 'Alt+Up',
+  'workspace.lock': 'Alt+L',
 };
 
 const MODIFIER_KEYS = new Set([

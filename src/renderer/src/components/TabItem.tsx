@@ -118,6 +118,7 @@ interface TabItemProps {
   groupColorHex?: string;
   islandColorHex?: string;
   workspaceColorHex?: string;
+  unifiedMode?: boolean;
   onActivate: (tabId: string) => void;
   onMultiSelect?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   onClose: (tabId: string) => void;
@@ -216,6 +217,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     groupColorHex,
     islandColorHex,
     workspaceColorHex,
+    unifiedMode = false,
     onActivate,
     onMultiSelect,
     onClose,
@@ -427,12 +429,16 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           }`}
           style={dragStyle}
         >
-          {!isActive && (groupColorHex || islandColorHex || isInSplit) && (
+          {!isActive && (groupColorHex || islandColorHex || isInSplit || (unifiedMode && workspaceColorHex)) && (
             <span
               aria-hidden="true"
+              data-tab-container-underline={unifiedMode && workspaceColorHex ? 'true' : undefined}
               className="pointer-events-none absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
               style={{
-                backgroundColor: groupColorHex || islandColorHex || 'var(--aether-accent)',
+                backgroundColor:
+                  unifiedMode && workspaceColorHex && !isInSplit
+                    ? workspaceColorHex
+                    : groupColorHex || islandColorHex || 'var(--aether-accent)',
               }}
             />
           )}
@@ -657,19 +663,22 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         }`}
         style={dragStyle}
       >
-        {!collapsed && (groupColorHex || islandColorHex || isInSplit || isActive) && (
+        {!collapsed && (groupColorHex || islandColorHex || isInSplit || isActive || (unifiedMode && workspaceColorHex)) && (
           <span
             aria-hidden="true"
+            data-tab-container-rail={unifiedMode && workspaceColorHex ? 'true' : undefined}
             className="pointer-events-none absolute left-1 top-2 bottom-2 w-[3px] rounded-full z-10"
             style={{
               backgroundColor:
-                groupColorHex ||
-                islandColorHex ||
-                (isInSplit
-                  ? 'var(--aether-accent)'
-                  : tab.isPrivate
-                    ? 'var(--aether-private-accent)'
-                    : workspaceColorHex || 'var(--aether-accent)'),
+                unifiedMode && workspaceColorHex && !isInSplit && !tab.isPrivate
+                  ? workspaceColorHex
+                  : groupColorHex ||
+                    islandColorHex ||
+                    (isInSplit
+                      ? 'var(--aether-accent)'
+                      : tab.isPrivate
+                        ? 'var(--aether-private-accent)'
+                        : workspaceColorHex || 'var(--aether-accent)'),
             }}
           />
         )}

@@ -3,8 +3,10 @@
 use super::{BrowserEngine, DetachedWindowPayload, WebViewVisualState};
 use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::layout::{compute_single_bounds, compute_split_bounds};
-use aether_core::models::{ChromeLayoutInsets, WindowState, INTERNAL_PROTOCOL};
+use aether_core::layout::compute_single_bounds;
+use aether_core::models::{ChromeLayoutInsets, SidebarStageRect, WindowState, INTERNAL_PROTOCOL};
+use aether_shell_native::compute_split_bounds_n;
+use aether_shell_native::layout::SPLIT_DIVIDER_WIDTH;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tao::dpi::PhysicalSize;
@@ -91,15 +93,8 @@ impl BrowserEngine {
 
     pub(super) fn visible_tab_ids(&self) -> Vec<String> {
         let mut visible_ids = Vec::new();
-        if self.is_split_view_showing() {
-            if let Some(ref l) = self.tab_state.split_view.left_tab_id {
-                visible_ids.push(l.clone());
-            }
-            if let Some(ref r) = self.tab_state.split_view.right_tab_id {
-                if !visible_ids.contains(r) {
-                    visible_ids.push(r.clone());
-                }
-            }
+        if self.is_split_view_visible() {
+            visible_ids = self.split_pane_tab_ids();
         } else if let Some(ref active) = self.tab_state.active_tab_id {
             visible_ids.push(active.clone());
         }
@@ -194,21 +189,21 @@ impl BrowserEngine {
         let (eff_insets, sidebar_rect) =
             self.effective_insets_and_sidebar_bounds(logical_w, logical_h);
 
-        if self.is_split_view_showing() {
-            let split = compute_split_bounds(
+        if self.is_split_view_visible() {
+            let bounds_n = compute_split_bounds_n(
                 logical_w,
                 logical_h,
                 eff_insets,
+                self.tab_state.split_view.layout,
                 self.tab_state.split_view.ratio,
-                6,
+                self.tab_state.split_view.secondary_ratio,
+                self.tab_state.split_view.cross_ratio,
+                SPLIT_DIVIDER_WIDTH as i32,
+                self.is_ui_rtl(),
             );
-            if let Some(left_id) = self.tab_state.split_view.left_tab_id.clone() {
-                self.show_tab_at_logical(&left_id, split.left, eff_scale);
-            }
-            if let Some(right_id) = self.tab_state.split_view.right_tab_id.clone() {
-                if self.tab_state.split_view.right_tab_id != self.tab_state.split_view.left_tab_id {
-                    self.show_tab_at_logical(&right_id, split.right, eff_scale);
-                }
+            let pane_ids = self.split_pane_tab_ids();
+            for (tab_id, rect) in pane_ids.iter().zip(bounds_n.panes.iter()) {
+                self.show_tab_at_logical(tab_id, *rect, eff_scale);
             }
         } else if let Some(active_id) = self.tab_state.active_tab_id.clone() {
             let bounds = compute_single_bounds(logical_w, logical_h, eff_insets);
@@ -470,12 +465,7 @@ impl BrowserEngine {
             "window:set-insets" => {
                 if let Some(arg) = args.first() {
                     if let Ok(insets) = serde_json::from_value::<ChromeLayoutInsets>(arg.clone()) {
-                        let clamped = ChromeLayoutInsets {
-                            top: insets.top.clamp(0, 400),
-                            left: insets.left.clamp(0, 500),
-                            right: insets.right.clamp(0, 700),
-                            bottom: insets.bottom.clamp(0, 400),
-                        };
+                        let clamped = clamp_chrome_insets(insets);
                         let next_radius = arg
                             .get("cornerRadius")
                             .and_then(|v| v.as_i64())
@@ -484,12 +474,7 @@ impl BrowserEngine {
                         let max_btn_rect =
                             crate::window_subclass::parse_max_button_rect(arg.get("maxButtonRect"));
                         crate::window_subclass::set_window_max_button_rect(window, max_btn_rect);
-                        if (
-                            self.insets.top,
-                            self.insets.left,
-                            self.insets.right,
-                            self.insets.bottom,
-                        ) != (clamped.top, clamped.left, clamped.right, clamped.bottom)
+                        if self.insets != clamped
                             || self.chrome.viewport_corner_radius != next_radius
                         {
                             self.insets = clamped;
@@ -539,6 +524,28 @@ impl BrowserEngine {
     }
 }
 
+pub(crate) fn clamp_sidebar_stage_rect(rect: SidebarStageRect) -> Option<SidebarStageRect> {
+    if rect.width <= 0 || rect.height <= 0 {
+        return None;
+    }
+    Some(SidebarStageRect {
+        x: rect.x.clamp(0, 16_384),
+        y: rect.y.clamp(0, 16_384),
+        width: rect.width.clamp(1, 16_384),
+        height: rect.height.clamp(1, 16_384),
+    })
+}
+
+pub(crate) fn clamp_chrome_insets(insets: ChromeLayoutInsets) -> ChromeLayoutInsets {
+    ChromeLayoutInsets {
+        top: insets.top.clamp(0, 400),
+        left: insets.left.clamp(0, 500),
+        right: insets.right.clamp(0, 900),
+        bottom: insets.bottom.clamp(0, 400),
+        sidebar_stage_rect: insets.sidebar_stage_rect.and_then(clamp_sidebar_stage_rect),
+    }
+}
+
 pub(crate) fn format_window_title(url: &str, title: &str, is_private: bool) -> String {
     let is_internal_or_blank =
         url.starts_with(INTERNAL_PROTOCOL) || title.trim().is_empty() || title == "New Tab";
@@ -580,9 +587,46 @@ pub(crate) fn should_restore_tab_focus_after_cutout(
 #[cfg(test)]
 mod tests {
     use super::{
-        format_window_title, parse_overlay_cutouts_payload, should_restore_tab_focus_after_cutout,
+        clamp_chrome_insets, format_window_title, parse_overlay_cutouts_payload,
+        should_restore_tab_focus_after_cutout,
     };
+    use aether_core::models::{ChromeLayoutInsets, SidebarStageRect};
     use serde_json::json;
+
+    #[test]
+    fn clamp_chrome_insets_preserves_valid_sidebar_stage_rect() {
+        let valid = ChromeLayoutInsets {
+            top: 40,
+            left: 60,
+            right: 708,
+            bottom: 8,
+            sidebar_stage_rect: Some(SidebarStageRect {
+                x: 600,
+                y: 84,
+                width: 635,
+                height: 700,
+            }),
+        };
+        let clamped = clamp_chrome_insets(valid);
+        assert_eq!(clamped.right, 708);
+        assert_eq!(clamped.sidebar_stage_rect, valid.sidebar_stage_rect);
+
+        let invalid = ChromeLayoutInsets {
+            top: 40,
+            left: 0,
+            right: 1200,
+            bottom: 0,
+            sidebar_stage_rect: Some(SidebarStageRect {
+                x: -10,
+                y: 50,
+                width: 0,
+                height: 200,
+            }),
+        };
+        let clamped_invalid = clamp_chrome_insets(invalid);
+        assert_eq!(clamped_invalid.right, 900);
+        assert_eq!(clamped_invalid.sidebar_stage_rect, None);
+    }
 
     #[test]
     fn window_title_distinguishes_private_windows() {

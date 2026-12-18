@@ -162,6 +162,8 @@ fn handle_tab_content_and_vault_event(
             tab_id,
             origin,
             permission,
+            protocol_scheme,
+            target_app_name,
         } => {
             if let Some(bw) = state
                 .windows
@@ -173,6 +175,8 @@ fn handle_tab_content_and_vault_event(
                     &tab_id,
                     &origin,
                     &permission,
+                    protocol_scheme.as_deref(),
+                    target_app_name.as_deref(),
                 );
             }
         }
@@ -254,6 +258,20 @@ fn handle_tab_state_and_media_event(
                 .find(|bw| bw.engine.has_tab(&tab_id))
             {
                 bw.engine.on_tab_media_state_changed(&tab_id, is_pip);
+            }
+        }
+        UserEvent::ZapperElementSelected {
+            tab_id,
+            selector,
+            stopped,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine
+                    .on_zapper_element_selected(&tab_id, selector, stopped);
             }
         }
         UserEvent::TabWindowCloseRequested(tab_id) => {
@@ -388,7 +406,7 @@ fn handle_tick_metrics_and_runtime_event(
                 .filter(|wid| state.windows.contains_key(wid))
                 .or(state.focused_window_id)
                 .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get(&wid)) {
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
                 bw.engine
                     .on_extension_installed(ipc_id, extension, manifest, include_canceled);
             }
@@ -634,6 +652,33 @@ fn handle_drag_broadcast_and_exit_event(
                         cleared_downloads,
                         download_cutoff,
                     );
+                }
+            }
+        }
+        UserEvent::ExtensionRegisteredInProfile {
+            ext_id,
+            profile_key,
+            chromium_id,
+        } => {
+            let changed_manifest =
+                state
+                    .runtime
+                    .record_extension_chromium_id(&ext_id, &profile_key, &chromium_id);
+            let current_manifest = changed_manifest
+                .clone()
+                .unwrap_or_else(|| state.runtime.get_extensions());
+            if let Some(ext) = current_manifest.get(&ext_id) {
+                if !ext.enabled {
+                    for bw in state.windows.values() {
+                        bw.engine
+                            .toggle_extension_on_profile(ext, &profile_key, false);
+                    }
+                }
+            }
+            if let Some(manifest) = changed_manifest {
+                let payload = serde_json::json!(manifest);
+                for bw in state.windows.values() {
+                    bw.engine.emit("event:extensions-updated", payload.clone());
                 }
             }
         }

@@ -72,6 +72,8 @@ export interface PermissionPromptPayload {
   tabId: string;
   origin: string;
   permission: PermissionType;
+  protocolScheme?: string;
+  targetAppName?: string;
 }
 
 export interface PermissionPromptResponsePayload {
@@ -451,6 +453,8 @@ export interface SyncStatus {
   lastSyncAt?: number | null;
   lastError?: string | null;
   syncing: boolean;
+  tier?: 'tier1-spake2' | 'tier2-byoc' | 'tier3-byos';
+  byocProvider?: 'onedrive' | 'icloud' | 'gdrive' | 'dropbox' | 's3' | 'webdav' | null;
 }
 
 export interface SyncConfigPatch {

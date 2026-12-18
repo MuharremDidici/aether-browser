@@ -409,7 +409,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           null,
           React.createElement(
             SettingsContext.Provider,
-            { value: makeSettingsValue({ aiProvider: 'custom' }) },
+            { value: makeSettingsValue({ personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'custom' }) },
             React.createElement(
               OverlayContext.Provider,
               { value: makeOverlayValue({ sidebarPanel: 'ai' }) },
@@ -668,7 +668,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
             null,
             React.createElement(
               SettingsContext.Provider,
-              { value: makeSettingsValue({ aiProvider: 'ollama' }) },
+              { value: makeSettingsValue({ personaPreset: 'ai-studio', aiPosture: 'assist', aiProvider: 'ollama' }) },
               React.createElement(
                 OverlayContext.Provider,
                 { value: makeOverlayValue({ sidebarPanel: 'ai' }) },

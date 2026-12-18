@@ -8,8 +8,11 @@ import {
   ECO_MODE_PRESETS,
   INTERNAL_NEW_TAB_URL,
   SEARCH_ENGINES,
+  isDefaultOAuthBypassUrl,
 } from '@shared/constants';
 import type {
+  AetherModManifest,
+  AiPosture,
   AiStreamChunkPayload,
   AiStreamDonePayload,
   AppInstallStatus,
@@ -18,6 +21,8 @@ import type {
   BrowserSettings,
   BrowserSnapshot,
   BrowserProfile,
+  ByocProvider,
+  CheckpointChallenge,
   ClosedTabEntry,
   DownloadItem,
   EcoMode,
@@ -25,13 +30,19 @@ import type {
   ExtensionInstallResult,
   ExtensionsManifest,
   FilterListsStatus,
+  GlanceState,
   HistoryEntry,
   ImportOptions,
   ImportResult,
   InstalledExtension,
+  MemoryFact,
   OmniboxSuggestion,
+  PilotBoostResult,
+  PilotStatus,
+  PilotTidyResult,
   ProfileSwitchResult,
   ProfilesManifest,
+  PwaManifestSummary,
   ReadingListItem,
   ResourceLimiterConfig,
   ScreenshotClip,
@@ -40,13 +51,24 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteEventPayload,
+  SpaceRouteTestResult,
+  SpaceRoutingRule,
+  SplitLayoutPreset,
+  SplitPaneSlot,
   SplitViewState,
+  SyncPairingResult,
+  SyncTier,
   SystemMetrics,
   Tab,
+  TabFolder,
   TabGroup,
   TabGroupColor,
   TabMetricsDeltaMap,
+  TabPinTier,
   ThemeMode,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   WindowState,
   Workspace,
 } from '@shared/types';
@@ -234,6 +256,20 @@ export function createPreviewFallbackAPI(): AetherAPI {
   let workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
   let activeWorkspaceId = workspaces[0]?.id ?? 'ws-default';
   let tabGroups: TabGroup[] = [];
+  let tabFolders: TabFolder[] = [];
+  let glanceState: GlanceState = {
+    open: false,
+    url: null,
+    title: null,
+    sourceTabId: null,
+    workspaceId: null,
+    loading: false,
+  };
+  let modsList: AetherModManifest[] = [];
+  let installedPwas: PwaManifestSummary[] = [];
+  let pilotPosture: AiPosture = settings.aiPosture ?? 'pure';
+  let pendingCheckpoint: CheckpointChallenge | null = null;
+  let pilotMemories: MemoryFact[] = [];
   let closedTabs: ClosedTabEntry[] = [];
   let tabs: Tab[] = [
     {
@@ -457,8 +493,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
   const listeners = {
     tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void>(),
     groups: new Set<(g: TabGroup[]) => void>(),
+    folders: new Set<(f: TabFolder[]) => void>(),
     workspaces: new Set<(p: { workspaces: Workspace[]; activeWorkspaceId: string }) => void>(),
     split: new Set<(s: SplitViewState) => void>(),
+    glance: new Set<(g: GlanceState) => void>(),
+    mods: new Set<(m: AetherModManifest[]) => void>(),
+    pwaApps: new Set<(apps: PwaManifestSummary[]) => void>(),
+    spaceRouted: new Set<(p: SpaceRouteEventPayload) => void>(),
+    spaceRoutePrompt: new Set<(p: SpaceRouteEventPayload) => void>(),
+    pilotCheckpoint: new Set<(c: CheckpointChallenge | null) => void>(),
+    pilotStatus: new Set<(s: PilotStatus) => void>(),
     window: new Set<(s: WindowState) => void>(),
     settings: new Set<(s: BrowserSettings) => void>(),
     metrics: new Set<(m: SystemMetrics) => void>(),
@@ -476,6 +520,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
     aiStreamChunk: new Set<(p: AiStreamChunkPayload) => void>(),
     aiStreamDone: new Set<(p: AiStreamDonePayload) => void>(),
     syncStatus: new Set<(s: SyncStatus) => void>(),
+    openCommandPalette: new Set<(p?: { source?: string }) => void>(),
+    zapperSelected: new Set<
+      (p: {
+        tabId: string;
+        origin: string;
+        selector: string;
+        stopped?: boolean;
+        config?: SiteBoostConfig;
+      }) => void
+    >(),
   };
   let syncStatus: SyncStatus = {
     configured: false,
@@ -510,9 +564,24 @@ export function createPreviewFallbackAPI(): AetherAPI {
   const emitTabs = () =>
     listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId, activeWorkspaceId }));
   const emitGroups = () => listeners.groups.forEach((cb) => cb([...tabGroups]));
+  const emitFolders = () => listeners.folders.forEach((cb) => cb([...tabFolders]));
   const emitWorkspaces = () =>
     listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
   const emitSplit = () => listeners.split.forEach((cb) => cb({ ...splitView }));
+  const emitGlance = () => listeners.glance.forEach((cb) => cb({ ...glanceState }));
+  const emitMods = () => listeners.mods.forEach((cb) => cb([...modsList]));
+  const emitPwaApps = () => listeners.pwaApps.forEach((cb) => cb([...installedPwas]));
+  const getPilotStatusSnapshot = (): PilotStatus => ({
+    posture: pilotPosture,
+    dormant: pilotPosture === 'pure',
+    activeSubprocessCount: 0,
+    activeExpeditions: 0,
+    pendingCheckpoint,
+  });
+  const emitPilotStatus = () => {
+    const snap = getPilotStatusSnapshot();
+    listeners.pilotStatus.forEach((cb) => cb(snap));
+  };
   const emitSettings = () => listeners.settings.forEach((cb) => cb({ ...settings }));
   const emitTunnelStatus = () =>
     listeners.tunnelStatus.forEach((cb) => cb({ ...tunnelStatus }));
@@ -739,6 +808,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
               helloEnabled: vaultInitialized && vaultHelloEnabled,
             },
           },
+          tabFolders: [...tabFolders],
+          glance: { ...glanceState },
+          lockedWorkspaceIds: workspaces
+            .filter((w) => w.lockedByBiometric)
+            .map((w) => w.id),
         };
       },
       async getInstallStatus(): Promise<AppInstallStatus> {
@@ -1154,6 +1228,72 @@ export function createPreviewFallbackAPI(): AetherAPI {
         if (!t || !/^https?:\/\//i.test(t.url)) return;
         await this.create({ url: `view-source:${t.url}`, workspaceId: t.workspaceId, activate: true });
       },
+      async archiveToday(olderThanHours = settings.todayAutoArchiveHours ?? 24) {
+        const cutoffMs = Date.now() - Math.max(1, olderThanHours) * 3_600_000;
+        const toArchive = tabs.filter(
+          (t) =>
+            !t.isPinned &&
+            (!t.pinTier || t.pinTier === 'none') &&
+            t.id !== activeTabId &&
+            (t.lastTouchedAt ?? t.lastActiveAt) <= cutoffMs
+        );
+        if (toArchive.length === 0) return 0;
+        const archiveIds = new Set(toArchive.map((t) => t.id));
+        closedTabs = [
+          ...toArchive
+            .filter((t) => !t.isPrivate)
+            .map((t) => ({
+              url: t.url,
+              title: t.title,
+              favicon: t.favicon,
+              workspaceId: t.workspaceId,
+              groupId: t.groupId,
+              isPinned: t.isPinned,
+              closedAt: Date.now(),
+            })),
+          ...closedTabs,
+        ].slice(0, 50);
+        tabs = tabs.filter((t) => !archiveIds.has(t.id));
+        emitTabs();
+        return toArchive.length;
+      },
+      async setPinTier(tabId: string, pinTier: TabPinTier, essentialContainerId?: string) {
+        tabs = tabs.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                pinTier,
+                isPinned: pinTier !== 'none',
+                ...(essentialContainerId !== undefined ? { essentialContainerId } : {}),
+              }
+            : t
+        );
+        emitTabs();
+        return tabs.find((t) => t.id === tabId) ?? null;
+      },
+      async setFolder(tabId: string, folderId: string | null) {
+        const normalized = folderId && folderId.trim() ? folderId.trim() : null;
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, folderId: normalized } : t));
+        emitTabs();
+        return tabs.find((t) => t.id === tabId) ?? null;
+      },
+    },
+    folders: {
+      async upsert(folder: TabFolder) {
+        const exists = tabFolders.some((f) => f.id === folder.id);
+        tabFolders = exists
+          ? tabFolders.map((f) => (f.id === folder.id ? { ...folder } : f))
+          : [...tabFolders, { ...folder }];
+        emitFolders();
+        return [...tabFolders];
+      },
+      async delete(folderId: string) {
+        tabFolders = tabFolders.filter((f) => f.id !== folderId && f.parentFolderId !== folderId);
+        tabs = tabs.map((t) => (t.folderId === folderId ? { ...t, folderId: null } : t));
+        emitFolders();
+        emitTabs();
+        return [...tabFolders];
+      },
     },
     zoom: {
       async get(origin: string) {
@@ -1282,15 +1422,100 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitWorkspaces();
         emitTabs();
       },
+      async setRoutingRules(workspaceId: string, rules: SpaceRoutingRule[]) {
+        workspaces = workspaces.map((w) =>
+          w.id === workspaceId ? { ...w, routingRules: [...rules] } : w
+        );
+        emitWorkspaces();
+        return workspaces.find((w) => w.id === workspaceId) ?? null;
+      },
+      async testRoute(
+        url: string,
+        currentWorkspaceId = activeWorkspaceId,
+        openerTabId?: string | null
+      ): Promise<SpaceRouteTestResult> {
+        const allRules = workspaces.flatMap((w) => w.routingRules ?? []).filter((r) => r.enabled);
+        let matched: SpaceRoutingRule | undefined;
+        try {
+          const parsed = new URL(url.trim());
+          const host = parsed.hostname.toLowerCase();
+          matched = allRules.find((r) => {
+            const pat = r.pattern.trim().toLowerCase();
+            if (!pat) return false;
+            if (r.matchType === 'domain') {
+              return pat.startsWith('*.')
+                ? host.endsWith(pat.slice(1))
+                : host === pat || host.endsWith(`.${pat}`);
+            }
+            if (r.matchType === 'glob') {
+              const regexSrc = pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+              return new RegExp(`^${regexSrc}$`, 'i').test(url);
+            }
+            try {
+              return new RegExp(r.pattern, 'i').test(url);
+            } catch {
+              return false;
+            }
+          });
+        } catch {
+          return { action: 'no-match' };
+        }
+        if (openerTabId && isDefaultOAuthBypassUrl(url)) {
+          return {
+            action: 'bypassed-oauth',
+            ruleId: matched?.id,
+            targetWorkspaceId: matched?.targetWorkspaceId,
+            reason: 'oauth-sso-guard',
+          };
+        }
+        if (!matched) return { action: 'no-match' };
+        if (matched.targetWorkspaceId === currentWorkspaceId) {
+          return {
+            action: 'already-in-target',
+            ruleId: matched.id,
+            targetWorkspaceId: matched.targetWorkspaceId,
+          };
+        }
+        return {
+          action: 'route',
+          ruleId: matched.id,
+          targetWorkspaceId: matched.targetWorkspaceId,
+          behavior: matched.behavior,
+          matchType: matched.matchType,
+        };
+      },
+      async lock(workspaceId: string) {
+        workspaces = workspaces.map((w) =>
+          w.id === workspaceId ? { ...w, lockedByBiometric: true } : w
+        );
+        emitWorkspaces();
+        return { ok: true, locked: true };
+      },
+      async unlock(workspaceId: string) {
+        workspaces = workspaces.map((w) =>
+          w.id === workspaceId ? { ...w, lockedByBiometric: false } : w
+        );
+        emitWorkspaces();
+        return { ok: true, locked: false };
+      },
     },
     splitView: {
       async enable(leftTabId?: string, rightTabId?: string) {
+        const left = leftTabId ?? activeTabId;
+        const right = rightTabId ?? tabs.find((t) => t.id !== left)?.id ?? left;
         splitView = {
+          ...splitView,
           enabled: true,
-          leftTabId: leftTabId ?? activeTabId,
-          rightTabId: rightTabId ?? tabs.find((t) => t.id !== activeTabId)?.id ?? activeTabId,
+          leftTabId: left,
+          rightTabId: right,
           activePane: 'left',
           ratio: 0.5,
+          layout: splitView.layout ?? 'cols-2',
+          panes: [
+            { tabId: left, workspaceId: tabs.find((t) => t.id === left)?.workspaceId ?? null },
+            { tabId: right, workspaceId: tabs.find((t) => t.id === right)?.workspaceId ?? null },
+          ],
+          activePaneIndex: 0,
         };
         emitSplit();
         return splitView;
@@ -1302,6 +1527,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
           rightTabId: null,
           activePane: 'left',
           ratio: 0.5,
+          layout: 'cols-2',
+          panes: [],
+          activePaneIndex: 0,
+          secondaryRatio: 0.5,
+          crossRatio: 0.5,
         };
         emitSplit();
         return splitView;
@@ -1321,72 +1551,117 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return splitView;
       },
       async setActivePane(pane: 'left' | 'right') {
-        splitView = { ...splitView, activePane: pane };
+        splitView = {
+          ...splitView,
+          activePane: pane,
+          activePaneIndex: pane === 'right' ? 1 : 0,
+        };
         emitSplit();
         return splitView;
       },
-      async setPaneTab(pane: 'left' | 'right', tabId: string) {
-        if (!splitView.enabled) {
-          throw new Error('Split view is not enabled');
-        }
-        if (pane !== 'left' && pane !== 'right') {
-          throw new Error('Invalid split pane');
-        }
-        const leftId = splitView.leftTabId;
-        const rightId = splitView.rightTabId;
-        if (!leftId || !rightId) {
-          throw new Error('Split view panes are not initialized');
-        }
-        const targetTab = tabs.find((t) => t.id === tabId);
-        if (!targetTab) {
-          throw new Error('Tab not found');
-        }
-
-        const currentInPane = pane === 'left' ? leftId : rightId;
-        const oppositeInPane = pane === 'left' ? rightId : leftId;
-
-        if (currentInPane === tabId) {
-          splitView = { ...splitView, activePane: pane };
-        } else if (oppositeInPane === tabId) {
-          splitView = {
-            ...splitView,
-            leftTabId: rightId,
-            rightTabId: leftId,
-            activePane: pane,
-          };
-        } else {
-          const otherTab = tabs.find((t) => t.id === oppositeInPane);
-          if (
-            !otherTab ||
-            otherTab.workspaceId !== targetTab.workspaceId ||
-            Boolean(otherTab.isPrivate) !== Boolean(targetTab.isPrivate)
-          ) {
-            throw new Error('Tab cannot be paired with the other split pane');
-          }
-          splitView = {
-            ...splitView,
-            leftTabId: pane === 'left' ? tabId : leftId,
-            rightTabId: pane === 'right' ? tabId : rightId,
-            activePane: pane,
-          };
-        }
-
-        const now = Date.now();
-        const wakeIds = new Set(
-          [splitView.leftTabId, splitView.rightTabId].filter((id): id is string => Boolean(id))
-        );
-        tabs = tabs.map((t) => {
-          if (t.id === tabId) {
-            return { ...t, isHibernated: false, lastActiveAt: now };
-          }
-          if (wakeIds.has(t.id) && t.isHibernated) {
-            return { ...t, isHibernated: false };
-          }
-          return t;
-        });
-        activeTabId = tabId;
+      async setLayout(layout: SplitLayoutPreset) {
+        splitView = { ...splitView, enabled: true, layout };
         emitSplit();
+        return splitView;
+      },
+      async setPanes(panes: SplitPaneSlot[]) {
+        splitView = {
+          ...splitView,
+          enabled: panes.length >= 2,
+          panes: [...panes],
+          leftTabId: panes[0]?.tabId ?? splitView.leftTabId,
+          rightTabId: panes[1]?.tabId ?? splitView.rightTabId,
+        };
+        emitSplit();
+        return splitView;
+      },
+      async setRatios(ratios: { ratio?: number; secondaryRatio?: number; crossRatio?: number }) {
+        splitView = {
+          ...splitView,
+          ...(ratios.ratio !== undefined ? { ratio: clamp(ratios.ratio, 0.2, 0.8) } : {}),
+          ...(ratios.secondaryRatio !== undefined
+            ? { secondaryRatio: clamp(ratios.secondaryRatio, 0.2, 0.8) }
+            : {}),
+          ...(ratios.crossRatio !== undefined
+            ? { crossRatio: clamp(ratios.crossRatio, 0.2, 0.8) }
+            : {}),
+        };
+        emitSplit();
+        return splitView;
+      },
+    },
+    glance: {
+      async open(url: string, sourceTabId?: string | null) {
+        glanceState = {
+          open: true,
+          url: resolveNavigationTarget(url, settings),
+          title: previewTitleForUrl(url),
+          sourceTabId: sourceTabId ?? activeTabId,
+          workspaceId: activeWorkspaceId,
+          loading: false,
+        };
+        emitGlance();
+        return { ...glanceState };
+      },
+      async close() {
+        glanceState = {
+          open: false,
+          url: null,
+          title: null,
+          sourceTabId: null,
+          workspaceId: null,
+          loading: false,
+        };
+        emitGlance();
+        return { ...glanceState };
+      },
+      async promoteToTab() {
+        if (!glanceState.open || !glanceState.url) return null;
+        const targetUrl = glanceState.url;
+        const wsId = glanceState.workspaceId ?? activeWorkspaceId;
+        const ws = workspaces.find((w) => w.id === wsId);
+        const created: Tab = {
+          id: nextId('tab'),
+          url: targetUrl,
+          title: glanceState.title ?? previewTitleForUrl(targetUrl),
+          favicon: '',
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+          isPinned: false,
+          isMuted: false,
+          isAudible: false,
+          isHibernated: false,
+          groupId: null,
+          workspaceId: wsId,
+          memoryKB: 24000,
+          cpuPercent: 0.1,
+          lastActiveAt: Date.now(),
+          isPrivate: ws?.isPrivate ?? false,
+          zoomFactor: 1,
+        };
+        tabs = [...tabs, created];
+        activeTabId = created.id;
+        glanceState = { open: false, url: null, title: null, sourceTabId: null, loading: false };
+        emitGlance();
         emitTabs();
+        return created;
+      },
+      async promoteToSplit() {
+        const sourceId = glanceState.sourceTabId ?? activeTabId;
+        const promoted = await this.promoteToTab();
+        if (promoted) {
+          splitView = {
+            ...splitView,
+            enabled: true,
+            leftTabId: sourceId ?? promoted.id,
+            rightTabId: promoted.id,
+            activePane: 'right',
+            ratio: 0.5,
+            layout: 'cols-2',
+          };
+          emitSplit();
+        }
         return { ...splitView };
       },
     },
@@ -2409,6 +2684,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         return { ok: true, kind: payload.kind };
       },
+      async passkeysList(_rpId?: string): Promise<VaultPasskeySummary[]> {
+        return [];
+      },
+      async sshList(_workspaceId?: string): Promise<VaultSshKeySummary[]> {
+        return [];
+      },
     },
     extensions: {
       async list(): Promise<ExtensionsManifest> {
@@ -2474,6 +2755,13 @@ export function createPreviewFallbackAPI(): AetherAPI {
           throw new Error(`Extension not found: ${id}`);
         }
         extensionsList = extensionsList.filter((e) => e.id !== id);
+        emitExtensions();
+        return { extensions: extensionsList.map((e) => ({ ...e })) };
+      },
+      async pin(id: string, pinned: boolean): Promise<ExtensionsManifest> {
+        extensionsList = extensionsList.map((e) =>
+          e.id === id ? { ...e, pinnedToToolbar: pinned } : e
+        );
         emitExtensions();
         return { extensions: extensionsList.map((e) => ({ ...e })) };
       },
@@ -2668,6 +2956,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
       },
       async apply() {},
+      async startZapper() {
+        return { ok: true, active: true };
+      },
+      async stopZapper() {
+        return { ok: true, active: false };
+      },
     },
     readingList: {
       async list() {
@@ -2889,50 +3183,70 @@ export function createPreviewFallbackAPI(): AetherAPI {
         };
       },
     },
-    media: {
-      async list() {
-        return tabs
-          .filter((t) => t.isAudible || t.isMuted)
-          .map((t) => ({
-            tabId: t.id,
-            title: t.title,
-            url: t.url,
-            favicon: t.favicon,
-            isAudible: t.isAudible,
-            isMuted: t.isMuted,
-            isPaused: Boolean(t.mediaPaused),
-            workspaceId: t.workspaceId,
-          }));
-      },
-      async control(tabId, action) {
-        const exists = tabs.some((t) => t.id === tabId);
-        if (!exists) return { ok: false };
-        if (action === 'mute' || action === 'unmute') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
-          );
-          emitTabs();
-        } else if (action === 'play') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, mediaPaused: false, isAudible: true } : t
-          );
-          emitTabs();
-        } else if (action === 'pause') {
-          tabs = tabs.map((t) =>
-            t.id === tabId ? { ...t, mediaPaused: true, isAudible: false } : t
-          );
-          emitTabs();
-        } else if (action === 'toggle') {
-          tabs = tabs.map((t) => {
-            if (t.id !== tabId) return t;
-            const nextPaused = !t.mediaPaused;
-            return { ...t, mediaPaused: nextPaused, isAudible: !nextPaused };
-          });
-          emitTabs();
-        }
-        return { ok: true };
-      },
-    },
+    media: (() => {
+      const mediaApi: AetherAPI['media'] = {
+        async list() {
+          return tabs
+            .filter((t) => t.isAudible || t.isMuted)
+            .map((t) => ({
+              tabId: t.id,
+              title: t.title,
+              url: t.url,
+              favicon: t.favicon,
+              isAudible: t.isAudible,
+              isMuted: t.isMuted,
+              isPaused: Boolean(t.mediaPaused),
+              workspaceId: t.workspaceId,
+            }));
+        },
+        async control(tabId, action) {
+          const exists = tabs.some((t) => t.id === tabId);
+          if (!exists) return { ok: false };
+          if (action === 'mute' || action === 'unmute') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
+            );
+            emitTabs();
+          } else if (action === 'play') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, mediaPaused: false, isAudible: true } : t
+            );
+            emitTabs();
+          } else if (action === 'pause') {
+            tabs = tabs.map((t) =>
+              t.id === tabId ? { ...t, mediaPaused: true, isAudible: false } : t
+            );
+            emitTabs();
+          } else if (action === 'toggle') {
+            tabs = tabs.map((t) => {
+              if (t.id !== tabId) return t;
+              const nextPaused = !t.mediaPaused;
+              return { ...t, mediaPaused: nextPaused, isAudible: !nextPaused };
+            });
+            emitTabs();
+          }
+          return { ok: true };
+        },
+        async redockPip(tabId) {
+          await mediaApi.control(tabId, 'pip');
+          const target = tabs.find((t) => t.id === tabId);
+          if (target) {
+            if (target.workspaceId && target.workspaceId !== activeWorkspaceId) {
+              activeWorkspaceId = target.workspaceId;
+              emitWorkspaces();
+            }
+            activeTabId = target.id;
+            emitTabs();
+          }
+          return {
+            ok: Boolean(target),
+            tabId,
+            workspaceId: target?.workspaceId,
+          };
+        },
+      };
+      return mediaApi;
+    })(),
     ai: {
       async chat(messages, options, draftConfig) {
         const last = messages[messages.length - 1]?.content ?? '';
@@ -3395,6 +3709,274 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitSyncStatus();
         return { ...syncStatus };
       },
+      async createPairing(): Promise<SyncPairingResult> {
+        return {
+          ok: true,
+          code: 'AE7H9R',
+          expiresAt: Date.now() + 300_000,
+        };
+      },
+      async joinPairing(code: string) {
+        const clean = code.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+        if (clean.length !== 6) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Invalid 6-character pairing code',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          configured: true,
+          tier: syncStatus.tier ?? 'tier1-spake2',
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: { bookmarks: bookmarks.length, settings: 1, workspaces: 1, readingList: 0 },
+          status: { ...syncStatus },
+        };
+      },
+      async setTier(
+        tier: SyncTier,
+        config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+      ) {
+        syncStatus = {
+          ...syncStatus,
+          tier,
+          byocProvider: tier === 'tier2-byoc' ? (config?.byocProvider ?? 'onedrive') : null,
+          ...(config?.byocPath !== undefined ? { byocPath: config.byocPath } : {}),
+          ...(config?.endpointUrl !== undefined ? { endpointUrl: config.endpointUrl } : {}),
+        } as SyncStatus;
+        emitSyncStatus();
+        return { ...syncStatus };
+      },
+      async byocPickFolder(initialDir?: string): Promise<FolderPickResult> {
+        const chosen = initialDir?.trim() || 'C:\\Users\\Demo\\OneDrive\\Apps\\Aether';
+        syncStatus = {
+          ...syncStatus,
+          tier: 'tier2-byoc',
+          byocPath: chosen,
+        } as SyncStatus;
+        emitSyncStatus();
+        return { canceled: false, path: chosen };
+      },
+      async byocSyncNow(folderPath?: string) {
+        const resolved =
+          folderPath?.trim() ||
+          ((syncStatus as SyncStatus & { byocPath?: string }).byocPath ?? '');
+        if (!resolved) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'No BYOC sync folder configured. Choose a folder first.',
+            status: { ...syncStatus },
+          };
+        }
+        if (!syncStatus.configured) {
+          return {
+            ok: false,
+            revision: syncStatus.revision,
+            mergedCounts: { bookmarks: 0, settings: 0, workspaces: 0, readingList: 0 },
+            error: 'Configure a Sync Passphrase or Recovery Code first.',
+            status: { ...syncStatus },
+          };
+        }
+        syncStatus = {
+          ...syncStatus,
+          tier: 'tier2-byoc',
+          revision: syncStatus.revision + 1,
+          lastSyncAt: Date.now(),
+          lastError: null,
+        };
+        emitSyncStatus();
+        return {
+          ok: true,
+          revision: syncStatus.revision,
+          mergedCounts: { bookmarks: bookmarks.length, settings: 0, workspaces: 0, readingList: 0 },
+          filePath: resolved,
+          deltasPulled: 0,
+          deltaPushed: 'AetherSyncV2/deltas/preview-device-1/0001.delta.enc',
+          checkpointApplied: null,
+          status: { ...syncStatus },
+        };
+      },
+    },
+    pilot: {
+      async setPosture(posture: AiPosture) {
+        pilotPosture = posture;
+        settings = { ...settings, aiPosture: posture };
+        if (posture === 'pure') {
+          pendingCheckpoint = null;
+        }
+        emitSettings();
+        emitPilotStatus();
+        return getPilotStatusSnapshot();
+      },
+      async getStatus() {
+        return getPilotStatusSnapshot();
+      },
+      async checkpointApprove(challengeId: string) {
+        if (pendingCheckpoint?.id !== challengeId) return { ok: false };
+        pendingCheckpoint = null;
+        listeners.pilotCheckpoint.forEach((cb) => cb(null));
+        emitPilotStatus();
+        return { ok: true };
+      },
+      async checkpointReject(challengeId: string) {
+        if (pendingCheckpoint?.id !== challengeId) return { ok: false };
+        pendingCheckpoint = null;
+        listeners.pilotCheckpoint.forEach((cb) => cb(null));
+        emitPilotStatus();
+        return { ok: true };
+      },
+      async tidyTabs(workspaceId = activeWorkspaceId): Promise<PilotTidyResult> {
+        const wsTabs = tabs.filter((t) => t.workspaceId === workspaceId && !t.isPrivate);
+        const byDomain = new Map<string, string[]>();
+        for (const t of wsTabs) {
+          const host = getHostname(t.url) || 'General';
+          const list = byDomain.get(host) ?? [];
+          list.push(t.id);
+          byDomain.set(host, list);
+        }
+        const colors: TabGroupColor[] = ['indigo', 'emerald', 'cyan', 'amber', 'violet'];
+        let i = 0;
+        const groups = Array.from(byDomain.entries())
+          .filter(([, ids]) => ids.length >= 2)
+          .map(([name, tabIds]) => ({
+            name,
+            color: colors[i++ % colors.length] ?? 'indigo',
+            tabIds,
+          }));
+        return { ok: true, groups };
+      },
+      async generateBoost(origin: string, prompt: string): Promise<PilotBoostResult> {
+        return {
+          ok: true,
+          origin,
+          css: `/* Generated boost for ${prompt.slice(0, 48)} */\nbody { line-height: 1.65; }`,
+        };
+      },
+      async memoryList(query?: string) {
+        const q = query?.trim().toLowerCase() ?? '';
+        if (!q) return [...pilotMemories];
+        return pilotMemories.filter(
+          (f) =>
+            f.key.toLowerCase().includes(q) ||
+            f.value.toLowerCase().includes(q) ||
+            f.tags.some((t) => t.toLowerCase().includes(q))
+        );
+      },
+      async memoryUpsert(fact) {
+        const now = Math.floor(Date.now() / 1000);
+        const existing = fact.id ? pilotMemories.find((m) => m.id === fact.id) : undefined;
+        if (existing) {
+          const updated: MemoryFact = {
+            ...existing,
+            key: fact.key.trim(),
+            value: fact.value.trim(),
+            tags: fact.tags ?? existing.tags,
+            userVerified: true,
+            updatedAtUnix: now,
+          };
+          pilotMemories = pilotMemories.map((m) => (m.id === updated.id ? updated : m));
+          return updated;
+        }
+        const created: MemoryFact = {
+          id: nextId('mem'),
+          key: fact.key.trim(),
+          value: fact.value.trim(),
+          sourceOrigin: fact.sourceOrigin ?? null,
+          tags: fact.tags ?? [],
+          userVerified: fact.userVerified ?? true,
+          createdAtUnix: now,
+          updatedAtUnix: now,
+        };
+        pilotMemories = [...pilotMemories, created];
+        return created;
+      },
+      async memoryDelete(id: string) {
+        const before = pilotMemories.length;
+        pilotMemories = pilotMemories.filter((m) => m.id !== id);
+        return pilotMemories.length < before;
+      },
+    },
+    pwa: {
+      async inspectManifest(url: string): Promise<PwaManifestSummary | null> {
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+          return {
+            appId: `pwa-${parsed.hostname.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`,
+            manifestUrl: `${parsed.origin}/manifest.webmanifest`,
+            startUrl: parsed.origin,
+            scope: `${parsed.origin}/`,
+            name: parsed.hostname,
+            display: 'standalone',
+            windowControlsOverlay: false,
+            workspaceId: activeWorkspaceId,
+          };
+        } catch {
+          return null;
+        }
+      },
+      async installApp(
+        manifestUrlOrSummary: string | PwaManifestSummary,
+        workspaceId = activeWorkspaceId
+      ): Promise<PwaManifestSummary> {
+        let app: PwaManifestSummary;
+        if (typeof manifestUrlOrSummary !== 'string') {
+          app = {
+            ...manifestUrlOrSummary,
+            workspaceId,
+            installedAt: Date.now(),
+          };
+        } else {
+          const inspected = await this.inspectManifest(manifestUrlOrSummary);
+          if (!inspected) {
+            throw new Error('Invalid PWA manifest URL');
+          }
+          app = { ...inspected, workspaceId, installedAt: Date.now() };
+        }
+        installedPwas = [...installedPwas.filter((a) => a.appId !== app.appId), app];
+        emitPwaApps();
+        return app;
+      },
+    },
+    mods: {
+      async list() {
+        return [...modsList];
+      },
+      async save(mod: AetherModManifest) {
+        const exists = modsList.some((m) => m.id === mod.id);
+        modsList = exists
+          ? modsList.map((m) => (m.id === mod.id ? { ...mod } : m))
+          : [...modsList, { ...mod }];
+        settings = { ...settings, aetherMods: [...modsList] };
+        emitMods();
+        emitSettings();
+        return [...modsList];
+      },
+      async toggle(id: string, enabled: boolean) {
+        modsList = modsList.map((m) => (m.id === id ? { ...m, enabled } : m));
+        settings = { ...settings, aetherMods: [...modsList] };
+        emitMods();
+        emitSettings();
+        return [...modsList];
+      },
+      async remove(id: string) {
+        modsList = modsList.filter((m) => m.id !== id);
+        settings = { ...settings, aetherMods: [...modsList] };
+        emitMods();
+        emitSettings();
+        return [...modsList];
+      },
     },
     on: {
       tabsUpdated(cb) {
@@ -3440,6 +4022,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
       shieldBlockedRequest: noopUnsub,
       findInPageResult: noopUnsub,
       shortcutTriggered: noopUnsub,
+      openCommandPalette(cb) {
+        listeners.openCommandPalette.add(cb);
+        return () => listeners.openCommandPalette.delete(cb);
+      },
+      zapperSelected(cb) {
+        listeners.zapperSelected.add(cb);
+        return () => listeners.zapperSelected.delete(cb);
+      },
       statusBarText: noopUnsub,
       dismissOverlays: noopUnsub,
       translateState: noopUnsub,
@@ -3492,6 +4082,38 @@ export function createPreviewFallbackAPI(): AetherAPI {
       syncStatusUpdated(cb) {
         listeners.syncStatus.add(cb);
         return () => listeners.syncStatus.delete(cb);
+      },
+      glanceUpdated(cb) {
+        listeners.glance.add(cb);
+        return () => listeners.glance.delete(cb);
+      },
+      foldersUpdated(cb) {
+        listeners.folders.add(cb);
+        return () => listeners.folders.delete(cb);
+      },
+      modsUpdated(cb) {
+        listeners.mods.add(cb);
+        return () => listeners.mods.delete(cb);
+      },
+      pilotCheckpoint(cb) {
+        listeners.pilotCheckpoint.add(cb);
+        return () => listeners.pilotCheckpoint.delete(cb);
+      },
+      pilotStatusUpdated(cb) {
+        listeners.pilotStatus.add(cb);
+        return () => listeners.pilotStatus.delete(cb);
+      },
+      pwaAppsUpdated(cb) {
+        listeners.pwaApps.add(cb);
+        return () => listeners.pwaApps.delete(cb);
+      },
+      spaceRouted(cb) {
+        listeners.spaceRouted.add(cb);
+        return () => listeners.spaceRouted.delete(cb);
+      },
+      spaceRoutePrompt(cb) {
+        listeners.spaceRoutePrompt.add(cb);
+        return () => listeners.spaceRoutePrompt.delete(cb);
       },
     },
   };

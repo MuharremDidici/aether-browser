@@ -6,6 +6,7 @@ pub(super) use super::tab_ops::prepare_adopted_live_tab;
 pub(super) use super::tab_ops::select_next_tab_in_workspace;
 use super::tab_ops::{
     close_tabs_to_right_in_list, compute_tab_insert_index, internal_page_default_title,
+    prune_tab_activation_history, record_tab_activation_in_history, select_next_tab_on_close,
     stamp_outgoing_active_tab,
 };
 use super::{ipc_vault, BrowserEngine};
@@ -204,6 +205,10 @@ impl BrowserEngine {
             blocked_count: None,
             island_id,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now_millis(),
         };
 
         let insert_idx =
@@ -219,6 +224,12 @@ impl BrowserEngine {
             }
             if let Some(ref prev_id) = outgoing_id {
                 self.maybe_capture_outgoing_tab_thumbnail(prev_id);
+                if self.tabs.iter().any(|t| t.id == *prev_id) {
+                    record_tab_activation_in_history(
+                        &mut self.tab_state.tab_activation_history,
+                        prev_id,
+                    );
+                }
             }
             stamp_outgoing_active_tab(
                 &mut self.tabs,
@@ -229,8 +240,12 @@ impl BrowserEngine {
             self.tab_state.active_tab_id = Some(id.clone());
             self.tab_state.active_workspace_id = ws;
             self.sync_scheduled_themes_if_changed();
+            record_tab_activation_in_history(&mut self.tab_state.tab_activation_history, &id);
         }
         self.tabs.insert(insert_idx, tab.clone());
+        if activate {
+            prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
+        }
         if !is_internal {
             self.ensure_tab_webview(&id, &clean_url, window);
         }
@@ -340,10 +355,22 @@ impl BrowserEngine {
             blocked_count: None,
             island_id,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now_millis(),
         };
         let insert_idx = compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id));
         if self.html_fullscreen {
             self.exit_html_fullscreen_if_active(window);
+        }
+        if let Some(ref prev_id) = self.tab_state.active_tab_id {
+            if self.tabs.iter().any(|t| t.id == *prev_id) {
+                record_tab_activation_in_history(
+                    &mut self.tab_state.tab_activation_history,
+                    prev_id,
+                );
+            }
         }
         stamp_outgoing_active_tab(
             &mut self.tabs,
@@ -355,6 +382,8 @@ impl BrowserEngine {
         self.tab_state.active_workspace_id = ws;
         self.sync_scheduled_themes_if_changed();
         self.tabs.insert(insert_idx, tab);
+        record_tab_activation_in_history(&mut self.tab_state.tab_activation_history, &id);
+        prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
         self.ensure_tab_webview_deferred_for_oauth(&id, &clean_url, window);
 
         let attached = {
@@ -472,6 +501,12 @@ impl BrowserEngine {
         if prev_active.as_deref() != Some(tab_id) {
             if let Some(ref prev_id) = prev_active {
                 self.maybe_capture_outgoing_tab_thumbnail(prev_id);
+                if self.tabs.iter().any(|t| t.id == *prev_id) {
+                    record_tab_activation_in_history(
+                        &mut self.tab_state.tab_activation_history,
+                        prev_id,
+                    );
+                }
             }
             if self.html_fullscreen {
                 self.exit_html_fullscreen_if_active(window);
@@ -485,6 +520,8 @@ impl BrowserEngine {
             now,
         );
         self.tab_state.active_tab_id = Some(tab_id.to_string());
+        record_tab_activation_in_history(&mut self.tab_state.tab_activation_history, tab_id);
+        prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
 
         let ws_changed = self.tab_state.active_workspace_id != self.tabs[idx].workspace_id;
         if ws_changed {
@@ -523,29 +560,22 @@ impl BrowserEngine {
         {
             self.ensure_tab_webview(tab_id, &url, window);
         }
-
         let mut split_changed = false;
         if self.tab_state.split_view.enabled {
-            if self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id) {
-                if self.tab_state.split_view.active_pane != "left" {
-                    self.tab_state.split_view.active_pane = "left".into();
+            let pane_ids = self.split_pane_tab_ids();
+            if let Some(pane_idx) = pane_ids.iter().position(|id| id == tab_id) {
+                let next_pane_label = if pane_idx == 1 { "right" } else { "left" };
+                if self.tab_state.split_view.active_pane_index != pane_idx
+                    || self.tab_state.split_view.active_pane != next_pane_label
+                {
+                    self.tab_state.split_view.active_pane_index = pane_idx;
+                    self.tab_state.split_view.active_pane = next_pane_label.into();
                     split_changed = true;
                 }
-                if let Some(other_id) = self.tab_state.split_view.right_tab_id.clone() {
-                    self.ensure_split_pane_tab_ready(&other_id, window);
-                }
-            } else if self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id) {
-                if self.tab_state.split_view.active_pane != "right" {
-                    self.tab_state.split_view.active_pane = "right".into();
-                    split_changed = true;
-                }
-                if let Some(other_id) = self.tab_state.split_view.left_tab_id.clone() {
-                    self.ensure_split_pane_tab_ready(&other_id, window);
-                }
+                self.ensure_split_panes_ready(&pane_ids, window);
             }
-            // Tabs outside the split pair keep split_view paired while rendering full-width.
+            // Tabs outside the split panes keep split_view paired while rendering full-width.
         }
-
         self.layout_webviews(window);
         self.apply_eco_throttle_all();
         self.sync_window_title(window);
@@ -608,22 +638,20 @@ impl BrowserEngine {
         crate::assets::remove_tab_thumbnail(tab_id);
         self.remove_tab_webview(tab_id);
         self.tabs.remove(idx);
+        prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
 
-        if self.tab_state.split_view.enabled
-            && (self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id)
-                || self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id))
-        {
-            self.tab_state.split_view.enabled = false;
-            self.tab_state.split_view.left_tab_id = None;
-            self.tab_state.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
+        if self.tab_state.split_view.enabled {
+            self.handle_removed_tabs_in_split(&[tab_id]);
         }
 
         let was_active = self.tab_state.active_tab_id.as_deref() == Some(tab_id);
         if was_active {
-            if let Some(next_id) =
-                select_next_tab_in_workspace(&self.tabs, idx, &closing_tab.workspace_id)
-            {
+            if let Some(next_id) = select_next_tab_on_close(
+                &self.tabs,
+                idx,
+                &closing_tab,
+                &self.tab_state.tab_activation_history,
+            ) {
                 self.activate_tab(&next_id, window);
             } else {
                 self.tab_state.active_tab_id = None;
@@ -673,6 +701,7 @@ impl BrowserEngine {
         if count == 0 {
             return 0;
         }
+        prune_tab_activation_history(&mut self.tab_state.tab_activation_history, &self.tabs);
         let active_removed = self
             .tab_state
             .active_tab_id
@@ -683,26 +712,8 @@ impl BrowserEngine {
             self.exit_html_fullscreen_if_active(window);
         }
         if self.tab_state.split_view.enabled {
-            let split_affected = self
-                .tab_state
-                .split_view
-                .left_tab_id
-                .as_deref()
-                .map(|id| removed.iter().any(|t| t.id == id))
-                .unwrap_or(false)
-                || self
-                    .tab_state
-                    .split_view
-                    .right_tab_id
-                    .as_deref()
-                    .map(|id| removed.iter().any(|t| t.id == id))
-                    .unwrap_or(false);
-            if split_affected {
-                self.tab_state.split_view.enabled = false;
-                self.tab_state.split_view.left_tab_id = None;
-                self.tab_state.split_view.right_tab_id = None;
-                self.emit("event:split-view-updated", json!(self.tab_state.split_view));
-            }
+            let removed_ids: Vec<&str> = removed.iter().map(|t| t.id.as_str()).collect();
+            self.handle_removed_tabs_in_split(&removed_ids);
         }
         let forgetful_domains = self
             .storage_lock()
@@ -784,6 +795,41 @@ impl BrowserEngine {
         self.tab_state.tab_media_states.remove(tab_id);
         let zoom_override = ipc_vault::extract_origin_strict(&target)
             .and_then(|o| self.runtime.get_origin_zoom(&o));
+        let route_event = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id && !t.is_private)
+            .filter(|_| {
+                !target.starts_with(INTERNAL_PROTOCOL)
+                    && self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .any(|w| !w.routing_rules.is_empty())
+            })
+            .and_then(|t| {
+                let decision = self.evaluate_space_route_for_url(&target, &t.workspace_id, None);
+                match decision {
+                    aether_core::space_router::SpaceRouteDecision::Route {
+                        rule_id,
+                        target_workspace_id,
+                        behavior,
+                        ..
+                    } => {
+                        let target_unlocked = self
+                            .tab_state
+                            .workspaces
+                            .iter()
+                            .any(|w| w.id == target_workspace_id && !w.locked_by_biometric);
+                        if target_unlocked {
+                            Some((rule_id, target_workspace_id, behavior))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            });
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -791,10 +837,21 @@ impl BrowserEngine {
             tab.scroll_y = None;
         }
         let was_suspended = tab.is_suspended;
+        let now_ts = now_millis();
         tab.url = target.clone();
         tab.is_hibernated = false;
         tab.is_suspended = false;
-        tab.last_active_at = now_millis();
+        tab.last_active_at = now_ts;
+        tab.last_touched_at = now_ts;
+        if let Some((ref _rule_id, ref target_ws, behavior)) = route_event {
+            if matches!(
+                behavior,
+                aether_core::models::SpaceRouteBehavior::SwitchAndOpen
+                    | aether_core::models::SpaceRouteBehavior::OpenInBackground
+            ) {
+                tab.workspace_id = target_ws.clone();
+            }
+        }
         if let Some(z) = zoom_override {
             tab.zoom_factor = z;
         }
@@ -855,6 +912,45 @@ impl BrowserEngine {
                 }
             } else {
                 self.ensure_tab_webview(tab_id, &target, window);
+            }
+        }
+        if let Some((rule_id, target_ws, behavior)) = route_event {
+            match behavior {
+                aether_core::models::SpaceRouteBehavior::SwitchAndOpen => {
+                    self.tab_state.active_workspace_id = target_ws.clone();
+                    self.emit_workspaces_updated();
+                    self.emit(
+                        "event:space-routed",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
+                aether_core::models::SpaceRouteBehavior::OpenInBackground => {
+                    self.emit(
+                        "event:space-routed",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
+                aether_core::models::SpaceRouteBehavior::Ask => {
+                    self.emit(
+                        "event:space-route-prompt",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
             }
         }
         self.layout_webviews(window);

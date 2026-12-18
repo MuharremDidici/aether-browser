@@ -110,6 +110,15 @@ impl TabWebView {
             Self::Aether(_) => false,
         }
     }
+
+    pub fn profile_name(&self) -> &str {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Aether(awv) => awv.profile_name(),
+            #[cfg(not(target_os = "windows"))]
+            Self::Aether(_) => "default",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -779,6 +788,7 @@ impl BrowserEngine {
                     .insert(tab_id.to_string(), active_port);
                 self.tab_state.pending_env_migration_tabs.remove(tab_id);
                 self.refresh_tab_pid_cache();
+                self.sync_persisted_extensions_for_tab(tab_id);
                 self.apply_eco_throttle_for_tab(tab_id);
 
                 if !defer_nav_for_oauth

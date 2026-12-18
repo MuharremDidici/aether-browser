@@ -11,6 +11,7 @@ import {
   Contrast,
   Download,
   Eraser,
+  Eye,
   EyeOff,
   FileDown,
   Flame,
@@ -23,11 +24,13 @@ import {
   Layers,
   LayoutGrid,
   Leaf,
+  Lock,
   Maximize2,
   Moon,
   Palette,
   PanelLeft,
   PictureInPicture2,
+  Pin,
   Plus,
   QrCode,
   Search,
@@ -42,12 +45,13 @@ import {
   VenetianMask,
   Wand2,
 } from 'lucide-react';
+import { BANG_DEFINITIONS, SEARCH_ENGINES } from '@shared/constants';
 import { AetherMonogram } from './chrome/AetherMonogram';
-import { isSplitViewShowing } from '@shared/splitView';
-import type { HistoryEntry } from '@shared/types';
+import type { HistoryEntry, SplitLayoutPreset } from '@shared/types';
 import {
   useApi,
   useBookmarks,
+  useCapabilities,
   useOverlayCore,
   useSettingsCore,
   useTabsCore,
@@ -56,6 +60,7 @@ import {
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl } from '../utils/format';
+import { isSplitViewShowingForTab } from '../utils/splitView';
 import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
@@ -63,6 +68,16 @@ import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
 
 type PaletteFilterKind = 'all' | 'ai' | 'tabs' | 'actions';
+type PaletteScopePrefix = '>' | '@' | '#' | '!' | '/' | '?' | null;
+
+function parsePaletteQuery(raw: string): { scope: PaletteScopePrefix; term: string } {
+  const trimmed = raw.trimStart();
+  const first = trimmed.charAt(0);
+  if (first === '>' || first === '@' || first === '#' || first === '!' || first === '/' || first === '?') {
+    return { scope: first, term: trimmed.slice(1).trim() };
+  }
+  return { scope: null, term: trimmed.trim() };
+}
 
 interface PaletteAction {
   id: string;
@@ -88,6 +103,8 @@ const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
 
 export const CommandPalette: React.FC = () => {
   const api = useApi();
+  const capabilities = useCapabilities();
+  const aiEnabled = capabilities.aiPosture !== 'pure';
   const { settings } = useSettingsCore();
   const {
     tabs,
@@ -112,6 +129,7 @@ export const CommandPalette: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
+    openGlance,
   } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
@@ -131,7 +149,7 @@ export const CommandPalette: React.FC = () => {
 
   const isPrivateContext = Boolean(activeWorkspace?.isPrivate || activeTab?.isPrivate);
   const isStrictContext = Boolean(activeWorkspace?.strictIsolation || isPrivateContext);
-  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? activeTabId);
+  const splitViewShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? activeTabId);
 
   useEffect(() => {
     if (!commandPaletteOpen) {
@@ -157,6 +175,14 @@ export const CommandPalette: React.FC = () => {
     : settings.theme;
   const isDarkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
 
+  const effectiveFilter: PaletteFilterKind =
+    !aiEnabled && activeFilter === 'ai' ? 'all' : activeFilter;
+
+  const { scope: activeScope, term: scopeTerm } = useMemo(
+    () => parsePaletteQuery(query),
+    [query]
+  );
+
   const allActions = useMemo<PaletteAction[]>(() => {
     const cmdCat = t('menu.commandPalette');
     const aiCat = t('palette.sectionAi');
@@ -178,78 +204,80 @@ export const CommandPalette: React.FC = () => {
       ? tabs.find((x) => x.id === splitView.rightTabId)
       : undefined;
 
-    const aiContextualActions: PaletteAction[] = [
-      ...(activeTab && !isInternalUrl(activeTab.url)
-        ? [
-            {
-              id: 'cmd-ai-summarize-3',
-              label: t('palette.aiSummarize3'),
-              subtitle: t('palette.aiSummarize3Subtitle'),
-              category: aiCat,
-              kind: 'ai' as const,
-              icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
-              run: () => {
-                setPrivatePendingAiPrompt(t('palette.aiSummarize3'), activeTab.id);
-                setSidebarPanel('ai');
-              },
-            },
-          ]
-        : []),
-      ...(splitLeftTab && splitRightTab
-        ? [
-            {
-              id: 'cmd-ai-synthesize-split',
-              label: t('palette.aiSynthesizeSplit'),
-              subtitle: t('palette.aiSynthesizeSplitSubtitle'),
-              category: aiCat,
-              kind: 'ai' as const,
-              icon: <Columns2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
-              run: () => {
-                const prompt = t('split.synthesizePrompt', {
-                  leftTitle: splitLeftTab.title || splitLeftTab.url,
-                  leftUrl: splitLeftTab.url,
-                  rightTitle: splitRightTab.title || splitRightTab.url,
-                  rightUrl: splitRightTab.url,
-                });
-                setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
-                setSidebarPanel('ai');
-              },
-            },
-          ]
-        : []),
-      ...(visibleTabs.length > 0
-        ? [
-            {
-              id: 'cmd-ai-synthesize-tabs',
-              label: t('palette.aiSynthesizeTabs'),
-              subtitle: t('palette.aiSynthesizeTabsSubtitle'),
-              category: aiCat,
-              kind: 'ai' as const,
-              icon: <Bot className="w-4 h-4 text-accent" />,
-              run: () => {
-                const tabList = visibleTabs
-                  .slice(0, 6)
-                  .map((item) => `- ${item.title || item.url}`)
-                  .join('\n');
-                setPrivatePendingAiPrompt(
-                  `${t('palette.aiSynthesizeTabs')}:\n${tabList}`,
-                  activeTab?.id ?? null
-                );
-                setSidebarPanel('ai');
-              },
-            },
-          ]
-        : []),
-      {
-        id: 'cmd-ai-assistant',
-        label: t('ai.title'),
-        subtitle: t('ai.summarizePage'),
-        category: aiCat,
-        kind: 'ai',
-        icon: <Bot className="w-4 h-4 text-accent" />,
-        run: () => setSidebarPanel('ai'),
-      },
-    ];
+    const aiContextualActions: PaletteAction[] = !aiEnabled
+      ? []
+      : [
+          ...(activeTab && !isInternalUrl(activeTab.url)
+            ? [
+                {
+                  id: 'cmd-ai-summarize-3',
+                  label: t('palette.aiSummarize3'),
+                  subtitle: t('palette.aiSummarize3Subtitle'),
+                  category: aiCat,
+                  kind: 'ai' as const,
+                  icon: <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+                  run: () => {
+                    setPrivatePendingAiPrompt(t('palette.aiSummarize3'), activeTab.id);
+                    setSidebarPanel('ai');
+                  },
+                },
+              ]
+            : []),
+          ...(splitLeftTab && splitRightTab
+            ? [
+                {
+                  id: 'cmd-ai-synthesize-split',
+                  label: t('palette.aiSynthesizeSplit'),
+                  subtitle: t('palette.aiSynthesizeSplitSubtitle'),
+                  category: aiCat,
+                  kind: 'ai' as const,
+                  icon: <Columns2 className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+                  run: () => {
+                    const prompt = t('split.synthesizePrompt', {
+                      leftTitle: splitLeftTab.title || splitLeftTab.url,
+                      leftUrl: splitLeftTab.url,
+                      rightTitle: splitRightTab.title || splitRightTab.url,
+                      rightUrl: splitRightTab.url,
+                    });
+                    setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
+                    setSidebarPanel('ai');
+                  },
+                },
+              ]
+            : []),
+          ...(visibleTabs.length > 0
+            ? [
+                {
+                  id: 'cmd-ai-synthesize-tabs',
+                  label: t('palette.aiSynthesizeTabs'),
+                  subtitle: t('palette.aiSynthesizeTabsSubtitle'),
+                  category: aiCat,
+                  kind: 'ai' as const,
+                  icon: <Bot className="w-4 h-4 text-accent" />,
+                  run: () => {
+                    const tabList = visibleTabs
+                      .slice(0, 6)
+                      .map((item) => `- ${item.title || item.url}`)
+                      .join('\n');
+                    setPrivatePendingAiPrompt(
+                      `${t('palette.aiSynthesizeTabs')}:\n${tabList}`,
+                      activeTab?.id ?? null
+                    );
+                    setSidebarPanel('ai');
+                  },
+                },
+              ]
+            : []),
+          {
+            id: 'cmd-ai-assistant',
+            label: t('ai.title'),
+            subtitle: t('ai.summarizePage'),
+            category: aiCat,
+            kind: 'ai',
+            icon: <Bot className="w-4 h-4 text-accent" />,
+            run: () => setSidebarPanel('ai'),
+          },
+        ];
 
     const cmds: PaletteAction[] = [
       {
@@ -423,8 +451,78 @@ export const CommandPalette: React.FC = () => {
         category: cmdCat,
         shortcut: 'Ctrl+\\',
         icon: <Columns2 className="w-4 h-4" />,
-        run: () => (splitViewShowing ? api.splitView.disable() : api.splitView.enable()),
+        run: () => (splitViewShowing ? api.splitView.disable() : api.splitView.enable(activeTab?.id)),
       },
+      {
+        id: 'cmd-split-cycle-layout',
+        label: t('split.cycleLayout'),
+        category: cmdCat,
+        shortcut: 'Ctrl+Alt+\\',
+        icon: <LayoutGrid className="w-4 h-4 text-accent" />,
+        run: () => {
+          const presets: SplitLayoutPreset[] =
+            (capabilities.splitMaxPanes ?? 2) >= 4
+              ? ['cols-2', 'rows-2', 'cols-3', 'rows-3', 'main-left-3', 'main-top-3', 'grid-4']
+              : ['cols-2', 'rows-2'];
+          const current = splitView.layout ?? 'cols-2';
+          const next = presets[(presets.indexOf(current) + 1) % presets.length] ?? 'cols-2';
+          return api.splitView.setLayout?.(next);
+        },
+      },
+      ...(capabilities.glanceEnabled && activeTab && !isInternalUrl(activeTab.url)
+        ? [
+            {
+              id: 'cmd-glance-active',
+              label: t('glance.title'),
+              subtitle: activeTab.url,
+              category: cmdCat,
+              shortcut: 'Alt+G',
+              icon: <Eye className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+              run: () => openGlance?.(activeTab.url, activeTab.id),
+            },
+          ]
+        : []),
+      ...(activeTab
+        ? [
+            {
+              id: 'cmd-pin-essential',
+              label: t('settings.scPinEssential'),
+              category: cmdCat,
+              shortcut: 'Alt+Shift+P',
+              icon: <Pin className="w-4 h-4 text-accent" />,
+              run: () =>
+                api.tabs.setPinTier?.(
+                  activeTab.id,
+                  activeTab.pinTier === 'essential' ? 'none' : 'essential',
+                  activeTab.workspaceId
+                ),
+            },
+          ]
+        : []),
+      {
+        id: 'cmd-compact-sidebar',
+        label: t('settings.scCompactSidebar'),
+        subtitle: settings.sidebarAutoHide ? t('common.active') : t('common.disabled'),
+        category: cmdCat,
+        shortcut: 'Alt+S',
+        icon: <PanelLeft className="w-4 h-4" />,
+        run: () => api.settings.update({ sidebarAutoHide: !settings.sidebarAutoHide }),
+      },
+      ...(activeWorkspace
+        ? [
+            {
+              id: 'cmd-workspace-lock',
+              label: t('settings.scWorkspaceLock'),
+              category: cmdCat,
+              shortcut: 'Alt+L',
+              icon: <Lock className="w-4 h-4 text-accent" />,
+              run: () =>
+                activeWorkspace.lockedByBiometric
+                  ? api.workspaces.unlock?.(activeWorkspace.id)
+                  : api.workspaces.lock?.(activeWorkspace.id),
+            },
+          ]
+        : []),
       {
         id: 'cmd-reader',
         label: t('reader.title'),
@@ -714,24 +812,40 @@ export const CommandPalette: React.FC = () => {
       },
     }));
 
-    return [...aiContextualActions, ...cmds, ...tabActions];
+    const spaceActions: PaletteAction[] = workspaces.map((ws) => ({
+      id: `ws-${ws.id}`,
+      label: ws.name,
+      subtitle: t('workspace.title'),
+      category: t('workspace.title'),
+      kind: 'tabs',
+      icon: <Layers className="w-4 h-4 text-accent" />,
+      run: () => api.workspaces.switch(ws.id),
+    }));
+
+    return [...aiContextualActions, ...cmds, ...tabActions, ...spaceActions];
   }, [
     api,
+    aiEnabled,
+    capabilities.glanceEnabled,
+    capabilities.splitMaxPanes,
     tabs,
     workspaces,
     activeTab,
     activeTabId,
+    activeWorkspace,
     activeWorkspaceId,
     isStrictContext,
     settings.tabLayout,
     settings.chromeStyle,
     settings.framedCanvas,
     settings.showBookmarksBar,
+    settings.sidebarAutoHide,
     settings.theme,
     settings.highContrast,
     settings.themeScheduleEnabled,
     isDarkPolarity,
     splitViewShowing,
+    splitView.layout,
     splitView.leftTabId,
     splitView.rightTabId,
     zenMode,
@@ -746,11 +860,12 @@ export const CommandPalette: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
+    openGlance,
     showToast,
   ]);
 
   const actions = useMemo<PaletteAction[]>(() => {
-    const trimmed = query.trim();
+    const trimmed = scopeTerm;
 
     const toBookmarkAction = (b: (typeof bookmarks)[number]): PaletteAction => ({
       id: `bm-${b.id}`,
@@ -786,11 +901,161 @@ export const CommandPalette: React.FC = () => {
           : api.tabs.create({ url: h.url, activate: true }),
     });
 
+    if (activeScope === '!') {
+      const spaceIdx = trimmed.indexOf(' ');
+      const bangToken =
+        spaceIdx === -1 ? `!${trimmed}` : `!${trimmed.slice(0, spaceIdx)}`;
+      const bangQuery = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx + 1).trim();
+      const matchedBangs = BANG_DEFINITIONS.filter(
+        (b) =>
+          !trimmed ||
+          b.bang.toLowerCase().startsWith(bangToken.toLowerCase()) ||
+          b.name.toLowerCase().includes(trimmed.toLowerCase())
+      );
+      const bangActions: PaletteAction[] = matchedBangs.map((b) => {
+        const searchQuery = bangQuery || trimmed;
+        const targetUrl = b.urlTemplate.replace('{query}', encodeURIComponent(searchQuery));
+        return {
+          id: `bang-${b.bang}`,
+          label: searchQuery ? `${b.name}: ${searchQuery}` : `${b.bang} · ${b.name}`,
+          subtitle: targetUrl,
+          category: 'Bang Search',
+          kind: 'actions',
+          icon: <Search className="w-4 h-4 text-accent" />,
+          run: () =>
+            activeTabId
+              ? api.tabs.navigate(activeTabId, targetUrl)
+              : api.tabs.create({ url: targetUrl, activate: true }),
+        };
+      });
+      if (bangActions.length === 0 && trimmed) {
+        const defaultEngine =
+          SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ?? SEARCH_ENGINES[0];
+        if (defaultEngine) {
+          const url = defaultEngine.searchUrl.replace('{query}', encodeURIComponent(trimmed));
+          return [
+            {
+              id: 'bang-fallback-search',
+              label: `${defaultEngine.name}: ${trimmed}`,
+              subtitle: url,
+              category: 'Search',
+              kind: 'actions',
+              icon: <Search className="w-4 h-4 text-accent" />,
+              run: () =>
+                activeTabId
+                  ? api.tabs.navigate(activeTabId, url)
+                  : api.tabs.create({ url, activate: true }),
+            },
+          ];
+        }
+      }
+      return bangActions.slice(0, 14);
+    }
+
+    if (activeScope === '#') {
+      const bmList = !trimmed
+        ? bookmarks.slice(0, 14).map(toBookmarkAction)
+        : bookmarks
+            .map((b) => ({
+              b,
+              score: Math.max(fuzzyMatch(trimmed, b.title), fuzzyMatch(trimmed, b.url) * 0.8),
+            }))
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 14)
+            .map((x) => toBookmarkAction(x.b));
+      return bmList;
+    }
+
+    if (activeScope === '/') {
+      const histList = !trimmed
+        ? historyItems.slice(0, 14).map(toHistoryAction)
+        : historyItems
+            .map((h) => ({
+              h,
+              score: Math.max(
+                fuzzyMatch(trimmed, h.title || h.url),
+                fuzzyMatch(trimmed, h.url) * 0.8
+              ),
+            }))
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 14)
+            .map((x) => toHistoryAction(x.h));
+      return histList;
+    }
+
+    if (activeScope === '@') {
+      const tabAndSpaceBase = allActions.filter((item) => item.kind === 'tabs');
+      if (!trimmed) return tabAndSpaceBase.slice(0, 14);
+      return tabAndSpaceBase
+        .map((item) => ({
+          item,
+          score: Math.max(
+            fuzzyMatch(trimmed, item.label),
+            item.subtitle ? fuzzyMatch(trimmed, item.subtitle) * 0.8 : 0
+          ),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 14)
+        .map((x) => x.item);
+    }
+
+    if (activeScope === '>') {
+      const cmdBase = allActions.filter((item) => (item.kind ?? 'actions') === 'actions');
+      if (!trimmed) return cmdBase.slice(0, 14);
+      return cmdBase
+        .map((item) => ({
+          item,
+          score: Math.max(
+            fuzzyMatch(trimmed, item.label),
+            item.subtitle ? fuzzyMatch(trimmed, item.subtitle) * 0.8 : 0
+          ),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 14)
+        .map((x) => x.item);
+    }
+
+    if (activeScope === '?') {
+      if (!aiEnabled) {
+        return [];
+      }
+      const aiBase = allActions.filter((item) => item.kind === 'ai');
+      if (!trimmed) return aiBase.slice(0, 14);
+      const askAction: PaletteAction = {
+        id: 'cmd-ai-ask-custom',
+        label: `${t('ai.title')}: ${trimmed}`,
+        subtitle: t('palette.sectionAi'),
+        category: t('palette.sectionAi'),
+        kind: 'ai',
+        icon: <Bot className="w-4 h-4 text-accent" />,
+        run: () => {
+          setPrivatePendingAiPrompt(trimmed, activeTab?.id ?? null);
+          setSidebarPanel('ai');
+        },
+      };
+      const matchedAi = aiBase
+        .map((item) => ({
+          item,
+          score: Math.max(
+            fuzzyMatch(trimmed, item.label),
+            item.subtitle ? fuzzyMatch(trimmed, item.subtitle) * 0.8 : 0
+          ),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.item);
+      return [askAction, ...matchedAi].slice(0, 14);
+    }
+
     const filteredBase =
-      activeFilter === 'all'
+      effectiveFilter === 'all'
         ? allActions
-        : allActions.filter((item) => (item.kind ?? 'actions') === activeFilter);
-    const includeBookmarksHistory = activeFilter === 'all' || activeFilter === 'actions';
+        : allActions.filter((item) => (item.kind ?? 'actions') === effectiveFilter);
+    const includeBookmarksHistory = effectiveFilter === 'all' || effectiveFilter === 'actions';
 
     if (!trimmed) {
       return [
@@ -841,7 +1106,21 @@ export const CommandPalette: React.FC = () => {
       .sort((a, b) => b.score - a.score)
       .slice(0, 14)
       .map((x) => x.item);
-  }, [allActions, bookmarks, historyItems, query, activeFilter, activeTabId, api, t]);
+  }, [
+    allActions,
+    bookmarks,
+    historyItems,
+    scopeTerm,
+    activeScope,
+    effectiveFilter,
+    activeTabId,
+    activeTab?.id,
+    aiEnabled,
+    settings.defaultSearchEngineId,
+    setSidebarPanel,
+    api,
+    t,
+  ]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -905,8 +1184,10 @@ export const CommandPalette: React.FC = () => {
                 setSelectedIdx((i) => Math.max(i - 1, 0));
               } else if (e.key === 'Tab') {
                 e.preventDefault();
-                const order: PaletteFilterKind[] = ['all', 'ai', 'tabs', 'actions'];
-                const next = order[(order.indexOf(activeFilter) + 1) % order.length] ?? 'all';
+                const order: PaletteFilterKind[] = aiEnabled
+                  ? ['all', 'ai', 'tabs', 'actions']
+                  : ['all', 'tabs', 'actions'];
+                const next = order[(order.indexOf(effectiveFilter) + 1) % order.length] ?? 'all';
                 setActiveFilter(next);
               } else if (e.key === 'Enter') {
                 const selectedAction = actions[selectedIdx];
@@ -919,6 +1200,14 @@ export const CommandPalette: React.FC = () => {
             placeholder={t('palette.placeholder')}
             className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
           />
+          {activeScope && (
+            <span
+              data-palette-scope={activeScope}
+              className="px-2 py-0.5 rounded-md bg-accent-soft text-accent font-mono text-[11px] font-semibold shrink-0"
+            >
+              {activeScope}
+            </span>
+          )}
           <kbd className="aether-kbd shrink-0">
             {typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}
           </kbd>
@@ -933,12 +1222,12 @@ export const CommandPalette: React.FC = () => {
           {(
             [
               { id: 'all', label: t('palette.filterAll') },
-              { id: 'ai', label: t('palette.filterAi') },
+              ...(aiEnabled ? [{ id: 'ai', label: t('palette.filterAi') }] : []),
               { id: 'tabs', label: t('palette.filterTabs') },
               { id: 'actions', label: t('palette.filterActions') },
-            ] as const
+            ] as Array<{ id: PaletteFilterKind; label: string }>
           ).map((chip) => {
-            const isChipActive = activeFilter === chip.id;
+            const isChipActive = effectiveFilter === chip.id;
             return (
               <button
                 key={chip.id}

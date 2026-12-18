@@ -66,6 +66,68 @@ pub fn uri_matches_local_proxy(uri: &str, proxy_port: u16) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinkClickMessage {
+    pub button: u16,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// Parses an injected `__aether_link_click` WebMessage payload for middle-click or Ctrl/Cmd+click.
+pub(crate) fn parse_link_click_web_message(raw: &str) -> Option<LinkClickMessage> {
+    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if val.get("type").and_then(|v| v.as_str()) != Some("__aether_link_click") {
+        return None;
+    }
+    let button = u16::try_from(val.get("button").and_then(|v| v.as_u64())?).ok()?;
+    let ctrl = val.get("ctrl").and_then(|v| v.as_bool()).unwrap_or(false);
+    let shift = val.get("shift").and_then(|v| v.as_bool()).unwrap_or(false);
+    if button == 1 || (ctrl && button == 0) {
+        Some(LinkClickMessage {
+            button,
+            ctrl,
+            shift,
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn link_click_tracker_js() -> &'static str {
+    r#"(() => {
+  try {
+    const wv = window.chrome && window.chrome.webview;
+    const postMsg = wv && typeof wv.postMessage === 'function' ? wv.postMessage.bind(wv) : null;
+    if (!postMsg) return;
+    const findLink = (e) => {
+      if (typeof e.composedPath === 'function') {
+        const path = e.composedPath();
+        for (let i = 0; i < path.length; i++) {
+          const node = path[i];
+          if (node && node.nodeType === 1 && typeof node.matches === 'function' && node.matches('a[href], area[href]')) {
+            return node;
+          }
+        }
+      }
+      let el = e.target;
+      if (el && el.nodeType !== 1) el = el.parentElement;
+      return el && typeof el.closest === 'function' ? el.closest('a[href], area[href]') : null;
+    };
+    const emit = (e) => {
+      if (!e || e.isTrusted === false || !findLink(e)) return;
+      postMsg('{"type":"__aether_link_click","button":' + (e.button | 0) + ',"ctrl":' + ((e.ctrlKey || e.metaKey) ? 'true' : 'false') + ',"shift":' + (e.shiftKey ? 'true' : 'false') + '}');
+    };
+    window.addEventListener('mousedown', (e) => {
+      if (e.button === 1 || ((e.ctrlKey || e.metaKey) && e.button === 0)) emit(e);
+    }, { capture: true, passive: true });
+    window.addEventListener('auxclick', (e) => {
+      if (e.button === 1) emit(e);
+    }, { capture: true, passive: true });
+  } catch (_) {}
+})();"#
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -79,8 +141,8 @@ mod imp {
         ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
         FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, ProcessFailedEventHandler,
-        StatusBarTextChangedEventHandler, WindowCloseRequestedEventHandler,
-        ZoomFactorChangedEventHandler,
+        StatusBarTextChangedEventHandler, WebMessageReceivedEventHandler,
+        WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
@@ -132,11 +194,13 @@ mod imp {
         accelerators::unregister_tab_window_id(tab_id);
         navigation_gate::unregister_tab_workspace_id(tab_id);
         navigation_gate::clear_allowed_local_file_for_tab(tab_id);
+        navigation_gate::clear_recent_background_link_click(tab_id);
         navigation_gate::cancel_pending_oauth_popups_for_tab(tab_id);
         resource_filter::cleanup_tab_generic_script(tab_id);
         theme_eco::cleanup_tab_eco_script(tab_id);
         permissions::unregister_tab_context(tab_id);
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
     /// Hooks focus, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
@@ -232,10 +296,12 @@ mod imp {
                 return;
             };
 
+            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
             permissions::register_tab_context(
                 core.as_raw() as usize,
                 tab_id.clone(),
                 proxy.clone(),
+                current_top_url.clone(),
             );
 
             {
@@ -306,7 +372,41 @@ mod imp {
                 proxy.clone(),
             );
 
-            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+            {
+                let js_h = HSTRING::from(link_click_tracker_js());
+                let _ = core.AddScriptToExecuteOnDocumentCreated(&js_h, None);
+
+                let tab_id_lc = tab_id.clone();
+                let link_msg_handler =
+                    WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut raw = PWSTR::null();
+                        let raw_msg = if args.TryGetWebMessageAsString(&mut raw).is_ok() {
+                            Some(take_pwstr(raw))
+                        } else {
+                            let mut json_raw = PWSTR::null();
+                            if args.WebMessageAsJson(&mut json_raw).is_ok() {
+                                Some(take_pwstr(json_raw))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(msg) = raw_msg {
+                            if let Some(click) = parse_link_click_web_message(&msg) {
+                                navigation_gate::record_recent_background_link_click(
+                                    &tab_id_lc,
+                                    click.shift,
+                                );
+                            }
+                        }
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core.add_WebMessageReceived(&link_msg_handler, &mut token);
+            }
+
             let pending_main_nav =
                 Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
             let main_nav_active = Arc::new(AtomicBool::new(false));
@@ -574,7 +674,9 @@ mod imp {
     use super::*;
 
     pub fn cleanup_tab_hooks(tab_id: &str) {
+        navigation_gate::clear_recent_background_link_click(tab_id);
         permissions::cancel_pending_permissions_for_tab(tab_id);
+        ipc_bridge::cleanup_tab_bridge_token(tab_id);
     }
 
     pub fn attach_chrome_webview_hooks<W: AsWebViewRef + ?Sized>(
@@ -688,5 +790,48 @@ mod tests {
         assert!(!uri_matches_local_proxy("http://127.0.0.2:49152", 49152));
         assert!(!uri_matches_local_proxy("https://evil.example/401", 49152));
         assert!(!uri_matches_local_proxy("", 49152));
+    }
+
+    #[test]
+    fn parse_link_click_web_message_accepts_middle_and_ctrl_clicks_only() {
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"type":"__aether_link_click","button":1,"ctrl":false,"shift":false}"#
+            ),
+            Some(super::LinkClickMessage {
+                button: 1,
+                ctrl: false,
+                shift: false,
+            })
+        );
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"type":"__aether_link_click","button":0,"ctrl":true,"shift":true}"#
+            ),
+            Some(super::LinkClickMessage {
+                button: 0,
+                ctrl: true,
+                shift: true,
+            })
+        );
+        // Normal left click without ctrl or unrelated message types are ignored.
+        assert_eq!(
+            super::parse_link_click_web_message(
+                r#"{"type":"__aether_link_click","button":0,"ctrl":false,"shift":false}"#
+            ),
+            None
+        );
+        assert_eq!(
+            super::parse_link_click_web_message(r#"{"type":"other","button":1}"#),
+            None
+        );
+        assert_eq!(super::parse_link_click_web_message("not json"), None);
+
+        let js = super::link_click_tracker_js();
+        assert!(js.contains("__aether_link_click"));
+        assert!(js.contains("composedPath"));
+        assert!(js.contains("a[href], area[href]"));
+        assert!(js.contains("mousedown"));
+        assert!(js.contains("auxclick"));
     }
 }

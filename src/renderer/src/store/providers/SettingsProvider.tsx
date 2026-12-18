@@ -1,10 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { DEFAULT_SETTINGS } from '@shared/constants';
-import type { BrowserSettings, SiteBoostConfig, TabGroupColor, ThemeMode } from '@shared/types';
+import {
+  DEFAULT_SETTINGS,
+  ECO_MODE_PRESETS,
+  FEATURE_CAPABILITIES_BY_PRESET,
+  normalizePersonaPreset,
+} from '@shared/constants';
+import type {
+  BrowserSettings,
+  PersonaPreset,
+  SiteBoostConfig,
+  TabGroupColor,
+  ThemeMode,
+} from '@shared/types';
 import { normalizeBoostConfig } from '../../services/aetherClient';
 import {
   VALID_THEMES,
+  applyAetherModsToDocument,
+  applyLocaleDirectionToDocument,
   applyThemeToDocument,
   getGroupColorHex,
   getSavedAccentId,
@@ -185,6 +198,48 @@ export const SettingsProvider: React.FC<
     [api]
   );
 
+  const applyPersonaPreset = useCallback(
+    async (rawPreset: PersonaPreset) => {
+      const preset = normalizePersonaPreset(rawPreset);
+      const caps = FEATURE_CAPABILITIES_BY_PRESET[preset];
+      const prev = settingsRef.current;
+      const nextChromeStyle = caps.chromeStyle ?? prev.chromeStyle ?? 'island';
+      const nextTabLayout = nextChromeStyle === 'spatial' ? 'vertical' : 'horizontal';
+      const patch: Partial<BrowserSettings> = {
+        personaPreset: preset,
+        aiPosture: caps.aiPosture,
+        chromeStyle: nextChromeStyle,
+        tabLayout: nextTabLayout,
+        featureCapabilitiesOverride: undefined,
+        ...(preset === 'gamer' ? { eco: { ...ECO_MODE_PRESETS.eco } } : {}),
+        ...(preset === 'privacy'
+          ? {
+              shield: {
+                ...prev.shield,
+                blockAds: true,
+                blockTrackers: true,
+                blockCryptominers: true,
+                blockMalware: true,
+                antiFingerprint: true,
+                strictTrackingPrevention: true,
+              },
+            }
+          : {}),
+      };
+      setSettings((curr) => normalizeShellSettings({ ...curr, ...patch }));
+      try {
+        const updated = await api.settings.update(patch);
+        setSettings(normalizeShellSettings(updated));
+        await api.pilot?.setPosture(caps.aiPosture);
+      } catch (err) {
+        console.warn('[useBrowserStore] Failed to apply persona preset:', err);
+        setSettings(prev);
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      }
+    },
+    [api]
+  );
+
   useEffect(() => {
     return api.on.settingsUpdated((rawNext) => {
       const next = normalizeShellSettings(rawNext);
@@ -214,6 +269,10 @@ export const SettingsProvider: React.FC<
     themeScheduleDarkTheme: settingDarkTheme,
     highContrast: settingHighContrast,
     micaBackdrop: settingMicaBackdrop,
+    studioPalette: settingStudioPalette,
+    aetherMods: settingAetherMods,
+    safeMode: settingSafeMode,
+    language: settingLanguage,
   } = settings;
   const settingEcoMode = settings.eco.mode;
 
@@ -249,8 +308,12 @@ export const SettingsProvider: React.FC<
       effectiveCustomHex,
       highContrast,
       workspaceTintHex,
-      privateModeOverride
+      privateModeOverride,
+      undefined,
+      settingStudioPalette
     );
+    applyAetherModsToDocument(settingAetherMods, Boolean(settingSafeMode));
+    applyLocaleDirectionToDocument(settingLanguage);
 
     try {
       if (typeof localStorage !== 'undefined') {
@@ -279,7 +342,9 @@ export const SettingsProvider: React.FC<
         effectiveCustomHex,
         highContrast,
         workspaceTintHex,
-        privateModeOverride
+        privateModeOverride,
+        undefined,
+        settingStudioPalette
       );
     };
     if (typeof mql.addEventListener === 'function') {
@@ -304,6 +369,10 @@ export const SettingsProvider: React.FC<
     workspaceThemeOverride,
     privateModeOverride,
     scheduleTick,
+    settingStudioPalette,
+    settingAetherMods,
+    settingSafeMode,
+    settingLanguage,
   ]);
 
   const updateSiteBoost = useCallback(
@@ -397,8 +466,17 @@ export const SettingsProvider: React.FC<
       customAccentHex,
       setCustomAccentHex,
       hydrated: settingsHydrated,
+      applyPersonaPreset,
     }),
-    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex, settingsHydrated]
+    [
+      settings,
+      accentId,
+      setAccentId,
+      customAccentHex,
+      setCustomAccentHex,
+      settingsHydrated,
+      applyPersonaPreset,
+    ]
   );
 
   const boostsValue = useMemo<BoostsContextValue>(

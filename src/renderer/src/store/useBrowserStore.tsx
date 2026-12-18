@@ -29,6 +29,18 @@ import {
 
 export * from './types';
 export * from './contexts';
+export * from './CapabilityGate';
+export {
+  buildTabFolderTree,
+  filterUnifiedTabStrip,
+  getDescendantFolderIds,
+  getEssentialsTabs,
+  getTabsInFolder,
+  getTodayTabs,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  type TabFolderTreeNode,
+} from './tabIslands';
 export {
   areTabsShallowEqual,
   executeSiteSecurityRefresh,

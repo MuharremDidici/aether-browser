@@ -1,5 +1,12 @@
-import type { BrowserSettings, EcoMode, TabGroupColor, ThemeMode } from '@shared/types';
-import { TAB_GROUP_COLORS } from '@shared/constants';
+import type {
+  AetherModManifest,
+  BrowserSettings,
+  EcoMode,
+  StudioPaletteConfig,
+  TabGroupColor,
+  ThemeMode,
+} from '@shared/types';
+import { DEFAULT_STUDIO_PALETTE, TAB_GROUP_COLORS } from '@shared/constants';
 
 export const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
   'dark',
@@ -351,6 +358,222 @@ export function computeAccessibleAccentText(
   return target;
 }
 
+function linearToSrgbChannel(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return clamped <= 0.0031308
+    ? 12.92 * clamped
+    : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+}
+
+function srgbToLinearChannel(c: number): number {
+  const s = Math.max(0, Math.min(1, c / 255));
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function oklabToLinearSrgb(L: number, a: number, b: number): { r: number; g: number; b: number } {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  return {
+    r: +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    b: -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+  };
+}
+
+function isInLinearSrgbGamut(rgb: { r: number; g: number; b: number }): boolean {
+  const eps = 1e-4;
+  return (
+    rgb.r >= -eps &&
+    rgb.r <= 1 + eps &&
+    rgb.g >= -eps &&
+    rgb.g <= 1 + eps &&
+    rgb.b >= -eps &&
+    rgb.b <= 1 + eps
+  );
+}
+
+/**
+ * Converts OKLCH `(L in [0..1], C in [0..0.4], H in [0..360))` to `#rrggbb`,
+ * gamut-mapping chroma smoothly via binary search so saturated hues never clip harshly.
+ */
+export function oklchToHex(luminance: number, chroma: number, hueDeg: number): string {
+  const L = Number.isFinite(luminance) ? Math.max(0, Math.min(1, luminance)) : 0.58;
+  const C = Number.isFinite(chroma) ? Math.max(0, Math.min(0.4, chroma)) : 0.14;
+  const hRad = (((Number.isFinite(hueDeg) ? hueDeg : 260) % 360) + 360) % 360 * (Math.PI / 180);
+  const cosH = Math.cos(hRad);
+  const sinH = Math.sin(hRad);
+
+  let rgb = oklabToLinearSrgb(L, C * cosH, C * sinH);
+  if (!isInLinearSrgbGamut(rgb)) {
+    let low = 0;
+    let high = C;
+    for (let i = 0; i < 16; i++) {
+      const mid = (low + high) * 0.5;
+      const cand = oklabToLinearSrgb(L, mid * cosH, mid * sinH);
+      if (isInLinearSrgbGamut(cand)) {
+        low = mid;
+        rgb = cand;
+      } else {
+        high = mid;
+      }
+    }
+  }
+
+  return rgbToHex(
+    linearToSrgbChannel(rgb.r) * 255,
+    linearToSrgbChannel(rgb.g) * 255,
+    linearToSrgbChannel(rgb.b) * 255
+  );
+}
+
+/**
+ * Converts `#rrggbb` to approximate `{ l, c, h }` in OKLCH space.
+ */
+export function hexToOklch(hex: string): { l: number; c: number; h: number } {
+  const { r, g, b } = hexToRgb(hex);
+  const lr = srgbToLinearChannel(r);
+  const lg = srgbToLinearChannel(g);
+  const lb = srgbToLinearChannel(b);
+
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+
+  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+  const okb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+
+  const c = Math.sqrt(a * a + okb * okb);
+  let h = (Math.atan2(okb, a) * 180) / Math.PI;
+  if (h < 0) h += 360;
+  return {
+    l: Number(L.toFixed(4)),
+    c: Number(c.toFixed(4)),
+    h: Number(h.toFixed(2)),
+  };
+}
+
+export interface StudioPaletteTokens {
+  accentHex: string;
+  accentHover: string;
+  accentFg: '#0f172a' | '#ffffff';
+  accentText: string;
+  accentSoft: string;
+  accentSoft30: string;
+  accentRing: string;
+  workspaceTint: string;
+  ambient: string;
+  wcagRatio: number;
+  wcagLevel: 'AA' | 'AAA';
+  microGrain: boolean;
+}
+
+/**
+ * Computes OKLCH Studio Palette tokens with guaranteed WCAG AA (>=4.5:1) or AAA (>=7.0:1)
+ * accent text contrast on `surfaceHex`.
+ */
+export function computeStudioPaletteTokens(
+  config: StudioPaletteConfig = DEFAULT_STUDIO_PALETTE,
+  darkPolarity = true,
+  surfaceHex = darkPolarity ? '#191c1f' : '#ffffff'
+): StudioPaletteTokens {
+  const accentHex = oklchToHex(config.luminance, config.chroma, config.hue);
+  const { r, g, b } = hexToRgb(accentHex);
+  const wcagLevel = config.wcagLevel === 'AAA' ? 'AAA' : 'AA';
+  const minContrast = wcagLevel === 'AAA' ? 7.0 : 4.5;
+  const accentText = computeAccessibleAccentText(accentHex, darkPolarity, surfaceHex, minContrast);
+  const accentHover = computeAccentHover(accentHex, darkPolarity);
+  const accentFg = getContrastTextColor(accentHex);
+  const softAlpha = darkPolarity ? 0.16 : 0.11;
+  const ringAlpha = darkPolarity ? 0.34 : 0.26;
+  const tintAlpha = darkPolarity ? 0.065 : 0.05;
+
+  return {
+    accentHex,
+    accentHover,
+    accentFg,
+    accentText,
+    accentSoft: `rgba(${r}, ${g}, ${b}, ${softAlpha})`,
+    accentSoft30: `rgba(${r}, ${g}, ${b}, 0.28)`,
+    accentRing: `rgba(${r}, ${g}, ${b}, ${ringAlpha})`,
+    workspaceTint: `rgba(${r}, ${g}, ${b}, ${tintAlpha})`,
+    ambient: `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.045), transparent 72%)`,
+    wcagRatio: getContrastRatio(accentText, surfaceHex),
+    wcagLevel,
+    microGrain: Boolean(config.microGrain),
+  };
+}
+
+const RTL_LANG_CODES = new Set(['ar', 'he', 'fa', 'iw']);
+
+export function isRtlLanguage(locale?: string | null): boolean {
+  if (!locale) return false;
+  const primary = locale.trim().split(/[-_]/)[0]?.toLowerCase() ?? '';
+  return RTL_LANG_CODES.has(primary);
+}
+
+export function applyLocaleDirectionToDocument(locale?: string | null): 'ltr' | 'rtl' {
+  const dir: 'ltr' | 'rtl' = isRtlLanguage(locale) ? 'rtl' : 'ltr';
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('dir', dir);
+  }
+  return dir;
+}
+
+const appliedModTokenKeys = new Set<string>();
+
+function sanitizeModCssValue(raw: string): string | null {
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!trimmed || trimmed.length > 160) return null;
+  if (/[{};<>]|@import|\burl\s*\(|expression\s*\(|javascript:|vbscript:/i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Applies declarative `--mod-*` CSS variable hooks from enabled `AetherModManifest`s,
+ * automatically stripping them when `safeMode` is active.
+ */
+export function applyAetherModsToDocument(
+  mods?: readonly AetherModManifest[] | null,
+  safeMode = false
+): void {
+  if (typeof document === 'undefined' || !document.documentElement?.style) return;
+  const style = document.documentElement.style;
+  for (const prevKey of appliedModTokenKeys) {
+    style.removeProperty?.(prevKey);
+  }
+  appliedModTokenKeys.clear();
+  if (safeMode || !mods || mods.length === 0) {
+    document.documentElement.removeAttribute('data-aether-mods');
+    return;
+  }
+  let appliedCount = 0;
+  for (const mod of mods) {
+    if (!mod.enabled || mod.safeModeDisabled) continue;
+    for (const [key, rawVal] of Object.entries(mod.tokens ?? {})) {
+      if (!/^--mod-[a-z0-9-]+$/i.test(key)) continue;
+      const safeVal = sanitizeModCssValue(rawVal);
+      if (!safeVal) continue;
+      style.setProperty(key, safeVal);
+      appliedModTokenKeys.add(key);
+      appliedCount += 1;
+    }
+  }
+  if (appliedCount > 0) {
+    document.documentElement.setAttribute('data-aether-mods', String(appliedCount));
+  } else {
+    document.documentElement.removeAttribute('data-aether-mods');
+  }
+}
+
 export type ThemeScheduleSettings = Pick<BrowserSettings, 'theme'> &
   Partial<{
     themeScheduleEnabled: boolean;
@@ -545,7 +768,8 @@ export function applyThemeToDocument(
   highContrast = false,
   workspaceTintHex?: string,
   isPrivateMode?: boolean,
-  micaBackdrop?: boolean
+  micaBackdrop?: boolean,
+  studioPalette?: StudioPaletteConfig
 ): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
@@ -583,6 +807,28 @@ export function applyThemeToDocument(
     root.classList.remove('high-contrast');
   }
 
+  const grainActive = Boolean(studioPalette?.microGrain && !highContrast && !ecoReducedMotion);
+  root.classList.toggle('aether-grain-surface', grainActive);
+  root.style.setProperty('--aether-grain-opacity', grainActive ? '0.035' : '0');
+
+  const surfaceHex = effectivePrivate
+    ? highContrast
+      ? '#120e1f'
+      : '#1b1823'
+    : getEffectiveSurfaceHex(theme, highContrast);
+
+  const useStudioOklch = Boolean(!effectivePrivate && studioPalette?.customOklch);
+  const studioTokens = useStudioOklch
+    ? computeStudioPaletteTokens(
+        {
+          ...studioPalette!,
+          wcagLevel: highContrast ? 'AAA' : studioPalette!.wcagLevel,
+        },
+        darkPolarity,
+        surfaceHex
+      )
+    : null;
+
   const effectiveCustomHex =
     customAccentHex !== undefined
       ? customAccentHex
@@ -591,12 +837,9 @@ export function applyThemeToDocument(
         : undefined;
   const activeAccent = effectivePrivate
     ? { id: 'private', hex: highContrast ? '#c4b5fd' : '#a78bfa', isCustom: false }
-    : resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
-  const surfaceHex = effectivePrivate
-    ? highContrast
-      ? '#120e1f'
-      : '#1b1823'
-    : getEffectiveSurfaceHex(theme, highContrast);
+    : studioTokens
+      ? { id: 'studio-oklch', hex: studioTokens.accentHex, isCustom: true }
+      : resolveActiveAccent(accentId, effectiveCustomHex, darkPolarity);
   const elevatedHex = effectivePrivate
     ? highContrast
       ? '#1c1630'
@@ -607,19 +850,23 @@ export function applyThemeToDocument(
     ? computeAccessibleAccentText(activeAccent.hex, darkPolarity, surfaceHex, 7.0, elevatedHex)
     : activeAccent.hex;
   const { r, g, b } = hexToRgb(resolvedAccentHex);
-  const accentHover = computeAccentHover(resolvedAccentHex, darkPolarity);
+  const accentHover =
+    !highContrast && studioTokens?.accentHover
+      ? studioTokens.accentHover
+      : computeAccentHover(resolvedAccentHex, darkPolarity);
   const accentFg = highContrast
     ? darkPolarity
       ? '#000000'
       : '#ffffff'
     : effectivePrivate
       ? '#0f0a1a'
-      : getContrastTextColor(resolvedAccentHex);
+      : studioTokens?.accentFg ?? getContrastTextColor(resolvedAccentHex);
   const accentText = effectivePrivate
     ? highContrast
       ? '#ede9fe'
       : '#ddd6fe'
-    : computeAccessibleAccentText(
+    : (!highContrast && studioTokens?.accentText) ||
+      computeAccessibleAccentText(
         resolvedAccentHex,
         darkPolarity,
         surfaceHex,
@@ -672,9 +919,18 @@ export function applyThemeToDocument(
   root.style.setProperty('--aether-accent', resolvedAccentHex);
   root.style.setProperty('--aether-accent-rgb', `${r} ${g} ${b}`);
   root.style.setProperty('--aether-accent-hover', accentHover);
-  root.style.setProperty('--aether-accent-soft', `rgba(${r}, ${g}, ${b}, ${softAlpha})`);
-  root.style.setProperty('--aether-accent-soft-30', `rgba(${r}, ${g}, ${b}, 0.28)`);
-  root.style.setProperty('--aether-accent-ring', `rgba(${r}, ${g}, ${b}, ${ringAlpha})`);
+  root.style.setProperty(
+    '--aether-accent-soft',
+    studioTokens?.accentSoft ?? `rgba(${r}, ${g}, ${b}, ${softAlpha})`
+  );
+  root.style.setProperty(
+    '--aether-accent-soft-30',
+    studioTokens?.accentSoft30 ?? `rgba(${r}, ${g}, ${b}, 0.28)`
+  );
+  root.style.setProperty(
+    '--aether-accent-ring',
+    studioTokens?.accentRing ?? `rgba(${r}, ${g}, ${b}, ${ringAlpha})`
+  );
   root.style.setProperty('--aether-accent-fg', accentFg);
   root.style.setProperty('--aether-accent-text', accentText);
   root.style.setProperty('--aether-tonal-indigo', tonalPrimary);
@@ -686,7 +942,8 @@ export function applyThemeToDocument(
   root.style.setProperty('--aether-tonal-on-teal-soft', tonalOnSecondarySoft);
   root.style.setProperty(
     '--aether-ambient',
-    `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.04), transparent 72%)`
+    studioTokens?.ambient ??
+      `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, 0.04), transparent 72%)`
   );
   root.style.setProperty(
     '--aether-workspace-tint',

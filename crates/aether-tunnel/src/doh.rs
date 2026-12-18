@@ -19,12 +19,24 @@ use crate::security::{
 pub const DNS_RECORD_TYPE_A: u16 = 1;
 pub const DNS_RECORD_TYPE_CNAME: u16 = 5;
 pub const DNS_RECORD_TYPE_AAAA: u16 = 28;
+pub const DNS_RECORD_TYPE_SVCB: u16 = 64;
+pub const DNS_RECORD_TYPE_HTTPS: u16 = 65;
 const DNS_CLASS_IN: u16 = 1;
+
+pub const SVCB_PARAM_MANDATORY: u16 = 0;
+pub const SVCB_PARAM_ALPN: u16 = 1;
+pub const SVCB_PARAM_NO_DEFAULT_ALPN: u16 = 2;
+pub const SVCB_PARAM_PORT: u16 = 3;
+pub const SVCB_PARAM_IPV4HINT: u16 = 4;
+pub const SVCB_PARAM_ECH: u16 = 5;
+pub const SVCB_PARAM_IPV6HINT: u16 = 6;
 
 const DOH_IO_TIMEOUT: Duration = Duration::from_secs(6);
 const DOH_STAGGER_DELAY: Duration = Duration::from_millis(250);
 const MAX_DOH_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_DNS_CACHE_ENTRIES: usize = 2048;
+pub const MAX_ECH_CACHE_ENTRIES: usize = 2048;
+pub const MAX_CNAME_CACHE_ENTRIES: usize = 2048;
 const MIN_CACHE_TTL_SECS: u32 = 30;
 const MAX_CACHE_TTL_SECS: u32 = 3600;
 const DOH_POOL_MAX_IDLE_PER_ENDPOINT: usize = 4;
@@ -315,6 +327,234 @@ fn normalize_dns_key(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+fn evict_oldest_if_full<V>(
+    map: &mut HashMap<String, V>,
+    max_entries: usize,
+    incoming_key: &str,
+    now: Instant,
+    expires_at: impl Fn(&V) -> Instant,
+) {
+    if map.len() >= max_entries && !map.contains_key(incoming_key) {
+        map.retain(|_, v| expires_at(v) > now);
+        if map.len() >= max_entries {
+            let evict_n = (map.len() / 10).max(1);
+            let mut oldest: Vec<(Instant, String)> = map
+                .iter()
+                .map(|(k, v)| (expires_at(v), k.clone()))
+                .collect();
+            oldest.sort_by_key(|(exp, _)| *exp);
+            for (_, old_key) in oldest.into_iter().take(evict_n) {
+                map.remove(&old_key);
+            }
+        }
+    }
+}
+
+/// Cached ECH (`ECHConfigList`) and associated HTTPS/SVCB binding metadata for an origin host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EchConfigEntry {
+    pub ech_config_list: Vec<u8>,
+    pub target_name: String,
+    pub alpn: Vec<String>,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone)]
+struct EchCacheRecord {
+    entry: EchConfigEntry,
+    expires_at: Instant,
+}
+
+/// Bounded TTL cache of TLS Encrypted Client Hello (`ECHConfigList`) configurations
+/// extracted from DNS `HTTPS`/`SVCB` (`Type 65`/`64`) records (`MAX_ECH_CACHE_ENTRIES = 2048`).
+#[derive(Debug, Default)]
+pub struct EchConfigCache {
+    entries: RwLock<HashMap<String, EchCacheRecord>>,
+}
+
+impl EchConfigCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, host: &str) -> Option<EchConfigEntry> {
+        self.get_at(host, Instant::now())
+    }
+
+    pub fn get_at(&self, host: &str, now: Instant) -> Option<EchConfigEntry> {
+        let key = normalize_dns_key(host);
+        let guard = self.entries.read().ok()?;
+        let rec = guard.get(&key)?;
+        if rec.expires_at > now {
+            Some(rec.entry.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn insert(&self, host: &str, entry: EchConfigEntry, ttl_secs: u32) {
+        self.insert_at(host, entry, ttl_secs, Instant::now());
+    }
+
+    pub fn insert_at(&self, host: &str, entry: EchConfigEntry, ttl_secs: u32, now: Instant) {
+        if entry.ech_config_list.is_empty() || ttl_secs == 0 {
+            return;
+        }
+        if validate_ech_config_list(&entry.ech_config_list).is_err() {
+            return;
+        }
+        let clamped_ttl = ttl_secs.clamp(MIN_CACHE_TTL_SECS, MAX_CACHE_TTL_SECS);
+        let key = normalize_dns_key(host);
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.entries.write() {
+            evict_oldest_if_full(&mut guard, MAX_ECH_CACHE_ENTRIES, &key, now, |r| {
+                r.expires_at
+            });
+            guard.insert(
+                key,
+                EchCacheRecord {
+                    entry,
+                    expires_at: now + Duration::from_secs(clamped_ttl as u64),
+                },
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub fn insert_exact_at(&self, host: &str, entry: EchConfigEntry, ttl: Duration, now: Instant) {
+        let key = normalize_dns_key(host);
+        if let Ok(mut guard) = self.entries.write() {
+            evict_oldest_if_full(&mut guard, MAX_ECH_CACHE_ENTRIES, &key, now, |r| {
+                r.expires_at
+            });
+            guard.insert(
+                key,
+                EchCacheRecord {
+                    entry,
+                    expires_at: now + ttl,
+                },
+            );
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.clear();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CnameCacheRecord {
+    chain: Vec<String>,
+    expires_at: Instant,
+}
+
+/// Bounded TTL cache of resolved DNS CNAME chains (`host -> [cname1, ..., canonical_target]`)
+/// consumed by `aether-shield` CNAME uncloaking without blocking the request hot path.
+#[derive(Debug, Default)]
+pub struct CnameChainCache {
+    entries: RwLock<HashMap<String, CnameCacheRecord>>,
+}
+
+impl CnameChainCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn record_chain(&self, host: &str, chain: Vec<String>, ttl_secs: u32) {
+        self.record_chain_at(host, chain, ttl_secs, Instant::now());
+    }
+
+    pub fn record_chain_at(&self, host: &str, chain: Vec<String>, ttl_secs: u32, now: Instant) {
+        let key = normalize_dns_key(host);
+        if key.is_empty() || ttl_secs == 0 {
+            return;
+        }
+        let mut clean_chain = Vec::with_capacity(chain.len());
+        let mut seen = HashSet::new();
+        seen.insert(key.clone());
+        for hop in chain {
+            let norm = normalize_dns_key(&hop);
+            if !norm.is_empty() && seen.insert(norm.clone()) {
+                clean_chain.push(norm);
+            }
+        }
+        if clean_chain.is_empty() {
+            return;
+        }
+        let clamped_ttl = ttl_secs.clamp(MIN_CACHE_TTL_SECS, MAX_CACHE_TTL_SECS);
+        if let Ok(mut guard) = self.entries.write() {
+            evict_oldest_if_full(&mut guard, MAX_CNAME_CACHE_ENTRIES, &key, now, |r| {
+                r.expires_at
+            });
+            guard.insert(
+                key,
+                CnameCacheRecord {
+                    chain: clean_chain,
+                    expires_at: now + Duration::from_secs(clamped_ttl as u64),
+                },
+            );
+        }
+    }
+
+    pub fn lookup_chain(&self, host: &str) -> Option<Vec<String>> {
+        self.lookup_chain_at(host, Instant::now())
+    }
+
+    pub fn lookup_chain_at(&self, host: &str, now: Instant) -> Option<Vec<String>> {
+        let key = normalize_dns_key(host);
+        let guard = self.entries.read().ok()?;
+        let rec = guard.get(&key)?;
+        if rec.expires_at > now {
+            Some(rec.chain.clone())
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub fn insert_exact_at(&self, host: &str, chain: Vec<String>, ttl: Duration, now: Instant) {
+        let key = normalize_dns_key(host);
+        if let Ok(mut guard) = self.entries.write() {
+            evict_oldest_if_full(&mut guard, MAX_CNAME_CACHE_ENTRIES, &key, now, |r| {
+                r.expires_at
+            });
+            guard.insert(
+                key,
+                CnameCacheRecord {
+                    chain,
+                    expires_at: now + ttl,
+                },
+            );
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.clear();
+        }
+    }
+}
+
 /// Ensures the `ring` rustls crypto provider is installed globally (idempotent).
 pub fn ensure_rustls_ring_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -489,6 +729,8 @@ pub struct DohResolver {
     endpoint: RwLock<DohEndpoint>,
     cache: DnsCache,
     bootstrap_cache: DnsCache,
+    ech_cache: EchConfigCache,
+    cname_cache: CnameChainCache,
     tls: TlsConnector,
     conn_pool: DohConnPool,
     next_tx_id: AtomicU16,
@@ -500,6 +742,8 @@ pub struct DohResolver {
     last_latency_ms: AtomicU64,
 }
 
+type DohRecordWithCnamesResult = Result<(Vec<IpAddr>, u32, Vec<String>), DohError>;
+
 impl DohResolver {
     pub fn new(provider: &str, custom_url: &str) -> Self {
         let endpoint = DohEndpoint::from_config(provider, custom_url)
@@ -508,6 +752,8 @@ impl DohResolver {
             endpoint: RwLock::new(endpoint),
             cache: DnsCache::new(),
             bootstrap_cache: DnsCache::new(),
+            ech_cache: EchConfigCache::new(),
+            cname_cache: CnameChainCache::new(),
             tls: build_strict_tls_connector(),
             conn_pool: DohConnPool::new(),
             next_tx_id: AtomicU16::new(1),
@@ -518,6 +764,35 @@ impl DohResolver {
             cache_hits: AtomicU64::new(0),
             last_latency_ms: AtomicU64::new(u64::MAX),
         }
+    }
+
+    pub fn ech_cache(&self) -> &EchConfigCache {
+        &self.ech_cache
+    }
+
+    pub fn cname_cache(&self) -> &CnameChainCache {
+        &self.cname_cache
+    }
+
+    /// Records a bounded CNAME resolution chain (`[alias1, ..., canonical_target]`) for
+    /// downstream `aether-shield` CNAME uncloaking lookups.
+    pub fn record_cname_chain(&self, host: &str, chain: Vec<String>, ttl_secs: u32) {
+        self.cname_cache.record_chain(host, chain, ttl_secs);
+    }
+
+    /// Looks up a cached, non-expired CNAME chain for `host` without performing network I/O.
+    pub fn lookup_cname_chain(&self, host: &str) -> Option<Vec<String>> {
+        self.cname_cache.lookup_chain(host)
+    }
+
+    /// Records a validated `ECHConfigList` entry for `host`.
+    pub fn record_ech_config(&self, host: &str, entry: EchConfigEntry, ttl_secs: u32) {
+        self.ech_cache.insert(host, entry, ttl_secs);
+    }
+
+    /// Looks up a cached, non-expired `ECHConfigList` entry for `host`.
+    pub fn lookup_ech_config(&self, host: &str) -> Option<EchConfigEntry> {
+        self.ech_cache.get(host)
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -559,6 +834,8 @@ impl DohResolver {
     pub fn flush_cache(&self) {
         self.provider_generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
+        self.ech_cache.clear();
+        self.cname_cache.clear();
     }
 
     pub fn update_provider(&self, provider: &str, custom_url: &str) -> Result<(), DohError> {
@@ -569,6 +846,8 @@ impl DohResolver {
         self.provider_generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
         self.bootstrap_cache.clear();
+        self.ech_cache.clear();
+        self.cname_cache.clear();
         self.conn_pool.clear();
         Ok(())
     }
@@ -842,12 +1121,17 @@ impl DohResolver {
                     &wire_query,
                 )
                 .await?;
-            return decode_dns_response_doh(&wire_resp, tx_id, host);
+            let (ips, min_ttl, cname_chain) =
+                decode_dns_response_doh_with_cnames(&wire_resp, tx_id, host)?;
+            if !cname_chain.is_empty() && min_ttl > 0 {
+                self.cname_cache.record_chain(host, cname_chain, min_ttl);
+            }
+            return Ok((ips, min_ttl));
         }
 
         // Staggered dual-stack racing across bootstrap IPs (250ms stagger so primary wins normally
         // while blackholed/blocked primary IPs fail over rapidly).
-        let mut set: JoinSet<Result<(Vec<IpAddr>, u32), DohError>> = JoinSet::new();
+        let mut set: JoinSet<DohRecordWithCnamesResult> = JoinSet::new();
         let mut idx = 0usize;
         let ips = endpoint.bootstrap_ips.clone();
         let mut last_err = DohError::Transport("DoH query failed".into());
@@ -867,7 +1151,7 @@ impl DohResolver {
                     let wire_resp =
                         send_doh_with_fallback_inner(&tls, &pool, ip, port, &sni, &path, &q)
                             .await?;
-                    decode_dns_response_doh(&wire_resp, tx_id, &host_owned)
+                    decode_dns_response_doh_with_cnames(&wire_resp, tx_id, &host_owned)
                 });
             }
 
@@ -875,9 +1159,12 @@ impl DohResolver {
                 tokio::select! {
                     maybe_res = set.join_next() => {
                         match maybe_res {
-                            Some(Ok(Ok(ans))) => {
+                            Some(Ok(Ok((ips_out, min_ttl, cname_chain)))) => {
                                 set.abort_all();
-                                return Ok(ans);
+                                if !cname_chain.is_empty() && min_ttl > 0 {
+                                    self.cname_cache.record_chain(host, cname_chain, min_ttl);
+                                }
+                                return Ok((ips_out, min_ttl));
                             }
                             Some(Ok(Err(err))) => last_err = err,
                             Some(Err(_)) => {}
@@ -888,9 +1175,12 @@ impl DohResolver {
                 }
             } else {
                 match set.join_next().await {
-                    Some(Ok(Ok(ans))) => {
+                    Some(Ok(Ok((ips_out, min_ttl, cname_chain)))) => {
                         set.abort_all();
-                        return Ok(ans);
+                        if !cname_chain.is_empty() && min_ttl > 0 {
+                            self.cname_cache.record_chain(host, cname_chain, min_ttl);
+                        }
+                        return Ok((ips_out, min_ttl));
                     }
                     Some(Ok(Err(err))) => last_err = err,
                     Some(Err(_)) => {}
@@ -1459,17 +1749,28 @@ fn filter_endpoint_ips(_provider_id: &str, ips: &mut Vec<IpAddr>) {
 
 /// Decodes a DoH wire response accepting either the echoed `tx_id` or `0` (RFC 8484 §4.1),
 /// validating answer RR names against `expected_host` and its CNAME chain.
+#[cfg(test)]
 fn decode_dns_response_doh(
     packet: &[u8],
     expected_tx_id: u16,
     expected_host: &str,
 ) -> Result<(Vec<IpAddr>, u32), DohError> {
+    let (ips, min_ttl, _) =
+        decode_dns_response_doh_with_cnames(packet, expected_tx_id, expected_host)?;
+    Ok((ips, min_ttl))
+}
+
+fn decode_dns_response_doh_with_cnames(
+    packet: &[u8],
+    expected_tx_id: u16,
+    expected_host: &str,
+) -> Result<(Vec<IpAddr>, u32, Vec<String>), DohError> {
     let tx_id = if packet.len() >= 2 && u16::from_be_bytes([packet[0], packet[1]]) == 0 {
         Some(0)
     } else {
         Some(expected_tx_id)
     };
-    decode_dns_response_for_host(packet, tx_id, Some(expected_host))
+    decode_dns_response_for_host_with_cnames(packet, tx_id, Some(expected_host))
 }
 
 /// Encodes an RFC 1035 DNS wire query for `(host, record_type)` with recursion desired (RD=1).
@@ -1524,11 +1825,253 @@ struct ParsedAnswer {
     cname_target: Option<String>,
 }
 
+/// Parsed RFC 9460 `HTTPS` (`Type 65`) / `SVCB` (`Type 64`) service binding record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpsSvcRecord {
+    pub priority: u16,
+    pub target_name: String,
+    pub alpn: Vec<String>,
+    pub no_default_alpn: bool,
+    pub port: Option<u16>,
+    pub ipv4_hints: Vec<Ipv4Addr>,
+    pub ipv6_hints: Vec<Ipv6Addr>,
+    pub ech_config_list: Option<Vec<u8>>,
+    pub ttl: u32,
+}
+
+/// Validates wire-format RFC 9849 `ECHConfigList` framing (`uint16 total_len` followed by one or
+/// more `ECHConfig { uint16 version; uint16 length; opaque contents[length]; }`).
+pub fn validate_ech_config_list(raw: &[u8]) -> Result<(), DohError> {
+    if raw.len() < 6 {
+        return Err(DohError::WireFormat(
+            "ECHConfigList shorter than minimum 6 bytes".into(),
+        ));
+    }
+    let list_len = u16::from_be_bytes([raw[0], raw[1]]) as usize;
+    if list_len < 4 || 2 + list_len != raw.len() {
+        return Err(DohError::WireFormat(
+            "ECHConfigList length prefix does not match payload length".into(),
+        ));
+    }
+    let mut pos = 2usize;
+    let mut config_count = 0usize;
+    while pos < raw.len() {
+        if pos + 4 > raw.len() {
+            return Err(DohError::WireFormat("truncated ECHConfig header".into()));
+        }
+        let _version = u16::from_be_bytes([raw[pos], raw[pos + 1]]);
+        let cfg_len = u16::from_be_bytes([raw[pos + 2], raw[pos + 3]]) as usize;
+        pos += 4;
+        if pos + cfg_len > raw.len() {
+            return Err(DohError::WireFormat(
+                "ECHConfig length exceeds ECHConfigList bounds".into(),
+            ));
+        }
+        pos += cfg_len;
+        config_count += 1;
+    }
+    if config_count == 0 {
+        return Err(DohError::WireFormat("empty ECHConfigList".into()));
+    }
+    Ok(())
+}
+
+/// Parses an RFC 9460 `HTTPS`/`SVCB` RDATA section at `packet[rdata_start..rdata_start + rdata_len]`,
+/// extracting `SvcPriority`, `TargetName`, and `SvcParam`s including `ech` (`key = 5`).
+pub fn parse_svcb_rdata(
+    packet: &[u8],
+    rdata_start: usize,
+    rdata_len: usize,
+    ttl: u32,
+) -> Result<HttpsSvcRecord, DohError> {
+    let rdata_end = rdata_start
+        .checked_add(rdata_len)
+        .ok_or_else(|| DohError::WireFormat("SVCB RDATA length overflow".into()))?;
+    if rdata_end > packet.len() || rdata_len < 3 {
+        return Err(DohError::WireFormat("truncated HTTPS/SVCB RDATA".into()));
+    }
+
+    let priority = u16::from_be_bytes([packet[rdata_start], packet[rdata_start + 1]]);
+    let (target_name, mut pos) = read_dns_name(packet, rdata_start + 2)?;
+    if pos > rdata_end {
+        return Err(DohError::WireFormat(
+            "HTTPS/SVCB TargetName overflows RDATA".into(),
+        ));
+    }
+
+    let mut rec = HttpsSvcRecord {
+        priority,
+        target_name,
+        alpn: Vec::new(),
+        no_default_alpn: false,
+        port: None,
+        ipv4_hints: Vec::new(),
+        ipv6_hints: Vec::new(),
+        ech_config_list: None,
+        ttl,
+    };
+
+    if priority == 0 {
+        // AliasMode records MUST NOT carry SvcParams per RFC 9460 §2.4.2 (ignore if empty, reject trailing garbage).
+        if pos != rdata_end {
+            return Err(DohError::WireFormat(
+                "AliasMode HTTPS/SVCB record must not contain SvcParams".into(),
+            ));
+        }
+        return Ok(rec);
+    }
+
+    let mut prev_key: Option<u16> = None;
+    while pos < rdata_end {
+        if pos + 4 > rdata_end {
+            return Err(DohError::WireFormat("truncated HTTPS/SVCB SvcParam".into()));
+        }
+        let key = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
+        let val_len = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]) as usize;
+        pos += 4;
+        if let Some(prev) = prev_key {
+            if key <= prev {
+                return Err(DohError::WireFormat(
+                    "HTTPS/SVCB SvcParam keys must be strictly ascending".into(),
+                ));
+            }
+        }
+        prev_key = Some(key);
+
+        let val_end = pos
+            .checked_add(val_len)
+            .ok_or_else(|| DohError::WireFormat("SvcParam length overflow".into()))?;
+        if val_end > rdata_end {
+            return Err(DohError::WireFormat(
+                "HTTPS/SVCB SvcParam value overflows RDATA".into(),
+            ));
+        }
+        let val = &packet[pos..val_end];
+        pos = val_end;
+
+        match key {
+            SVCB_PARAM_ALPN => {
+                let mut apos = 0usize;
+                while apos < val.len() {
+                    let proto_len = val[apos] as usize;
+                    apos += 1;
+                    if proto_len == 0 || apos + proto_len > val.len() {
+                        return Err(DohError::WireFormat(
+                            "invalid ALPN SvcParam encoding".into(),
+                        ));
+                    }
+                    let proto = std::str::from_utf8(&val[apos..apos + proto_len])
+                        .map_err(|_| DohError::WireFormat("non-UTF8 ALPN SvcParam".into()))?;
+                    rec.alpn.push(proto.to_string());
+                    apos += proto_len;
+                }
+            }
+            SVCB_PARAM_NO_DEFAULT_ALPN => {
+                if !val.is_empty() {
+                    return Err(DohError::WireFormat(
+                        "no-default-alpn SvcParam must have empty value".into(),
+                    ));
+                }
+                rec.no_default_alpn = true;
+            }
+            SVCB_PARAM_PORT => {
+                if val.len() != 2 {
+                    return Err(DohError::WireFormat("port SvcParam must be 2 bytes".into()));
+                }
+                rec.port = Some(u16::from_be_bytes([val[0], val[1]]));
+            }
+            SVCB_PARAM_IPV4HINT => {
+                if val.is_empty() || !val.len().is_multiple_of(4) {
+                    return Err(DohError::WireFormat(
+                        "ipv4hint SvcParam length must be a non-zero multiple of 4".into(),
+                    ));
+                }
+                for chunk in val.as_chunks::<4>().0 {
+                    rec.ipv4_hints
+                        .push(Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]));
+                }
+            }
+            SVCB_PARAM_ECH => {
+                validate_ech_config_list(val)?;
+                rec.ech_config_list = Some(val.to_vec());
+            }
+            SVCB_PARAM_IPV6HINT => {
+                if val.is_empty() || !val.len().is_multiple_of(16) {
+                    return Err(DohError::WireFormat(
+                        "ipv6hint SvcParam length must be a non-zero multiple of 16".into(),
+                    ));
+                }
+                for chunk in val.as_chunks::<16>().0 {
+                    rec.ipv6_hints.push(Ipv6Addr::from(*chunk));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(rec)
+}
+
+/// Convenience helper parsing standalone `HTTPS`/`SVCB` RDATA and returning its `ech` SvcParam
+/// (`ECHConfigList`) bytes when present.
+pub fn extract_ech_from_svcb_rdata(rdata: &[u8]) -> Result<Option<Vec<u8>>, DohError> {
+    Ok(parse_svcb_rdata(rdata, 0, rdata.len(), 0)?.ech_config_list)
+}
+
+/// Decodes a DNS wire response containing `HTTPS` (`Type 65`) and/or `SVCB` (`Type 64`) records,
+/// validating CNAME chains and extracting parsed service binding records + minimum TTL.
+pub fn decode_https_svcb_response(
+    packet: &[u8],
+    expected_tx_id: Option<u16>,
+    expected_host: Option<&str>,
+) -> Result<(Vec<HttpsSvcRecord>, u32), DohError> {
+    let parsed = parse_dns_answers(packet, expected_tx_id, expected_host)?;
+    let mut records = Vec::new();
+    let mut min_ttl = u32::MAX;
+
+    for ans in &parsed.answers {
+        if ans.rclass == DNS_CLASS_IN
+            && (ans.rtype == DNS_RECORD_TYPE_HTTPS || ans.rtype == DNS_RECORD_TYPE_SVCB)
+        {
+            if !parsed.allowed_names.contains(&ans.owner) {
+                return Err(DohError::WireFormat(
+                    "HTTPS/SVCB RR name does not match queried domain".into(),
+                ));
+            }
+            let svc = parse_svcb_rdata(packet, ans.rdata_start, ans.rdata_len, ans.ttl)?;
+            min_ttl = min_ttl.min(ans.ttl);
+            records.push(svc);
+        }
+    }
+
+    records.sort_by_key(|r| r.priority);
+    if min_ttl == u32::MAX {
+        min_ttl = 0;
+    }
+    Ok((records, min_ttl))
+}
+
 fn decode_dns_response_for_host(
     packet: &[u8],
     expected_tx_id: Option<u16>,
     expected_host: Option<&str>,
 ) -> Result<(Vec<IpAddr>, u32), DohError> {
+    let (ips, min_ttl, _) =
+        decode_dns_response_for_host_with_cnames(packet, expected_tx_id, expected_host)?;
+    Ok((ips, min_ttl))
+}
+
+struct ParsedPacketAnswers {
+    answers: Vec<ParsedAnswer>,
+    allowed_names: HashSet<String>,
+    cname_chain: Vec<String>,
+}
+
+fn parse_dns_answers(
+    packet: &[u8],
+    expected_tx_id: Option<u16>,
+    expected_host: Option<&str>,
+) -> Result<ParsedPacketAnswers, DohError> {
     if packet.len() < 12 {
         return Err(DohError::WireFormat(
             "DNS response shorter than 12 bytes".into(),
@@ -1550,7 +2093,11 @@ fn decode_dns_response_for_host(
     let rcode = (flags & 0x000F) as u8;
     if rcode == 3 {
         // NXDOMAIN
-        return Ok((Vec::new(), 0));
+        return Ok(ParsedPacketAnswers {
+            answers: Vec::new(),
+            allowed_names: HashSet::new(),
+            cname_chain: Vec::new(),
+        });
     }
     if rcode != 0 {
         return Err(DohError::DnsFailure(rcode));
@@ -1561,6 +2108,7 @@ fn decode_dns_response_for_host(
 
     let mut allowed_names: HashSet<String> = HashSet::new();
     let expected_norm = expected_host.map(normalize_dns_key);
+    let mut root_name = expected_norm.clone();
     if let Some(ref exp) = expected_norm {
         allowed_names.insert(exp.clone());
     } else if qdcount == 0 {
@@ -1582,6 +2130,9 @@ fn decode_dns_response_for_host(
                 return Err(DohError::WireFormat("DNS question name mismatch".into()));
             }
         } else {
+            if root_name.is_none() {
+                root_name = Some(qname.clone());
+            }
             allowed_names.insert(qname);
         }
     }
@@ -1648,15 +2199,47 @@ fn decode_dns_response_for_host(
         }
     }
 
+    let mut cname_chain = Vec::new();
+    if let Some(mut cursor) = root_name {
+        let mut visited = HashSet::new();
+        visited.insert(cursor.clone());
+        while let Some(next_target) = answers.iter().find_map(|ans| {
+            if ans.owner == cursor {
+                ans.cname_target.clone()
+            } else {
+                None
+            }
+        }) {
+            if !visited.insert(next_target.clone()) {
+                break;
+            }
+            cname_chain.push(next_target.clone());
+            cursor = next_target;
+        }
+    }
+
+    Ok(ParsedPacketAnswers {
+        answers,
+        allowed_names,
+        cname_chain,
+    })
+}
+
+fn decode_dns_response_for_host_with_cnames(
+    packet: &[u8],
+    expected_tx_id: Option<u16>,
+    expected_host: Option<&str>,
+) -> Result<(Vec<IpAddr>, u32, Vec<String>), DohError> {
+    let parsed = parse_dns_answers(packet, expected_tx_id, expected_host)?;
     let mut ips = Vec::new();
     let mut min_ttl = u32::MAX;
 
-    for ans in &answers {
+    for ans in &parsed.answers {
         if ans.rclass == DNS_CLASS_IN {
             let rdata = &packet[ans.rdata_start..ans.rdata_start + ans.rdata_len];
             match ans.rtype {
                 DNS_RECORD_TYPE_A if ans.rdata_len == 4 => {
-                    if !allowed_names.contains(&ans.owner) {
+                    if !parsed.allowed_names.contains(&ans.owner) {
                         return Err(DohError::WireFormat(
                             "DNS answer RR name does not match queried domain".into(),
                         ));
@@ -1667,7 +2250,7 @@ fn decode_dns_response_for_host(
                     min_ttl = min_ttl.min(ans.ttl);
                 }
                 DNS_RECORD_TYPE_AAAA if ans.rdata_len == 16 => {
-                    if !allowed_names.contains(&ans.owner) {
+                    if !parsed.allowed_names.contains(&ans.owner) {
                         return Err(DohError::WireFormat(
                             "DNS answer RR name does not match queried domain".into(),
                         ));
@@ -1677,7 +2260,7 @@ fn decode_dns_response_for_host(
                     ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
                     min_ttl = min_ttl.min(ans.ttl);
                 }
-                DNS_RECORD_TYPE_CNAME if !allowed_names.contains(&ans.owner) => {
+                DNS_RECORD_TYPE_CNAME if !parsed.allowed_names.contains(&ans.owner) => {
                     return Err(DohError::WireFormat(
                         "DNS CNAME RR name does not match queried domain".into(),
                     ));
@@ -1690,7 +2273,7 @@ fn decode_dns_response_for_host(
     if min_ttl == u32::MAX {
         min_ttl = 0;
     }
-    Ok((ips, min_ttl))
+    Ok((ips, min_ttl, parsed.cname_chain))
 }
 
 fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohError> {
@@ -2273,5 +2856,212 @@ mod tests {
         assert!(pool.take_at(&key, t0 + Duration::from_secs(45)).is_none());
 
         srv_handle.abort();
+    }
+
+    fn build_synthetic_ech_config_list(version: u16, payload: &[u8]) -> Vec<u8> {
+        let mut cfg = Vec::new();
+        cfg.extend_from_slice(&version.to_be_bytes());
+        cfg.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        cfg.extend_from_slice(payload);
+
+        let mut list = Vec::new();
+        list.extend_from_slice(&(cfg.len() as u16).to_be_bytes());
+        list.extend_from_slice(&cfg);
+        list
+    }
+
+    #[test]
+    fn parses_https_svcb_ech_svcparam_and_bounds_ech_cache() {
+        let ech_bytes = build_synthetic_ech_config_list(0xfe0d, b"ech-hpke-public-key-payload");
+        let mut rdata = Vec::new();
+        // Priority = 1
+        rdata.extend_from_slice(&1u16.to_be_bytes());
+        // TargetName = cloudflare-ech.com
+        for label in ["cloudflare-ech", "com"] {
+            rdata.push(label.len() as u8);
+            rdata.extend_from_slice(label.as_bytes());
+        }
+        rdata.push(0);
+        // SvcParam 1: alpn = ["h3", "h2"]
+        let alpn_val = b"\x02h3\x02h2";
+        rdata.extend_from_slice(&SVCB_PARAM_ALPN.to_be_bytes());
+        rdata.extend_from_slice(&(alpn_val.len() as u16).to_be_bytes());
+        rdata.extend_from_slice(alpn_val);
+        // SvcParam 3: port = 8443
+        rdata.extend_from_slice(&SVCB_PARAM_PORT.to_be_bytes());
+        rdata.extend_from_slice(&2u16.to_be_bytes());
+        rdata.extend_from_slice(&8443u16.to_be_bytes());
+        // SvcParam 4: ipv4hint = 104.16.132.229
+        rdata.extend_from_slice(&SVCB_PARAM_IPV4HINT.to_be_bytes());
+        rdata.extend_from_slice(&4u16.to_be_bytes());
+        rdata.extend_from_slice(&[104, 16, 132, 229]);
+        // SvcParam 5: ech
+        rdata.extend_from_slice(&SVCB_PARAM_ECH.to_be_bytes());
+        rdata.extend_from_slice(&(ech_bytes.len() as u16).to_be_bytes());
+        rdata.extend_from_slice(&ech_bytes);
+
+        let parsed = parse_svcb_rdata(&rdata, 0, rdata.len(), 300).unwrap();
+        assert_eq!(parsed.priority, 1);
+        assert_eq!(parsed.target_name, "cloudflare-ech.com");
+        assert_eq!(parsed.alpn, vec!["h3", "h2"]);
+        assert_eq!(parsed.port, Some(8443));
+        assert_eq!(parsed.ipv4_hints, vec![Ipv4Addr::new(104, 16, 132, 229)]);
+        assert_eq!(
+            parsed.ech_config_list.as_deref(),
+            Some(ech_bytes.as_slice())
+        );
+        assert_eq!(
+            extract_ech_from_svcb_rdata(&rdata).unwrap().as_deref(),
+            Some(ech_bytes.as_slice())
+        );
+
+        // Full Type 65 DNS wire response parsing
+        let mut dns_resp =
+            encode_dns_query("crypto.cloudflare.com", DNS_RECORD_TYPE_HTTPS, 0x9988).unwrap();
+        dns_resp[2] = 0x81;
+        dns_resp[3] = 0x80;
+        dns_resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+        dns_resp.extend_from_slice(&[0xC0, 0x0C]);
+        dns_resp.extend_from_slice(&DNS_RECORD_TYPE_HTTPS.to_be_bytes());
+        dns_resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        dns_resp.extend_from_slice(&180u32.to_be_bytes());
+        dns_resp.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        dns_resp.extend_from_slice(&rdata);
+
+        let (records, min_ttl) =
+            decode_https_svcb_response(&dns_resp, Some(0x9988), Some("crypto.cloudflare.com"))
+                .unwrap();
+        assert_eq!(min_ttl, 180);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].ech_config_list.as_deref(),
+            Some(ech_bytes.as_slice())
+        );
+
+        // Out-of-order SvcParam keys must be rejected per RFC 9460 §2.2
+        let mut bad_order = vec![0, 1, 0]; // priority=1, target="."
+        bad_order.extend_from_slice(&SVCB_PARAM_ECH.to_be_bytes());
+        bad_order.extend_from_slice(&(ech_bytes.len() as u16).to_be_bytes());
+        bad_order.extend_from_slice(&ech_bytes);
+        bad_order.extend_from_slice(&SVCB_PARAM_PORT.to_be_bytes());
+        bad_order.extend_from_slice(&2u16.to_be_bytes());
+        bad_order.extend_from_slice(&443u16.to_be_bytes());
+        assert!(parse_svcb_rdata(&bad_order, 0, bad_order.len(), 60).is_err());
+
+        // Malformed ECHConfigList rejected
+        assert!(validate_ech_config_list(&[0x00, 0x10, 0xfe, 0x0d]).is_err());
+
+        // Bounded EchConfigCache (MAX_ECH_CACHE_ENTRIES = 2048) & TTL expiration
+        let cache = EchConfigCache::new();
+        let t0 = Instant::now();
+        for i in 0..(MAX_ECH_CACHE_ENTRIES + 64) {
+            cache.insert_exact_at(
+                &format!("site-{i}.example"),
+                EchConfigEntry {
+                    ech_config_list: ech_bytes.clone(),
+                    target_name: "cloudflare-ech.com".into(),
+                    alpn: vec!["h2".into()],
+                    port: Some(443),
+                },
+                Duration::from_secs(60 + (i as u64 % 30)),
+                t0,
+            );
+        }
+        assert!(cache.len() <= MAX_ECH_CACHE_ENTRIES);
+        assert!(cache
+            .get_at("site-2111.example", t0 + Duration::from_secs(10))
+            .is_some());
+        assert!(cache
+            .get_at("site-2111.example", t0 + Duration::from_secs(120))
+            .is_none());
+    }
+
+    #[test]
+    fn cname_chain_cache_records_extracts_from_wire_and_bounds_entries() {
+        let resolver = DohResolver::new("cloudflare", "");
+        resolver.record_cname_chain(
+            "Metrics.Publisher.COM.",
+            vec![
+                "alias.publisher.com.".into(),
+                "tracker.adtech.example".into(),
+                "alias.publisher.com".into(), // duplicate hop deduplicated
+            ],
+            120,
+        );
+        assert_eq!(
+            resolver.lookup_cname_chain("metrics.publisher.com"),
+            Some(vec![
+                "alias.publisher.com".to_string(),
+                "tracker.adtech.example".to_string(),
+            ])
+        );
+
+        // Multi-hop CNAME extraction from DNS wire response
+        let encode_labels = |name: &str| -> Vec<u8> {
+            let mut out = Vec::new();
+            for label in name.split('.') {
+                out.push(label.len() as u8);
+                out.extend_from_slice(label.as_bytes());
+            }
+            out.push(0);
+            out
+        };
+        let mut pkt = encode_dns_query("tr.site.example", DNS_RECORD_TYPE_A, 0x7711).unwrap();
+        pkt[2] = 0x81;
+        pkt[3] = 0x80;
+        pkt[6..8].copy_from_slice(&3u16.to_be_bytes());
+        // Hop 1: tr.site.example -> CNAME hop1.cdn.example
+        let hop1 = encode_labels("hop1.cdn.example");
+        pkt.extend_from_slice(&encode_labels("tr.site.example"));
+        pkt.extend_from_slice(&DNS_RECORD_TYPE_CNAME.to_be_bytes());
+        pkt.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        pkt.extend_from_slice(&120u32.to_be_bytes());
+        pkt.extend_from_slice(&(hop1.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&hop1);
+        // Hop 2: hop1.cdn.example -> CNAME tracker.evil.example
+        let hop2 = encode_labels("tracker.evil.example");
+        pkt.extend_from_slice(&encode_labels("hop1.cdn.example"));
+        pkt.extend_from_slice(&DNS_RECORD_TYPE_CNAME.to_be_bytes());
+        pkt.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        pkt.extend_from_slice(&90u32.to_be_bytes());
+        pkt.extend_from_slice(&(hop2.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&hop2);
+        // Final A record
+        pkt.extend_from_slice(&encode_labels("tracker.evil.example"));
+        pkt.extend_from_slice(&DNS_RECORD_TYPE_A.to_be_bytes());
+        pkt.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        pkt.extend_from_slice(&90u32.to_be_bytes());
+        pkt.extend_from_slice(&4u16.to_be_bytes());
+        pkt.extend_from_slice(&[93, 184, 216, 34]);
+
+        let (ips, ttl, chain) =
+            decode_dns_response_doh_with_cnames(&pkt, 0x7711, "tr.site.example").unwrap();
+        assert_eq!(ttl, 90);
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+        assert_eq!(
+            chain,
+            vec![
+                "hop1.cdn.example".to_string(),
+                "tracker.evil.example".to_string(),
+            ]
+        );
+
+        // Bounded eviction at MAX_CNAME_CACHE_ENTRIES
+        let cname_cache = CnameChainCache::new();
+        let t0 = Instant::now();
+        for i in 0..(MAX_CNAME_CACHE_ENTRIES + 50) {
+            cname_cache.insert_exact_at(
+                &format!("sub-{i}.example"),
+                vec![format!("target-{i}.tracker.example")],
+                Duration::from_secs(120),
+                t0,
+            );
+        }
+        assert!(cname_cache.len() <= MAX_CNAME_CACHE_ENTRIES);
+
+        resolver.flush_cache();
+        assert!(resolver
+            .lookup_cname_chain("metrics.publisher.com")
+            .is_none());
     }
 }

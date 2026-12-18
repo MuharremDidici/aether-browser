@@ -8,9 +8,10 @@ use super::ipc_workspaces::{
 };
 use super::{
     check_chrome_theme_transition, classify_password_prompt, close_tabs_to_right_in_list,
-    compile_boost_css, extract_origin_strict, parse_limiter_update, parse_shield_config_update,
-    parse_site_boost_payload, resolve_split_fallback_right, should_auto_show_autofill_picker,
-    stamp_outgoing_active_tab,
+    compile_boost_css, compute_tab_insert_index, extract_origin_strict, parse_limiter_update,
+    parse_shield_config_update, parse_site_boost_payload, prune_tab_activation_history,
+    record_tab_activation_in_history, resolve_split_fallback_right, select_next_tab_on_close,
+    should_auto_show_autofill_picker, stamp_outgoing_active_tab,
 };
 use crate::webview2_hooks::{self, PermissionsStore};
 use aether_core::models::{
@@ -102,6 +103,10 @@ fn dummy_tab(id: &str, ws: &str, is_pinned: bool, last_active_at: u64) -> Tab {
         media_paused: false,
         is_pip: false,
         thumbnail_url: None,
+        pin_tier: "none".into(),
+        essential_container_id: None,
+        folder_id: None,
+        last_touched_at: last_active_at,
     }
 }
 
@@ -948,7 +953,7 @@ fn validate_split_pair_rejects_cross_workspace_private_mismatch_self_and_missing
     assert!(validate_split_pair(&tabs, "t1", "t2"));
     assert!(validate_split_pair(&tabs, "t4", "t5"));
     assert!(!validate_split_pair(&tabs, "t1", "t1"));
-    assert!(!validate_split_pair(&tabs, "t1", "t3"));
+    assert!(validate_split_pair(&tabs, "t1", "t3"));
     assert!(!validate_split_pair(&tabs, "t1", "t4"));
     assert!(!validate_split_pair(&tabs, "t1", "missing"));
     assert!(!validate_split_pair(&tabs, "missing", "t2"));
@@ -965,6 +970,7 @@ fn split_swap_keeps_active_pane_synchronized_with_active_tab() {
         right_tab_id: Some("tab-b".into()),
         active_pane: "left".into(),
         ratio: 0.5,
+        ..Default::default()
     };
     swap_split_panes(&mut sv, Some("tab-a"));
     assert_eq!(sv.left_tab_id.as_deref(), Some("tab-b"));
@@ -1002,6 +1008,7 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t2".into()),
             active_pane: "right".into(),
             ratio: 0.95,
+            ..Default::default()
         },
         &tabs,
     );
@@ -1011,20 +1018,22 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
     assert_eq!(restored.active_pane, "right");
     assert!((restored.ratio - 0.8).abs() < 1e-6);
 
-    // Cross-workspace rejected
-    let bad_ws = restore_validated_split_view(
+    // Cross-workspace is allowed for non-private tabs in v4
+    let cross_ws = restore_validated_split_view(
         &SplitViewState {
             enabled: true,
             left_tab_id: Some("t1".into()),
             right_tab_id: Some("t3".into()),
             active_pane: "left".into(),
             ratio: 0.05,
+            ..Default::default()
         },
         &tabs,
     );
-    assert!(!bad_ws.enabled);
-    assert!(bad_ws.left_tab_id.is_none());
-    assert!((bad_ws.ratio - 0.2).abs() < 1e-6);
+    assert!(cross_ws.enabled);
+    assert_eq!(cross_ws.left_tab_id.as_deref(), Some("t1"));
+    assert_eq!(cross_ws.right_tab_id.as_deref(), Some("t3"));
+    assert!((cross_ws.ratio - 0.2).abs() < 1e-6);
 
     // Private tab rejected
     let bad_priv = restore_validated_split_view(
@@ -1034,6 +1043,7 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t4".into()),
             active_pane: "left".into(),
             ratio: 0.5,
+            ..Default::default()
         },
         &tabs,
     );
@@ -1047,140 +1057,11 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t1".into()),
             active_pane: "left".into(),
             ratio: 0.5,
+            ..Default::default()
         },
         &tabs,
     );
     assert!(!bad_self.enabled);
-}
-
-#[test]
-fn is_split_view_showing_only_when_enabled_distinct_and_active_tab_is_paired() {
-    use super::fullscreen_split::is_split_view_showing;
-    use aether_core::models::SplitViewState;
-
-    let sv = SplitViewState {
-        enabled: true,
-        left_tab_id: Some("t1".into()),
-        right_tab_id: Some("t2".into()),
-        active_pane: "left".into(),
-        ratio: 0.5,
-    };
-    assert!(is_split_view_showing(&sv, Some("t1")));
-    assert!(is_split_view_showing(&sv, Some("t2")));
-    assert!(!is_split_view_showing(&sv, Some("t3")));
-    assert!(!is_split_view_showing(&sv, None));
-
-    let disabled = SplitViewState {
-        enabled: false,
-        ..sv.clone()
-    };
-    assert!(!is_split_view_showing(&disabled, Some("t1")));
-
-    let self_split = SplitViewState {
-        right_tab_id: Some("t1".into()),
-        ..sv
-    };
-    assert!(!is_split_view_showing(&self_split, Some("t1")));
-}
-
-#[test]
-fn assign_split_pane_tab_assigns_swaps_focuses_and_rejects_invalid_pairs() {
-    use super::fullscreen_split::assign_split_pane_tab;
-    use aether_core::models::SplitViewState;
-
-    let t1 = dummy_tab("t1", "ws-a", false, 1);
-    let t2 = dummy_tab("t2", "ws-a", false, 2);
-    let t3 = dummy_tab("t3", "ws-a", false, 3);
-    let t_other_ws = dummy_tab("t-ws-b", "ws-b", false, 4);
-    let mut t_priv = dummy_tab("t-priv", "ws-a", false, 5);
-    t_priv.is_private = true;
-    let tabs = vec![t1, t2, t3, t_other_ws, t_priv];
-
-    let base = SplitViewState {
-        enabled: true,
-        left_tab_id: Some("t1".into()),
-        right_tab_id: Some("t2".into()),
-        active_pane: "left".into(),
-        ratio: 0.5,
-    };
-
-    // Replace left with third eligible tab
-    let mut sv = base.clone();
-    assert_eq!(
-        assign_split_pane_tab(&mut sv, &tabs, "left", "t3").unwrap(),
-        "t3"
-    );
-    assert_eq!(sv.left_tab_id.as_deref(), Some("t3"));
-    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
-    assert_eq!(sv.active_pane, "left");
-
-    // Replace right with third eligible tab
-    let mut sv = base.clone();
-    assert_eq!(
-        assign_split_pane_tab(&mut sv, &tabs, "right", "t3").unwrap(),
-        "t3"
-    );
-    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
-    assert_eq!(sv.right_tab_id.as_deref(), Some("t3"));
-    assert_eq!(sv.active_pane, "right");
-
-    // Pick opposite tab swaps and focuses chosen pane
-    let mut sv = base.clone();
-    assert_eq!(
-        assign_split_pane_tab(&mut sv, &tabs, "left", "t2").unwrap(),
-        "t2"
-    );
-    assert_eq!(sv.left_tab_id.as_deref(), Some("t2"));
-    assert_eq!(sv.right_tab_id.as_deref(), Some("t1"));
-    assert_eq!(sv.active_pane, "left");
-
-    assert_eq!(
-        assign_split_pane_tab(&mut sv, &tabs, "right", "t2").unwrap(),
-        "t2"
-    );
-    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
-    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
-    assert_eq!(sv.active_pane, "right");
-
-    // Pick same tab focuses chosen pane without swapping
-    assert_eq!(
-        assign_split_pane_tab(&mut sv, &tabs, "left", "t1").unwrap(),
-        "t1"
-    );
-    assert_eq!(sv.left_tab_id.as_deref(), Some("t1"));
-    assert_eq!(sv.right_tab_id.as_deref(), Some("t2"));
-    assert_eq!(sv.active_pane, "left");
-
-    // Reject cross-workspace without mutating state
-    let mut sv = base.clone();
-    assert!(assign_split_pane_tab(&mut sv, &tabs, "right", "t-ws-b").is_err());
-    assert_eq!(sv.left_tab_id, base.left_tab_id);
-    assert_eq!(sv.right_tab_id, base.right_tab_id);
-    assert_eq!(sv.active_pane, base.active_pane);
-
-    // Reject cross-private without mutating state
-    let mut sv = base.clone();
-    assert!(assign_split_pane_tab(&mut sv, &tabs, "left", "t-priv").is_err());
-    assert_eq!(sv.left_tab_id, base.left_tab_id);
-    assert_eq!(sv.right_tab_id, base.right_tab_id);
-    assert_eq!(sv.active_pane, base.active_pane);
-
-    // Reject unknown tab without mutating state
-    let mut sv = base.clone();
-    assert!(assign_split_pane_tab(&mut sv, &tabs, "right", "missing").is_err());
-    assert_eq!(sv.left_tab_id, base.left_tab_id);
-    assert_eq!(sv.right_tab_id, base.right_tab_id);
-    assert_eq!(sv.active_pane, base.active_pane);
-
-    // Reject disabled split view without mutating state
-    let mut disabled = SplitViewState {
-        enabled: false,
-        ..base.clone()
-    };
-    assert!(assign_split_pane_tab(&mut disabled, &tabs, "left", "t3").is_err());
-    assert_eq!(disabled.left_tab_id, base.left_tab_id);
-    assert_eq!(disabled.right_tab_id, base.right_tab_id);
-    assert_eq!(disabled.active_pane, base.active_pane);
 }
 
 #[test]
@@ -1962,4 +1843,115 @@ fn vault_password_rotation_runs_off_lock_and_preserves_unlocked_state() {
     assert!(reopened.unlock("NewMasterPass!456").unwrap());
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn select_next_tab_on_close_follows_sibling_opener_history_and_neighbor_priorities() {
+    let ws = "ws-default";
+
+    // Priority 1: Closing a child tab with a next sibling sharing the same opener picks that sibling.
+    let mut opener = dummy_tab("opener", ws, false, 100);
+    let mut child1 = dummy_tab("child-1", ws, false, 200);
+    child1.parent_tab_id = Some("opener".into());
+    let mut child2 = dummy_tab("child-2", ws, false, 300);
+    child2.parent_tab_id = Some("opener".into());
+    let unrelated = dummy_tab("unrelated", ws, false, 400);
+    let other_ws = dummy_tab("other-ws", "ws-other", false, 999);
+
+    let remaining_p1 = vec![
+        opener.clone(),
+        other_ws.clone(),
+        child2.clone(),
+        unrelated.clone(),
+    ];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p1, 1, &child1, &["unrelated".into()]).as_deref(),
+        Some("child-2")
+    );
+
+    // Priority 2: Closing the last child returns to its opener in the same workspace, even when a right neighbor exists.
+    let remaining_p2 = vec![opener.clone(), unrelated.clone()];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p2, 1, &child2, &["unrelated".into()]).as_deref(),
+        Some("opener")
+    );
+
+    // Priority 2b: If opener was closed or moved to another workspace, fall through to Priority 3 (history).
+    opener.workspace_id = "ws-other".into();
+    let remaining_p2_missing = vec![opener, unrelated.clone(), dummy_tab("older", ws, false, 50)];
+    assert_eq!(
+        select_next_tab_on_close(
+            &remaining_p2_missing,
+            1,
+            &child2,
+            &["older".into(), "unrelated".into()]
+        )
+        .as_deref(),
+        Some("unrelated")
+    );
+
+    // Priority 3a: Activation history picks the most recently active surviving tab in the same workspace
+    // (skipping cross-workspace and already-closed entries).
+    let t1 = dummy_tab("t1", ws, false, 500);
+    let t2 = dummy_tab("t2", ws, false, 100);
+    let t3_closing = dummy_tab("t3", ws, false, 900);
+    let t4_other_ws = dummy_tab("t4-ws2", "ws-other", false, 1000);
+    let remaining_p3 = vec![t1.clone(), t2.clone(), t4_other_ws];
+    let history = vec![
+        "t1".into(),
+        "t2".into(),
+        "t4-ws2".into(),
+        "t3".into(), // already closed, not in remaining_p3
+    ];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p3, 2, &t3_closing, &history).as_deref(),
+        Some("t2")
+    );
+
+    // Priority 3b: Empty activation history falls back to max non-zero last_active_at in same workspace.
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p3, 2, &t3_closing, &[]).as_deref(),
+        Some("t1")
+    );
+
+    // Priority 4: Empty history and zero last_active_at falls back to right-then-left neighbor in workspace.
+    let z1 = dummy_tab("z1", ws, false, 0);
+    let z2_closing = dummy_tab("z2", ws, false, 0);
+    let z3 = dummy_tab("z3", ws, false, 0);
+    let remaining_p4_mid = vec![z1.clone(), z3];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p4_mid, 1, &z2_closing, &[]).as_deref(),
+        Some("z3")
+    );
+    let remaining_p4_end = vec![z1, z2_closing.clone()];
+    assert_eq!(
+        select_next_tab_on_close(&remaining_p4_end, 2, &z2_closing, &[]).as_deref(),
+        Some("z2")
+    );
+}
+
+#[test]
+fn tab_activation_history_deduplicates_prunes_and_child_tabs_insert_next_to_opener() {
+    let mut history = Vec::new();
+    record_tab_activation_in_history(&mut history, "t1");
+    record_tab_activation_in_history(&mut history, "t2");
+    record_tab_activation_in_history(&mut history, "t1");
+    assert_eq!(history, vec!["t2".to_string(), "t1".to_string()]);
+
+    let mut opener = dummy_tab("t1", "ws-default", false, 10);
+    let tail = dummy_tab("t3", "ws-default", false, 20);
+    let mut child1 = dummy_tab("c1", "ws-default", false, 30);
+    child1.parent_tab_id = Some("t1".into());
+    opener.is_pinned = false;
+
+    let mut tabs = vec![opener, tail];
+    let idx1 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    assert_eq!(idx1, 1);
+    tabs.insert(idx1, child1);
+
+    let idx2 = compute_tab_insert_index(&tabs, "ws-default", false, Some("t1"));
+    assert_eq!(idx2, 2);
+
+    prune_tab_activation_history(&mut history, &tabs);
+    assert_eq!(history, vec!["t1".to_string()]);
 }

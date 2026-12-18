@@ -14,6 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 aether-core = { path = "../aether-core" }
+aether-engine-api = { path = "../aether-engine-api" }
+aether-pilot = { path = "../aether-pilot" }
+aether-platform = { path = "../aether-platform" }
 aether-shell-native = { path = "../aether-shell-native" }
 aether-shield = { path = "../aether-shield" }
 aether-tunnel = { path = "../aether-tunnel" }

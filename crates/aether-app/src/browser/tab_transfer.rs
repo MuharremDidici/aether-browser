@@ -160,15 +160,7 @@ impl BrowserEngine {
         let has_password_form = self.vault_ui.password_form_tabs.remove(tab_id);
         let removed = self.tabs.remove(idx);
 
-        if self.tab_state.split_view.enabled
-            && (self.tab_state.split_view.left_tab_id.as_deref() == Some(tab_id)
-                || self.tab_state.split_view.right_tab_id.as_deref() == Some(tab_id))
-        {
-            self.tab_state.split_view.enabled = false;
-            self.tab_state.split_view.left_tab_id = None;
-            self.tab_state.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.tab_state.split_view));
-        }
+        self.handle_removed_tabs_in_split(&[tab_id]);
 
         if self.tab_state.active_tab_id.as_deref() == Some(tab_id) {
             let target_ws = removed.workspace_id.clone();
@@ -447,6 +439,12 @@ mod tests {
             strict_isolation: false,
             theme_override: None,
             accent_override: None,
+            route_mode: "direct".into(),
+            locked_by_biometric: false,
+            biometric_auto_lock_minutes: 0,
+            biometric_lock_on_blur: false,
+            external_agent_policy: "read-only".into(),
+            routing_rules: Vec::new(),
         }
     }
 

@@ -1,0 +1,73 @@
+-- Aether Sync v2 Relay Schema (Cloudflare D1 / SQLite)
+-- Zero-knowledge: server only stores opaque encrypted blobs, HMAC capability digests,
+-- pairing room mailboxes, and Send-Tab continuity envelopes.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS pairing_rooms (
+  room_id TEXT PRIMARY KEY,
+  code_hmac TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 3,
+  created_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  locked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pairing_rooms_expires
+  ON pairing_rooms (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS pairing_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  sender_role TEXT NOT NULL,
+  payload_b64 TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  UNIQUE (room_id, seq),
+  FOREIGN KEY (room_id) REFERENCES pairing_rooms(room_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_pairing_messages_room_seq
+  ON pairing_messages (room_id, seq);
+
+CREATE TABLE IF NOT EXISTS namespaces (
+  namespace_id TEXT PRIMARY KEY,
+  auth_hmac TEXT NOT NULL,
+  head_seq INTEGER NOT NULL DEFAULT 0,
+  compacted_before_seq INTEGER NOT NULL DEFAULT 0,
+  checkpoint_etag TEXT,
+  checkpoint_bytes INTEGER NOT NULL DEFAULT 0,
+  checkpoint_updated_at_ms INTEGER,
+  send_tab_head_seq INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_deltas (
+  namespace_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  r2_key TEXT NOT NULL,
+  sha256_hex TEXT NOT NULL,
+  byte_len INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (namespace_id, seq),
+  FOREIGN KEY (namespace_id) REFERENCES namespaces(namespace_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_deltas_ns_seq
+  ON sync_deltas (namespace_id, seq);
+
+CREATE TABLE IF NOT EXISTS send_tab_inbox (
+  namespace_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  item_id TEXT NOT NULL,
+  target_device_id TEXT,
+  payload_json TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (namespace_id, seq),
+  FOREIGN KEY (namespace_id) REFERENCES namespaces(namespace_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_send_tab_ns_target_seq
+  ON send_tab_inbox (namespace_id, target_device_id, seq);

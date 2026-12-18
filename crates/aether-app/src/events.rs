@@ -209,6 +209,8 @@ pub enum UserEvent {
         tab_id: String,
         origin: String,
         permission: String,
+        protocol_scheme: Option<String>,
+        target_app_name: Option<String>,
     },
     AppUpdateStateChanged(AppUpdateState),
     TunnelStatusChanged(TunnelStatus),
@@ -300,6 +302,19 @@ pub enum UserEvent {
         tab_id: String,
         origin: String,
         kind: String,
+    },
+    ExtensionRegisteredInProfile {
+        ext_id: String,
+        profile_key: String,
+        chromium_id: String,
+    },
+    OpenCommandPalette {
+        window_id: Option<WindowId>,
+    },
+    ZapperElementSelected {
+        tab_id: String,
+        selector: String,
+        stopped: bool,
     },
     QuitApp,
 }

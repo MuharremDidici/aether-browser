@@ -2,19 +2,22 @@
 
 use super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use crate::events::UserEvent;
-use aether_core::models::{now_millis, SavedTab, Tab, Workspace};
+use aether_core::byoc_sync::{
+    sync_byoc_roundtrip, ByocFolderProvider, ByocFsTransport, ByocSyncReport, SyncV2ReplicaState,
+};
+use aether_core::models::{now_millis, Bookmark, SavedTab, Tab, Workspace};
 use aether_core::storage::{harden_sensitive_file, StorageManager};
 use aether_core::sync::{
     count_active_records, derive_deterministic_sync_salt, derive_sync_root_key,
     derive_sync_subkeys, filter_snapshot_by_collections, generate_recovery_secret,
-    is_safe_synced_url, load_sync_state, merge_snapshots, normalize_sync_secret,
-    open_envelope_with_passphrase, open_envelope_with_root_key,
+    is_safe_synced_url, load_sync_state, merge_snapshots, migrate_flat_bookmarks_to_tree,
+    normalize_sync_secret, open_envelope_with_passphrase, open_envelope_with_root_key,
     parse_and_normalize_recovery_secret, prune_expired_tombstones, read_sync_bundle_file,
     reconcile_local_storage, save_sync_state, seal_bearer_token_dpapi, seal_root_key_dpapi,
     seal_snapshot_with_passphrase, seal_snapshot_with_root_key, sync_now_millis, sync_with_byos,
     unseal_bearer_token_dpapi, unseal_root_key_dpapi, validate_sync_endpoint_syntax,
-    wipe_sync_state_file, write_sync_bundle_atomic, zeroize_sync_string, SyncCollectionsConfig,
-    SyncCounts, SyncKdfMeta, SyncLocalState, SyncStatus,
+    wipe_sync_state_file, write_sync_bundle_atomic, zeroize_sync_string, BookmarkNodeKind,
+    SyncCollectionsConfig, SyncCounts, SyncKdfMeta, SyncLocalState, SyncStatus,
 };
 use aether_vault::PasswordVault;
 use serde::{Deserialize, Serialize};
@@ -452,6 +455,10 @@ pub(crate) fn merge_synced_open_tabs_into_tabs(
             blocked_count: None,
             island_id: st.island_id.clone(),
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now,
         });
         added += 1;
     }
@@ -490,6 +497,371 @@ fn emit_sync_status_event(
             payload: json!(status),
         });
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SyncTierConfig {
+    #[serde(default)]
+    tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    byoc_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    byoc_path: Option<String>,
+}
+
+fn load_sync_tier_config(data_dir: &Path) -> SyncTierConfig {
+    let path = data_dir.join("sync_tier.json");
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SyncTierConfig>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_sync_tier_config(data_dir: &Path, cfg: &SyncTierConfig) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize sync tier config: {e}"))?;
+    aether_core::storage::write_bytes_atomic(&data_dir.join("sync_tier.json"), &bytes)
+        .map_err(|e| format!("Failed to persist sync tier config: {e}"))
+}
+
+fn enrich_sync_status_json(data_dir: &Path, status: &SyncStatus) -> Value {
+    let mut val = json!(status);
+    let tier_cfg = load_sync_tier_config(data_dir);
+    if let Some(obj) = val.as_object_mut() {
+        if !tier_cfg.tier.is_empty() {
+            obj.insert("tier".to_string(), json!(tier_cfg.tier));
+        }
+        if let Some(ref p) = tier_cfg.byoc_provider {
+            obj.insert("byocProvider".to_string(), json!(p));
+        }
+        if let Some(ref path) = tier_cfg.byoc_path {
+            obj.insert("byocPath".to_string(), json!(path));
+        }
+    }
+    val
+}
+
+fn emit_sync_status_event_enriched(
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    window_id: Option<WindowId>,
+    data_dir: &Path,
+    status: &SyncStatus,
+) {
+    if let Some(wid) = window_id {
+        let _ = proxy.send_event(UserEvent::EmitEvent {
+            window_id: wid,
+            channel: "event:sync-status-updated".to_string(),
+            payload: enrich_sync_status_json(data_dir, status),
+        });
+    }
+}
+
+fn resolve_byoc_provider_hint(provider: Option<&str>) -> Option<PathBuf> {
+    let mapped = match provider.map(|p| p.trim().to_ascii_lowercase()).as_deref() {
+        Some("onedrive") => Some(ByocFolderProvider::OneDrive),
+        Some("gdrive") => Some(ByocFolderProvider::GoogleDriveDesktop),
+        Some("icloud") => Some(ByocFolderProvider::ICloudDrive),
+        Some("dropbox") => Some(ByocFolderProvider::Dropbox),
+        Some("nas") => Some(ByocFolderProvider::NasOrCustom),
+        _ => None,
+    }?;
+    mapped.default_folder_hint()
+}
+
+fn validate_byoc_folder_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("BYOC folder path is empty or invalid".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err("BYOC folder path must be an absolute directory path".to_string());
+    }
+    if !path.exists() {
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create BYOC folder {}: {e}", path.display()))?;
+    } else if !path.is_dir() {
+        return Err(format!("BYOC path {} is not a directory", path.display()));
+    }
+    Ok(path)
+}
+
+fn load_or_init_byoc_replica(
+    data_dir: &Path,
+    namespace_id: &str,
+    device_id: &str,
+) -> Result<SyncV2ReplicaState, String> {
+    let replica_path = data_dir.join("sync_v2_byoc.json");
+    if let Ok(bytes) = std::fs::read(&replica_path) {
+        if let Ok(existing) = serde_json::from_slice::<SyncV2ReplicaState>(&bytes) {
+            if existing.namespace_id == namespace_id {
+                return Ok(existing);
+            }
+        }
+    }
+    SyncV2ReplicaState::new(namespace_id, device_id)
+}
+
+fn save_byoc_replica(data_dir: &Path, replica: &SyncV2ReplicaState) -> Result<(), String> {
+    let replica_path = data_dir.join("sync_v2_byoc.json");
+    let bytes = serde_json::to_vec_pretty(replica)
+        .map_err(|e| format!("Failed to serialize BYOC replica state: {e}"))?;
+    aether_core::storage::write_bytes_atomic(&replica_path, &bytes)
+        .map_err(|e| format!("Failed to persist BYOC replica state: {e}"))?;
+    let _ = harden_sensitive_file(&replica_path);
+    Ok(())
+}
+
+fn reconcile_local_bookmarks_with_replica(
+    storage: &StorageManager,
+    replica: &mut SyncV2ReplicaState,
+    now_ms: u64,
+) {
+    let local_bookmarks = storage.bookmarks_ref();
+    let local_tree = migrate_flat_bookmarks_to_tree(local_bookmarks, &replica.device_id, now_ms);
+    for (id, node) in &local_tree {
+        match replica.bookmark_nodes.get(id) {
+            None => {
+                replica.upsert_bookmark_node(node.clone(), now_ms);
+            }
+            Some(existing) if !existing.deleted => {
+                if existing.title != node.title
+                    || existing.url != node.url
+                    || existing.parent_id != node.parent_id
+                {
+                    replica.upsert_bookmark_node(node.clone(), now_ms);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    // Propagate local deletions of previously-synced bookmarks to other replicas.
+    let to_delete: Vec<_> = replica
+        .bookmark_nodes
+        .iter()
+        .filter(|(id, node)| {
+            node.kind == BookmarkNodeKind::Bookmark
+                && !node.deleted
+                && !local_tree.contains_key(*id)
+        })
+        .map(|(_, node)| {
+            let mut tomb = node.clone();
+            tomb.deleted = true;
+            tomb
+        })
+        .collect();
+    for tomb in to_delete {
+        replica.upsert_bookmark_node(tomb, now_ms);
+    }
+}
+
+fn apply_replica_bookmarks_to_storage(
+    storage: &mut StorageManager,
+    replica: &SyncV2ReplicaState,
+) -> usize {
+    let folder_titles: std::collections::HashMap<&str, &str> = replica
+        .bookmark_nodes
+        .values()
+        .filter(|n| n.kind == BookmarkNodeKind::Folder && !n.deleted)
+        .map(|n| (n.id.as_str(), n.title.as_str()))
+        .collect();
+
+    let mut existing_by_id: std::collections::HashMap<String, Bookmark> = storage
+        .bookmarks_ref()
+        .iter()
+        .map(|b| (b.id.clone(), b.clone()))
+        .collect();
+
+    let mut changed = 0usize;
+    let mut to_import: Vec<Bookmark> = Vec::new();
+    let mut to_remove: Vec<String> = Vec::new();
+
+    for node in replica.bookmark_nodes.values() {
+        if node.kind != BookmarkNodeKind::Bookmark {
+            continue;
+        }
+        if node.deleted {
+            if existing_by_id.contains_key(&node.id) {
+                to_remove.push(node.id.clone());
+            }
+            continue;
+        }
+        let Some(ref raw_url) = node.url else {
+            continue;
+        };
+        if !is_safe_synced_url(raw_url, true) {
+            continue;
+        }
+        let folder = node
+            .parent_id
+            .as_deref()
+            .and_then(|pid| folder_titles.get(pid).copied())
+            .unwrap_or("")
+            .to_string();
+        match existing_by_id.remove(&node.id) {
+            None => {
+                to_import.push(Bookmark {
+                    id: node.id.clone(),
+                    title: node.title.clone(),
+                    url: raw_url.clone(),
+                    favicon: node.favicon.clone(),
+                    folder,
+                    created_at: node.created_at,
+                });
+            }
+            Some(cur) => {
+                if (cur.title != node.title || cur.url != *raw_url || cur.folder != folder)
+                    && storage
+                        .update_bookmark(
+                            &node.id,
+                            Some(node.title.clone()),
+                            Some(raw_url.clone()),
+                            Some(folder),
+                        )
+                        .is_some()
+                {
+                    changed += 1;
+                }
+            }
+        }
+    }
+
+    for id in to_remove {
+        if storage.remove_bookmark(&id) {
+            changed += 1;
+        }
+    }
+    if !to_import.is_empty() {
+        let (added, _) = storage.import_bookmarks_batch(to_import);
+        changed += added;
+    }
+    changed
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ByocSyncExecOutcome {
+    pub(crate) status: SyncStatus,
+    pub(crate) enriched_status: Value,
+    pub(crate) folder_path: String,
+    pub(crate) report: ByocSyncReport,
+    pub(crate) merged_counts: SyncCounts,
+    pub(crate) revision: u64,
+}
+
+pub(crate) fn run_byoc_folder_sync_core(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    folder_override: Option<&str>,
+) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+
+    let candidate_folder = folder_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            tier_cfg
+                .byoc_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| resolve_byoc_provider_hint(tier_cfg.byoc_provider.as_deref()));
+
+    let Some(raw_folder) = candidate_folder else {
+        return Err(sync_err(
+            state.to_status(false),
+            "No BYOC sync folder configured. Choose a folder first.".to_string(),
+        ));
+    };
+    let folder_str = raw_folder.to_string_lossy().into_owned();
+    let folder_path =
+        validate_byoc_folder_path(&folder_str).map_err(|e| sync_err(state.to_status(false), e))?;
+    let canonical_folder = folder_path.to_string_lossy().into_owned();
+    if tier_cfg.byoc_path.as_deref() != Some(canonical_folder.as_str()) {
+        if tier_cfg.tier.is_empty() {
+            tier_cfg.tier = "tier2-byoc".to_string();
+        }
+        tier_cfg.byoc_path = Some(canonical_folder.clone());
+        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    }
+
+    let Some(ref enc_root) = state.encrypted_root_key else {
+        return Err(sync_err(
+            state.to_status(false),
+            "Configure a Sync Passphrase or Recovery Code first.".to_string(),
+        ));
+    };
+    let root_key =
+        unseal_root_key_dpapi(enc_root).map_err(|e| sync_err(state.to_status(false), e))?;
+    let kdf = state.kdf.clone().ok_or_else(|| {
+        sync_err(
+            state.to_status(false),
+            "Sync KDF metadata is not configured.".to_string(),
+        )
+    })?;
+    let salt = aether_core::sync::validate_sync_kdf_meta(&kdf)
+        .map_err(|e| sync_err(state.to_status(false), e))?;
+    let subkeys =
+        derive_sync_subkeys(&root_key, &salt).map_err(|e| sync_err(state.to_status(false), e))?;
+    let namespace_id = state
+        .namespace_id
+        .clone()
+        .unwrap_or_else(|| subkeys.namespace_id.clone());
+    let device_id = if state.device_id.trim().is_empty() {
+        "device-local".to_string()
+    } else {
+        state.device_id.clone()
+    };
+
+    let now_ms = sync_now_millis();
+    let mut replica = load_or_init_byoc_replica(data_dir, &namespace_id, &device_id)
+        .map_err(|e| sync_err(state.to_status(false), e))?;
+
+    {
+        let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+        reconcile_local_bookmarks_with_replica(&storage, &mut replica, now_ms);
+    }
+
+    let transport =
+        ByocFsTransport::new(&folder_path).map_err(|e| sync_err(state.to_status(false), e))?;
+    let report =
+        sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(|err| {
+            state.last_error = Some(err.clone());
+            let _ = save_sync_state(data_dir, &state);
+            sync_err(state.to_status(false), err)
+        })?;
+
+    let applied_bookmarks = {
+        let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+        apply_replica_bookmarks_to_storage(&mut storage, &replica)
+    };
+    save_byoc_replica(data_dir, &replica).map_err(|e| sync_err(state.to_status(false), e))?;
+
+    state.revision = state.revision.saturating_add(1);
+    state.last_sync_at = Some(now_ms);
+    state.last_error = None;
+    save_sync_state(data_dir, &state).map_err(|e| sync_err(state.to_status(false), e))?;
+
+    let status = state.to_status(false);
+    let enriched_status = enrich_sync_status_json(data_dir, &status);
+    let merged_counts = SyncCounts {
+        bookmarks: applied_bookmarks,
+        ..Default::default()
+    };
+
+    Ok(ByocSyncExecOutcome {
+        status,
+        enriched_status,
+        folder_path: canonical_folder,
+        report,
+        merged_counts,
+        revision: state.revision,
+    })
 }
 
 fn emit_applied_collection_events(
@@ -1353,6 +1725,156 @@ impl BrowserEngine {
                 });
                 Some(IpcReply::Deferred)
             }
+            "sync:byoc-pick-folder" => {
+                let initial_dir = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.get("initialDir")
+                            .and_then(|d| d.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        let cfg = load_sync_tier_config(&self.runtime.data_dir);
+                        cfg.byoc_path.or_else(|| {
+                            resolve_byoc_provider_hint(cfg.byoc_provider.as_deref())
+                                .map(|p| p.to_string_lossy().into_owned())
+                        })
+                    });
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let picked = crate::webview2_hooks::pick_folder_dialog_with_owner(
+                        initial_dir.as_deref(),
+                        None,
+                    );
+                    let payload = match picked {
+                        Some(path) if !path.trim().is_empty() => {
+                            let clean = path.trim().to_string();
+                            {
+                                let _io_guard =
+                                    SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut cfg = load_sync_tier_config(&data_dir);
+                                if cfg.tier.is_empty() {
+                                    cfg.tier = "tier2-byoc".to_string();
+                                }
+                                cfg.byoc_path = Some(clean.clone());
+                                let _ = save_sync_tier_config(&data_dir, &cfg);
+                                let status = load_sync_state(&data_dir)
+                                    .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                                emit_sync_status_event_enriched(
+                                    &proxy, window_id, &data_dir, &status,
+                                );
+                            }
+                            json!({ "canceled": false, "path": clean })
+                        }
+                        _ => json!({ "canceled": true }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:byoc-sync-now" => {
+                let folder_override = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.get("folderPath")
+                            .and_then(|s| s.as_str())
+                            .or_else(|| v.get("byocPath").and_then(|s| s.as_str()))
+                            .or_else(|| v.get("path").and_then(|s| s.as_str()))
+                            .or_else(|| v.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+
+                if SYNC_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    let status = {
+                        let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        load_sync_state(&self.runtime.data_dir).to_status(true)
+                    };
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!(error_operation_result(
+                            status,
+                            "Sync is already in progress".to_string()
+                        )),
+                    ));
+                }
+
+                let data_dir = self.runtime.data_dir.clone();
+                let storage_arc = self.runtime.storage.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let _in_flight = SyncInFlightGuard;
+                    let start_status = load_sync_state(&data_dir).to_status(true);
+                    emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
+
+                    let payload = match run_byoc_folder_sync_core(
+                        &data_dir,
+                        &storage_arc,
+                        folder_override.as_deref(),
+                    ) {
+                        Ok(outcome) => {
+                            emit_sync_status_event_enriched(
+                                &proxy,
+                                window_id,
+                                &data_dir,
+                                &outcome.status,
+                            );
+                            json!({
+                                "ok": true,
+                                "canceled": false,
+                                "revision": outcome.revision,
+                                "mergedCounts": outcome.merged_counts,
+                                "filePath": outcome.folder_path,
+                                "deltasPulled": outcome.report.deltas_pulled,
+                                "deltaPushed": outcome.report.delta_pushed,
+                                "checkpointApplied": outcome.report.checkpoint_applied,
+                                "error": Value::Null,
+                                "status": outcome.enriched_status,
+                            })
+                        }
+                        Err(boxed) => {
+                            let (status, err) = *boxed;
+                            emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &status);
+                            let mut err_val = json!(error_operation_result(status, err));
+                            if let Some(obj) = err_val.as_object_mut() {
+                                let enriched = enrich_sync_status_json(
+                                    &data_dir,
+                                    &load_sync_state(&data_dir).to_status(false),
+                                );
+                                obj.insert("status".to_string(), enriched);
+                            }
+                            err_val
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
             _ => None,
         }
     }
@@ -1366,9 +1888,8 @@ impl BrowserEngine {
             "sync:get-status" => {
                 let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let state = load_sync_state(&self.runtime.data_dir);
-                Ok(json!(
-                    state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire))
-                ))
+                let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                Ok(enrich_sync_status_json(&self.runtime.data_dir, &status))
             }
             "sync:configure" => (|| -> Result<Value, String> {
                 let patch: SyncConfigPatch = match args.first() {
@@ -1502,9 +2023,99 @@ impl BrowserEngine {
                 self.emit("event:sync-status-updated", json!(&status));
                 Ok(json!(status))
             })(),
+            "sync:create-pairing" => {
+                let code = aether_core::sync::generate_pairing_code();
+                let salt = aether_core::sync::derive_deterministic_sync_salt(&code);
+                let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+                Ok(json!({
+                    "ok": true,
+                    "pairingCode": code,
+                    "saltFingerprint": &salt_hex[..16],
+                }))
+            }
+            "sync:join-pairing" => self.handle_sync_join_pairing(args),
+            "sync:set-tier" => self.handle_sync_set_tier(args),
             _ => return None,
         };
         Some(res)
+    }
+
+    fn handle_sync_join_pairing(&mut self, args: &[Value]) -> Result<Value, String> {
+        let raw = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("code").and_then(|c| c.as_str()))
+            })
+            .unwrap_or("");
+        let normalized = aether_core::sync::validate_pairing_code(raw)?;
+        let salt = aether_core::sync::derive_deterministic_sync_salt(&normalized);
+        let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load_sync_state(&self.runtime.data_dir);
+        if state.kdf.is_none() {
+            state.kdf = Some(aether_core::sync::SyncKdfMeta {
+                algorithm: "pairing-v2".to_string(),
+                salt: salt_hex.clone(),
+                log_n: 15,
+                r: 8,
+                p: 1,
+                key_len: 32,
+            });
+        }
+        state.last_error = None;
+        save_sync_state(&self.runtime.data_dir, &state)?;
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        self.emit("event:sync-status-updated", json!(&status));
+        Ok(json!({
+            "ok": true,
+            "normalizedCode": normalized,
+            "saltFingerprint": &salt_hex[..16],
+            "status": status,
+        }))
+    }
+
+    fn handle_sync_set_tier(&self, args: &[Value]) -> Result<Value, String> {
+        let obj = args.first().and_then(|v| v.as_object());
+        let tier = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("tier").and_then(|t| t.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| matches!(*s, "tier1-spake2" | "tier2-byoc" | "tier3-byos"))
+            .ok_or_else(|| {
+                "Invalid sync tier: expected tier1-spake2, tier2-byoc, or tier3-byos".to_string()
+            })?;
+        let byoc_provider = obj
+            .and_then(|o| o.get("byocProvider").and_then(|v| v.as_str()))
+            .map(String::from);
+        let byoc_path_arg = obj
+            .and_then(|o| o.get("byocPath").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .map(String::from);
+        let mut cfg = load_sync_tier_config(&self.runtime.data_dir);
+        cfg.tier = tier.to_string();
+        if byoc_provider.is_some() {
+            cfg.byoc_provider = byoc_provider.clone();
+        }
+        if let Some(p) = byoc_path_arg {
+            cfg.byoc_path = if p.is_empty() { None } else { Some(p) };
+        }
+        save_sync_tier_config(&self.runtime.data_dir, &cfg)?;
+        let status = load_sync_state(&self.runtime.data_dir)
+            .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        self.emit(
+            "event:sync-status-updated",
+            enrich_sync_status_json(&self.runtime.data_dir, &status),
+        );
+        Ok(json!({
+            "ok": true,
+            "tier": cfg.tier,
+            "byocProvider": cfg.byoc_provider,
+            "byocPath": cfg.byoc_path,
+        }))
     }
 }
 
@@ -1694,6 +2305,10 @@ mod tests {
             parent_tab_id: None,
             scroll_y: None,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }];
         let synced = vec![
             SavedTab {
@@ -1820,5 +2435,71 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&remote_dir);
+    }
+
+    #[test]
+    fn byoc_folder_sync_roundtrip_pushes_and_pulls_encrypted_crdt_deltas() {
+        let root_a = std::env::temp_dir().join(format!("aether-byoc-a-{}", Uuid::new_v4()));
+        let root_b = std::env::temp_dir().join(format!("aether-byoc-b-{}", Uuid::new_v4()));
+        let shared_folder =
+            std::env::temp_dir().join(format!("aether-byoc-folder-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::create_dir_all(&shared_folder).unwrap();
+
+        let (kdf, root_key, namespace_id) =
+            derive_deterministic_pairing_material("correct-horse-battery-staple-99").unwrap();
+        let sealed_key = seal_root_key_dpapi(&root_key).unwrap();
+
+        for (dir, dev) in [(&root_a, "device-alpha"), (&root_b, "device-beta")] {
+            let mut st = SyncLocalState {
+                device_id: dev.to_string(),
+                namespace_id: Some(namespace_id.clone()),
+                kdf: Some(kdf.clone()),
+                encrypted_root_key: Some(sealed_key.clone()),
+                ..Default::default()
+            };
+            st.last_error = None;
+            save_sync_state(dir, &st).unwrap();
+        }
+
+        let storage_a = Arc::new(Mutex::new(StorageManager::new(root_a.clone())));
+        storage_a.lock().unwrap().add_bookmark(
+            "Rust Book".into(),
+            "https://doc.rust-lang.org/book/".into(),
+            "Dev".into(),
+            None,
+        );
+        let storage_b = Arc::new(Mutex::new(StorageManager::new(root_b.clone())));
+
+        let folder_str = shared_folder.to_string_lossy().into_owned();
+        let push_out = run_byoc_folder_sync_core(&root_a, &storage_a, Some(&folder_str))
+            .expect("device A BYOC sync succeeds");
+        assert!(push_out.report.delta_pushed.is_some());
+        assert_eq!(push_out.revision, 1);
+
+        let delta_rel = push_out.report.delta_pushed.as_ref().unwrap();
+        let delta_file = shared_folder.join(delta_rel);
+        assert!(delta_file.exists(), "encrypted delta file must exist");
+        let raw_bytes = std::fs::read(&delta_file).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&raw_bytes).contains("doc.rust-lang.org"),
+            "delta file must be encrypted and not leak plaintext URLs"
+        );
+
+        let pull_out = run_byoc_folder_sync_core(&root_b, &storage_b, Some(&folder_str))
+            .expect("device B BYOC sync succeeds");
+        assert_eq!(pull_out.report.deltas_pulled, 1);
+        assert_eq!(pull_out.merged_counts.bookmarks, 1);
+
+        let b_bookmarks = storage_b.lock().unwrap().list_bookmarks();
+        assert_eq!(b_bookmarks.len(), 1);
+        assert_eq!(b_bookmarks[0].url, "https://doc.rust-lang.org/book/");
+        assert_eq!(b_bookmarks[0].title, "Rust Book");
+        assert_eq!(b_bookmarks[0].folder, "Dev");
+
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+        let _ = std::fs::remove_dir_all(&shared_folder);
     }
 }

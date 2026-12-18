@@ -1,8 +1,10 @@
 import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type AiDraftConfig, type CreateTabOptions } from '@shared/ipc';
 import type {
+  AetherModManifest,
   AiChatMessage,
   AiChatResponse,
   AiModelsResponse,
+  AiPosture,
   AiStreamChunkPayload,
   AiStreamDonePayload,
   AiStreamStartResponse,
@@ -12,6 +14,8 @@ import type {
   BrowserSettings,
   BrowserSnapshot,
   BrowserProfile,
+  ByocProvider,
+  CheckpointChallenge,
   ChromeLayoutInsets,
   ClosedTabEntry,
   DetectedBrowser,
@@ -23,14 +27,20 @@ import type {
   FilterListInfo,
   FilterListsStatus,
   FindInPageResult,
+  GlanceState,
   HistoryEntry,
   ImportOptions,
   ImportResult,
   MediaSessionInfo,
+  MemoryFact,
   OmniboxSuggestion,
   OverlayCutoutRect,
+  PilotBoostResult,
+  PilotStatus,
+  PilotTidyResult,
   ProfileSwitchResult,
   ProfilesManifest,
+  PwaManifestSummary,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -40,16 +50,28 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteEventPayload,
+  SpaceRouteTestResult,
+  SpaceRoutingRule,
+  SplitLayoutPreset,
+  SplitPaneSlot,
   SplitViewState,
+  SyncPairingResult,
+  SyncTier,
   SystemMetrics,
   Tab,
+  TabFolder,
   TabGroup,
   TabGroupColor,
   TabMetricsDeltaMap,
+  TabPinTier,
   ThemeMode,
   TranslateStatePayload,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   WindowState,
   Workspace,
+  WorkspaceUpdate,
 } from '@shared/types';
 import type {
   BlockedRequestEvent,
@@ -104,6 +126,7 @@ const RPC_TIMEOUT_LONG_MS = 120_000;
 export function getChannelTimeoutMs(channel: string): number {
   if (
     channel === IPC_INVOKE.DIALOG_PICK_FOLDER ||
+    channel === IPC_INVOKE.SYNC_BYOC_PICK_FOLDER ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED ||
     channel === IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE ||
     channel === IPC_INVOKE.SYNC_EXPORT_BUNDLE ||
@@ -124,7 +147,11 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA ||
     channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION ||
     channel === IPC_INVOKE.SYNC_SETUP_KEY ||
-    channel === IPC_INVOKE.SYNC_RUN_NOW
+    channel === IPC_INVOKE.SYNC_RUN_NOW ||
+    channel === IPC_INVOKE.SYNC_BYOC_SYNC_NOW ||
+    channel === IPC_INVOKE.SYNC_JOIN_PAIRING ||
+    channel === IPC_INVOKE.PILOT_TIDY_TABS ||
+    channel === IPC_INVOKE.PILOT_GENERATE_BOOST
   ) {
     return RPC_TIMEOUT_LONG_MS;
   }
@@ -824,6 +851,27 @@ export function createNativeRustAPI(
         throw new Error('Clipboard write unavailable');
       },
       viewSource: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_VIEW_SOURCE, tabId),
+      archiveToday: async (olderThanHours?: number) => {
+        const res = await invoke<number | { count?: number } | null>(
+          IPC_INVOKE.TABS_ARCHIVE_TODAY,
+          olderThanHours !== undefined ? { olderThanHours } : {}
+        );
+        if (typeof res === 'number') return res;
+        if (res && typeof res === 'object' && typeof res.count === 'number') return res.count;
+        return 0;
+      },
+      setPinTier: (tabId: string, pinTier: TabPinTier, essentialContainerId?: string) =>
+        invoke<Tab | null>(IPC_INVOKE.TAB_SET_PIN_TIER, {
+          tabId,
+          pinTier,
+          ...(essentialContainerId !== undefined ? { essentialContainerId } : {}),
+        }),
+      setFolder: (tabId: string, folderId: string | null) =>
+        invoke<Tab | null>(IPC_INVOKE.TAB_SET_FOLDER, { tabId, folderId }),
+    },
+    folders: {
+      upsert: (folder: TabFolder) => invoke<TabFolder[]>(IPC_INVOKE.FOLDERS_UPSERT, folder),
+      delete: (folderId: string) => invoke<TabFolder[]>(IPC_INVOKE.FOLDERS_DELETE, folderId),
     },
     zoom: {
       get: async (origin: string) => {
@@ -879,14 +927,33 @@ export function createNativeRustAPI(
           : invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
       update: (
         workspaceId: string,
-        patch: Partial<
-          Pick<
-            Workspace,
-            'name' | 'icon' | 'color' | 'strictIsolation' | 'themeOverride' | 'accentOverride'
-          >
-        >
+        patch: Partial<Omit<WorkspaceUpdate, 'id'>>
       ) => invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_UPDATE, workspaceId, patch),
       delete: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_DELETE, workspaceId),
+      setRoutingRules: (workspaceId: string, rules: SpaceRoutingRule[]) =>
+        invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_SET_ROUTING_RULES, { workspaceId, rules }),
+      testRoute: (url: string, currentWorkspaceId?: string, openerTabId?: string | null) =>
+        invoke<SpaceRouteTestResult>(IPC_INVOKE.WORKSPACE_TEST_ROUTE, {
+          url,
+          currentWorkspaceId,
+          openerTabId,
+        }),
+      lock: async (workspaceId: string) => {
+        const raw = await invoke<{ ok?: boolean; locked?: boolean } | boolean>(
+          IPC_INVOKE.WORKSPACE_LOCK,
+          workspaceId
+        );
+        if (typeof raw === 'boolean') return { ok: raw, locked: raw };
+        return { ok: Boolean(raw?.ok ?? true), locked: Boolean(raw?.locked ?? true) };
+      },
+      unlock: async (workspaceId: string) => {
+        const raw = await invoke<{ ok?: boolean; locked?: boolean } | boolean>(
+          IPC_INVOKE.WORKSPACE_UNLOCK,
+          workspaceId
+        );
+        if (typeof raw === 'boolean') return { ok: raw, locked: !raw };
+        return { ok: Boolean(raw?.ok ?? true), locked: Boolean(raw?.locked ?? false) };
+      },
     },
     splitView: {
       enable: (leftTabId?: string, rightTabId?: string) =>
@@ -896,8 +963,19 @@ export function createNativeRustAPI(
       swap: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SWAP),
       setActivePane: (pane: 'left' | 'right') =>
         invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_ACTIVE_PANE, pane),
-      setPaneTab: (pane: 'left' | 'right', tabId: string) =>
-        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_PANE_TAB, pane, tabId),
+      setLayout: (layout: SplitLayoutPreset) =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_LAYOUT, layout),
+      setPanes: (panes: SplitPaneSlot[]) =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_PANES, panes),
+      setRatios: (ratios: { ratio?: number; secondaryRatio?: number; crossRatio?: number }) =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_RATIOS, ratios),
+    },
+    glance: {
+      open: (url: string, sourceTabId?: string | null) =>
+        invoke<GlanceState>(IPC_INVOKE.GLANCE_OPEN, { url, sourceTabId }),
+      close: () => invoke<GlanceState>(IPC_INVOKE.GLANCE_CLOSE),
+      promoteToTab: () => invoke<Tab | null>(IPC_INVOKE.GLANCE_PROMOTE_TO_TAB),
+      promoteToSplit: () => invoke<SplitViewState>(IPC_INVOKE.GLANCE_PROMOTE_TO_SPLIT),
     },
     omnibox: {
       suggest: (query: string) => invoke<OmniboxSuggestion[]>(IPC_INVOKE.OMNIBOX_SUGGEST, query),
@@ -1129,6 +1207,16 @@ export function createNativeRustAPI(
       deleteAddress: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_ADDRESS, id),
       autofillInline: (payload: { tabId?: string; kind: InlineAutofillKind; itemId?: string }) =>
         invoke<InlineAutofillResult>(IPC_INVOKE.VAULT_AUTOFILL_INLINE, payload),
+      passkeysList: (rpId?: string) =>
+        invoke<VaultPasskeySummary[]>(
+          IPC_INVOKE.VAULT_PASSKEYS_LIST,
+          ...(rpId !== undefined ? [{ rpId }] : [])
+        ),
+      sshList: (workspaceId?: string) =>
+        invoke<VaultSshKeySummary[]>(
+          IPC_INVOKE.VAULT_SSH_LIST,
+          ...(workspaceId !== undefined ? [{ workspaceId }] : [])
+        ),
     },
     extensions: {
       list: () => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_LIST),
@@ -1143,6 +1231,8 @@ export function createNativeRustAPI(
       toggle: (id: string, enabled: boolean) =>
         invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_TOGGLE, { id, enabled }),
       remove: (id: string) => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_REMOVE, id),
+      pin: (id: string, pinned: boolean) =>
+        invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_PIN, { id, pinned }),
     },
     profiles: {
       list: () => invoke<ProfilesManifest>(IPC_INVOKE.PROFILES_LIST),
@@ -1210,6 +1300,16 @@ export function createNativeRustAPI(
           throw err;
         }
       },
+      startZapper: (tabId?: string) =>
+        invoke<{ ok: boolean; active?: boolean; error?: string }>(
+          IPC_INVOKE.BOOST_START_ZAPPER,
+          tabId ? { tabId } : {}
+        ),
+      stopZapper: (tabId?: string) =>
+        invoke<{ ok: boolean; active?: boolean }>(
+          IPC_INVOKE.BOOST_STOP_ZAPPER,
+          tabId ? { tabId } : {}
+        ),
     },
     readingList: {
       list: async () => {
@@ -1286,6 +1386,11 @@ export function createNativeRustAPI(
         const raw = await invoke<unknown>(IPC_INVOKE.MEDIA_CONTROL, { tabId, action });
         return normalizeOkResult(raw);
       },
+      redockPip: (tabId: string) =>
+        invoke<{ ok: boolean; tabId?: string; workspaceId?: string; error?: string }>(
+          IPC_INVOKE.MEDIA_REDOCK_PIP,
+          { tabId }
+        ),
     },
     ai: {
       chat: (
@@ -1379,6 +1484,62 @@ export function createNativeRustAPI(
       runNow: () => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_RUN_NOW),
       disconnect: (wipeLocalState = false) =>
         invoke<SyncStatus>(IPC_INVOKE.SYNC_DISCONNECT, wipeLocalState),
+      createPairing: () => invoke<SyncPairingResult>(IPC_INVOKE.SYNC_CREATE_PAIRING),
+      joinPairing: (code: string) => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_JOIN_PAIRING, code),
+      setTier: (
+        tier: SyncTier,
+        config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+      ) => invoke<SyncStatus>(IPC_INVOKE.SYNC_SET_TIER, { tier, ...(config ?? {}) }),
+      byocPickFolder: (initialDir?: string) =>
+        invoke<FolderPickResult>(
+          IPC_INVOKE.SYNC_BYOC_PICK_FOLDER,
+          initialDir ? { initialDir } : {}
+        ),
+      byocSyncNow: (folderPath?: string) =>
+        invoke<
+          SyncOperationResult & {
+            deltasPulled?: number;
+            deltaPushed?: string | null;
+            checkpointApplied?: string | null;
+          }
+        >(IPC_INVOKE.SYNC_BYOC_SYNC_NOW, folderPath ? { folderPath } : {}),
+    },
+    pilot: {
+      setPosture: (posture: AiPosture) =>
+        invoke<PilotStatus>(IPC_INVOKE.PILOT_SET_POSTURE, posture),
+      getStatus: () => invoke<PilotStatus>(IPC_INVOKE.PILOT_GET_STATUS),
+      checkpointApprove: async (challengeId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_APPROVE, challengeId)),
+      checkpointReject: async (challengeId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_REJECT, challengeId)),
+      tidyTabs: (workspaceId?: string) =>
+        invoke<PilotTidyResult>(
+          IPC_INVOKE.PILOT_TIDY_TABS,
+          workspaceId ? { workspaceId } : {}
+        ),
+      generateBoost: (origin: string, prompt: string) =>
+        invoke<PilotBoostResult>(IPC_INVOKE.PILOT_GENERATE_BOOST, { origin, prompt }),
+      memoryList: (query?: string) =>
+        invoke<MemoryFact[]>(IPC_INVOKE.PILOT_MEMORY_LIST, query ? { query } : {}),
+      memoryUpsert: (fact: Partial<MemoryFact> & { key: string; value: string }) =>
+        invoke<MemoryFact>(IPC_INVOKE.PILOT_MEMORY_UPSERT, fact),
+      memoryDelete: (id: string) => invoke<boolean>(IPC_INVOKE.PILOT_MEMORY_DELETE, id),
+    },
+    pwa: {
+      inspectManifest: (url: string) =>
+        invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, url),
+      installApp: (manifestUrlOrSummary: string | PwaManifestSummary, workspaceId?: string) =>
+        invoke<PwaManifestSummary>(IPC_INVOKE.PWA_INSTALL_APP, {
+          manifest: manifestUrlOrSummary,
+          workspaceId,
+        }),
+    },
+    mods: {
+      list: () => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_LIST),
+      save: (mod: AetherModManifest) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_SAVE, mod),
+      toggle: (id: string, enabled: boolean) =>
+        invoke<AetherModManifest[]>(IPC_INVOKE.MODS_TOGGLE, { id, enabled }),
+      remove: (id: string) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_REMOVE, id),
     },
     on: {
       tabsUpdated: (cb) =>
@@ -1410,6 +1571,16 @@ export function createNativeRustAPI(
             cb(id);
           }
         }),
+      openCommandPalette: (cb) =>
+        subscribe<{ source?: string } | undefined>(IPC_EVENTS.OPEN_COMMAND_PALETTE, cb),
+      zapperSelected: (cb) =>
+        subscribe<{
+          tabId: string;
+          origin: string;
+          selector: string;
+          stopped?: boolean;
+          config?: SiteBoostConfig;
+        }>(IPC_EVENTS.ZAPPER_SELECTED, cb),
       statusBarText: (cb) =>
         subscribe<{ text: string; tabId?: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
       dismissOverlays: (cb) =>
@@ -1443,6 +1614,16 @@ export function createNativeRustAPI(
       aiStreamChunk: (cb) => subscribe<AiStreamChunkPayload>(IPC_EVENTS.AI_STREAM_CHUNK, cb),
       aiStreamDone: (cb) => subscribe<AiStreamDonePayload>(IPC_EVENTS.AI_STREAM_DONE, cb),
       syncStatusUpdated: (cb) => subscribe<SyncStatus>(IPC_EVENTS.SYNC_STATUS_UPDATED, cb),
+      glanceUpdated: (cb) => subscribe<GlanceState>(IPC_EVENTS.GLANCE_UPDATED, cb),
+      foldersUpdated: (cb) => subscribe<TabFolder[]>(IPC_EVENTS.FOLDERS_UPDATED, cb),
+      modsUpdated: (cb) => subscribe<AetherModManifest[]>(IPC_EVENTS.MODS_UPDATED, cb),
+      pilotCheckpoint: (cb) =>
+        subscribe<CheckpointChallenge | null>('event:pilot-checkpoint', cb),
+      pilotStatusUpdated: (cb) => subscribe<PilotStatus>(IPC_EVENTS.PILOT_STATUS_UPDATED, cb),
+      pwaAppsUpdated: (cb) => subscribe<PwaManifestSummary[]>(IPC_EVENTS.PWA_APPS_UPDATED, cb),
+      spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),
+      spaceRoutePrompt: (cb) =>
+        subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTE_PROMPT, cb),
     },
   };
 }

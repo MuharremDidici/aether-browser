@@ -14,6 +14,7 @@ mod ipc_sync;
 mod ipc_tab_groups;
 mod ipc_tabs;
 mod ipc_tunnel;
+mod ipc_v4;
 mod ipc_vault;
 mod ipc_workspaces;
 mod layout_chrome;
@@ -48,6 +49,7 @@ use aether_core::storage::StorageManager;
 use aether_tunnel::TunnelManager;
 use aether_vault::PasswordVault;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
@@ -92,12 +94,12 @@ pub use proxy_record::{
     remove_dir_with_retry, remove_dir_with_retry_sync, write_active_proxy_record, DetachedLiveTab,
     DetachedWindowPayload,
 };
-use tab_ops::stamp_outgoing_active_tab;
 #[cfg(test)]
 pub use tab_ops::{
     close_tabs_to_right_in_list, compute_redock_insert_index, compute_tab_insert_index,
-    select_next_tab_in_workspace,
+    prune_tab_activation_history, select_next_tab_in_workspace, select_next_tab_on_close,
 };
+pub use tab_ops::{record_tab_activation_in_history, stamp_outgoing_active_tab};
 pub use tab_webview_factory::TabWebView;
 pub use telemetry_worker::{spawn_telemetry_worker, TelemetryJob};
 pub use window_bounds::{
@@ -339,6 +341,15 @@ pub struct BrowserEngine {
     sidebar: SidebarState,
     telemetry: TelemetryState,
     session: SessionAndUpdatesState,
+
+    // v4 feature & extension-sync fields.
+    pub(super) synced_extension_profiles: HashSet<String>,
+    pub(super) glance: Option<ipc_v4::GlanceState>,
+    pub(super) tab_folders: Vec<aether_core::models::TabFolder>,
+    pub(super) installed_pwas: Vec<aether_core::pwa::InstalledWebApp>,
+    pub(super) pilot: aether_pilot::PilotSlot,
+    pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
+    pub(super) engine_kind: aether_engine_api::EngineKind,
 }
 
 impl BrowserEngine {
@@ -348,7 +359,7 @@ impl BrowserEngine {
         is_secondary_window: bool,
         window_id: Option<WindowId>,
     ) -> Self {
-        let (downloads, mut workspaces, active_workspace_id, tab_groups) = {
+        let (downloads, mut workspaces, active_workspace_id, tab_groups, ai_posture, data_dir) = {
             let storage = runtime.storage.lock().unwrap_or_else(|e| e.into_inner());
             let mut ws = storage.workspaces();
             if ws.is_empty() {
@@ -358,7 +369,16 @@ impl BrowserEngine {
                 .first()
                 .map(|w| w.id.clone())
                 .unwrap_or_else(|| "ws-default".to_string());
-            (storage.list_downloads(), ws, act_ws, storage.tab_groups())
+            let ai_posture = storage.settings_ref().ai_posture;
+            let data_dir = storage.data_dir().to_path_buf();
+            (
+                storage.list_downloads(),
+                ws,
+                act_ws,
+                storage.tab_groups(),
+                ai_posture,
+                data_dir,
+            )
         };
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -405,6 +425,21 @@ impl BrowserEngine {
             sidebar: SidebarState::default(),
             telemetry,
             session,
+            synced_extension_profiles: HashSet::new(),
+            glance: None,
+            tab_folders: ipc_v4::load_tab_folders(&data_dir),
+            installed_pwas: ipc_v4::load_installed_pwas(&data_dir),
+            pilot: {
+                let mut slot = aether_pilot::PilotSlot::Dormant;
+                slot.transition(ipc_v4::ai_posture_to_pilot(ai_posture));
+                slot
+            },
+            pending_checkpoints: HashMap::new(),
+            engine_kind: if cfg!(target_os = "windows") {
+                aether_engine_api::EngineKind::WebView2
+            } else {
+                aether_engine_api::EngineKind::WebKit
+            },
         }
     }
 
