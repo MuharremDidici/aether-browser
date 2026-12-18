@@ -14,13 +14,13 @@ pub mod titlebar;
 use crate::state::GpuiShellState;
 use crate::theme::{GpuiThemeEngine, GpuiThemeId, ResolvedGpuiTheme};
 use aether_core::models::{
-    AetherModManifest, SplitLayoutPreset, SplitPaneSlot, StudioPaletteConfig,
+    AetherModManifest, AiPosture, SplitLayoutPreset, SplitPaneSlot, StudioPaletteConfig,
 };
 use aether_pilot::{ActionKind, CheckpointAuthority, CheckpointGrant};
 use aether_shell_native::ChromeStyle;
 use gpui::{
-    ClickEvent, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, Window,
-    div, prelude::*, px,
+    ClickEvent, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
+    MouseButton, Window, div, prelude::*, px,
 };
 
 /// Root GPUI shell entity implementing [`gpui::Render`] and [`gpui::Focusable`].
@@ -180,6 +180,39 @@ impl AetherGpuiShell {
             .approve(&self.checkpoint_authority, 1_734_500_000, 120)
     }
 
+    /// Toggles Aether Shield tracker/ad blocking in the GPUI shell state.
+    pub fn toggle_shield(&mut self) {
+        self.state.omnibox.shield_enabled = !self.state.omnibox.shield_enabled;
+    }
+
+    /// Cycles active network tunnel route mode and syncs the active Space.
+    pub fn cycle_route_mode(&mut self) {
+        const ROUTES: [&str; 5] = ["direct", "doh3", "dpi-ech", "tor", "wireguard"];
+        let idx = ROUTES
+            .iter()
+            .position(|r| r.eq_ignore_ascii_case(&self.state.omnibox.route_mode))
+            .unwrap_or(0);
+        let next = ROUTES[(idx + 1) % ROUTES.len()].to_string();
+        self.state.omnibox.route_mode = next.clone();
+        if let Some(ws) = self
+            .state
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == self.state.active_workspace_id)
+        {
+            ws.route_mode = next;
+        }
+    }
+
+    /// Toggles AI posture between Assist and Pilot while preserving Pure mode untouched.
+    pub fn toggle_ai_assist_pilot(&mut self) {
+        self.state.ai_posture = match self.state.ai_posture {
+            AiPosture::Pure => AiPosture::Pure,
+            AiPosture::Assist => AiPosture::Pilot,
+            AiPosture::Pilot => AiPosture::Assist,
+        };
+    }
+
     /// Executes an item selected from the Command Palette.
     pub fn execute_palette_item(&mut self, item_id: &str) {
         self.state.command_palette.is_open = false;
@@ -193,6 +226,12 @@ impl AetherGpuiShell {
             self.state.toggle_tab_strip_scope();
         } else if item_id == "action:split-grid4" {
             self.toggle_split_view(SplitLayoutPreset::Grid4);
+        } else if item_id == "action:cycle-theme" {
+            self.cycle_theme();
+        } else if item_id == "action:cycle-chrome-style" {
+            self.cycle_chrome_style();
+        } else if item_id == "action:cycle-route" {
+            self.cycle_route_mode();
         } else if item_id == "pilot:work-canvas" {
             self.state.open_new_tab("aether://work");
         }
@@ -323,6 +362,8 @@ impl Render for AetherGpuiShell {
             self.state.viewport_height = vh;
         }
         self.state.dpi_scale = window.scale_factor();
+        self.state.is_maximized = window.is_maximized();
+        self.state.is_fullscreen = window.is_fullscreen();
 
         let host_slot = self.state.compute_webview_host_slot();
         let theme = &self.resolved_theme;
@@ -352,19 +393,31 @@ impl Render for AetherGpuiShell {
                 el.child(titlebar::render_titlebar(self, window, cx))
             })
             .when(!top_visible, |el| {
-                // 6px 0px-compact-mode top edge reveal trigger
+                // 0px-compact-mode top edge reveal trigger kept clear of Windows' 8px HTTOP edge
+                let reveal_h = if self.state.is_maximized { 14.0 } else { 22.0 };
+                let reveal_pt = if self.state.is_maximized { 0.0 } else { 8.0 };
                 el.child(
                     div()
                         .id("compact-top-reveal-strip")
                         .w_full()
-                        .h(px(6.0))
+                        .h(px(reveal_h))
+                        .pt(px(reveal_pt))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .bg(theme.accent.alpha(0.35))
+                        .text_xs()
+                        .text_color(theme.text)
                         .cursor_pointer()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
                             this.state.compact_auto_hide.top_bar_revealed = true;
                             this.state.compact_auto_hide.sidebar_revealed = true;
                             cx.notify();
-                        })),
+                        }))
+                        .child("Click or Alt+S to restore top bar"),
                 )
             })
             .when(show_horizontal_strip, |el| {

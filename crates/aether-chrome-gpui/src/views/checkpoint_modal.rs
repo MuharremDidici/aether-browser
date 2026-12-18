@@ -5,7 +5,7 @@
 //! `dom_node_hash` to block TOCTOU swaps.
 
 use crate::views::{AetherGpuiShell, pill_button};
-use gpui::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{Context, FontWeight, IntoElement, MouseButton, div, prelude::*, px};
 
 /// Renders the HITL Checkpoint modal when `state.checkpoint_modal.is_open` is `true`.
 pub fn render_checkpoint_modal(
@@ -32,6 +32,7 @@ pub fn render_checkpoint_modal(
         .items_center()
         .justify_center()
         .bg(theme.bg.alpha(0.72))
+        .occlude()
         .child(
             div()
                 .id("aether-checkpoint-card")
@@ -46,6 +47,7 @@ pub fn render_checkpoint_modal(
                 .border_color(theme.warning_fg)
                 .shadow_lg()
                 .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()

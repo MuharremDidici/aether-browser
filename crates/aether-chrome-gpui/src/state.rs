@@ -543,12 +543,18 @@ pub struct OmniboxClassification {
     pub pill_label: &'static str,
 }
 
+const fn default_shield_enabled() -> bool {
+    true
+}
+
 /// Interactive Omnibox state and status pills.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OmniboxState {
     pub input: String,
     pub focused: bool,
     pub default_search_engine_id: String,
+    #[serde(default = "default_shield_enabled")]
+    pub shield_enabled: bool,
     pub shield_blocked_count: u64,
     pub route_mode: String,
     pub zoom_percent: u16,
@@ -561,6 +567,7 @@ impl Default for OmniboxState {
             input: "https://aetherbrowser.dev".to_string(),
             focused: false,
             default_search_engine_id: "duckduckgo".to_string(),
+            shield_enabled: true,
             shield_blocked_count: 14,
             route_mode: "direct".to_string(),
             zoom_percent: 100,
@@ -758,6 +765,27 @@ impl CommandPaletteState {
                     id: "action:split-grid4".into(),
                     title: "Toggle 4-Pane Grid Split".into(),
                     subtitle: "Cross-workspace 2x2 Grid4 split view".into(),
+                    category: PaletteFilter::Actions,
+                    shortcut: None,
+                },
+                CommandPaletteItem {
+                    id: "action:cycle-theme".into(),
+                    title: "Cycle Theme Preset".into(),
+                    subtitle: "Switch across all 8 native GPUI themes".into(),
+                    category: PaletteFilter::Actions,
+                    shortcut: None,
+                },
+                CommandPaletteItem {
+                    id: "action:cycle-chrome-style".into(),
+                    title: "Cycle Chrome Layout (Spatial / Classic / Island)".into(),
+                    subtitle: "Toggle vertical Spaces sidebar vs horizontal tab strip".into(),
+                    category: PaletteFilter::Actions,
+                    shortcut: None,
+                },
+                CommandPaletteItem {
+                    id: "action:cycle-route".into(),
+                    title: "Cycle Tunnel Route (Direct / DoH3 / DPI+ECH / Tor / WG)".into(),
+                    subtitle: "Change active Space network route mode".into(),
                     category: PaletteFilter::Actions,
                     shortcut: None,
                 },
@@ -1354,12 +1382,18 @@ impl GpuiShellState {
         }
     }
 
-    /// Switches active workspace and updates `active_tab_id` + omnibox URL.
+    /// Switches active workspace and updates `active_tab_id` + omnibox URL & route mode.
     pub fn select_workspace(&mut self, workspace_id: &str) {
-        if !self.workspaces.iter().any(|w| w.id == workspace_id) {
+        let Some(ws) = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+            .cloned()
+        else {
             return;
-        }
+        };
         self.active_workspace_id = workspace_id.to_string();
+        self.omnibox.route_mode = ws.route_mode;
         if let Some(first_tab) = self
             .tabs
             .iter()

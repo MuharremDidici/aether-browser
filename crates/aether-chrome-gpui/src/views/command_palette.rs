@@ -5,7 +5,7 @@
 
 use crate::state::{CommandPaletteState, PaletteFilter};
 use crate::views::{AetherGpuiShell, pill_button};
-use gpui::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{Context, FontWeight, IntoElement, MouseButton, div, prelude::*, px};
 
 /// Renders the Command Palette overlay when `state.command_palette.is_open` is `true`.
 pub fn render_command_palette(
@@ -27,6 +27,7 @@ pub fn render_command_palette(
         .justify_center()
         .pt(px(72.0))
         .bg(theme.bg.alpha(0.65))
+        .occlude()
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.command_palette.is_open = false;
             cx.notify();
@@ -46,6 +47,7 @@ pub fn render_command_palette(
                 .border_color(theme.border_strong)
                 .shadow_lg()
                 .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()

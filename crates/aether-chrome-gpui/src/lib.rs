@@ -413,4 +413,46 @@ mod tests {
         assert!(engine_item.has_popup);
         assert!(engine_item.has_side_panel);
     }
+
+    #[test]
+    fn titlebar_metrics_and_top_bar_controls_update_state() {
+        let (unmax_h, unmax_inset) = views::titlebar::titlebar_metrics(32.0, false);
+        assert!(unmax_h >= 40.0);
+        assert!(unmax_inset >= 6.0);
+
+        let (max_h, max_inset) = views::titlebar::titlebar_metrics(32.0, true);
+        assert_eq!(max_h, 32.0);
+        assert_eq!(max_inset, 0.0);
+
+        assert!(OmniboxState::default().shield_enabled);
+
+        let mut shell = GpuiShellState::demo_default();
+        let expected_private_route = shell
+            .workspaces
+            .iter()
+            .find(|w| w.id == "ws-private")
+            .expect("ws-private exists")
+            .route_mode
+            .clone();
+        shell.select_workspace("ws-private");
+        assert_eq!(shell.omnibox.route_mode, expected_private_route);
+
+        let items_assist = shell.command_palette.matching_items(&shell);
+        assert!(items_assist.iter().any(|i| i.id == "action:cycle-theme"));
+        assert!(
+            items_assist
+                .iter()
+                .any(|i| i.id == "action:cycle-chrome-style")
+        );
+        assert!(items_assist.iter().any(|i| i.id == "action:cycle-route"));
+
+        shell.ai_posture = AiPosture::Pure;
+        let items_pure = shell.command_palette.matching_items(&shell);
+        assert!(items_pure.iter().any(|i| i.id == "action:cycle-theme"));
+        assert!(
+            !items_pure
+                .iter()
+                .any(|i| i.category == PaletteFilter::Pilot)
+        );
+    }
 }

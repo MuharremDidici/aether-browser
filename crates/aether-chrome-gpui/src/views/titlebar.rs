@@ -17,12 +17,24 @@ use aether_shell_native::layout::{
     ISLAND_CAPTION_HEIGHT, ISLAND_COMPACT_CAPTION_HEIGHT, SPATIAL_CAPTION_HEIGHT,
     WINDOW_CONTROL_COMPACT_WIDTH, WINDOW_CONTROL_WIDTH,
 };
-use gpui::{Context, FontWeight, IntoElement, Window, WindowControlArea, div, prelude::*, px};
+use gpui::{
+    Context, FontWeight, IntoElement, MouseButton, Window, WindowControlArea, div, prelude::*, px,
+};
+
+/// Computes `(visual_height, top_inset)` so unmaximized titlebar controls stay clear
+/// of Windows' ~8 DIP `HTTOP` top-edge resize frame.
+pub fn titlebar_metrics(base_height: f32, is_maximized: bool) -> (f32, f32) {
+    if is_maximized {
+        (base_height, 0.0)
+    } else {
+        (base_height.max(40.0), 6.0)
+    }
+}
 
 /// Renders `TitlebarView` / `UnifiedIslandBar` for the active [`ChromeStyle`].
 pub fn render_titlebar(
     shell: &AetherGpuiShell,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AetherGpuiShell>,
 ) -> impl IntoElement {
     let theme = &shell.resolved_theme;
@@ -45,6 +57,9 @@ pub fn render_titlebar(
         }
     };
 
+    let is_maximized = window.is_maximized();
+    let (visual_top_h, top_inset) = titlebar_metrics(top_h, is_maximized);
+
     let active_ws = state.active_workspace();
     let ws_name = active_ws
         .map_or("Personal", |w| w.name.as_str())
@@ -61,21 +76,30 @@ pub fn render_titlebar(
 
     div()
         .id("aether-titlebar")
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(top_h))
+        .h(px(visual_top_h))
+        .pt(px(top_inset))
         .px_2()
         .gap_2()
         .bg(theme.surface)
         .border_b_1()
         .border_color(theme.border)
-        .window_control_area(WindowControlArea::Drag)
+        .child(
+            div()
+                .id("titlebar-drag-bg")
+                .absolute()
+                .inset_0()
+                .window_control_area(WindowControlArea::Drag),
+        )
         .child(render_left_cluster(state, theme, &ws_name, ws_color, cx))
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -83,7 +107,8 @@ pub fn render_titlebar(
                 .justify_center()
                 .child(render_omnibox(shell, cx)),
         )
-        .child(render_right_cluster(shell, ctrl_w, cx))
+        .child(render_right_cluster(shell, cx))
+        .child(render_window_controls(theme, ctrl_w, is_maximized, cx))
 }
 
 fn render_left_cluster(
@@ -99,11 +124,15 @@ fn render_left_cluster(
     };
 
     div()
+        .id("titlebar-left-cluster")
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .gap_1()
         .flex_none()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(pill_button(
             "nav-sidebar-toggle",
             if state.compact_auto_hide.sidebar_auto_hide {
@@ -114,6 +143,7 @@ fn render_left_cluster(
             state.compact_auto_hide.sidebar_auto_hide,
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.state.toggle_compact_auto_hide();
                 cx.notify();
             }),
@@ -124,6 +154,7 @@ fn render_left_cluster(
             false,
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.state.open_new_tab("aether://newtab");
                 cx.notify();
             }),
@@ -145,9 +176,11 @@ fn render_left_cluster(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .cursor_pointer()
+                .hover(|s| s.bg(theme.hover))
                 .child(div().size(px(8.0)).rounded_full().bg(ws_color))
                 .child(ws_name.to_string())
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.omnibox.focused = false;
                     this.cycle_workspace();
                     cx.notify();
                 })),
@@ -158,6 +191,7 @@ fn render_left_cluster(
             matches!(state.tab_strip_scope, TabStripScope::Unified),
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.state.toggle_tab_strip_scope();
                 cx.notify();
             }),
@@ -166,7 +200,6 @@ fn render_left_cluster(
 
 fn render_right_cluster(
     shell: &AetherGpuiShell,
-    ctrl_w: f32,
     cx: &mut Context<AetherGpuiShell>,
 ) -> impl IntoElement {
     let theme = &shell.resolved_theme;
@@ -184,11 +217,15 @@ fn render_right_cluster(
     };
 
     div()
+        .id("titlebar-right-cluster")
+        .relative()
         .flex()
         .flex_row()
         .items_center()
         .gap_1()
         .flex_none()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(render_extension_strip(shell, cx))
         .child(pill_button(
             "chrome-style-cycle",
@@ -200,6 +237,7 @@ fn render_right_cluster(
             false,
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.cycle_chrome_style();
                 cx.notify();
             }),
@@ -210,6 +248,7 @@ fn render_right_cluster(
             split_active,
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.toggle_split_view(SplitLayoutPreset::Cols2);
                 cx.notify();
             }),
@@ -220,6 +259,7 @@ fn render_right_cluster(
             matches!(shell.theme_id, GpuiThemeId::Private),
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.cycle_theme();
                 cx.notify();
             }),
@@ -230,6 +270,7 @@ fn render_right_cluster(
             state.command_palette.is_open,
             theme,
             cx.listener(|this, _, _, cx| {
+                this.state.omnibox.focused = false;
                 this.state.command_palette.is_open = !this.state.command_palette.is_open;
                 cx.notify();
             }),
@@ -241,38 +282,45 @@ fn render_right_cluster(
                 state.checkpoint_modal.is_open,
                 theme,
                 cx.listener(|this, _, _, cx| {
+                    this.state.omnibox.focused = false;
                     this.open_demo_checkpoint();
                     cx.notify();
                 }),
             ))
         })
-        .child(render_window_controls(theme, ctrl_w, cx))
 }
 
 fn render_window_controls(
     theme: &ResolvedGpuiTheme,
     ctrl_w: f32,
+    is_maximized: bool,
     cx: &mut Context<AetherGpuiShell>,
 ) -> impl IntoElement {
     div()
+        .id("titlebar-window-controls")
+        .relative()
         .flex()
         .flex_row()
         .items_center()
+        .flex_none()
         .ml_1()
         .child(
             div()
                 .id("win-ctrl-min")
                 .w(px(ctrl_w))
-                .h(px(28.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(theme.layout.radius_sm))
                 .text_xs()
                 .text_color(theme.text_secondary)
+                .cursor_pointer()
                 .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                .occlude()
                 .window_control_area(WindowControlArea::Min)
-                .on_click(cx.listener(|_, _, window, _| {
+                .on_click(cx.listener(|_, _, window, cx| {
+                    cx.stop_propagation();
                     window.minimize_window();
                 }))
                 .child("—"),
@@ -281,37 +329,43 @@ fn render_window_controls(
             div()
                 .id("win-ctrl-max")
                 .w(px(ctrl_w))
-                .h(px(28.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(theme.layout.radius_sm))
                 .text_xs()
                 .text_color(theme.text_secondary)
+                .cursor_pointer()
                 .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                .occlude()
                 .window_control_area(WindowControlArea::Max)
                 .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
                     window.zoom_window();
                     this.state.is_maximized = !this.state.is_maximized;
                     cx.notify();
                 }))
-                .child("□"),
+                .child(if is_maximized { "❐" } else { "□" }),
         )
         .child(
             div()
                 .id("win-ctrl-close")
                 .w(px(ctrl_w))
-                .h(px(28.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(theme.layout.radius_sm))
                 .text_xs()
                 .text_color(theme.text_secondary)
+                .cursor_pointer()
                 .hover(|s| s.bg(theme.danger_fg).text_color(theme.accent_fg))
+                .occlude()
                 .window_control_area(WindowControlArea::Close)
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.quit();
+                .on_click(cx.listener(|_, _, window, cx| {
+                    cx.stop_propagation();
+                    window.remove_window();
                 }))
                 .child("×"),
         )

@@ -84,18 +84,21 @@ pub fn render_vertical_sidebar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
+                .when(state.vertical_collapsed, |el| el.justify_center())
+                .when(!state.vertical_collapsed, |el| el.justify_between())
                 .gap_1()
-                .child(pill_button(
-                    "sidebar-0px-toggle",
-                    "0px Hide (Alt+S)",
-                    state.compact_auto_hide.sidebar_auto_hide,
-                    theme,
-                    cx.listener(|this, _, _, cx| {
-                        this.state.toggle_compact_auto_hide();
-                        cx.notify();
-                    }),
-                ))
+                .when(!state.vertical_collapsed, |el| {
+                    el.child(pill_button(
+                        "sidebar-0px-toggle",
+                        "0px Hide (Alt+S)",
+                        state.compact_auto_hide.sidebar_auto_hide,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.state.toggle_compact_auto_hide();
+                            cx.notify();
+                        }),
+                    ))
+                })
                 .child(pill_button(
                     "sidebar-collapse-toggle",
                     if state.vertical_collapsed { ">" } else { "<" },

@@ -4,7 +4,7 @@
 
 use crate::state::WebViewHostSlot;
 use crate::views::{AetherGpuiShell, pill_button};
-use gpui::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{Context, FontWeight, IntoElement, MouseButton, div, prelude::*, px};
 
 /// Renders the Glance peek overlay when `state.glance.is_open` is `true`.
 pub fn render_glance_bar(
@@ -24,6 +24,7 @@ pub fn render_glance_bar(
         .items_center()
         .justify_center()
         .bg(theme.bg.alpha(0.55))
+        .occlude()
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.glance.close();
             cx.notify();
@@ -41,6 +42,7 @@ pub fn render_glance_bar(
                 .border_color(theme.border_strong)
                 .shadow_lg()
                 .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
