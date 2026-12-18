@@ -288,18 +288,18 @@ impl ShieldEngine {
         slices: &[&[u8]],
         fast_boot: bool,
     ) -> Result<(), String> {
-        let resources = scriptlets::standard_ubo_scriptlets();
+        let shared_resources = scriptlets::SharedResourceStorage::standard();
         let mut ad_engine = Engine::default();
         ad_engine
             .deserialize(slices[0])
             .map_err(|e| format!("Failed to deserialize ad engine: {e:?}"))?;
-        ad_engine.use_resources(resources.clone());
+        ad_engine.use_resource_storage(shared_resources.clone());
 
         let mut tracker_engine = Engine::default();
         tracker_engine
             .deserialize(slices[1])
             .map_err(|e| format!("Failed to deserialize tracker engine: {e:?}"))?;
-        tracker_engine.use_resources(resources.clone());
+        tracker_engine.use_resource_storage(shared_resources.clone());
 
         let mut malware_engine = Engine::default();
         malware_engine
@@ -310,7 +310,7 @@ impl ShieldEngine {
         annoyance_engine
             .deserialize(slices[3])
             .map_err(|e| format!("Failed to deserialize annoyance engine: {e:?}"))?;
-        annoyance_engine.use_resources(resources);
+        annoyance_engine.use_resource_storage(shared_resources);
 
         self.ad_engine = ad_engine;
         self.tracker_engine = tracker_engine;
@@ -333,9 +333,10 @@ impl ShieldEngine {
     /// `(len, mtime_secs, mtime_nanos)` recorded in the snapshot header and the snapshot's
     /// integrity trailer verifies cleanly, skips reading and SHA-256-hashing raw `.txt` files.
     pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
+        let backing = map_or_read_snapshot(path)?;
+        let bytes = backing.as_bytes();
         if let Some(parent) = path.parent() {
-            let parsed = parse_snapshot_bytes(&bytes)?;
+            let parsed = parse_snapshot_bytes(bytes)?;
             if parsed.warm_meta.has_disk_meta
                 && warm_meta_matches_disk(
                     &parsed.warm_meta,
@@ -362,12 +363,12 @@ impl ShieldEngine {
 
             let (categorized, statuses) =
                 self.load_filtered_cached_lists(parent, &self.config.disabled_filter_lists);
-            self.load_engine_snapshot_with_lists(&bytes, &categorized, &statuses)?;
+            self.load_engine_snapshot_with_lists(bytes, &categorized, &statuses)?;
             self.cache_dir = Some(parent.to_path_buf());
             self.cached_lists = categorized;
             self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
         } else {
-            self.load_engine_snapshot(&bytes)?;
+            self.load_engine_snapshot(bytes)?;
         }
         Ok(())
     }
@@ -527,18 +528,18 @@ pub(crate) fn compile_categorized_engines(
         }
     }
 
-    let resources = scriptlets::standard_ubo_scriptlets();
+    let shared_resources = scriptlets::SharedResourceStorage::standard();
 
     let mut ad_engine = Engine::new_with_filter_set(ad_set);
-    ad_engine.use_resources(resources.clone());
+    ad_engine.use_resource_storage(shared_resources.clone());
 
     let mut tracker_engine = Engine::new_with_filter_set(tracker_set);
-    tracker_engine.use_resources(resources.clone());
+    tracker_engine.use_resource_storage(shared_resources.clone());
 
     let malware_engine = Engine::new_with_filter_set(malware_set);
 
     let mut annoyance_engine = Engine::new_with_filter_set(annoyance_set);
-    annoyance_engine.use_resources(resources);
+    annoyance_engine.use_resource_storage(shared_resources);
 
     CompiledEngines {
         ad_engine,
@@ -655,6 +656,39 @@ pub(crate) fn compute_snapshot_trailer(
     disabled_filter_lists: &[String],
 ) -> [u8; 32] {
     compute_snapshot_trailer_with_lists(payload, custom_blocklist, disabled_filter_lists, &[], &[])
+}
+
+const MMAP_MIN_BYTES: u64 = 4096;
+
+enum SnapshotBacking {
+    Mmap(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl SnapshotBacking {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Mmap(mmap) => mmap.as_ref(),
+            Self::Owned(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+fn map_or_read_snapshot(path: &Path) -> Result<SnapshotBacking, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("Snapshot metadata failed: {e}"))?
+        .len();
+    if len >= MMAP_MIN_BYTES {
+        // Safety: snapshot files are opened read-only for trailer verification and Engine
+        // deserialization, and snapshot writes use atomic temp-file + rename (`write_atomic`).
+        if let Ok(mmap) = unsafe { memmap2::Mmap::map(&file) } {
+            return Ok(SnapshotBacking::Mmap(mmap));
+        }
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
+    Ok(SnapshotBacking::Owned(bytes))
 }
 
 struct ParsedSnapshot<'a> {
@@ -1247,6 +1281,54 @@ mod tests {
         .unwrap();
         let mut stale = ShieldEngine::new_empty(ShieldConfig::default());
         assert!(stale.load_snapshot_from_disk(&snap_path).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mmap_snapshot_load_and_small_file_fallback_work_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-mmap-{}",
+            aether_core::models::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Real compiled engine snapshot exceeds MMAP_MIN_BYTES and loads via memmap2::Mmap
+        let source = ShieldEngine::new(ShieldConfig::default());
+        let snap_path = dir.join("full_snapshot.bin");
+        source.save_snapshot_to_disk(&snap_path).unwrap();
+        let file_len = std::fs::metadata(&snap_path).unwrap().len();
+        assert!(
+            file_len >= MMAP_MIN_BYTES,
+            "expected compiled snapshot >= {MMAP_MIN_BYTES} bytes, got {file_len}"
+        );
+        let backing = map_or_read_snapshot(&snap_path).unwrap();
+        assert!(
+            matches!(backing, SnapshotBacking::Mmap(_)),
+            "expected non-empty snapshot >= 4KiB to use Mmap"
+        );
+        drop(backing);
+
+        let mut restored = ShieldEngine::new_empty(ShieldConfig::default());
+        restored.load_snapshot_from_disk(&snap_path).unwrap();
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                    "script",
+                    "https://news.example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        // Small corrupt/test buffer (< MMAP_MIN_BYTES) falls back cleanly to std::fs::read
+        let small_path = dir.join("small_corrupt.bin");
+        std::fs::write(&small_path, b"AETHSH04tiny").unwrap();
+        let small_backing = map_or_read_snapshot(&small_path).unwrap();
+        assert!(matches!(small_backing, SnapshotBacking::Owned(_)));
+        assert!(restored.load_snapshot_from_disk(&small_path).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

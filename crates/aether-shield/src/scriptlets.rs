@@ -5,7 +5,12 @@
 //! `adblock::Engine::use_resources`, plus deterministic per-session + per-eTLD+1
 //! anti-fingerprinting that protects BOTH top-level documents and all nested iframes.
 
-use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
+use std::sync::{Arc, OnceLock};
+
+use adblock::resources::{
+    InMemoryResourceStorage, MimeType, PermissionMask, Resource, ResourceImpl,
+    ResourceStorageBackend, ResourceType,
+};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
@@ -64,9 +69,48 @@ const TRANSPARENT_1X1_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
+static STANDARD_UBO_SCRIPTLETS: OnceLock<Vec<Resource>> = OnceLock::new();
+static STANDARD_RESOURCE_STORAGE: OnceLock<Arc<InMemoryResourceStorage>> = OnceLock::new();
+
+/// Shared `ResourceStorageBackend` backed by a single process-wide `Arc<InMemoryResourceStorage>`.
+/// Allows multiple `adblock::Engine` instances (ad, tracker, annoyance) to share decoded
+/// scriptlets and `$redirect` surrogates without duplicating allocations.
+#[derive(Clone)]
+pub struct SharedResourceStorage(Arc<InMemoryResourceStorage>);
+
+impl SharedResourceStorage {
+    /// Returns a lightweight `Arc`-cloned handle to the shared standard uBO/Brave resource store.
+    pub fn standard() -> Self {
+        let store = STANDARD_RESOURCE_STORAGE.get_or_init(|| {
+            Arc::new(InMemoryResourceStorage::from_resources(
+                standard_ubo_scriptlets_shared().iter().cloned(),
+            ))
+        });
+        Self(Arc::clone(store))
+    }
+}
+
+impl ResourceStorageBackend for SharedResourceStorage {
+    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
+        self.0.get_resource(resource_ident)
+    }
+}
+
+/// Returns a static slice of 35+ standard uBlock Origin / Brave scriptlets AND `$redirect`
+/// surrogate resources cached once per process.
+pub fn standard_ubo_scriptlets_shared() -> &'static [Resource] {
+    STANDARD_UBO_SCRIPTLETS
+        .get_or_init(build_standard_ubo_scriptlets)
+        .as_slice()
+}
+
 /// Returns 35+ standard uBlock Origin / Brave scriptlets AND `$redirect` surrogate resources
 /// registered with `adblock::Engine::use_resources`.
 pub fn standard_ubo_scriptlets() -> Vec<Resource> {
+    standard_ubo_scriptlets_shared().to_vec()
+}
+
+fn build_standard_ubo_scriptlets() -> Vec<Resource> {
     let mut resources = vec![
         // --- 1..10: JSON & Fetch/XHR Response Pruning ---
         js_scriptlet(
@@ -2375,5 +2419,21 @@ assert.strictEqual(Object.getOwnPropertySymbols(d1).length, 0);
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn standard_scriptlets_and_storage_are_deduplicated_via_oncelock() {
+        let a = standard_ubo_scriptlets_shared();
+        let b = standard_ubo_scriptlets_shared();
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(a.len(), b.len());
+        assert!(a.len() >= 35);
+        assert_eq!(standard_ubo_scriptlets().len(), a.len());
+
+        let s1 = SharedResourceStorage::standard();
+        let s2 = SharedResourceStorage::standard();
+        assert!(Arc::ptr_eq(&s1.0, &s2.0));
+        assert!(s1.get_resource("noopjs").is_some());
+        assert!(s1.get_resource("json-prune.js").is_some());
     }
 }
