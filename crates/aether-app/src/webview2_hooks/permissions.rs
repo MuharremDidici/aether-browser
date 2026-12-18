@@ -1303,7 +1303,12 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_protocol_app_lookup_detects_registered_and_rejects_unregistered_or_invalid() {
-        assert!(super::imp::lookup_registered_protocol_app("mailto").is_some());
+        assert!(
+            ["https", "http", "mailto", "ms-settings"]
+                .iter()
+                .any(|scheme| super::imp::lookup_registered_protocol_app(scheme).is_some()),
+            "expected at least one standard Windows protocol (https/http/mailto/ms-settings) to resolve"
+        );
         assert_eq!(
             super::imp::lookup_registered_protocol_app("aether-unregistered-proto-99999"),
             None

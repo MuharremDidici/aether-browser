@@ -186,6 +186,7 @@ use win_mem::query_private_working_set_bytes;
 
 /// Parses the `pid_<N>_` segment from a Windows PDH GPU Engine instance name
 /// (e.g. `pid_12345_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`).
+#[cfg(any(windows, test))]
 pub(crate) fn parse_pdh_gpu_engine_pid(instance_name: &str) -> Option<u32> {
     let rest = instance_name.strip_prefix("pid_")?;
     let pid_part = rest.split('_').next()?;
@@ -197,6 +198,7 @@ pub(crate) fn parse_pdh_gpu_engine_pid(instance_name: &str) -> Option<u32> {
 
 /// Extracts the GPU engine type suffix (e.g. `"3D"`, `"VideoDecode"`, `"Compute"`)
 /// from a Windows PDH GPU Engine instance name.
+#[cfg(any(windows, test))]
 pub(crate) fn parse_pdh_gpu_engine_type(instance_name: &str) -> &str {
     instance_name
         .rsplit_once("engtype_")
@@ -207,6 +209,7 @@ pub(crate) fn parse_pdh_gpu_engine_type(instance_name: &str) -> &str {
 
 /// Aggregates PDH GPU Engine samples for `tracked_pids` by summing utilization per engine
 /// type across tracked browser processes and taking the peak engine utilization (Task Manager semantics).
+#[cfg(any(windows, test))]
 pub(crate) fn aggregate_pdh_gpu_samples<'a, I>(tracked_pids: &HashSet<u32>, samples: I) -> f32
 where
     I: IntoIterator<Item = (&'a str, f64)>,

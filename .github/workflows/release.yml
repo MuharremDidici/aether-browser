@@ -132,7 +132,7 @@ jobs:
           Write-Output "Embedded compile-time Ed25519 release public key: $pubkey"
 
       - name: Build native release binary
-        run: cargo build --release
+        run: cargo build --release -p aether-app
 
       - name: Azure Artifact Sign native binary (optional)
         if: env.AZURE_TENANT_ID != '' && env.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
