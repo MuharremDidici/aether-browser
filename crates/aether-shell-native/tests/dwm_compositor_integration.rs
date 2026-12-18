@@ -1,6 +1,6 @@
 use aether_shell_native::{
-    BackdropMaterial, CompositorBackend, CornerStyle, DwmWindowPolicy, NativeShellError,
-    ThemeModifiers, ThemePreset, Win32DwmCompositor, WindowGeometryFlags,
+    BackdropMaterial, CornerStyle, DwmWindowPolicy, NativeShellError, ThemeModifiers, ThemePreset,
+    Win32DwmCompositor, WindowGeometryFlags,
 };
 
 #[test]
@@ -28,12 +28,6 @@ fn win32_dwm_compositor_handles_invalid_hwnd_and_policy_safely() {
         dwm.apply_corner_style(0, CornerStyle::Rounded),
         Err(NativeShellError::InvalidHwnd)
     );
-
-    // CompositorBackend::apply_policy must never panic on invalid HWND.
-    dwm.begin_frame();
-    dwm.apply_policy(0, policy);
-    dwm.end_frame();
-    assert_eq!(dwm.frame_count, 1);
     assert_eq!(dwm.applied_count, 0);
 }
 
@@ -46,7 +40,8 @@ fn win32_hidden_hwnd_dwm_compositor_lifecycle() {
         CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
-    // Create an invisible popup HWND (never shown) using the built-in "STATIC" class.
+    // SAFETY: Creating a hidden popup window using the built-in "STATIC" class with static wide
+    // string literals and valid default parameters; destroyed before the test returns.
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -79,12 +74,10 @@ fn win32_hidden_hwnd_dwm_compositor_lifecycle() {
         ThemeModifiers::default(),
         WindowGeometryFlags::default(),
     );
-    dwm.begin_frame();
     let _ = dwm.apply_policy_checked(raw_hwnd, policy);
     let _ = dwm.extend_sheet_of_glass(raw_hwnd);
-    dwm.end_frame();
-    assert_eq!(dwm.frame_count, 1);
 
+    // SAFETY: `hwnd` was created above in this test on the current thread and is destroyed once.
     unsafe {
         let _ = DestroyWindow(hwnd);
     }

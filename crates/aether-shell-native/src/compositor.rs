@@ -1,7 +1,7 @@
-//! DWM compositor policy derivation, platform-agnostic backend abstraction,
-//! and live Win32 `DwmSetWindowAttribute` / `DwmExtendFrameIntoClientArea` compositor.
+//! DWM compositor policy derivation and live Win32 `DwmSetWindowAttribute` /
+//! `DwmExtendFrameIntoClientArea` compositor.
 
-use crate::theme::{ShellThemeTokens, ThemeModifiers, ThemePreset};
+use crate::theme::{ThemeModifiers, ThemePalette, ThemePreset};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -34,9 +34,9 @@ impl std::error::Error for NativeShellError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[repr(i32)]
 pub enum BackdropMaterial {
-    /// `DWMSBT_NONE` (`1`) — forced when `eco_reduced_motion || high_contrast`.
+    /// `DWMSBT_NONE` (`1`) — opaque solid surface; forced when `eco_reduced_motion || high_contrast`.
     Solid = 1,
-    /// `DWMSBT_MAINWINDOW` (`2`) — default Windows 11 Mica backdrop.
+    /// `DWMSBT_MAINWINDOW` (`2`) — Windows 11 Mica backdrop.
     #[default]
     Mica = 2,
     /// `DWMSBT_TRANSIENTWINDOW` (`3`) — Acrylic backdrop for transient surfaces.
@@ -93,15 +93,16 @@ pub struct DwmWindowPolicy {
 impl DwmWindowPolicy {
     /// Pure-Rust derivation of DWM backdrop, corner style, dark mode, background `COLORREF`,
     /// and blur state from `(ThemePreset, ThemeModifiers, WindowGeometryFlags)`.
-    pub fn derive(
+    pub const fn derive(
         preset: ThemePreset,
         modifiers: ThemeModifiers,
         geometry: WindowGeometryFlags,
     ) -> Self {
-        let tokens = ShellThemeTokens::resolve(preset, modifiers);
-        let preferred = geometry
-            .preferred_backdrop
-            .unwrap_or(BackdropMaterial::Mica);
+        let palette = ThemePalette::resolve(preset, modifiers);
+        let preferred = match geometry.preferred_backdrop {
+            Some(b) => b,
+            None => BackdropMaterial::Mica,
+        };
         let backdrop = if modifiers.eco_reduced_motion || modifiers.high_contrast {
             BackdropMaterial::Solid
         } else {
@@ -112,94 +113,25 @@ impl DwmWindowPolicy {
         } else {
             CornerStyle::Rounded
         };
+        let blur_enabled = !matches!(backdrop, BackdropMaterial::Solid);
 
         Self {
             backdrop,
             corner_style,
-            use_dark_mode: tokens.is_dark,
-            bg_colorref: tokens.dwm_bg_colorref,
-            blur_enabled: tokens.backdrop_blur,
+            use_dark_mode: palette.is_dark,
+            bg_colorref: palette.dwm_bg_colorref,
+            blur_enabled,
         }
     }
 }
 
-/// Trait implemented by Win32 DWM backends and test mocks.
-pub trait CompositorBackend {
-    /// Applies derived DWM policy attributes to the target native window handle (`HWND`).
-    fn apply_policy(&mut self, hwnd_raw: isize, policy: DwmWindowPolicy);
-    /// Signals start of a retained shell composition frame.
-    fn begin_frame(&mut self);
-    /// Signals end/commit of a retained shell composition frame.
-    fn end_frame(&mut self);
-}
-
-/// Zero-overhead no-op compositor backend.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoopCompositor;
-
-impl CompositorBackend for NoopCompositor {
-    fn apply_policy(&mut self, _hwnd_raw: isize, _policy: DwmWindowPolicy) {}
-    fn begin_frame(&mut self) {}
-    fn end_frame(&mut self) {}
-}
-
-/// Deterministic test mock recording every applied [`DwmWindowPolicy`] and frame boundary.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RecordingCompositor {
-    pub applied_policies: Vec<(isize, DwmWindowPolicy)>,
-    pub begin_frames: usize,
-    pub end_frames: usize,
-}
-
-impl RecordingCompositor {
-    /// Creates an empty recording compositor.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns the most recent policy recorded for `hwnd_raw`, if any.
-    pub fn last_policy_for(&self, hwnd_raw: isize) -> Option<DwmWindowPolicy> {
-        self.applied_policies
-            .iter()
-            .rev()
-            .find(|(hwnd, _)| *hwnd == hwnd_raw)
-            .map(|(_, policy)| *policy)
-    }
-
-    /// Clears recorded policies and frame counters.
-    pub fn clear(&mut self) {
-        self.applied_policies.clear();
-        self.begin_frames = 0;
-        self.end_frames = 0;
-    }
-}
-
-impl CompositorBackend for RecordingCompositor {
-    fn apply_policy(&mut self, hwnd_raw: isize, policy: DwmWindowPolicy) {
-        if hwnd_raw == 0 {
-            return;
-        }
-        self.applied_policies.push((hwnd_raw, policy));
-    }
-
-    fn begin_frame(&mut self) {
-        self.begin_frames += 1;
-    }
-
-    fn end_frame(&mut self) {
-        self.end_frames += 1;
-    }
-}
-
-/// Live Win32 DWM compositor applying backdrop material (Mica/Acrylic/MicaAlt/Solid),
+/// Live Win32 DWM compositor applying backdrop material (`Solid`/`Mica`/`Acrylic`/`MicaAlt`),
 /// rounded corners, immersive dark mode, and client-area glass frame extension.
 #[derive(Debug, Default)]
 pub struct Win32DwmCompositor {
     pub last_policy: Option<DwmWindowPolicy>,
     pub last_margins: Option<(i32, i32, i32, i32)>,
     pub applied_count: u64,
-    pub frame_count: u64,
-    in_frame: bool,
 }
 
 impl Win32DwmCompositor {
@@ -208,7 +140,7 @@ impl Win32DwmCompositor {
         Self::default()
     }
 
-    /// Applies backdrop material (`Mica`, `Acrylic`, `MicaAlt`, `Solid`) via `DWMWA_SYSTEMBACKDROP_TYPE`.
+    /// Applies backdrop material (`Solid`, `Mica`, `Acrylic`, `MicaAlt`) via `DWMWA_SYSTEMBACKDROP_TYPE`.
     pub fn apply_backdrop(
         &self,
         hwnd_raw: isize,
@@ -267,26 +199,6 @@ impl Win32DwmCompositor {
     }
 }
 
-impl CompositorBackend for Win32DwmCompositor {
-    fn apply_policy(&mut self, hwnd_raw: isize, policy: DwmWindowPolicy) {
-        if hwnd_raw == 0 {
-            return;
-        }
-        let _ = self.apply_policy_checked(hwnd_raw, policy);
-    }
-
-    fn begin_frame(&mut self) {
-        self.in_frame = true;
-    }
-
-    fn end_frame(&mut self) {
-        if self.in_frame {
-            self.in_frame = false;
-            self.frame_count += 1;
-        }
-    }
-}
-
 #[cfg(windows)]
 mod win32_dwm {
     use super::{BackdropMaterial, CornerStyle, DwmWindowPolicy, NativeShellError};
@@ -305,6 +217,7 @@ mod win32_dwm {
             return Err(NativeShellError::InvalidHwnd);
         }
         let hwnd = HWND(hwnd_raw as *mut c_void);
+        // SAFETY: `IsWindow` safely validates whether an arbitrary non-null HWND handle is live.
         let valid = unsafe { IsWindow(Some(hwnd)).as_bool() };
         if !valid {
             return Err(NativeShellError::InvalidHwnd);
@@ -315,6 +228,8 @@ mod win32_dwm {
     pub fn apply_dark_mode(hwnd_raw: isize, use_dark_mode: bool) -> Result<(), NativeShellError> {
         let hwnd = validate_hwnd(hwnd_raw)?;
         let value: i32 = i32::from(use_dark_mode);
+        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
+        // matching `size_of::<i32>()` for `DWMWA_USE_IMMERSIVE_DARK_MODE`.
         unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -335,6 +250,8 @@ mod win32_dwm {
     ) -> Result<(), NativeShellError> {
         let hwnd = validate_hwnd(hwnd_raw)?;
         let value: i32 = corner_style.to_dwm_value();
+        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
+        // matching `size_of::<i32>()` for `DWMWA_WINDOW_CORNER_PREFERENCE`.
         unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -355,6 +272,8 @@ mod win32_dwm {
     ) -> Result<(), NativeShellError> {
         let hwnd = validate_hwnd(hwnd_raw)?;
         let value: i32 = backdrop.to_dwm_value();
+        // SAFETY: `hwnd` was validated by `IsWindow`, and `&value` points to a live stack `i32`
+        // matching `size_of::<i32>()` for `DWMWA_SYSTEMBACKDROP_TYPE`.
         let res = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -390,6 +309,7 @@ mod win32_dwm {
             cyTopHeight: top,
             cyBottomHeight: bottom,
         };
+        // SAFETY: `hwnd` was validated by `IsWindow` and `&margins` is a valid stack `MARGINS`.
         unsafe {
             DwmExtendFrameIntoClientArea(hwnd, &margins).map_err(|e| {
                 NativeShellError::Win32CallFailed {
@@ -457,5 +377,159 @@ mod win32_dwm {
             return Err(NativeShellError::InvalidHwnd);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BackdropMaterial, CornerStyle, DwmWindowPolicy, NativeShellError, Win32DwmCompositor,
+        WindowGeometryFlags,
+    };
+    use crate::theme::{PrivateOverride, ThemeModifiers, ThemePreset};
+
+    #[test]
+    fn dwm_enum_constants_match_win32_values() {
+        assert_eq!(BackdropMaterial::Solid.to_dwm_value(), 1);
+        assert_eq!(BackdropMaterial::Mica.to_dwm_value(), 2);
+        assert_eq!(BackdropMaterial::Acrylic.to_dwm_value(), 3);
+        assert_eq!(BackdropMaterial::MicaAlt.to_dwm_value(), 4);
+        assert_eq!(CornerStyle::Square.to_dwm_value(), 1);
+        assert_eq!(CornerStyle::Rounded.to_dwm_value(), 2);
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::Graphics::Dwm::{
+                DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
+                DWMWCP_DONOTROUND, DWMWCP_ROUND,
+            };
+            assert_eq!(BackdropMaterial::Solid.to_dwm_value(), DWMSBT_NONE.0);
+            assert_eq!(BackdropMaterial::Mica.to_dwm_value(), DWMSBT_MAINWINDOW.0);
+            assert_eq!(
+                BackdropMaterial::Acrylic.to_dwm_value(),
+                DWMSBT_TRANSIENTWINDOW.0
+            );
+            assert_eq!(
+                BackdropMaterial::MicaAlt.to_dwm_value(),
+                DWMSBT_TABBEDWINDOW.0
+            );
+            assert_eq!(CornerStyle::Square.to_dwm_value(), DWMWCP_DONOTROUND.0);
+            assert_eq!(CornerStyle::Rounded.to_dwm_value(), DWMWCP_ROUND.0);
+        }
+    }
+
+    #[test]
+    fn dwm_policy_derives_backdrop_corners_dark_mode_and_colorref() {
+        let dark = DwmWindowPolicy::derive(
+            ThemePreset::Dark,
+            ThemeModifiers::default(),
+            WindowGeometryFlags::default(),
+        );
+        assert_eq!(dark.backdrop, BackdropMaterial::Mica);
+        assert_eq!(dark.corner_style, CornerStyle::Rounded);
+        assert!(dark.use_dark_mode);
+        assert!(dark.blur_enabled);
+        assert_eq!(dark.bg_colorref, 0x0016_1411);
+
+        let solid_light = DwmWindowPolicy::derive(
+            ThemePreset::Light,
+            ThemeModifiers::default(),
+            WindowGeometryFlags {
+                is_maximized: false,
+                is_fullscreen: false,
+                preferred_backdrop: Some(BackdropMaterial::Solid),
+            },
+        );
+        assert_eq!(solid_light.backdrop, BackdropMaterial::Solid);
+        assert!(!solid_light.use_dark_mode);
+        assert!(!solid_light.blur_enabled);
+        assert_eq!(solid_light.bg_colorref, 0x00F7_F3F2);
+
+        // Eco reduced motion and high contrast both force Solid backdrop + blur_enabled=false
+        for modifiers in [
+            ThemeModifiers::new(PrivateOverride::Disabled, false, true),
+            ThemeModifiers::new(PrivateOverride::Disabled, true, false),
+        ] {
+            let p = DwmWindowPolicy::derive(
+                ThemePreset::Light,
+                modifiers,
+                WindowGeometryFlags {
+                    is_maximized: true,
+                    is_fullscreen: false,
+                    preferred_backdrop: Some(BackdropMaterial::MicaAlt),
+                },
+            );
+            assert_eq!(p.backdrop, BackdropMaterial::Solid);
+            assert!(!p.blur_enabled);
+            assert_eq!(p.corner_style, CornerStyle::Square);
+            assert!(!p.use_dark_mode);
+        }
+
+        // Private mode forces dark mode and Graphite-Plum #131118 background
+        let private = DwmWindowPolicy::derive(
+            ThemePreset::Light,
+            ThemeModifiers::new(PrivateOverride::Enabled, false, false),
+            WindowGeometryFlags {
+                is_maximized: false,
+                is_fullscreen: true,
+                preferred_backdrop: Some(BackdropMaterial::Acrylic),
+            },
+        );
+        assert!(private.use_dark_mode);
+        assert_eq!(private.bg_colorref, 0x0018_1113);
+        assert_eq!(private.corner_style, CornerStyle::Square);
+        assert_eq!(private.backdrop, BackdropMaterial::Acrylic);
+        assert!(private.blur_enabled);
+    }
+
+    #[test]
+    fn win32_dwm_compositor_rejects_null_hwnd_and_formats_errors() {
+        let mut dwm = Win32DwmCompositor::new();
+        let policy = DwmWindowPolicy::derive(
+            ThemePreset::Dark,
+            ThemeModifiers::default(),
+            WindowGeometryFlags::default(),
+        );
+
+        assert_eq!(
+            dwm.apply_policy_checked(0, policy),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(
+            dwm.apply_backdrop(0, BackdropMaterial::Solid),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(
+            dwm.apply_dark_mode(0, true),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(
+            dwm.apply_corner_style(0, CornerStyle::Square),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(
+            dwm.extend_frame_into_client_area(0, 0, 0, 0, 0),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(
+            dwm.extend_sheet_of_glass(0),
+            Err(NativeShellError::InvalidHwnd)
+        );
+        assert_eq!(dwm.applied_count, 0);
+        assert_eq!(dwm.last_policy, None);
+        assert_eq!(dwm.last_margins, None);
+
+        assert_eq!(
+            NativeShellError::InvalidHwnd.to_string(),
+            "invalid or null HWND"
+        );
+        assert_eq!(
+            NativeShellError::Win32CallFailed {
+                operation: "DwmTest",
+                hresult: 0x8007_0057u32 as i32,
+            }
+            .to_string(),
+            "DwmTest failed with HRESULT 0x80070057"
+        );
     }
 }

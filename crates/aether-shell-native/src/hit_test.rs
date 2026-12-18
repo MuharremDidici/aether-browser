@@ -1,10 +1,8 @@
-//! Deterministic synchronous `WM_NCHITTEST` hit-testing for the native shell.
+//! Deterministic synchronous `WM_NCHITTEST` frameless window hit-testing.
 //!
-//! Eliminates async DOM `maxButtonRect` IPC and `-webkit-app-region: drag` lag by
-//! resolving resize borders, `HTMAXBUTTON` Snap Layouts, interactive chrome exclusions,
-//! and `HTCAPTION` window drag directly from [`ShellLayout`] in physical pixel space.
+//! Resolves the 8 frameless resize borders (when restored) and Windows 11 Snap Layouts
+//! (`HTMAXBUTTON`) over the maximize/restore button in both restored and maximized states.
 
-use crate::layout::{InteractiveKind, ShellLayout, ShellRect};
 use serde::{Deserialize, Serialize};
 
 /// Win32 `WM_NCHITTEST` `HTCLIENT` return code (`1`).
@@ -29,6 +27,77 @@ pub const HT_BOTTOM: isize = 15;
 pub const HT_BOTTOMLEFT: isize = 16;
 /// Win32 `WM_NCHITTEST` `HTBOTTOMRIGHT` return code (`17`).
 pub const HT_BOTTOMRIGHT: isize = 17;
+
+#[inline]
+fn sanitize_dpi(dpi_scale: f32) -> f32 {
+    if dpi_scale.is_finite() && dpi_scale > 0.0 {
+        dpi_scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// Logical DIP rectangle (`width >= 0.0`, `height >= 0.0`) for DPI-aware client hit-testing.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ShellRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl ShellRect {
+    /// Creates a sanitized rectangle with non-negative, finite dimensions.
+    #[inline]
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x: if x.is_finite() { x } else { 0.0 },
+            y: if y.is_finite() { y } else { 0.0 },
+            width: if width.is_finite() {
+                width.max(0.0)
+            } else {
+                0.0
+            },
+            height: if height.is_finite() {
+                height.max(0.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Returns `true` when the rectangle has zero area.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.width <= 0.0 || self.height <= 0.0
+    }
+
+    /// Converts to rounded physical client pixel bounds `(left, top, right, bottom)`.
+    #[inline]
+    pub fn to_physical_bounds(&self, dpi_scale: f32) -> (i32, i32, i32, i32) {
+        let scale = sanitize_dpi(dpi_scale);
+        let left = (self.x * scale).round() as i32;
+        let top = (self.y * scale).round() as i32;
+        let right = ((self.x + self.width) * scale).round() as i32;
+        let bottom = ((self.y + self.height) * scale).round() as i32;
+        (left, top, right, bottom)
+    }
+
+    /// Half-open physical pixel containment check (`[left, right) x [top, bottom)`).
+    #[inline]
+    pub fn contains_physical(&self, phys_x: i32, phys_y: i32, dpi_scale: f32) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let (left, top, right, bottom) = self.to_physical_bounds(dpi_scale);
+        right > left
+            && bottom > top
+            && phys_x >= left
+            && phys_x < right
+            && phys_y >= top
+            && phys_y < bottom
+    }
+}
 
 /// Eight frameless window resize borders matching Win32 `HTTOPLEFT..HTBOTTOMRIGHT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,23 +129,13 @@ impl ResizeEdge {
     }
 }
 
-/// Result of synchronous shell hit-testing for a client-relative cursor point.
+/// Non-client hit-test result produced by [`hit_test_frameless_window`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HitTestResult {
     /// Frameless resize border (disabled when maximized or fullscreen).
     ResizeBorder(ResizeEdge),
-    /// Native maximize/restore button (`HTMAXBUTTON` for Windows 11 Snap Layouts).
+    /// Native maximize/restore button (`HTMAXBUTTON`, enables Windows 11 Snap Layouts).
     MaximizeButton,
-    /// Window minimize button (`HTCLIENT`).
-    MinimizeButton,
-    /// Window close button (`HTCLIENT`).
-    CloseButton,
-    /// Interactive chrome control excluded from caption dragging (`HTCLIENT`).
-    ClientInteractive(InteractiveKind),
-    /// Empty caption bar or draggable header area (`HTCAPTION`).
-    CaptionDrag,
-    /// Web content, vertical rail client space, or non-caption area (`HTCLIENT`).
-    ClientContent,
 }
 
 impl HitTestResult {
@@ -86,23 +145,14 @@ impl HitTestResult {
         match self {
             Self::ResizeBorder(edge) => edge.to_win32_ht(),
             Self::MaximizeButton => HT_MAXBUTTON,
-            Self::CaptionDrag => HT_CAPTION,
-            Self::MinimizeButton
-            | Self::CloseButton
-            | Self::ClientInteractive(_)
-            | Self::ClientContent => HT_CLIENT,
         }
     }
 }
 
-/// Computes the physical resize border thickness in pixels matching `window_subclass.rs`.
+/// Computes the physical resize border thickness in pixels at `dpi_scale`.
 #[inline]
 pub fn resize_border_thickness_px(dpi_scale: f32) -> i32 {
-    let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
-        dpi_scale.clamp(0.5, 4.0)
-    } else {
-        1.0
-    };
+    let scale = sanitize_dpi(dpi_scale);
     (6.0 * scale).round().max(4.0) as i32
 }
 
@@ -144,8 +194,12 @@ pub fn hit_test_resize_border(
     }
 }
 
-/// Hit-tests a frameless window's resize borders and optional maximize button (`HTMAXBUTTON`)
+/// Hit-tests a frameless window's resize borders and optional maximize/restore button (`HTMAXBUTTON`)
 /// in physical client coordinates `(phys_x, phys_y)`.
+///
+/// - When `is_fullscreen` is `true`, both resize borders and `HTMAXBUTTON` are suppressed.
+/// - When `is_maximized` is `true`, resize borders are disabled while `HTMAXBUTTON` remains active
+///   so Windows 11 Snap Layouts still appear when hovering the Restore button.
 #[allow(clippy::too_many_arguments)]
 pub fn hit_test_frameless_window(
     phys_x: i32,
@@ -157,11 +211,20 @@ pub fn hit_test_frameless_window(
     is_fullscreen: bool,
     max_button_rect: Option<ShellRect>,
 ) -> Option<HitTestResult> {
-    if is_fullscreen || is_maximized {
+    if is_fullscreen
+        || phys_w <= 0
+        || phys_h <= 0
+        || phys_x < 0
+        || phys_y < 0
+        || phys_x >= phys_w
+        || phys_y >= phys_h
+    {
         return None;
     }
-    if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, dpi_scale) {
-        return Some(HitTestResult::ResizeBorder(edge));
+    if !is_maximized {
+        if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, dpi_scale) {
+            return Some(HitTestResult::ResizeBorder(edge));
+        }
     }
     if let Some(rect) = max_button_rect {
         if dpi_scale.is_finite()
@@ -174,106 +237,201 @@ pub fn hit_test_frameless_window(
     None
 }
 
-/// Synchronously hit-tests a physical client-relative point `(phys_x, phys_y)` against `layout`.
-///
-/// Order of precedence (zero heap allocations):
-/// 1. 8 frameless resize borders (only when `!layout.is_maximized && !layout.is_fullscreen`).
-/// 2. Window controls (`HTMAXBUTTON`, `MinimizeButton`, `CloseButton`) and `interactive_exclusions`.
-/// 3. `CaptionDrag` (`HTCAPTION`) anywhere inside `caption_rect` not claimed by steps 1–2.
-/// 4. `ClientContent` (`HTCLIENT`) everywhere else.
-pub fn hit_test_shell(layout: &ShellLayout, phys_x: i32, phys_y: i32) -> HitTestResult {
-    let (phys_w, phys_h) = layout.physical_viewport_size();
-    if phys_w <= 0
-        || phys_h <= 0
-        || phys_x < 0
-        || phys_y < 0
-        || phys_x >= phys_w
-        || phys_y >= phys_h
-    {
-        return HitTestResult::ClientContent;
+#[cfg(test)]
+mod tests {
+    use super::{
+        hit_test_frameless_window, hit_test_resize_border, resize_border_thickness_px,
+        HitTestResult, ResizeEdge, ShellRect, HT_BOTTOM, HT_BOTTOMLEFT, HT_BOTTOMRIGHT, HT_LEFT,
+        HT_MAXBUTTON, HT_RIGHT, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT,
+    };
+
+    #[test]
+    fn shell_rect_sanitizes_inputs_and_checks_physical_bounds_across_dpi() {
+        let invalid = ShellRect::new(f32::NAN, f32::INFINITY, -10.0, f32::NEG_INFINITY);
+        assert_eq!(invalid, ShellRect::default());
+        assert!(invalid.is_empty());
+        assert!(!invalid.contains_physical(0, 0, 1.0));
+
+        let rect = ShellRect::new(1190.0, 4.0, 32.0, 28.0);
+        assert!(!rect.is_empty());
+        assert_eq!(rect.to_physical_bounds(1.0), (1190, 4, 1222, 32));
+        assert_eq!(rect.to_physical_bounds(1.5), (1785, 6, 1833, 48));
+        assert_eq!(rect.to_physical_bounds(2.0), (2380, 8, 2444, 64));
+
+        // Half-open [left, right) x [top, bottom) at 100% DPI
+        assert!(rect.contains_physical(1190, 4, 1.0));
+        assert!(rect.contains_physical(1221, 31, 1.0));
+        assert!(!rect.contains_physical(1189, 10, 1.0));
+        assert!(!rect.contains_physical(1222, 10, 1.0));
+        assert!(!rect.contains_physical(1200, 3, 1.0));
+        assert!(!rect.contains_physical(1200, 32, 1.0));
+
+        // 150% DPI containment
+        assert!(rect.contains_physical(1785, 6, 1.5));
+        assert!(rect.contains_physical(1832, 47, 1.5));
+        assert!(!rect.contains_physical(1784, 20, 1.5));
+        assert!(!rect.contains_physical(1833, 20, 1.5));
     }
 
-    if !layout.is_maximized && !layout.is_fullscreen {
-        if let Some(edge) = hit_test_resize_border(phys_x, phys_y, phys_w, phys_h, layout.dpi_scale)
-        {
-            return HitTestResult::ResizeBorder(edge);
+    #[test]
+    fn resize_border_thickness_scales_and_clamps_safely() {
+        assert_eq!(resize_border_thickness_px(0.5), 4);
+        assert_eq!(resize_border_thickness_px(1.0), 6);
+        assert_eq!(resize_border_thickness_px(1.25), 8);
+        assert_eq!(resize_border_thickness_px(1.5), 9);
+        assert_eq!(resize_border_thickness_px(2.0), 12);
+        assert_eq!(resize_border_thickness_px(f32::NAN), 6);
+        assert_eq!(resize_border_thickness_px(0.0), 6);
+        assert_eq!(resize_border_thickness_px(-2.0), 6);
+    }
+
+    #[test]
+    fn restored_window_detects_all_8_resize_borders_and_htmaxbutton_across_dpi() {
+        let max_btn = Some(ShellRect::new(1190.0, 4.0, 32.0, 28.0));
+
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let pw = (1280.0 * scale).round() as i32;
+            let ph = (800.0 * scale).round() as i32;
+
+            assert_eq!(
+                hit_test_frameless_window(1, 1, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::TopLeft))
+            );
+            assert_eq!(
+                hit_test_frameless_window(pw / 2, 1, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::Top))
+            );
+            assert_eq!(
+                hit_test_frameless_window(pw - 2, 1, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::TopRight))
+            );
+            assert_eq!(
+                hit_test_frameless_window(1, ph / 2, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::Left))
+            );
+            assert_eq!(
+                hit_test_frameless_window(pw - 2, ph / 2, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::Right))
+            );
+            assert_eq!(
+                hit_test_frameless_window(1, ph - 2, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::BottomLeft))
+            );
+            assert_eq!(
+                hit_test_frameless_window(pw / 2, ph - 2, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::Bottom))
+            );
+            assert_eq!(
+                hit_test_frameless_window(pw - 2, ph - 2, pw, ph, scale, false, false, max_btn),
+                Some(HitTestResult::ResizeBorder(ResizeEdge::BottomRight))
+            );
+
+            // Center of Maximize button (below the top resize border) -> HTMAXBUTTON
+            let mx = (1206.0 * scale).round() as i32;
+            let my = (18.0 * scale).round() as i32;
+            let hit = hit_test_frameless_window(mx, my, pw, ph, scale, false, false, max_btn);
+            assert_eq!(hit, Some(HitTestResult::MaximizeButton));
+            assert_eq!(hit.unwrap().to_win32_ht(), HT_MAXBUTTON);
+
+            // Client interior returns None (delegate to WebView / DefSubclassProc)
+            assert_eq!(
+                hit_test_frameless_window(pw / 2, ph / 2, pw, ph, scale, false, false, max_btn),
+                None
+            );
+        }
+
+        // Win32 HT* mapping parity
+        assert_eq!(ResizeEdge::TopLeft.to_win32_ht(), HT_TOPLEFT);
+        assert_eq!(ResizeEdge::Top.to_win32_ht(), HT_TOP);
+        assert_eq!(ResizeEdge::TopRight.to_win32_ht(), HT_TOPRIGHT);
+        assert_eq!(ResizeEdge::Left.to_win32_ht(), HT_LEFT);
+        assert_eq!(ResizeEdge::Right.to_win32_ht(), HT_RIGHT);
+        assert_eq!(ResizeEdge::BottomLeft.to_win32_ht(), HT_BOTTOMLEFT);
+        assert_eq!(ResizeEdge::Bottom.to_win32_ht(), HT_BOTTOM);
+        assert_eq!(ResizeEdge::BottomRight.to_win32_ht(), HT_BOTTOMRIGHT);
+    }
+
+    #[test]
+    fn maximized_window_preserves_htmaxbutton_for_snap_layouts_and_disables_resize_borders() {
+        let max_btn = Some(ShellRect::new(1828.0, 0.0, 46.0, 32.0));
+
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let pw = (1920.0 * scale).round() as i32;
+            let ph = (1040.0 * scale).round() as i32;
+
+            // All 8 resize borders must be disabled while maximized
+            for (px, py) in [
+                (0, 0),
+                (pw / 2, 1),
+                (pw - 1, 0),
+                (1, ph / 2),
+                (pw - 1, ph / 2),
+                (0, ph - 1),
+                (pw / 2, ph - 1),
+                (pw - 1, ph - 1),
+            ] {
+                assert_eq!(
+                    hit_test_frameless_window(px, py, pw, ph, scale, true, false, max_btn),
+                    None,
+                    "resize edge ({px}, {py}) at scale={scale} must be None when maximized"
+                );
+            }
+
+            // Maximize/Restore button MUST return HTMAXBUTTON in maximized mode (including y=1 top strip!)
+            let mx = (1851.0 * scale).round() as i32;
+            let top_hit = hit_test_frameless_window(mx, 1, pw, ph, scale, true, false, max_btn);
+            assert_eq!(top_hit, Some(HitTestResult::MaximizeButton));
+            assert_eq!(top_hit.unwrap().to_win32_ht(), HT_MAXBUTTON);
+
+            let mid_y = (16.0 * scale).round() as i32;
+            let mid_hit = hit_test_frameless_window(mx, mid_y, pw, ph, scale, true, false, max_btn);
+            assert_eq!(mid_hit, Some(HitTestResult::MaximizeButton));
+
+            // Neighboring minimize/close buttons do not trigger HTMAXBUTTON
+            let min_x = (1805.0 * scale).round() as i32;
+            let close_x = (1895.0 * scale).round() as i32;
+            assert_eq!(
+                hit_test_frameless_window(min_x, mid_y, pw, ph, scale, true, false, max_btn),
+                None
+            );
+            assert_eq!(
+                hit_test_frameless_window(close_x, mid_y, pw, ph, scale, true, false, max_btn),
+                None
+            );
+
+            // Absent max_button_rect (e.g. modal overlay active) returns None when maximized
+            assert_eq!(
+                hit_test_frameless_window(mx, mid_y, pw, ph, scale, true, false, None),
+                None
+            );
         }
     }
 
-    let scale = layout.dpi_scale;
+    #[test]
+    fn fullscreen_and_out_of_bounds_points_return_none() {
+        let max_btn = Some(ShellRect::new(1190.0, 4.0, 32.0, 28.0));
 
-    if !layout.is_fullscreen && !layout.modal_overlay_active {
-        if layout
-            .window_controls
-            .maximize
-            .contains_physical(phys_x, phys_y, scale)
-        {
-            return HitTestResult::MaximizeButton;
-        }
-        if layout
-            .window_controls
-            .minimize
-            .contains_physical(phys_x, phys_y, scale)
-        {
-            return HitTestResult::MinimizeButton;
-        }
-        if layout
-            .window_controls
-            .close
-            .contains_physical(phys_x, phys_y, scale)
-        {
-            return HitTestResult::CloseButton;
-        }
+        assert_eq!(
+            hit_test_frameless_window(1205, 18, 1280, 800, 1.0, false, true, max_btn),
+            None
+        );
+        assert_eq!(
+            hit_test_frameless_window(1, 1, 1280, 800, 1.0, false, true, max_btn),
+            None
+        );
+        assert_eq!(
+            hit_test_frameless_window(-1, 18, 1280, 800, 1.0, false, false, max_btn),
+            None
+        );
+        assert_eq!(
+            hit_test_frameless_window(1280, 18, 1280, 800, 1.0, false, false, max_btn),
+            None
+        );
+        assert_eq!(
+            hit_test_frameless_window(10, 10, 0, 800, 1.0, false, false, max_btn),
+            None
+        );
+        assert_eq!(hit_test_resize_border(-1, 0, 1280, 800, 1.0), None);
+        assert_eq!(hit_test_resize_border(0, 0, 0, 0, 1.0), None);
     }
-
-    for region in &layout.interactive_exclusions {
-        if region.rect.contains_physical(phys_x, phys_y, scale) {
-            return match region.kind {
-                InteractiveKind::MaximizeButton => {
-                    if layout.is_fullscreen || layout.modal_overlay_active {
-                        HitTestResult::ClientContent
-                    } else {
-                        HitTestResult::MaximizeButton
-                    }
-                }
-                InteractiveKind::MinimizeButton => {
-                    if layout.modal_overlay_active {
-                        HitTestResult::ClientContent
-                    } else {
-                        HitTestResult::MinimizeButton
-                    }
-                }
-                InteractiveKind::CloseButton => {
-                    if layout.modal_overlay_active {
-                        HitTestResult::ClientContent
-                    } else {
-                        HitTestResult::CloseButton
-                    }
-                }
-                other => HitTestResult::ClientInteractive(other),
-            };
-        }
-    }
-
-    if layout.caption_rect.contains_physical(phys_x, phys_y, scale) {
-        return HitTestResult::CaptionDrag;
-    }
-
-    HitTestResult::ClientContent
-}
-
-/// Convenience wrapper converting logical DIP coordinates `(logical_x, logical_y)` to physical
-/// client pixels using `layout.dpi_scale` before calling [`hit_test_shell`].
-#[inline]
-pub fn hit_test_shell_logical(
-    layout: &ShellLayout,
-    logical_x: f32,
-    logical_y: f32,
-) -> HitTestResult {
-    if !logical_x.is_finite() || !logical_y.is_finite() {
-        return HitTestResult::ClientContent;
-    }
-    let phys_x = (logical_x * layout.dpi_scale).round() as i32;
-    let phys_y = (logical_y * layout.dpi_scale).round() as i32;
-    hit_test_shell(layout, phys_x, phys_y)
 }
