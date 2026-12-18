@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React, { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
 import { type AetherAPI } from '@shared/ipc';
 import type { BrowserSettings, ReaderModeContent, Tab, WindowState } from '@shared/types';
@@ -532,6 +532,18 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
   });
 
   describe('App.tsx fullscreen, Escape, and mouse-gesture behavior', () => {
+    beforeAll(async () => {
+      await Promise.all([
+        import('../src/renderer/src/components/AuraCaptionBar'),
+        import('../src/renderer/src/components/Titlebar'),
+        import('../src/renderer/src/components/Toolbar'),
+        import('../src/renderer/src/components/VerticalTabBar'),
+        import('../src/renderer/src/components/GlassDrawer'),
+        import('../src/renderer/src/components/shell/ShellBanners'),
+        import('../src/renderer/src/components/shell/InlineAutofillBanner'),
+        import('../src/renderer/src/components/shell/MouseGestureOverlay'),
+      ]);
+    });
     function setupAppHarness(initialSettings: Partial<BrowserSettings> = {}) {
       let settings: BrowserSettings = structuredClone({
         ...DEFAULT_SETTINGS,
@@ -651,8 +663,10 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
         await Promise.resolve();
       });
 
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
+      await act(async () => {
+        await waitFor(() => {
+          expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
+        });
       });
 
       // Open sidebar, then press Escape to close it
@@ -688,14 +702,15 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
     it('shows gesture HUD on right-button drag, dispatches nav.back, and suppresses contextmenu once', async () => {
       const harness = setupAppHarness({ mouseGesturesEnabled: true });
-      await import('../src/renderer/src/components/shell/MouseGestureOverlay');
       await act(async () => {
         render(<App />);
-        await new Promise((r) => setTimeout(r, 30));
+        await new Promise((r) => setTimeout(r, 20));
       });
 
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
+      await act(async () => {
+        await waitFor(() => {
+          expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
+        });
       });
 
       // Right-drag left (> 48px threshold)
@@ -729,16 +744,16 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
     it('toggles maximize on double-clicking empty AuraCaptionBar flex-1 space without triggering inside Omnibox', async () => {
       const harness = setupAppHarness({ tabLayout: 'vertical', chromeStyle: 'spatial' });
-      await import('../src/renderer/src/components/AuraCaptionBar');
-      await import('../src/renderer/src/components/VerticalTabBar');
       let container!: HTMLElement;
       await act(async () => {
         ({ container } = render(<App />));
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 30));
       });
 
-      await waitFor(() => {
-        expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();
+      await act(async () => {
+        await waitFor(() => {
+          expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();
+        });
       });
 
       const header = container.querySelector('header.app-drag');

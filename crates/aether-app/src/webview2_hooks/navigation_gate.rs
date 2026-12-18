@@ -322,7 +322,7 @@ pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
     let host_json = serde_json::to_string(&host).unwrap_or_else(|_| "\"\"".into());
     let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
     format!(
-        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const doc = document; if (!doc) return; const seen = new WeakMap(); const tag = Symbol({key_json}); if (seen.get(doc) === tag) return; seen.set(doc, tag); {site_js} }} catch (_) {{}} }})();"
+        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const doc = document; if (!doc) return; const guardKey = Symbol.for({key_json}); if (doc[guardKey]) return; Object.defineProperty(doc, guardKey, {{ value: 1, configurable: false, enumerable: false }}); {site_js} }} catch (_) {{}} }})();"
     )
 }
 
@@ -1184,8 +1184,10 @@ mod tests {
         let wrapped =
             wrap_site_delta_script("https://WWW.Example.com/watch?v=1", "console.log(1);");
         assert!(wrapped.contains("if (h !== \"www.example.com\") return;"));
-        assert!(wrapped.contains("new WeakMap()"));
-        assert!(wrapped.contains("Symbol("));
+        assert!(wrapped.contains("Symbol.for("));
+        assert!(wrapped.contains("if (doc[guardKey]) return;"));
+        assert!(wrapped.contains("Object.defineProperty(doc, guardKey"));
+        assert!(!wrapped.contains("new WeakMap()"));
         assert!(wrapped.contains("console.log(1);"));
         assert!(!wrapped.contains("window.__aether"));
         assert!(!wrapped.contains("__aetherSiteDeltaKey"));

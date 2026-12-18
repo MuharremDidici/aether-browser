@@ -451,10 +451,10 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
         if (h === d || (h.length > d.length && h.endsWith('.' + d))) return;
       }
     }
-    var seen = new WeakMap();
-    var tag = Symbol();
-    if (!document || seen.get(document) === tag) return;
-    seen.set(document, tag);
+    if (!document) return;
+    var guardKey = Symbol.for('vskip:guard');
+    if (document[guardKey]) return;
+    Object.defineProperty(document, guardKey, { value: 1, configurable: false, enumerable: false });
 
     var AD_CONTAINER_SEL = '.html5-video-player.ad-showing, [class*="ad-showing"], [class*="ad-interrupting"]';
     var SKIP_BTN_SEL = 'button[class*="skip-ad"], button[class*="ad-skip"], .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button';
@@ -579,6 +579,10 @@ mod tests {
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("document.querySelector('video')"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("loadedmetadata"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("new MutationObserver(onMutate)"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("Symbol.for('vskip:guard')"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("if (document[guardKey]) return;"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("Object.defineProperty(document, guardKey"));
+        assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("new WeakMap()"));
         assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("window.__aether"));
         assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("__aetherVideoAdSkipper"));
     }

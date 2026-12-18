@@ -136,7 +136,7 @@ aether-browser/
 │   ├── aether-shell-native/             # Pure-Rust Win32 WM_NCHITTEST / Snap Layouts & DWM Mica / Rounded Corners (16 tests; zero D2D/D3D11)
 │   │   ├── tests/dwm_compositor_integration.rs
 │   │   └── src/
-│   │       ├── lib.rs, layout.rs, hit_test.rs, compositor.rs, theme.rs, bench.rs
+│   │       ├── lib.rs, hit_test.rs, compositor.rs, theme.rs
 │   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 336 tests)
 │       ├── Cargo.toml                   # Features: `require-release-signing`
 │       ├── build.rs                     # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
