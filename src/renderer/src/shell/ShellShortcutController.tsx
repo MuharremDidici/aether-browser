@@ -10,6 +10,7 @@ import {
   resolveEffectiveShortcuts,
   type ShortcutActionId,
 } from '@shared/shortcuts';
+import { isSplitViewShowing } from '@shared/splitView';
 import {
   useApi,
   useBookmarksActions,
@@ -105,11 +106,13 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         ? 'island'
         : rawChromeStyle;
 
+    const splitViewShowing = isSplitViewShowing(splitView, activeTabId);
+
     const shellStateRef = useRef({
       activeTabId,
       workspaces,
       activeWorkspaceId,
-      splitViewEnabled: splitView.enabled,
+      splitViewShowing,
       tabLayout: settings.tabLayout,
       chromeStyle: effectiveChromeStyle,
       showBookmarksBar: settings.showBookmarksBar,
@@ -128,7 +131,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       activeTabId,
       workspaces,
       activeWorkspaceId,
-      splitViewEnabled: splitView.enabled,
+      splitViewShowing,
       tabLayout: settings.tabLayout,
       chromeStyle: effectiveChromeStyle,
       showBookmarksBar: settings.showBookmarksBar,
@@ -307,7 +310,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
               setCommandPaletteOpen(true);
               break;
             case 'view.splitView':
-              if (s.splitViewEnabled) {
+              if (s.splitViewShowing) {
                 await api.splitView.disable();
                 showToast(tr('split.exit'), 'info');
               } else {

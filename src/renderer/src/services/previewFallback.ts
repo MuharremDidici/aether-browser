@@ -1325,6 +1325,70 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitSplit();
         return splitView;
       },
+      async setPaneTab(pane: 'left' | 'right', tabId: string) {
+        if (!splitView.enabled) {
+          throw new Error('Split view is not enabled');
+        }
+        if (pane !== 'left' && pane !== 'right') {
+          throw new Error('Invalid split pane');
+        }
+        const leftId = splitView.leftTabId;
+        const rightId = splitView.rightTabId;
+        if (!leftId || !rightId) {
+          throw new Error('Split view panes are not initialized');
+        }
+        const targetTab = tabs.find((t) => t.id === tabId);
+        if (!targetTab) {
+          throw new Error('Tab not found');
+        }
+
+        const currentInPane = pane === 'left' ? leftId : rightId;
+        const oppositeInPane = pane === 'left' ? rightId : leftId;
+
+        if (currentInPane === tabId) {
+          splitView = { ...splitView, activePane: pane };
+        } else if (oppositeInPane === tabId) {
+          splitView = {
+            ...splitView,
+            leftTabId: rightId,
+            rightTabId: leftId,
+            activePane: pane,
+          };
+        } else {
+          const otherTab = tabs.find((t) => t.id === oppositeInPane);
+          if (
+            !otherTab ||
+            otherTab.workspaceId !== targetTab.workspaceId ||
+            Boolean(otherTab.isPrivate) !== Boolean(targetTab.isPrivate)
+          ) {
+            throw new Error('Tab cannot be paired with the other split pane');
+          }
+          splitView = {
+            ...splitView,
+            leftTabId: pane === 'left' ? tabId : leftId,
+            rightTabId: pane === 'right' ? tabId : rightId,
+            activePane: pane,
+          };
+        }
+
+        const now = Date.now();
+        const wakeIds = new Set(
+          [splitView.leftTabId, splitView.rightTabId].filter((id): id is string => Boolean(id))
+        );
+        tabs = tabs.map((t) => {
+          if (t.id === tabId) {
+            return { ...t, isHibernated: false, lastActiveAt: now };
+          }
+          if (wakeIds.has(t.id) && t.isHibernated) {
+            return { ...t, isHibernated: false };
+          }
+          return t;
+        });
+        activeTabId = tabId;
+        emitSplit();
+        emitTabs();
+        return { ...splitView };
+      },
     },
     omnibox: {
       async suggest(): Promise<OmniboxSuggestion[]> {

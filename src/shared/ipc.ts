@@ -176,6 +176,7 @@ export const IPC_INVOKE = {
   SPLIT_SET_RATIO: 'split:set-ratio',
   SPLIT_SWAP: 'split:swap',
   SPLIT_SET_ACTIVE_PANE: 'split:set-active-pane',
+  SPLIT_SET_PANE_TAB: 'split:set-pane-tab',
 
   // Omnibox
   OMNIBOX_SUGGEST: 'omnibox:suggest',
@@ -547,6 +548,7 @@ export interface AetherAPI {
     setRatio(ratio: number): Promise<SplitViewState>;
     swap(): Promise<SplitViewState>;
     setActivePane(pane: 'left' | 'right'): Promise<SplitViewState>;
+    setPaneTab(pane: 'left' | 'right', tabId: string): Promise<SplitViewState>;
   };
   omnibox: {
     suggest(query: string): Promise<OmniboxSuggestion[]>;

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import { useApi, useFindResult, useOverlayCore, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
@@ -340,6 +341,7 @@ export const FindBar: React.FC = () => {
   const isInternal = Boolean(
     !activeTab || activeTab.url.startsWith('aether://') || activeTab.url === 'about:blank'
   );
+  const isSplitShowing = isSplitViewShowing(splitView, activeTabId);
 
   useEffect(() => {
     if (findBarOpen) {
@@ -440,7 +442,10 @@ export const FindBar: React.FC = () => {
           setInternalState({ active: 0, total: 0 });
           return;
         }
-        const matches = highlightInternalMatches(query, matchCase, splitView);
+        const matches = highlightInternalMatches(query, matchCase, {
+          enabled: isSplitShowing,
+          activePane: splitView.activePane,
+        });
         internalMatchesRef.current = matches;
         internalIdxRef.current = 0;
         if (matches.length > 0) {
@@ -489,7 +494,7 @@ export const FindBar: React.FC = () => {
     matchCase,
     findBarOpen,
     isInternal,
-    splitView.enabled,
+    isSplitShowing,
     splitView.activePane,
   ]);
 

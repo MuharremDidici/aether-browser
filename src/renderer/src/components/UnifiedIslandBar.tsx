@@ -14,6 +14,7 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import {
   ProfilesContext,
   useApi,
@@ -81,6 +82,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const { t } = useI18n();
 
   const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
+  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
@@ -390,10 +392,10 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           />
           <OverflowItem
             icon={<Columns2 className="w-4 h-4" />}
-            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+            label={splitViewShowing ? t('split.exit') : t('toolbar.splitView')}
             onClick={() => {
               setOverflowMenuOpen(false);
-              if (splitView.enabled) void api.splitView.disable();
+              if (splitViewShowing) void api.splitView.disable();
               else void api.splitView.enable();
             }}
           />

@@ -18,6 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { isSplitViewShowing } from '@shared/splitView';
 import type { ChromeStyleMode, EcoMode, ThemeMode } from '@shared/types';
 import {
   useApi,
@@ -135,6 +136,7 @@ export const ControlCenterPopover: React.FC = () => {
   if (!isOpen) return null;
 
   const shieldEnabled = settings.shield.enabled;
+  const splitViewShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const blockedCount = isInternal ? shieldStats.totalBlocked : (activeTab?.blockedCount ?? 0);
   const readerActive = readerContent !== null;
@@ -583,21 +585,21 @@ export const ControlCenterPopover: React.FC = () => {
 
           <div
             className={`relative rounded-[12px] shadow-[var(--aether-shadow-rest)] transition-colors ${
-              readerActive || splitView.enabled
+              readerActive || splitViewShowing
                 ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                 : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
               type="button"
-              disabled={isInternal && !splitView.enabled}
+              disabled={isInternal && !splitViewShowing}
               aria-pressed={readerActive}
               onClick={() => {
                 setActivePopover('none');
                 if (!isInternal) {
                   void toggleReaderMode();
                 } else {
-                  const op = splitView.enabled ? api.splitView.disable() : api.splitView.enable();
+                  const op = splitViewShowing ? api.splitView.disable() : api.splitView.enable();
                   void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                 }
               }}
@@ -605,14 +607,14 @@ export const ControlCenterPopover: React.FC = () => {
             >
               <BookOpen
                 className={`w-4 h-4 mb-1.5 ${
-                  readerActive || splitView.enabled
+                  readerActive || splitViewShowing
                     ? 'text-[var(--aether-tonal-on-indigo)]'
                     : 'text-chrome-muted'
                 }`}
               />
               <div
                 className={`text-[12px] font-semibold tracking-tight truncate ${
-                  readerActive || splitView.enabled
+                  readerActive || splitViewShowing
                     ? 'text-[var(--aether-tonal-on-indigo)]'
                     : 'text-chrome'
                 }`}
@@ -621,30 +623,30 @@ export const ControlCenterPopover: React.FC = () => {
               </div>
               <div
                 className={`text-[11px] truncate mt-0.5 ${
-                  readerActive || splitView.enabled
+                  readerActive || splitViewShowing
                     ? 'text-[var(--aether-tonal-on-indigo)]/85'
                     : 'text-chrome-muted'
                 }`}
               >
                 {readerActive
                   ? t('common.active')
-                  : splitView.enabled
+                  : splitViewShowing
                     ? t('controlCenter.quickSplit')
                     : t('common.disabled')}
               </div>
             </button>
             <button
               type="button"
-              aria-pressed={splitView.enabled}
+              aria-pressed={splitViewShowing}
               aria-label={t('controlCenter.quickSplit')}
               title={t('controlCenter.quickSplit')}
               onClick={() => {
                 setActivePopover('none');
-                const op = splitView.enabled ? api.splitView.disable() : api.splitView.enable();
+                const op = splitViewShowing ? api.splitView.disable() : api.splitView.enable();
                 void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
               className={`absolute top-2 right-2 w-6 h-6 rounded-[8px] inline-flex items-center justify-center transition-colors ${
-                splitView.enabled
+                splitViewShowing
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   : readerActive
                     ? 'btn-ghost text-[var(--aether-tonal-on-indigo)]'

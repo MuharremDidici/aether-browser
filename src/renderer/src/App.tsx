@@ -1,4 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isSplitViewShowing } from '@shared/splitView';
 import type { ChromeLayoutInsets } from '@shared/types';
 import {
   BrowserProvider,
@@ -92,6 +93,8 @@ const BrowserShell: React.FC = () => {
   const isFullScreen = windowState.isFullScreen;
   const isFullScreenRef = useRef(isFullScreen);
   isFullScreenRef.current = isFullScreen;
+  const isSplitShowing = isSplitViewShowing(splitView, activeTab?.id ?? null);
+  const isSplitActive = isSplitShowing && !isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
   const rawChromeStyle = settings.chromeStyle ?? 'island';
@@ -214,7 +217,7 @@ const BrowserShell: React.FC = () => {
     settings.framedCanvas,
     settings.showBookmarksBar,
     settings.compactMode,
-    splitView.enabled,
+    isSplitActive,
     sidebarPanel,
     sidebarAppState.open,
     sidebarAppState.width,
@@ -288,7 +291,6 @@ const BrowserShell: React.FC = () => {
     };
   }, [isPrivateMode]);
 
-  const isSplitActive = splitView.enabled && !isFullScreen;
   const leftSplitTab = useMemo(
     () =>
       isSplitActive && splitView.leftTabId

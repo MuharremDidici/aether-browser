@@ -1504,6 +1504,13 @@ const es: TranslationDictionary = {
   "switcher.autoGroupNone": "No hay dominios coincidentes para agrupar",
   "settings.searchMatchCount": "{count} ajustes coincidentes",
   "settings.searchNoMatches": "Ningún ajuste coincide con tu búsqueda.",
+  "split.selectLeftTab": "Seleccionar pestaña del panel izquierdo",
+  "split.selectRightTab": "Seleccionar pestaña del panel derecho",
+  "split.searchTabsPlaceholder": "Buscar pestañas abiertas...",
+  "split.noMatchingTabs": "No hay pestañas coincidentes",
+  "split.swapWithOtherPane": "Intercambiar",
+  "split.currentPaneBadge": "Actual",
+  "split.pairedPaused": "En pausa",
 };
 
 export default es;

@@ -1504,6 +1504,13 @@ const fr: TranslationDictionary = {
   "switcher.autoGroupNone": "Aucun domaine correspondant à grouper",
   "settings.searchMatchCount": "{count} paramètres correspondants",
   "settings.searchNoMatches": "Aucun paramètre ne correspond à votre recherche.",
+  "split.selectLeftTab": "Sélectionner l'onglet du volet gauche",
+  "split.selectRightTab": "Sélectionner l'onglet du volet droit",
+  "split.searchTabsPlaceholder": "Rechercher des onglets ouverts...",
+  "split.noMatchingTabs": "Aucun onglet correspondant",
+  "split.swapWithOtherPane": "Permuter",
+  "split.currentPaneBadge": "Actuel",
+  "split.pairedPaused": "En pause",
 };
 
 export default fr;
