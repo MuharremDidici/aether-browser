@@ -306,8 +306,17 @@ impl BrowserEngine {
             let storage = self.storage_lock();
             is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains)
         };
+        let is_internal = url.starts_with(INTERNAL_PROTOCOL);
+        let persisted_origin_zoom = if is_internal {
+            None
+        } else {
+            new_origin
+                .as_deref()
+                .and_then(|o| self.runtime.get_origin_zoom(o))
+        };
         let mut base_url_changed = false;
         let mut tab_is_private = None;
+        let mut applied_zoom: Option<f64> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             base_url_changed = tab.url.split('#').next() != url.split('#').next();
             if base_url_changed {
@@ -322,7 +331,30 @@ impl BrowserEngine {
                 }
             }
             tab.url = url.clone();
+            let desired_zoom = super::tab_health::resolve_navigation_zoom(
+                origin_changed,
+                is_internal,
+                tab.zoom_factor,
+                persisted_origin_zoom,
+                !tab.is_private && !is_forgetful,
+            );
+            tab.zoom_factor = desired_zoom;
+            if (desired_zoom - 1.0).abs() > 0.005 {
+                if tab.is_loading {
+                    super::tab_health::arm_reload_zoom_guard(tab_id, desired_zoom);
+                } else {
+                    super::tab_health::arm_reload_zoom_guard_settle(tab_id, desired_zoom);
+                }
+            } else {
+                super::tab_health::clear_reload_zoom_guard(tab_id);
+            }
+            applied_zoom = Some(desired_zoom);
             tab_is_private = Some(tab.is_private);
+        }
+        if let Some(desired_zoom) = applied_zoom.filter(|_| !is_internal) {
+            if let Some(wv) = self.tab_webviews.get(tab_id) {
+                webview2_hooks::set_zoom_factor(wv, desired_zoom);
+            }
         }
         if let Some(is_private) = tab_is_private {
             if !is_private && !is_forgetful && !url.starts_with(INTERNAL_PROTOCOL) {
@@ -378,8 +410,22 @@ impl BrowserEngine {
 
     pub fn on_tab_loading_changed(&mut self, tab_id: &str, loading: bool) {
         let mut flush_info: Option<(String, String, Option<String>, String)> = None;
+        let mut reapply_zoom: Option<f64> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = loading;
+            if loading {
+                if (tab.zoom_factor - 1.0).abs() > 0.005 {
+                    super::tab_health::arm_reload_zoom_guard(tab_id, tab.zoom_factor);
+                }
+            } else {
+                let finished_zoom = super::tab_health::normalize_zoom_factor(tab.zoom_factor);
+                if (finished_zoom - 1.0).abs() > 0.005 {
+                    super::tab_health::arm_reload_zoom_guard_settle(tab_id, finished_zoom);
+                } else {
+                    super::tab_health::clear_reload_zoom_guard(tab_id);
+                }
+                reapply_zoom = Some(finished_zoom);
+            }
             if !loading && !tab.is_private {
                 let favicon = if tab.favicon.is_empty() {
                     None
@@ -394,6 +440,11 @@ impl BrowserEngine {
                 ));
             }
             self.emit_tabs_now();
+        }
+        if let Some(zoom) = reapply_zoom {
+            if let Some(wv) = self.tab_webviews.get(tab_id) {
+                webview2_hooks::set_zoom_factor(wv, zoom);
+            }
         }
         if let Some((url, title, favicon, ws_id)) = flush_info {
             let should_flush = PENDING_HISTORY_TABS.with(|cell| {
@@ -1637,6 +1688,7 @@ impl BrowserEngine {
             "tab:reload" => {
                 let id = arg_str(args, 0);
                 let ignore_cache = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+                let _ = self.arm_reload_zoom_guard_for_tab(&id);
                 let retry_url = self
                     .tabs
                     .iter()
@@ -1668,42 +1720,10 @@ impl BrowserEngine {
             }
             "tab:set-zoom" => {
                 let id = arg_str(args, 0);
-                let factor = args
-                    .get(1)
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(1.0)
-                    .clamp(0.25, 3.0);
-                let mut tab_info = None;
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    t.zoom_factor = factor;
-                    tab_info = Some((t.is_private, t.url.clone()));
-                }
-                if let Some((is_private, tab_url)) = tab_info {
-                    let forgetful_domains = if is_private {
-                        Vec::new()
-                    } else {
-                        self.storage_lock()
-                            .settings_ref()
-                            .shield
-                            .forgetful_domains
-                            .clone()
-                    };
-                    if super::forgetful::should_persist_origin_zoom(
-                        is_private,
-                        &tab_url,
-                        &forgetful_domains,
-                    ) {
-                        if let Some(ref origin) = extract_origin_strict(&tab_url) {
-                            self.runtime.set_origin_zoom(origin, factor);
-                        }
-                    }
-                }
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::set_zoom_factor(wv, factor);
-                }
-                self.emit_tabs_now();
+                let factor = args.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let applied = self.apply_explicit_tab_zoom(&id, factor);
                 self.persist_session();
-                Ok(json!(factor))
+                Ok(json!(applied))
             }
             "zoom:set" => (|| -> Result<Value, String> {
                 let (raw_origin, factor) = parse_zoom_set_args(args)?;
@@ -1740,6 +1760,7 @@ impl BrowserEngine {
                     }
                 }
                 for id in &matched_ids {
+                    super::tab_health::clear_reload_zoom_guard(id);
                     if let Some(wv) = self.tab_webviews.get(id) {
                         webview2_hooks::set_zoom_factor(wv, factor);
                     }
