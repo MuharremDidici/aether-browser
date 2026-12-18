@@ -135,10 +135,145 @@ fn is_safe_profile_dir_name(name: &str) -> bool {
         && !matches!(trimmed, "Guest Profile" | "System Profile")
 }
 
+fn join_rel_segments(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .filter(|s| !s.is_empty())
+        .fold(root.to_path_buf(), |p, s| p.join(s))
+}
+
+const CHROMIUM_BOOKMARK_PAIRS: &[(&str, &str)] = &[
+    ("Bookmarks", "Bookmarks.bak"),
+    ("AccountBookmarks", "AccountBookmarks.bak"),
+];
+
+fn has_chromium_bookmark_file(dir: &Path) -> bool {
+    CHROMIUM_BOOKMARK_PAIRS
+        .iter()
+        .any(|(primary, backup)| dir.join(primary).is_file() || dir.join(backup).is_file())
+}
+
 fn has_chromium_profile_artifacts(dir: &Path) -> bool {
-    dir.join("Bookmarks").is_file()
+    has_chromium_bookmark_file(dir)
         || dir.join("History").is_file()
         || dir.join("Login Data").is_file()
+}
+
+fn dedup_bookmarks_by_url(bookmarks: Vec<Bookmark>) -> Vec<Bookmark> {
+    let mut seen = HashSet::with_capacity(bookmarks.len());
+    let mut out = Vec::with_capacity(bookmarks.len());
+    for bm in bookmarks {
+        if seen.insert(bm.url.clone()) {
+            out.push(bm);
+        }
+    }
+    out
+}
+
+fn read_chromium_bookmark_pair(
+    dir: &Path,
+    primary: &str,
+    backup: &str,
+    max_bytes: u64,
+) -> Option<Result<Vec<Bookmark>, String>> {
+    let primary_path = dir.join(primary);
+    let backup_path = dir.join(backup);
+    if primary_path.is_file() {
+        let res = read_bounded_file_string(&primary_path, max_bytes)
+            .and_then(|raw| parse_chromium_bookmarks_json(&raw));
+        if res.is_ok() || !backup_path.is_file() {
+            return Some(res);
+        }
+        return Some(
+            read_bounded_file_string(&backup_path, max_bytes)
+                .and_then(|raw| parse_chromium_bookmarks_json(&raw)),
+        );
+    }
+    if backup_path.is_file() {
+        return Some(
+            read_bounded_file_string(&backup_path, max_bytes)
+                .and_then(|raw| parse_chromium_bookmarks_json(&raw)),
+        );
+    }
+    None
+}
+
+fn estimate_chromium_bookmarks_count(profile_dir: &Path) -> usize {
+    let mut exact_bookmarks = Vec::new();
+    let mut large_file_estimate = 0usize;
+
+    for (primary, backup) in CHROMIUM_BOOKMARK_PAIRS {
+        let primary_path = profile_dir.join(primary);
+        let backup_path = profile_dir.join(backup);
+        let candidate = if primary_path.is_file() {
+            Some(primary_path)
+        } else if backup_path.is_file() {
+            Some(backup_path)
+        } else {
+            None
+        };
+        let Some(path) = candidate else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_DETECT_EXACT_BYTES {
+            large_file_estimate =
+                large_file_estimate.saturating_add((meta.len() / 220).clamp(1, 50_000) as usize);
+            continue;
+        }
+        if let Some(Ok(bms)) =
+            read_chromium_bookmark_pair(profile_dir, primary, backup, MAX_DETECT_EXACT_BYTES)
+        {
+            exact_bookmarks.extend(bms);
+        }
+    }
+
+    dedup_bookmarks_by_url(exact_bookmarks)
+        .len()
+        .saturating_add(large_file_estimate)
+}
+
+fn import_chromium_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookmark>, String> {
+    let mut merged = Vec::new();
+    let mut found_any_file = false;
+    let mut success_count = 0usize;
+    let mut last_err: Option<String> = None;
+
+    for (primary, backup) in CHROMIUM_BOOKMARK_PAIRS {
+        match read_chromium_bookmark_pair(profile_dir, primary, backup, MAX_IMPORT_TEXT_BYTES) {
+            Some(Ok(bms)) => {
+                found_any_file = true;
+                success_count += 1;
+                merged.extend(bms);
+            }
+            Some(Err(err)) => {
+                found_any_file = true;
+                last_err = Some(err);
+            }
+            None => {}
+        }
+    }
+
+    if !found_any_file {
+        if profile_dir.is_dir()
+            && (profile_dir.join("History").is_file() || profile_dir.join("Login Data").is_file())
+        {
+            return Ok(Vec::new());
+        }
+        return Err(format!(
+            "No Chromium bookmarks file found in {}",
+            profile_dir.display()
+        ));
+    }
+
+    if success_count == 0 {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+
+    Ok(dedup_bookmarks_by_url(merged))
 }
 
 fn discover_chromium_profiles(user_data_dir: &Path) -> Vec<(String, String, PathBuf)> {
@@ -278,29 +413,12 @@ pub fn detect_browsers_in_roots(
         let Some(root) = base else {
             continue;
         };
-        let user_data_dir = root.join(spec.rel_user_data_dir);
+        let user_data_dir = join_rel_segments(root, spec.rel_user_data_dir);
         let profiles = discover_chromium_profiles(&user_data_dir);
         let multi = profiles.len() > 1;
 
         for (profile_key, profile_label, profile_dir) in profiles {
-            let bookmarks_file = profile_dir.join("Bookmarks");
-            let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
-                if bookmarks_file.is_file() {
-                    if meta.len() > MAX_DETECT_EXACT_BYTES {
-                        (meta.len() / 220).clamp(1, 50_000) as usize
-                    } else {
-                        read_bounded_file_string(&bookmarks_file, MAX_DETECT_EXACT_BYTES)
-                            .ok()
-                            .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
-                            .map(|v| v.len())
-                            .unwrap_or(0)
-                    }
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
+            let bookmark_count = estimate_chromium_bookmarks_count(&profile_dir);
 
             let history_file = profile_dir.join("History");
             let has_history = history_file.is_file();
@@ -335,7 +453,7 @@ pub fn detect_browsers_in_roots(
                 id: browser_id,
                 name: display_name,
                 profile_path: profile_dir.to_string_lossy().to_string(),
-                has_bookmarks: bookmarks_file.is_file() && bookmark_count > 0,
+                has_bookmarks: bookmark_count > 0,
                 bookmark_count_estimate: bookmark_count,
                 has_history,
                 history_count_estimate,
@@ -345,7 +463,7 @@ pub fn detect_browsers_in_roots(
     }
 
     if let Some(roaming) = roaming_app_data {
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         if let Some((profile_dir, bookmark_count)) =
             find_best_firefox_profile_for_detect(&profiles_dir)
         {
@@ -396,16 +514,14 @@ pub fn import_bookmarks_from_browser_in_roots(
 ) -> Result<Vec<Bookmark>, String> {
     if browser_id == "firefox" {
         let roaming = roaming_app_data.ok_or_else(|| "AppData directory not found".to_string())?;
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         let (_profile_dir, bookmarks) = find_best_firefox_profile(&profiles_dir)
             .ok_or_else(|| "No Firefox profile found".to_string())?;
         return Ok(bookmarks);
     }
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
-    let bookmarks_file = profile_dir.join("Bookmarks");
-    let raw = read_bounded_file_string(&bookmarks_file, MAX_IMPORT_TEXT_BYTES)?;
-    parse_chromium_bookmarks_json(&raw)
+    import_chromium_bookmarks_from_profile(&profile_dir)
 }
 
 /// Imports recent history entries from a detected browser without locking its active SQLite file.
@@ -422,7 +538,7 @@ pub fn import_history_from_browser_in_roots(
 ) -> Result<Vec<HistoryEntry>, String> {
     if browser_id == "firefox" {
         let roaming = roaming_app_data.ok_or_else(|| "AppData directory not found".to_string())?;
-        let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+        let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
         let (profile_dir, _) = find_best_firefox_profile(&profiles_dir)
             .ok_or_else(|| "No Firefox profile found".to_string())?;
         let places = profile_dir.join("places.sqlite");
@@ -431,6 +547,9 @@ pub fn import_history_from_browser_in_roots(
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
     let history_db = profile_dir.join("History");
+    if !history_db.is_file() && has_chromium_profile_artifacts(&profile_dir) {
+        return Ok(Vec::new());
+    }
     parse_chromium_history_sqlite(&history_db)
 }
 
@@ -453,7 +572,7 @@ pub fn import_from_browser_in_roots(
         match roaming_app_data
             .ok_or_else(|| "AppData directory not found".to_string())
             .and_then(|roaming| {
-                let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+                let profiles_dir = join_rel_segments(roaming, "Mozilla/Firefox/Profiles");
                 find_best_firefox_profile(&profiles_dir)
                     .ok_or_else(|| "No Firefox profile found".to_string())
             }) {
@@ -543,7 +662,7 @@ fn resolve_chromium_profile_dir(
     }
     .ok_or_else(|| "Application data directory not found".to_string())?;
 
-    let user_data_dir = base.join(spec.rel_user_data_dir);
+    let user_data_dir = join_rel_segments(base, spec.rel_user_data_dir);
     if let Some(profile_key) = profile_opt {
         if !is_safe_profile_dir_name(profile_key) {
             return Err(format!("Invalid browser profile name: {profile_key}"));
@@ -958,6 +1077,7 @@ fn walk_firefox_node(node: &Value, current_folder: &str, depth: usize, out: &mut
 // ============================================================================
 
 struct TempDbCopy {
+    dir: PathBuf,
     path: PathBuf,
     wal_path: Option<PathBuf>,
     shm_path: Option<PathBuf>,
@@ -1017,10 +1137,27 @@ impl TempDbCopy {
             ));
         }
 
-        let temp_path =
-            std::env::temp_dir().join(format!("aether-sqlite-import-{}.db", Uuid::new_v4()));
-        copy_file_shared(source, &temp_path)
-            .map_err(|e| format!("Could not copy SQLite database {}: {e}", source.display()))?;
+        let temp_dir =
+            std::env::temp_dir().join(format!("aether-sqlite-import-{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).map_err(|e| {
+            format!(
+                "Could not create temp directory for SQLite database {}: {e}",
+                source.display()
+            )
+        })?;
+        let file_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("db.sqlite");
+        let temp_path = temp_dir.join(file_name);
+        if let Err(e) = copy_file_shared(source, &temp_path) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(format!(
+                "Could not copy SQLite database {}: {e}",
+                source.display()
+            ));
+        }
 
         let src_wal = sidecar_path(source, "-wal");
         let wal_path = if src_wal.is_file() {
@@ -1065,6 +1202,7 @@ impl TempDbCopy {
         };
 
         Ok(Self {
+            dir: temp_dir,
             path: temp_path,
             wal_path,
             shm_path,
@@ -1081,6 +1219,7 @@ impl Drop for TempDbCopy {
         if let Some(ref shm) = self.shm_path {
             let _ = fs::remove_file(shm);
         }
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -3551,5 +3690,206 @@ mod tests {
         let kp_json_creds = parse_passwords_import(keepass_json).unwrap();
         assert_eq!(kp_json_creds.len(), 1);
         assert_eq!(kp_json_creds[0].password, "kp-json-pass");
+    }
+
+    #[test]
+    fn imports_account_bookmarks_only_and_bak_fallbacks() {
+        let root = std::env::temp_dir().join(format!("aether-account-bm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let account_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Google", "url": "https://www.google.com" },
+                        {
+                            "type": "folder",
+                            "name": "Cloud",
+                            "children": [
+                                { "type": "url", "name": "Drive", "url": "https://drive.google.com" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        fs::write(chrome_dir.join("AccountBookmarks"), account_json).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected.len(), 1);
+        assert!(detected[0].has_bookmarks);
+        assert_eq!(detected[0].bookmark_count_estimate, 2);
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms.len(), 2);
+        assert_eq!(bms[0].url, "https://www.google.com");
+        assert_eq!(bms[0].folder, "Bookmarks Bar");
+        assert_eq!(bms[1].url, "https://drive.google.com");
+        assert_eq!(bms[1].folder, "Cloud");
+
+        // .bak fallback when primary AccountBookmarks is absent
+        fs::remove_file(chrome_dir.join("AccountBookmarks")).unwrap();
+        fs::write(chrome_dir.join("AccountBookmarks.bak"), account_json).unwrap();
+        let detected_bak = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected_bak[0].bookmark_count_estimate, 2);
+        let bms_bak =
+            import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms_bak.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merges_and_deduplicates_bookmarks_and_account_bookmarks_preserving_folders() {
+        let root = std::env::temp_dir().join(format!("aether-merge-bm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let local_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Shared", "url": "https://shared.example" },
+                        { "type": "url", "name": "Local Only", "url": "https://local.example" }
+                    ]
+                }
+            }
+        }"#;
+        let account_json = r#"{
+            "roots": {
+                "bookmark_bar": {
+                    "name": "Bookmarks Bar",
+                    "type": "folder",
+                    "children": [
+                        { "type": "url", "name": "Shared Duplicate", "url": "https://shared.example" },
+                        {
+                            "type": "folder",
+                            "name": "Synced Folder",
+                            "children": [
+                                { "type": "url", "name": "Account Only", "url": "https://account.example" }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        fs::write(chrome_dir.join("Bookmarks"), local_json).unwrap();
+        fs::write(chrome_dir.join("AccountBookmarks"), account_json).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), None);
+        assert_eq!(detected.len(), 1);
+        assert!(detected[0].has_bookmarks);
+        assert_eq!(detected[0].bookmark_count_estimate, 3);
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(bms.len(), 3);
+        assert_eq!(bms[0].url, "https://shared.example");
+        assert_eq!(bms[0].folder, "Bookmarks Bar");
+        assert_eq!(bms[1].url, "https://local.example");
+        assert_eq!(bms[1].folder, "Bookmarks Bar");
+        assert_eq!(bms[2].url, "https://account.example");
+        assert_eq!(bms[2].folder, "Synced Folder");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_with_history_only_and_no_bookmark_files_succeeds_cleanly() {
+        let root = std::env::temp_dir().join(format!("aether-hist-only-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let webkit_ts = (1_700_000_000_000i64 + WEBKIT_TO_UNIX_EPOCH_MS) * 1_000;
+        let history_bytes = build_minimal_sqlite_fixture(
+            "urls",
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0, last_visit_time INTEGER NOT NULL)",
+            vec![(
+                1,
+                vec![
+                    SqlValue::Int(1),
+                    SqlValue::Text("https://example.org/history-only".into()),
+                    SqlValue::Text("History Only".into()),
+                    SqlValue::Int(3),
+                    SqlValue::Int(webkit_ts),
+                ],
+            )],
+        );
+        fs::write(chrome_dir.join("History"), history_bytes).unwrap();
+
+        let bms = import_bookmarks_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert!(bms.is_empty());
+
+        let opts = ImportOptions {
+            bookmarks: true,
+            history: true,
+            passwords: false,
+            passwords_csv: None,
+        };
+        let bundle = import_from_browser_in_roots("chrome", &opts, Some(&local), None);
+        assert!(bundle.errors.is_empty(), "unexpected errors: {:?}", bundle.errors);
+        assert!(bundle.bookmarks.is_empty());
+        assert_eq!(bundle.history.len(), 1);
+        assert_eq!(bundle.history[0].url, "https://example.org/history-only");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_separators_are_native_and_sqlite_temp_dir_is_cleaned_up() {
+        let root = std::env::temp_dir().join(format!("aether-sep-norm-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let roaming = root.join("Roaming");
+        let chrome_dir = join_rel_segments(&local, "Google/Chrome/User Data/Default");
+        let ff_profile = join_rel_segments(&roaming, "Mozilla/Firefox/Profiles/test.default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+        fs::create_dir_all(&ff_profile).unwrap();
+
+        let history_bytes = build_minimal_sqlite_fixture(
+            "urls",
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0, last_visit_time INTEGER NOT NULL)",
+            vec![],
+        );
+        let history_path = chrome_dir.join("History");
+        fs::write(&history_path, &history_bytes).unwrap();
+        fs::write(sidecar_path(&history_path, "-wal"), b"wal-bytes").unwrap();
+        fs::write(sidecar_path(&history_path, "-shm"), b"shm-bytes").unwrap();
+        fs::write(ff_profile.join("places.sqlite"), &history_bytes).unwrap();
+
+        let detected = detect_browsers_in_roots(Some(&local), Some(&roaming));
+        assert_eq!(detected.len(), 2);
+
+        #[cfg(windows)]
+        for browser in &detected {
+            assert!(
+                !browser.profile_path.contains('/'),
+                "Windows profile_path must not contain '/': {}",
+                browser.profile_path
+            );
+            assert!(
+                browser.profile_path.contains('\\'),
+                "Windows profile_path must contain '\\': {}",
+                browser.profile_path
+            );
+        }
+
+        // TempDbCopy uses a dedicated temp directory and removes it on Drop
+        let temp_copy = TempDbCopy::copy_from(&history_path).unwrap();
+        let temp_dir = temp_copy.dir.clone();
+        assert!(temp_dir.is_dir());
+        assert!(temp_copy.path.is_file());
+        assert!(temp_copy.wal_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(temp_copy.shm_path.as_ref().is_some_and(|p| p.is_file()));
+        drop(temp_copy);
+        assert!(!temp_dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

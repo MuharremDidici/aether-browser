@@ -741,7 +741,7 @@ export const BrowserImporterSection: React.FC = () => {
   const [detectingBrowsers, setDetectingBrowsers] = useState(false);
   const [importingBrowserId, setImportingBrowserId] = useState<string | null>(null);
   const [importBookmarks, setImportBookmarks] = useState(true);
-  const [importHistory, setImportHistory] = useState(false);
+  const [importHistory, setImportHistory] = useState(true);
   const [importPasswordsCsv, setImportPasswordsCsv] = useState(false);
   const [passwordsCsvText, setPasswordsCsvText] = useState('');
   const [passwordsCsvName, setPasswordsCsvName] = useState('');
