@@ -685,6 +685,7 @@ mod tests {
                         left: 200,
                         right: 0,
                         bottom: 0,
+                        sidebar_stage_rect: None,
                     },
                     preset,
                     0.4,

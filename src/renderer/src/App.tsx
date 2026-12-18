@@ -1782,7 +1782,7 @@ const BrowserShell: React.FC = () => {
         viewportLeftRef.current = 0;
         setViewportLeft(0);
       }
-      const fsSig = '0,0,0,0,0,none';
+      const fsSig = '0,0,0,0,0,none,none';
       if (lastInsetsSigRef.current === fsSig) return;
       lastInsetsSigRef.current = fsSig;
       const fsPayload: ChromeLayoutInsets = {
@@ -1792,6 +1792,7 @@ const BrowserShell: React.FC = () => {
         bottom: 0,
         cornerRadius: 0,
         maxButtonRect: null,
+        sidebarStageRect: null,
       };
       api.window.setInsets(fsPayload).catch(() => {});
       return;
@@ -1826,9 +1827,28 @@ const BrowserShell: React.FC = () => {
         break;
       }
     }
+    let sidebarStageRect: { x: number; y: number; width: number; height: number } | null = null;
+    const sidebarStageEl = document.querySelector<HTMLElement>(
+      '[data-aether-sidebar-app-stage="true"]'
+    );
+    if (sidebarStageEl) {
+      const sr = sidebarStageEl.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        sidebarStageRect = {
+          x: Math.round(sr.left),
+          y: Math.round(sr.top),
+          width: Math.round(sr.width),
+          height: Math.round(sr.height),
+        };
+      }
+    }
     const sig = `${top},${left},${right},${bottom},${cornerRadius},${
       maxButtonRect
         ? `${maxButtonRect.x},${maxButtonRect.y},${maxButtonRect.width},${maxButtonRect.height}`
+        : 'none'
+    },${
+      sidebarStageRect
+        ? `${sidebarStageRect.x},${sidebarStageRect.y},${sidebarStageRect.width},${sidebarStageRect.height}`
         : 'none'
     }`;
     if (sig === lastInsetsSigRef.current) return;
@@ -1840,6 +1860,7 @@ const BrowserShell: React.FC = () => {
       bottom,
       cornerRadius,
       maxButtonRect,
+      sidebarStageRect,
     };
     api.window.setInsets(payload).catch(() => {});
   }, [api]);
@@ -1884,6 +1905,7 @@ const BrowserShell: React.FC = () => {
     splitView.enabled,
     sidebarPanel,
     sidebarAppState.open,
+    sidebarAppState.appId,
     sidebarAppState.width,
     verticalTabsCollapsed,
     glassDrawerOpen,

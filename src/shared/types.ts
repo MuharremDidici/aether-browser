@@ -497,6 +497,7 @@ export interface ChromeLayoutInsets {
   bottom: number;
   cornerRadius?: number;
   maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
+  sidebarStageRect?: { x: number; y: number; width: number; height: number } | null;
 }
 
 export interface OverlayCutoutRect {

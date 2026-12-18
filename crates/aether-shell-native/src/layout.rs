@@ -393,6 +393,7 @@ impl ShellLayout {
                 left: 0,
                 right: 0,
                 bottom: 0,
+                sidebar_stage_rect: None,
             };
             let mut interactive_exclusions = Vec::new();
             let split_divider_rect = if config.split_enabled && !config.is_fullscreen && vw > 0.0 {
@@ -517,6 +518,7 @@ impl ShellLayout {
             left: left_inset.round() as i32,
             right: 0,
             bottom: 0,
+            sidebar_stage_rect: None,
         };
 
         let controls_left = window_controls.minimize.x;

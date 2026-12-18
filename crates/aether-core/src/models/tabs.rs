@@ -417,13 +417,28 @@ impl Default for SplitViewState {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarStageRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChromeLayoutInsets {
     pub top: i32,
     pub left: i32,
     pub right: i32,
     pub bottom: i32,
+    #[serde(
+        rename = "sidebarStageRect",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sidebar_stage_rect: Option<SidebarStageRect>,
 }
 
 impl Default for ChromeLayoutInsets {
@@ -433,6 +448,7 @@ impl Default for ChromeLayoutInsets {
             left: 0,
             right: 0,
             bottom: 0,
+            sidebar_stage_rect: None,
         }
     }
 }
