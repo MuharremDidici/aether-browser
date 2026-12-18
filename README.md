@@ -2,7 +2,7 @@
 
 **A next-generation, low-overhead, security-hardened native Windows web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / Arti Tor with `.onion` v3 & bridges)**, **pure-Rust Vault v2 (Passwords, Cards & Addresses + TPM-CNG Windows Hello + BYOS E2EE Sync)**, and a **Quiet Native Craft v3.1 + DWM Mica** **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **21.27 MB native release binary (`22,298,112` bytes, `tao` + `http = "1"` + `webview2-com`) · Idle NTP (UI E2E Gate 8/8 PASS): `618.3 ms` cold visible HWND (`5505180`), `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS (`S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private), clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) · Active `example.com`: `8` processes (`-38.5%`), `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`) · Active `wikipedia.org`: `8` processes (`-38.5%`), `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`) · 1,005 / 1,005 automated tests (627 Rust + 378 Vitest across 47 files, 0 React `act(...)` warnings) + 4 libFuzzer targets · 100% 5-locale parity (1,503 keys each) · 0 high/critical prod vulnerabilities.**
+> **21.27 MB native release binary (`22,298,112` bytes, `tao` + `http = "1"` + `webview2-com`) · Idle NTP (UI E2E Gate 8/8 PASS): `618.3 ms` cold visible HWND (`5505180`), `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS (`S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private), clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) · Active `example.com`: `8` processes (`-38.5%`), `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`) · Active `wikipedia.org`: `8` processes (`-38.5%`), `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`) · 1,006 / 1,006 automated tests (628 Rust + 378 Vitest across 47 files, 0 React `act(...)` warnings) + 4 libFuzzer targets · 100% 5-locale parity (1,503 keys each) · 0 high/critical prod vulnerabilities.**
 
 ---
 
@@ -137,7 +137,7 @@ aether-browser/
 │   │   ├── tests/dwm_compositor_integration.rs
 │   │   └── src/
 │   │       ├── lib.rs, layout.rs, hit_test.rs, compositor.rs, theme.rs, bench.rs
-│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 335 tests)
+│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 336 tests)
 │       ├── Cargo.toml                   # Features: `require-release-signing`
 │       ├── build.rs                     # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
 │       └── src/
@@ -214,7 +214,7 @@ pnpm typecheck
 pnpm test
 pnpm audit --prod --audit-level=high
 
-# 3. Check formatting, strict Clippy & all Rust unit/integration tests (627 tests across 6 crates)
+# 3. Check formatting, strict Clippy & all Rust unit/integration tests (628 tests across 6 crates)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
@@ -285,6 +285,6 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 ## Documentation
 
 - [Product Requirements Document (PRD)](docs/PRD.md) — Verified product specification (`v3.1.0` / Quiet Native Craft), complete feature matrix, and honest scope boundaries.
-- [System Architecture](docs/ARCHITECTURE.md) — Single-Engine Aura Shell architecture (`SharedTabEnvManager` hosting `chrome_webview` + web tabs in `direct_env`, `aether-shell-native` Win32 `WM_NCHITTEST` & DWM Mica), 6-crate Cargo workspace (`627` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
+- [System Architecture](docs/ARCHITECTURE.md) — Single-Engine Aura Shell architecture (`SharedTabEnvManager` hosting `chrome_webview` + web tabs in `direct_env`, `aether-shell-native` Win32 `WM_NCHITTEST` & DWM Mica), 6-crate Cargo workspace (`628` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
 - [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, `SharedTabEnvManager` 4-layer isolation, 4-engine `adblock-rust` + built-in-only scriptlets, `aether-tunnel` (`.onion` v3 + bridges + Ephemeral Private Tor), Vault v2 (Passwords, Cards & Addresses + closed Shadow-DOM autofill) + TPM-CNG Hello, zip-slip-safe MV3/Chrome extension extractor, Ed25519 updater verification, BYOS E2EE Sync, and `4` libFuzzer targets.
 - [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Live Windows 11 Single-Engine benchmarks (Idle NTP, `example.com`, `wikipedia.org` vs. legacy dual-env baseline), `SharedTabEnvManager` (unified `direct_env` HTTP/3 QUIC + lazy `tunneled_env`), single-pass `evaluate_network_request_fast`, lazy 0-thread `TunnelManager`, real DXGI VRAM + PDH GPU telemetry, `CapturePreview` thumbnail LRU (`24-entry / 6 MB`), and event-driven `Condvar` + EcoQoS governance.

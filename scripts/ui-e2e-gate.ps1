@@ -608,6 +608,8 @@ $Report = [ordered]@{
     protectedPathsAfter = $null
     protectedPathsUntouched = $false
     bootVisibleMs = $null
+    hwndVisibleMs = $null
+    chromeInteractiveMs = $null
     doubleClick = $null
     resize = $null
     sidebar = $null
@@ -694,36 +696,44 @@ try {
         }
         Start-Sleep -Milliseconds 25
     }
-    $bootWatch.Stop()
-    $bootMs = [math]::Round($bootWatch.Elapsed.TotalMilliseconds, 1)
-    $Report.bootVisibleMs = $bootMs
+    $hwndVisibleMs = [math]::Round($bootWatch.Elapsed.TotalMilliseconds, 1)
+    $Report.hwndVisibleMs = $hwndVisibleMs
+    $Report.bootVisibleMs = $hwndVisibleMs
 
     if ($Hwnd -eq [IntPtr]::Zero) {
-        Add-Check -Name 'cold_window_visible' -Passed $false -Detail "No visible HWND detected within $pollBudgetMs ms" -Metrics @{ bootVisibleMs = $bootMs }
+        $bootWatch.Stop()
+        Add-Check -Name 'cold_window_visible' -Passed $false -Detail "No visible HWND detected within $pollBudgetMs ms" -Metrics @{ bootVisibleMs = $hwndVisibleMs; hwndVisibleMs = $hwndVisibleMs }
         throw "No visible HWND detected for PID $LaunchedPid"
     }
 
-    $bootOk = ($bootMs -le $MaxBootMs)
-    $winTitle = [AetherUiE2E.Win32]::GetTitle($Hwnd)
-    Add-Check -Name 'cold_window_visible' -Passed $bootOk -Detail "Visible HWND=$([int64]$Hwnd) title='$winTitle' in $bootMs ms (budget <= $MaxBootMs ms)" -Metrics @{
-        bootVisibleMs = $bootMs
-        maxBootMs = $MaxBootMs
-        hwnd = [int64]$Hwnd
-        title = $winTitle
-    }
-
-    # Allow WebView2 chrome & UIA tree to finish mounting interactive elements
+    # Allow WebView2 chrome & UIA tree to finish mounting interactive elements and measure true interactive readiness
     $dpi = [AetherUiE2E.Win32]::GetDpiForWindow($Hwnd)
     $dpiScale = if ($dpi -gt 0) { [double]$dpi / 96.0 } else { 1.0 }
+    $chromeInteractive = $false
     $uiaDeadline = (Get-Date).AddMilliseconds(5000)
     while ((Get-Date) -lt $uiaDeadline) {
         $probeRect = New-Object AetherUiE2E.RECT
         [void][AetherUiE2E.Win32]::GetWindowRect($Hwnd, [ref]$probeRect)
         $probeInteractive = @(Get-TopBarInteractiveRects -Hwnd $Hwnd -WinRect $probeRect -DpiScale $dpiScale)
         if ($probeInteractive.Count -ge 4) {
+            $chromeInteractive = $true
             break
         }
         Start-Sleep -Milliseconds 150
+    }
+    $bootWatch.Stop()
+    $chromeInteractiveMs = [math]::Round($bootWatch.Elapsed.TotalMilliseconds, 1)
+    $Report.chromeInteractiveMs = $chromeInteractiveMs
+    $bootOk = ($hwndVisibleMs -le $MaxBootMs) -and $chromeInteractive
+    $winTitle = [AetherUiE2E.Win32]::GetTitle($Hwnd)
+    Add-Check -Name 'cold_window_visible' -Passed $bootOk -Detail "HWND=$([int64]$Hwnd) title='$winTitle' hwndVisible=${hwndVisibleMs}ms chromeInteractive=${chromeInteractiveMs}ms (ready=$chromeInteractive, budget <= $MaxBootMs ms)" -Metrics @{
+        bootVisibleMs = $hwndVisibleMs
+        hwndVisibleMs = $hwndVisibleMs
+        chromeInteractiveMs = $chromeInteractiveMs
+        chromeInteractive = $chromeInteractive
+        maxBootMs = $MaxBootMs
+        hwnd = [int64]$Hwnd
+        title = $winTitle
     }
     Start-Sleep -Milliseconds 300
 
@@ -1053,7 +1063,7 @@ finally {
 }
 
 $statusWord = if ($Report.passed) { 'PASS' } else { 'FAIL' }
-Write-Output ("AETHER UI E2E GATE: {0} | boot={1}ms | report={2}" -f $statusWord, $Report.bootVisibleMs, $ResolvedOutJson)
+Write-Output ("AETHER UI E2E GATE: {0} | hwndVisible={1}ms | chromeInteractive={2}ms | report={3}" -f $statusWord, $Report.hwndVisibleMs, $Report.chromeInteractiveMs, $ResolvedOutJson)
 foreach ($c in $Report.checks) {
     $mark = if ($c.passed) { '[PASS]' } else { '[FAIL]' }
     Write-Output ("  {0} {1}: {2}" -f $mark, $c.name, $c.detail)

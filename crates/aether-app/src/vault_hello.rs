@@ -278,6 +278,41 @@ fn unseal_hello_dpapi(
     Ok(out)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TpmSealError {
+    /// Host genuinely lacks a usable TPM Platform Crypto Provider; DPAPI fallback is allowed.
+    Unavailable(String),
+    /// User cancel, access denied, or arbitrary policy/crypto error; MUST fail closed.
+    Failed(String),
+}
+
+/// Returns `true` ONLY for genuine TPM / Platform Crypto Provider unavailability HRESULTs.
+/// User cancel (`NTE_USER_CANCELLED`, `ERROR_CANCELLED`), access denied (`NTE_PERM`), and
+/// arbitrary policy/crypto errors always return `false` (fail closed).
+pub(crate) fn is_tpm_unavailable_hresult(code: u32) -> bool {
+    matches!(
+        code,
+        0x8009_0011 // NTE_NOT_FOUND
+            | 0x8009_0013 // NTE_BAD_PROVIDER
+            | 0x8009_0017 // NTE_PROV_TYPE_NOT_DEF
+            | 0x8009_001B // NTE_PROV_TYPE_NO_MATCH
+            | 0x8009_0029 // NTE_NOT_SUPPORTED
+            | 0x8009_0030 // NTE_DEVICE_NOT_READY
+            | 0x8028_0006 // TPM_E_DEACTIVATED
+            | 0x8028_0007 // TPM_E_DISABLED
+            | 0x8028_400F // TBS_E_TPM_NOT_FOUND
+    )
+}
+
+pub(crate) fn classify_tpm_seal_hresult(context: &str, code: u32) -> TpmSealError {
+    let msg = format!("{context}: 0x{code:08X}");
+    if is_tpm_unavailable_hresult(code) {
+        TpmSealError::Unavailable(msg)
+    } else {
+        TpmSealError::Failed(msg)
+    }
+}
+
 pub fn seal_hello_key(
     profile_dir: &Path,
     vault_salt: &[u8],
@@ -304,10 +339,11 @@ pub fn seal_hello_key(
 
     let (sealed_key, protection) = match tpm_sealed {
         Ok(sealed) => (sealed, HELLO_PROTECTION_TPM_CNG.to_string()),
-        Err(_) => (
+        Err(TpmSealError::Unavailable(_)) => (
             seal_hello_dpapi(profile_dir, vault_salt, &salt_hash, derived_key)?,
             HELLO_PROTECTION_DPAPI_FALLBACK.to_string(),
         ),
+        Err(TpmSealError::Failed(err)) => return Err(err),
     };
 
     let record = VaultHelloRecord {
@@ -702,7 +738,10 @@ mod platform {
         ))
     }
 
-    pub(super) fn try_seal_tpm_cng(key_name: &str, payload: &[u8]) -> Result<String, String> {
+    pub(super) fn try_seal_tpm_cng(
+        key_name: &str,
+        payload: &[u8],
+    ) -> Result<String, super::TpmSealError> {
         // Unit tests run non-interactively; avoid popping a modal Windows CNG protection dialog
         // during `cargo test` while exercising `seal_hello_key` roundtrip via DPAPI fallback.
         #[cfg(test)]
@@ -713,7 +752,9 @@ mod platform {
                 bind_tpm_window_handle,
                 bind_tpm_ui_policy,
             );
-            Err("Interactive TPM-CNG UI policy prompt skipped in unit tests".to_string())
+            Err(super::TpmSealError::Unavailable(
+                "Interactive TPM-CNG UI policy prompt skipped in unit tests".to_string(),
+            ))
         }
 
         #[cfg(not(test))]
@@ -723,10 +764,14 @@ mod platform {
                 NCRYPT_LENGTH_PROPERTY, NCRYPT_OVERWRITE_KEY_FLAG,
             };
 
+            let classify_hresult = |context: &str, e: windows::core::Error| {
+                super::classify_tpm_seal_hresult(context, e.code().0 as u32)
+            };
+
             let mut prov = NCRYPT_PROV_HANDLE::default();
             // SAFETY: Opens the Windows Platform Crypto Provider (TPM KSP).
             unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }
-                .map_err(|e| format!("TPM KSP unavailable: {e}"))?;
+                .map_err(|e| classify_hresult("TPM KSP unavailable", e))?;
             let prov_guard = NCryptProvGuard(prov);
 
             let key_name_w = to_wide_z(key_name);
@@ -742,7 +787,7 @@ mod platform {
                     NCRYPT_OVERWRITE_KEY_FLAG,
                 )
             }
-            .map_err(|e| format!("Failed creating TPM-CNG key: {e}"))?;
+            .map_err(|e| classify_hresult("Failed creating TPM-CNG key", e))?;
             let key_guard = NCryptKeyGuard(key);
 
             let key_bits: [u8; 4] = 2048u32.to_ne_bytes();
@@ -755,15 +800,18 @@ mod platform {
                     NCRYPT_FLAGS(0),
                 )
             }
-            .map_err(|e| format!("Failed setting TPM-CNG RSA-2048 length: {e}"))?;
+            .map_err(|e| {
+                super::TpmSealError::Failed(format!("Failed setting TPM-CNG RSA-2048 length: {e}"))
+            })?;
 
             bind_tpm_window_handle(key_guard.0);
-            bind_tpm_ui_policy(key_guard.0)?;
+            bind_tpm_ui_policy(key_guard.0).map_err(super::TpmSealError::Failed)?;
 
             // SAFETY: Finalizes the hardware-backed RSA key with interactive OS user-presence
             // protection enforced by `NCRYPT_UI_POLICY` (no `NCRYPT_SILENT_FLAG` bypass).
-            unsafe { NCryptFinalizeKey(key_guard.0, tpm_finalize_key_flags()) }
-                .map_err(|e| format!("Failed finalizing TPM-CNG key: {e}"))?;
+            unsafe { NCryptFinalizeKey(key_guard.0, tpm_finalize_key_flags()) }.map_err(|e| {
+                super::TpmSealError::Failed(format!("Failed finalizing TPM-CNG key: {e}"))
+            })?;
 
             let padding = BCRYPT_OAEP_PADDING_INFO {
                 pszAlgId: BCRYPT_SHA256_ALGORITHM,
@@ -784,7 +832,7 @@ mod platform {
                     NCRYPT_PAD_OAEP_FLAG,
                 )
             }
-            .map_err(|e| format!("TPM-CNG OAEP sizing failed: {e}"))?;
+            .map_err(|e| super::TpmSealError::Failed(format!("TPM-CNG OAEP sizing failed: {e}")))?;
 
             let mut cipher = vec![0u8; out_len as usize];
             // SAFETY: `cipher` is sized to `out_len` bytes as returned by `NCryptEncrypt`.
@@ -798,7 +846,9 @@ mod platform {
                     NCRYPT_PAD_OAEP_FLAG,
                 )
             }
-            .map_err(|e| format!("TPM-CNG OAEP encryption failed: {e}"))?;
+            .map_err(|e| {
+                super::TpmSealError::Failed(format!("TPM-CNG OAEP encryption failed: {e}"))
+            })?;
             cipher.truncate(out_len as usize);
 
             let encoded = base64::engine::general_purpose::STANDARD.encode(&cipher);
@@ -1306,8 +1356,13 @@ mod platform {
 mod platform {
     use super::{HelloAvailability, HelloVerificationOutcome};
 
-    pub(super) fn try_seal_tpm_cng(_key_name: &str, _payload: &[u8]) -> Result<String, String> {
-        Err("TPM-CNG is only supported on Windows".to_string())
+    pub(super) fn try_seal_tpm_cng(
+        _key_name: &str,
+        _payload: &[u8],
+    ) -> Result<String, super::TpmSealError> {
+        Err(super::TpmSealError::Unavailable(
+            "TPM-CNG is only supported on Windows".to_string(),
+        ))
     }
 
     pub(super) fn try_unseal_tpm_cng(_key_name: &str, _sealed: &str) -> Result<Vec<u8>, String> {
@@ -1626,5 +1681,47 @@ mod tests {
         assert!(should_fallback_to_interactive_logon(1314));
         assert!(!should_fallback_to_interactive_logon(1326));
         assert!(!should_fallback_to_interactive_logon(1909));
+    }
+
+    #[test]
+    fn tpm_dpapi_fallback_allows_only_genuine_unavailability_hresults() {
+        // Genuine TPM / provider unavailability codes allow DPAPI fallback.
+        for code in [
+            0x8009_0011, // NTE_NOT_FOUND
+            0x8009_0013, // NTE_BAD_PROVIDER
+            0x8009_0017, // NTE_PROV_TYPE_NOT_DEF
+            0x8009_001B, // NTE_PROV_TYPE_NO_MATCH
+            0x8009_0029, // NTE_NOT_SUPPORTED
+            0x8009_0030, // NTE_DEVICE_NOT_READY
+            0x8028_0006, // TPM_E_DEACTIVATED
+            0x8028_0007, // TPM_E_DISABLED
+            0x8028_400F, // TBS_E_TPM_NOT_FOUND
+        ] {
+            assert!(
+                matches!(
+                    super::classify_tpm_seal_hresult("TPM", code),
+                    super::TpmSealError::Unavailable(_)
+                ),
+                "expected 0x{code:08X} to classify as Unavailable"
+            );
+        }
+
+        // User cancel, access denied, and arbitrary policy/crypto errors MUST fail closed.
+        for code in [
+            0x8009_0036, // NTE_USER_CANCELLED
+            0x8007_04C7, // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+            0x8009_0010, // NTE_PERM
+            0x8009_000B, // NTE_BAD_KEY_STATE
+            0x8009_0020, // NTE_INTERNAL_ERROR
+            0x8000_4005, // E_FAIL
+        ] {
+            assert!(
+                matches!(
+                    super::classify_tpm_seal_hresult("TPM", code),
+                    super::TpmSealError::Failed(_)
+                ),
+                "expected 0x{code:08X} to classify as Failed (no DPAPI fallback)"
+            );
+        }
     }
 }

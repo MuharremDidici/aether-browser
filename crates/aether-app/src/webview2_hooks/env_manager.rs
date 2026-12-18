@@ -425,7 +425,7 @@ pub fn build_tunneled_env_args(
     ))
 }
 
-#[allow(dead_code)]
+#[cfg(any(target_os = "windows", test))]
 fn is_custom_protocol_request_uri(uri: &str, scheme: &str, protocol: &str) -> bool {
     let prefix = format!("{scheme}://{protocol}.");
     if uri.len() <= prefix.len() {
@@ -442,7 +442,7 @@ fn is_custom_protocol_request_uri(uri: &str, scheme: &str, protocol: &str) -> bo
     host_no_port.eq_ignore_ascii_case("localhost")
 }
 
-#[allow(dead_code)]
+#[cfg(any(target_os = "windows", test))]
 fn rewrite_custom_protocol_url(
     raw_url: &str,
     scheme: &str,

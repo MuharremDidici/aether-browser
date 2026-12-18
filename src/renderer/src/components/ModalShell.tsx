@@ -47,7 +47,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   maxWidthClassName = 'max-w-md',
   className = '',
   overlayClassName = 'inset-0',
-  scrim = false,
+  scrim = true,
   initialFocusRef,
   autoFocus = true,
   children,

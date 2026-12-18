@@ -451,8 +451,10 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
         if (h === d || (h.length > d.length && h.endsWith('.' + d))) return;
       }
     }
-    if (window.__aetherVideoAdSkipper) return;
-    Object.defineProperty(window, '__aetherVideoAdSkipper', { value: true, enumerable: false });
+    var seen = new WeakMap();
+    var tag = Symbol();
+    if (!document || seen.get(document) === tag) return;
+    seen.set(document, tag);
 
     var AD_CONTAINER_SEL = '.html5-video-player.ad-showing, [class*="ad-showing"], [class*="ad-interrupting"]';
     var SKIP_BTN_SEL = 'button[class*="skip-ad"], button[class*="ad-skip"], .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button';
@@ -577,6 +579,8 @@ mod tests {
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("document.querySelector('video')"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("loadedmetadata"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("new MutationObserver(onMutate)"));
+        assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("window.__aether"));
+        assert!(!GENERIC_VIDEO_AD_SKIPPER_JS.contains("__aetherVideoAdSkipper"));
     }
 
     #[test]
@@ -594,13 +598,16 @@ mod tests {
         // Wildcard script embeds exclusion list into both CSS injection and video ad-skipper
         let wildcard = shield.cosmetic_script("*");
         let skipper_idx = wildcard
-            .find("__aetherVideoAdSkipper")
+            .find("AD_CONTAINER_SEL")
             .expect("wildcard includes video ad skipper");
         assert!(
             wildcard[..skipper_idx].contains("no-ads.example"),
             "cosmetic CSS script must exclude no-ads.example"
         );
-        let skipper_section = &wildcard[skipper_idx.saturating_sub(350)..];
+        let skipper_start = wildcard[..skipper_idx]
+            .rfind("var excluded =")
+            .expect("video ad skipper includes excluded host list");
+        let skipper_section = &wildcard[skipper_start..];
         assert!(
             skipper_section.contains("no-ads.example"),
             "GENERIC_VIDEO_AD_SKIPPER_JS must also exclude no-ads.example"
@@ -608,6 +615,7 @@ mod tests {
 
         // Per-URL script when block_ads=false omits generic ad hiding & video ad-skipper
         let per_url = shield.cosmetic_script("https://no-ads.example/watch");
+        assert!(!per_url.contains("AD_CONTAINER_SEL"));
         assert!(!per_url.contains("__aetherVideoAdSkipper"));
         assert!(!per_url.contains(".ad-banner"));
         // Generic cookie/annoyance exclusions remain separate from ad-only overrides

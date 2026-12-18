@@ -155,7 +155,7 @@ const de: TranslationDictionary = {
   "eco.ultraEco": "Ultra-Öko",
   "eco.ultraEcoDesc": "1 FPS • Schlaf 2 Min. • Medien blockieren",
   "workspace.title": "Arbeitsbereiche",
-  "workspace.tabsCount": "{count} Tab(s)",
+  "workspace.tabsCount": "{count} Tabs",
   "workspace.ephemeral": "Flüchtig",
   "workspace.new": "Neuer Arbeitsbereich",
   "workspace.namePlaceholder": "Name des Arbeitsbereichs",

@@ -1309,14 +1309,12 @@ mod imp {
     }
 }
 
-#[allow(unused_imports)]
 pub use imp::{
     apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
-    capture_region_screenshot_cdp, capture_screenshot_async, capture_screenshot_async_opt,
-    capture_screenshot_with_done, capture_screenshot_with_done_opt, clear_origin_storage_cdp,
+    capture_region_screenshot_cdp, capture_screenshot_async_opt, clear_origin_storage_cdp,
     clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_reader_content_async,
-    extract_translatable_nodes_async, find_in_page, print_to_pdf_async, print_to_pdf_with_done,
-    restore_translated_nodes, stop_find,
+    extract_translatable_nodes_async, find_in_page, print_to_pdf_async, restore_translated_nodes,
+    stop_find,
 };
 
 #[cfg(test)]

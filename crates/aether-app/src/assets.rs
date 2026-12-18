@@ -183,7 +183,6 @@ pub fn is_valid_thumbnail_tab_id(tab_id: &str) -> bool {
 
 /// Registers a captured tab PNG thumbnail in the bounded LRU cache (max 24 entries / ~6 MB)
 /// and returns `"aether-chrome://localhost/thumb/<tab_id>"`.
-#[allow(dead_code)]
 pub fn register_tab_thumbnail_png(tab_id: &str, png_bytes: Vec<u8>) -> Option<String> {
     if !is_valid_thumbnail_tab_id(tab_id)
         || png_bytes.is_empty()
@@ -199,7 +198,6 @@ pub fn register_tab_thumbnail_png(tab_id: &str, png_bytes: Vec<u8>) -> Option<St
 }
 
 /// Removes a tab thumbnail entry from the bounded LRU cache when the tab closes.
-#[allow(dead_code)]
 pub fn remove_tab_thumbnail(tab_id: &str) {
     if !is_valid_thumbnail_tab_id(tab_id) {
         return;
