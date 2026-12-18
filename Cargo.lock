@@ -100,6 +100,9 @@ name = "aether-app"
 version = "3.1.1"
 dependencies = [
  "aether-core",
+ "aether-engine-api",
+ "aether-pilot",
+ "aether-platform",
  "aether-shell-native",
  "aether-shield",
  "aether-tunnel",
