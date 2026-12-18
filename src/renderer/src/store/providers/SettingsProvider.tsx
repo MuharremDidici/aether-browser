@@ -1,0 +1,420 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AetherAPI } from '@shared/ipc';
+import { DEFAULT_SETTINGS } from '@shared/constants';
+import type { BrowserSettings, SiteBoostConfig, TabGroupColor, ThemeMode } from '@shared/types';
+import { normalizeBoostConfig } from '../../services/aetherClient';
+import {
+  VALID_THEMES,
+  applyThemeToDocument,
+  getGroupColorHex,
+  getSavedAccentId,
+  getSavedCustomAccentHex,
+  saveAccentId,
+  saveCustomAccentHex,
+  shouldReduceMotionForEco,
+} from '../../utils/theme';
+import { normalizeLang, translateCached } from '../../i18n/localeCache';
+import type { LanguageCode } from '../../i18n/types';
+import {
+  BoostsContext,
+  SettingsCoreContext,
+  SettingsDispatchContext,
+  resolveEffectiveThemeAndAccent,
+  useApi,
+} from '../contexts';
+import type {
+  BoostsContextValue,
+  SettingsCoreContextValue,
+  SettingsInternalDispatch,
+} from '../types';
+
+interface ErrorNotifierProps {
+  onError?: (msg: string) => void;
+}
+
+function getSavedGlobalTheme(): ThemeMode | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const stored = localStorage.getItem('aether.theme');
+    return stored && VALID_THEMES.has(stored as ThemeMode) ? (stored as ThemeMode) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSavedLangSafe(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('aether.language') : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeShellSettings(raw: BrowserSettings): BrowserSettings {
+  if (raw.tabLayout === 'horizontal' && raw.chromeStyle === 'spatial') {
+    return { ...raw, chromeStyle: 'island' };
+  }
+  return raw;
+}
+
+export const SettingsProvider: React.FC<
+  { api?: AetherAPI; children: React.ReactNode } & ErrorNotifierProps
+> = ({ api: apiProp, onError, children }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const [settings, setSettings] = useState<BrowserSettings>(() => {
+    const savedTheme = getSavedGlobalTheme();
+    return normalizeShellSettings(
+      savedTheme ? { ...DEFAULT_SETTINGS, theme: savedTheme } : DEFAULT_SETTINGS
+    );
+  });
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
+  const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
+  const [customAccentHex, setCustomAccentHexState] = useState<string>(() =>
+    getSavedCustomAccentHex()
+  );
+  const settingsRef = useRef<BrowserSettings>(settings);
+  settingsRef.current = settings;
+  const accentIdRef = useRef<string>(accentId);
+  accentIdRef.current = accentId;
+  const customAccentHexRef = useRef<string>(customAccentHex);
+  customAccentHexRef.current = customAccentHex;
+  const accentSeqRef = useRef(0);
+  const customAccentSeqRef = useRef(0);
+  const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
+  const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
+  boostsRef.current = boosts;
+  const boostsEpochRef = useRef(0);
+  const boostOriginSeqRef = useRef<Map<string, number>>(new Map());
+  const settingsPushedSeqRef = useRef(0);
+  const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
+    themeOverride?: ThemeMode | '';
+    accentOverride?: string;
+    workspaceColor?: TabGroupColor;
+  }>({});
+  const [privateModeOverride, setPrivateModeOverrideState] = useState(false);
+  const [scheduleTick, setScheduleTick] = useState(0);
+  const langRef = useRef<LanguageCode>(normalizeLang(getSavedLangSafe() ?? settings.language));
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const markSettingsHydrated = useCallback(() => {
+    setSettingsHydrated(true);
+  }, []);
+
+  const setWorkspaceThemeOverride = useCallback(
+    (themeOverride?: ThemeMode | '', accentOverride?: string, workspaceColor?: TabGroupColor) => {
+      setWorkspaceThemeOverrideState((prev) => {
+        if (
+          prev.themeOverride === themeOverride &&
+          prev.accentOverride === accentOverride &&
+          prev.workspaceColor === workspaceColor
+        ) {
+          return prev;
+        }
+        return { themeOverride, accentOverride, workspaceColor };
+      });
+    },
+    []
+  );
+
+  const setPrivateModeOverride = useCallback((isPrivate: boolean) => {
+    setPrivateModeOverrideState((prev) => (prev === isPrivate ? prev : isPrivate));
+  }, []);
+
+  const syncAccentFromSettings = useCallback((next: BrowserSettings) => {
+    if (next.accentId) {
+      accentSeqRef.current += 1;
+      if (next.accentId !== accentIdRef.current) {
+        accentIdRef.current = next.accentId;
+        setAccentIdState(next.accentId);
+        saveAccentId(next.accentId);
+      }
+    }
+    if (typeof next.customAccentHex === 'string') {
+      customAccentSeqRef.current += 1;
+      if (next.customAccentHex !== customAccentHexRef.current) {
+        customAccentHexRef.current = next.customAccentHex;
+        setCustomAccentHexState(next.customAccentHex);
+        saveCustomAccentHex(next.customAccentHex);
+      }
+    }
+  }, []);
+
+  const setAccentId = useCallback(
+    (id: string) => {
+      const seq = ++accentSeqRef.current;
+      const prevAccentId = accentIdRef.current;
+      const prevSettingsAccentId = settingsRef.current.accentId;
+      accentIdRef.current = id;
+      setAccentIdState(id);
+      saveAccentId(id);
+      setSettings((prev) => ({ ...prev, accentId: id }));
+      api.settings.update({ accentId: id }).catch((err) => {
+        console.warn('[useBrowserStore] Failed to update accentId:', err);
+        if (accentSeqRef.current !== seq) return;
+        accentIdRef.current = prevAccentId;
+        setAccentIdState(prevAccentId);
+        saveAccentId(prevAccentId);
+        setSettings((prev) => ({ ...prev, accentId: prevSettingsAccentId }));
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      });
+    },
+    [api]
+  );
+
+  const setCustomAccentHex = useCallback(
+    (hex: string) => {
+      const seq = ++customAccentSeqRef.current;
+      const prevCustomAccentHex = customAccentHexRef.current;
+      const prevSettingsCustomAccentHex = settingsRef.current.customAccentHex;
+      customAccentHexRef.current = hex;
+      setCustomAccentHexState(hex);
+      saveCustomAccentHex(hex);
+      setSettings((prev) => ({ ...prev, customAccentHex: hex }));
+      api.settings.update({ customAccentHex: hex }).catch((err) => {
+        console.warn('[useBrowserStore] Failed to update customAccentHex:', err);
+        if (customAccentSeqRef.current !== seq) return;
+        customAccentHexRef.current = prevCustomAccentHex;
+        setCustomAccentHexState(prevCustomAccentHex);
+        saveCustomAccentHex(prevCustomAccentHex);
+        setSettings((prev) => ({ ...prev, customAccentHex: prevSettingsCustomAccentHex }));
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      });
+    },
+    [api]
+  );
+
+  useEffect(() => {
+    return api.on.settingsUpdated((rawNext) => {
+      const next = normalizeShellSettings(rawNext);
+      settingsPushedSeqRef.current += 1;
+      langRef.current = normalizeLang(next.language);
+      setSettingsHydrated(true);
+      setSettings(next);
+      syncAccentFromSettings(next);
+    });
+  }, [api, syncAccentFromSettings]);
+
+  // Lightweight 60s schedule ticker ONLY when themeScheduleEnabled is true
+  useEffect(() => {
+    if (!settings.themeScheduleEnabled) return;
+    const id = setInterval(() => {
+      setScheduleTick((n) => n + 1);
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [settings.themeScheduleEnabled]);
+
+  const {
+    theme: settingTheme,
+    themeScheduleEnabled: settingScheduleEnabled,
+    themeScheduleLightStart: settingLightStart,
+    themeScheduleDarkStart: settingDarkStart,
+    themeScheduleLightTheme: settingLightTheme,
+    themeScheduleDarkTheme: settingDarkTheme,
+    highContrast: settingHighContrast,
+    micaBackdrop: settingMicaBackdrop,
+  } = settings;
+  const settingEcoMode = settings.eco.mode;
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !settingsHydrated) return;
+    void scheduleTick;
+    const ecoReduced = shouldReduceMotionForEco(settingEcoMode);
+    const highContrast = Boolean(settingHighContrast);
+    const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
+      resolveEffectiveThemeAndAccent(
+        {
+          theme: settingTheme,
+          themeScheduleEnabled: settingScheduleEnabled,
+          themeScheduleLightStart: settingLightStart,
+          themeScheduleDarkStart: settingDarkStart,
+          themeScheduleLightTheme: settingLightTheme,
+          themeScheduleDarkTheme: settingDarkTheme,
+        },
+        accentId,
+        customAccentHex,
+        workspaceThemeOverride
+      );
+
+    const workspaceTintHex =
+      !workspaceThemeOverride.accentOverride?.trim() && workspaceThemeOverride.workspaceColor
+        ? getGroupColorHex(workspaceThemeOverride.workspaceColor)
+        : undefined;
+
+    applyThemeToDocument(
+      effectiveTheme,
+      effectiveAccentId,
+      ecoReduced,
+      effectiveCustomHex,
+      highContrast,
+      workspaceTintHex,
+      privateModeOverride
+    );
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('aether.theme', settingTheme);
+        localStorage.setItem('aether.highContrast', String(highContrast));
+        localStorage.setItem('aether.micaBackdrop', String(Boolean(settingMicaBackdrop)));
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    if (
+      effectiveTheme !== 'system' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = () => {
+      applyThemeToDocument(
+        'system',
+        effectiveAccentId,
+        ecoReduced,
+        effectiveCustomHex,
+        highContrast,
+        workspaceTintHex,
+        privateModeOverride
+      );
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onSystemThemeChange);
+      return () => mql.removeEventListener('change', onSystemThemeChange);
+    }
+    mql.addListener?.(onSystemThemeChange);
+    return () => mql.removeListener?.(onSystemThemeChange);
+  }, [
+    settingsHydrated,
+    settingTheme,
+    settingScheduleEnabled,
+    settingLightStart,
+    settingDarkStart,
+    settingLightTheme,
+    settingDarkTheme,
+    settingHighContrast,
+    settingMicaBackdrop,
+    settingEcoMode,
+    accentId,
+    customAccentHex,
+    workspaceThemeOverride,
+    privateModeOverride,
+    scheduleTick,
+  ]);
+
+  const updateSiteBoost = useCallback(
+    async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
+      boostsEpochRef.current += 1;
+      const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.set(origin, originSeq);
+      const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
+      const prevEntry = boostsRef.current[origin];
+      const normalized = normalizeBoostConfig(origin, config);
+      setBoosts((prev) => {
+        const next = { ...prev, [origin]: normalized };
+        boostsRef.current = next;
+        return next;
+      });
+      try {
+        await api.boosts.save(origin, normalized);
+      } catch (err) {
+        if (boostOriginSeqRef.current.get(origin) === originSeq) {
+          setBoosts((prev) => {
+            const rolledBack = { ...prev };
+            if (hadPrev && prevEntry) {
+              rolledBack[origin] = prevEntry;
+            } else {
+              delete rolledBack[origin];
+            }
+            boostsRef.current = rolledBack;
+            return rolledBack;
+          });
+        }
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+        throw err;
+      }
+    },
+    [api]
+  );
+
+  const resetSiteBoost = useCallback(
+    async (origin: string, tabId?: string | null) => {
+      boostsEpochRef.current += 1;
+      const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.set(origin, originSeq);
+      const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
+      const prevEntry = boostsRef.current[origin];
+      setBoosts((prev) => {
+        const next = { ...prev };
+        delete next[origin];
+        boostsRef.current = next;
+        return next;
+      });
+      try {
+        await api.boosts.delete(origin);
+        if (tabId) {
+          await api.boosts.apply(tabId, '');
+        }
+      } catch (err) {
+        if (boostOriginSeqRef.current.get(origin) === originSeq && hadPrev && prevEntry) {
+          setBoosts((prev) => {
+            const rolledBack = { ...prev, [origin]: prevEntry };
+            boostsRef.current = rolledBack;
+            return rolledBack;
+          });
+        }
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+        throw err;
+      }
+    },
+    [api]
+  );
+
+  const dispatch = useMemo<SettingsInternalDispatch>(
+    () => ({
+      setSettings,
+      setBoosts,
+      syncAccentFromSettings,
+      setWorkspaceThemeOverride,
+      setPrivateModeOverride,
+      markSettingsHydrated,
+      langRef,
+      settingsPushedSeqRef,
+      boostsEpochRef,
+    }),
+    [syncAccentFromSettings, setWorkspaceThemeOverride, setPrivateModeOverride, markSettingsHydrated]
+  );
+
+  const coreValue = useMemo<SettingsCoreContextValue>(
+    () => ({
+      settings,
+      accentId,
+      setAccentId,
+      customAccentHex,
+      setCustomAccentHex,
+      hydrated: settingsHydrated,
+    }),
+    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex, settingsHydrated]
+  );
+
+  const boostsValue = useMemo<BoostsContextValue>(
+    () => ({
+      boosts,
+      updateSiteBoost,
+      resetSiteBoost,
+    }),
+    [boosts, updateSiteBoost, resetSiteBoost]
+  );
+
+  return (
+    <SettingsDispatchContext.Provider value={dispatch}>
+      <BoostsContext.Provider value={boostsValue}>
+        <SettingsCoreContext.Provider value={coreValue}>{children}</SettingsCoreContext.Provider>
+      </BoostsContext.Provider>
+    </SettingsDispatchContext.Provider>
+  );
+};

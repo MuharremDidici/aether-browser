@@ -63,27 +63,31 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     resetLocaleCache();
   });
 
-  it('keeps background TabItem close buttons keyboard-focusable with 24x24 hit target and focus ring', () => {
+  it('keeps background TabItem close buttons keyboard-focusable with 24x24 hit target and focus ring', async () => {
     const inactiveTab = makeTab({ id: 'tab-bg-1', title: 'Background Tab' });
 
-    const { rerender } = render(
-      <React.Fragment>
-        <BrowserProvider>
-          <I18nProvider>
-            <TabItem
-              tab={inactiveTab}
-              isActive={false}
-              isInSplit={false}
-              variant="horizontal"
-              onActivate={vi.fn()}
-              onClose={vi.fn()}
-              onToggleMute={vi.fn()}
-              onContextMenu={vi.fn()}
-            />
-          </I18nProvider>
-        </BrowserProvider>
-      </React.Fragment>
-    );
+    let utils!: ReturnType<typeof render>;
+    await act(async () => {
+      utils = render(
+        <React.Fragment>
+          <BrowserProvider>
+            <I18nProvider>
+              <TabItem
+                tab={inactiveTab}
+                isActive={false}
+                isInSplit={false}
+                variant="horizontal"
+                onActivate={vi.fn()}
+                onClose={vi.fn()}
+                onToggleMute={vi.fn()}
+                onContextMenu={vi.fn()}
+              />
+            </I18nProvider>
+          </BrowserProvider>
+        </React.Fragment>
+      );
+      await Promise.resolve();
+    });
 
     const horizontalClose = screen.getByRole('button', {
       name: `${en['tabs.closeTab']}: Background Tab`,
@@ -94,22 +98,25 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     expect(horizontalClose.className).toContain('focus-visible:ring-2');
     expect(horizontalClose.className).toContain('focus-visible:ring-[var(--aether-accent)]');
 
-    rerender(
-      <BrowserProvider>
-        <I18nProvider>
-          <TabItem
-            tab={inactiveTab}
-            isActive={false}
-            isInSplit={false}
-            variant="vertical"
-            onActivate={vi.fn()}
-            onClose={vi.fn()}
-            onToggleMute={vi.fn()}
-            onContextMenu={vi.fn()}
-          />
-        </I18nProvider>
-      </BrowserProvider>
-    );
+    await act(async () => {
+      utils.rerender(
+        <BrowserProvider>
+          <I18nProvider>
+            <TabItem
+              tab={inactiveTab}
+              isActive={false}
+              isInSplit={false}
+              variant="vertical"
+              onActivate={vi.fn()}
+              onClose={vi.fn()}
+              onToggleMute={vi.fn()}
+              onContextMenu={vi.fn()}
+            />
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
 
     const verticalClose = screen.getByRole('button', {
       name: `${en['tabs.closeTab']}: Background Tab`,
@@ -121,17 +128,32 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     expect(verticalClose.className).toContain('focus-visible:ring-[var(--aether-accent)]');
   });
 
-  it('frames idle captionInline Omnibox pill visibly while keeping data-no-drag only on form', () => {
-    const api = createPreviewFallbackAPI();
-    const { container } = render(
-      <ApiContext.Provider value={api}>
+  it('frames idle captionInline Omnibox pill visibly while keeping data-no-drag only on form', async () => {
+    const base = createPreviewFallbackAPI();
+    const webTab = makeTab({ id: 'tab-idle-web', url: 'https://example.com/docs', title: 'Docs' });
+    const api: AetherAPI = {
+      ...base,
+      app: {
+        ...base.app,
+        getSnapshot: async () => {
+          const snap = await base.app.getSnapshot();
+          return { ...snap, tabs: [webTab], activeTabId: webTab.id };
+        },
+      },
+    };
+    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
+
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
         <BrowserProvider>
           <I18nProvider>
             <Omnibox captionInline />
           </I18nProvider>
         </BrowserProvider>
-      </ApiContext.Provider>
-    );
+      ));
+      await Promise.resolve();
+    });
 
     const form = container.querySelector('form.aether-omnibox[data-caption-inline="true"]');
     expect(form).not.toBeNull();
@@ -145,17 +167,21 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     expect(container.firstElementChild?.getAttribute('data-no-drag')).toBeNull();
   });
 
-  it('gives AuraCaptionBar WindowControls uniform Win11 46px full-height hit targets and Mica-compatible header class', () => {
+  it('gives AuraCaptionBar WindowControls uniform Win11 46px full-height hit targets and Mica-compatible header class', async () => {
     const api = createPreviewFallbackAPI();
-    const { container } = render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <AuraCaptionBar />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <AuraCaptionBar />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      ));
+      await Promise.resolve();
+    });
 
     const header = container.querySelector('header.app-drag');
     expect(header).not.toBeNull();
@@ -169,17 +195,21 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     }
   });
 
-  it('tightens NewTabPage vertical spacing for 1440x900 / 1920x1080 density', () => {
+  it('tightens NewTabPage vertical spacing for 1440x900 / 1920x1080 density', async () => {
     const api = createPreviewFallbackAPI();
-    const { container } = render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <NewTabPage />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <NewTabPage />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      ));
+      await Promise.resolve();
+    });
 
     const stage = container.querySelector('.aether-ntp-stage');
     expect(stage).not.toBeNull();
@@ -293,7 +323,11 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
     };
     vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
 
-    const { container } = render(<App />);
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(<App />));
+      await Promise.resolve();
+    });
     await waitFor(
       () => {
         expect(container.querySelector('[data-control-center-anchor="caption"]')).not.toBeNull();
@@ -351,7 +385,9 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
 
     const controlBtn = container.querySelector('[data-control-center-anchor="caption"]') as HTMLButtonElement;
     expect(controlBtn).not.toBeNull();
-    fireEvent.click(controlBtn);
+    await act(async () => {
+      fireEvent.click(controlBtn);
+    });
 
     await waitFor(
       () => {
@@ -369,7 +405,9 @@ describe('v2.9 Spatial Polish, Hit Targets, A11y & Zero-Cutout MPO Fast-Path', (
 
     // Close popover -> transitions back to 0 cutouts, unobserves cutoutEl, and emits empty once.
     const callsBeforeClose = setOverlayCutouts.mock.calls.length;
-    fireEvent.click(controlBtn);
+    await act(async () => {
+      fireEvent.click(controlBtn);
+    });
     await waitFor(
       () => {
         expect(container.querySelector('[data-aether-cutout="true"]')).toBeNull();

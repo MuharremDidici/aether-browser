@@ -417,13 +417,18 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(block).toContain('--reader-fg:');
   });
 
-  it('3. ShieldPopover Panic Burn confirm button uses high-contrast bg-[#dc2626] text-white', () => {
-    render(
-      <TestProviders opts={{ overlay: { activePopover: 'shield' } }}>
-        <ShieldPopover />
-      </TestProviders>
-    );
-    fireEvent.click(screen.getByRole('button', { name: en['panic.button'] }));
+  it('3. ShieldPopover Panic Burn confirm button uses high-contrast bg-[#dc2626] text-white', async () => {
+    await act(async () => {
+      render(
+        <TestProviders opts={{ overlay: { activePopover: 'shield' } }}>
+          <ShieldPopover />
+        </TestProviders>
+      );
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: en['panic.button'] }));
+    });
     const buttons = screen.getAllByRole('button', { name: en['panic.button'] });
     const confirmBtn = buttons[buttons.length - 1]!;
     expect(confirmBtn.className).toContain('bg-[#dc2626]');
@@ -846,7 +851,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(hContainer.querySelectorAll('[data-tab-id]').length).toBe(3);
   });
 
-  it('11. Performance: zero-blur popovers, ecoReducedMotion disables spin/pulse, RegionCapture uses 4 scrim divs, and GlassDrawer/EcoStatusButton isolate metrics', () => {
+  it('11. Performance: zero-blur popovers, ecoReducedMotion disables spin/pulse, RegionCapture uses 4 scrim divs, and GlassDrawer/EcoStatusButton isolate metrics', async () => {
     const css = fs.readFileSync(path.join(ROOT, 'src/renderer/src/index.css'), 'utf8');
     const popoverRule = css.match(/\.aether-glass-popover\s*\{[^}]*\}/)?.[0] ?? '';
     const capsuleRule = css.match(/\.aether-glass-capsule\s*\{[^}]*\}/)?.[0] ?? '';
@@ -902,6 +907,9 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(ecoToolsContainer.querySelector('.animate-spin')).not.toBeNull();
     expect(screen.getByRole('button', { name: en['eco.title'] }).getAttribute('title')).toContain('456 MB RAM');
     expect(screen.getByText('456 MB')).toBeTruthy();
+    await act(async () => {
+      await Promise.resolve();
+    });
     unmountEcoTools();
 
     const { container: ultraToolsContainer } = render(
@@ -949,6 +957,9 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     );
     expect(ultraToolsContainer.querySelector('.animate-pulse')).toBeNull();
     expect(ultraToolsContainer.querySelector('.animate-spin')).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     const regionSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/RegionCaptureOverlay.tsx'),
@@ -957,7 +968,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(regionSrc).not.toContain('9999px');
   });
 
-  it('12. ARIA & keyboard: TabSearch listbox/options, tablist excludes New Tab, inactive close tabIndex=0, UpdateBanner sr-only status, WorkspacePopover i18n swatches, TunnelPopover radiogroup arrows', () => {
+  it('12. ARIA & keyboard: TabSearch listbox/options, tablist excludes New Tab, inactive close tabIndex=0, UpdateBanner sr-only status, WorkspacePopover i18n swatches, TunnelPopover radiogroup arrows', async () => {
     // TabSearch listbox/options
     const { unmount: unmountTS } = render(
       <TestProviders
@@ -1048,7 +1059,10 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     );
     const radios = screen.getAllByRole('radio');
     radios[0]!.focus();
-    fireEvent.keyDown(radios[0]!, { key: 'ArrowDown' });
+    await act(async () => {
+      fireEvent.keyDown(radios[0]!, { key: 'ArrowDown' });
+      await Promise.resolve();
+    });
     expect(setTunnelMode).toHaveBeenCalledWith('doh');
   });
 
@@ -1178,6 +1192,9 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
         <WorkspacePopover />
       </TestProviders>
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
     const swatch =
       wsContainer.querySelector('span[style*="#12ab34"]') ??
       wsContainer.querySelector('span[style*="rgb(18, 171, 52)"]');

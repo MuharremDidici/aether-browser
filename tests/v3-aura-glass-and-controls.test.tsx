@@ -404,15 +404,19 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       path.resolve(__dirname, '../src/renderer/src/App.tsx'),
       'utf8'
     );
-    expect(appSrc.match(/\{stageMainContent\}/g)).toHaveLength(1);
-    expect(appSrc.match(/^\s*<main\b/gm)).toHaveLength(1);
-    expect(appSrc).toContain('api.window.chromeReady?.()');
-
-    const storeSrc = fs.readFileSync(
-      path.resolve(__dirname, '../src/renderer/src/store/useBrowserStore.tsx'),
+    const stageSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/shell/SplitViewStage.tsx'),
       'utf8'
     );
-    expect(storeSrc).not.toContain('api.performance.getMetrics()');
+    expect(appSrc.match(/<SplitViewStage\b/g)).toHaveLength(1);
+    expect(stageSrc.match(/^\s*<main\b/gm)).toHaveLength(1);
+    expect(appSrc).toContain('api.window.chromeReady?.()');
+
+    const tabsProviderSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/store/providers/TabsProvider.tsx'),
+      'utf8'
+    );
+    expect(tabsProviderSrc).not.toContain('api.performance.getMetrics()');
 
     expect(IPC_INVOKE.CHROME_READY).toBe('chrome:ready');
 

@@ -730,6 +730,7 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
       'src/renderer/src/components/Toolbar.tsx',
       'src/renderer/src/components/settings/PrivacySecuritySection.tsx',
       'src/renderer/src/store/auxiliaryProviders.tsx',
+      'src/renderer/src/store/providers/TunnelProvider.tsx',
     ];
 
     for (const rel of tunnelFiles) {

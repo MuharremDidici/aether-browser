@@ -7,6 +7,7 @@ import type {
   TunnelMode,
   TunnelStatus,
   TunnelTestResult,
+  VaultStatus,
 } from './security-types';
 
 export type {
@@ -645,6 +646,26 @@ export interface WindowState {
   height: number;
 }
 
+export interface TabMetricDelta {
+  memoryKb?: number;
+  memoryKB?: number;
+  cpuPercent?: number;
+}
+
+export type TabMetricsDeltaMap = Record<string, TabMetricDelta>;
+
+export interface BrowserSnapshotBootstrap {
+  bookmarks?: Bookmark[];
+  downloads?: DownloadItem[];
+  boosts?: Record<string, SiteBoostConfig>;
+  updater?: AppUpdateState;
+  tunnel?: TunnelStatus;
+  extensions?: ExtensionsManifest;
+  profiles?: ProfilesManifest;
+  sidebar?: SidebarAppState;
+  vaultStatus?: VaultStatus;
+}
+
 export interface BrowserSnapshot {
   tabs: Tab[];
   activeTabId: string | null;
@@ -657,6 +678,7 @@ export interface BrowserSnapshot {
   shieldStats: ShieldStats;
   activeSiteSecurity?: SiteSecurityInfo;
   uncleanShutdown?: boolean;
+  bootstrap?: BrowserSnapshotBootstrap;
 }
 
 export interface SessionData {

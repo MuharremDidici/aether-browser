@@ -94,35 +94,40 @@ describe('Overhaul Regressions', () => {
   });
 
   it('registers store push event listeners before initial bootstrap fetches and guards stale snapshots with epochs', () => {
-    const browserStore = readFileSync(join(STORE_DIR, 'useBrowserStore.tsx'), 'utf8');
-    const auxProviders = readFileSync(join(STORE_DIR, 'auxiliaryProviders.tsx'), 'utf8');
+    const tabsProviderSrc = readFileSync(join(STORE_DIR, 'providers', 'TabsProvider.tsx'), 'utf8');
+    const appUpdateSrc = readFileSync(join(STORE_DIR, 'providers', 'AppUpdateProvider.tsx'), 'utf8');
+    const tunnelSrc = readFileSync(join(STORE_DIR, 'providers', 'TunnelProvider.tsx'), 'utf8');
 
-    // useBrowserStore: api.on.* subscriptions appear before void bootstrap() inside useEffect
-    const onTabsUpdatedIdx = browserStore.indexOf('api.on.tabsUpdated(');
-    const bootstrapCallIdx = browserStore.indexOf('void bootstrap();');
+    // TabsProvider: api.on.* subscriptions appear before void bootstrap() inside useEffect
+    const onTabsUpdatedIdx = tabsProviderSrc.indexOf('api.on.tabsUpdated(');
+    const bootstrapCallIdx = tabsProviderSrc.indexOf('void bootstrap();');
     expect(onTabsUpdatedIdx).toBeGreaterThan(-1);
     expect(bootstrapCallIdx).toBeGreaterThan(onTabsUpdatedIdx);
-    expect(browserStore).toContain('bookmarksEpochRef');
-    expect(browserStore).toContain('secReqSeqRef');
+    expect(tabsProviderSrc).toContain('bookmarksEpochRef');
+    expect(tabsProviderSrc).toContain('secReqSeqRef');
 
-    // auxiliaryProviders: appUpdateState & tunnelStatusChanged listeners before getState / getStatus
-    const onAppUpdateIdx = auxProviders.indexOf('api.on.appUpdateState(');
-    const getAppUpdateMatch = /api\.updater\s*\.getState\(\)/.exec(auxProviders);
+    // AppUpdateProvider & TunnelProvider: push listeners registered before getState / getStatus
+    const onAppUpdateIdx = appUpdateSrc.indexOf('api.on.appUpdateState(');
+    const getAppUpdateMatch = /api\.updater\s*\.getState\(\)/.exec(appUpdateSrc);
     expect(onAppUpdateIdx).toBeGreaterThan(-1);
     expect(getAppUpdateMatch).not.toBeNull();
     expect(getAppUpdateMatch!.index).toBeGreaterThan(onAppUpdateIdx);
-    expect(auxProviders).toContain('updateEpochRef');
+    expect(appUpdateSrc).toContain('updateEpochRef');
 
-    const onTunnelStatusIdx = auxProviders.indexOf('api.on.tunnelStatusChanged(');
-    const getTunnelStatusMatch = /api\.tunnel\s*\.getStatus\(\)/.exec(auxProviders);
+    const onTunnelStatusIdx = tunnelSrc.indexOf('api.on.tunnelStatusChanged(');
+    const getTunnelStatusMatch = /api\.tunnel\s*\.getStatus\(\)/.exec(tunnelSrc);
     expect(onTunnelStatusIdx).toBeGreaterThan(-1);
     expect(getTunnelStatusMatch).not.toBeNull();
     expect(getTunnelStatusMatch!.index).toBeGreaterThan(onTunnelStatusIdx);
-    expect(auxProviders).toContain('statusEpochRef');
+    expect(tunnelSrc).toContain('statusEpochRef');
   });
 
   it('never renders a full-viewport cutout scrim that blanks out the live WebView2 page behind popovers', () => {
     const appSrc = readFileSync(join(ROOT, 'src', 'renderer', 'src', 'App.tsx'), 'utf8');
+    const cutoutSyncSrc = readFileSync(
+      join(ROOT, 'src', 'renderer', 'src', 'shell', 'OverlayCutoutSync.tsx'),
+      'utf8'
+    );
     const cutoutsSrc = readFileSync(
       join(ROOT, 'crates', 'aether-app', 'src', 'webview2_hooks', 'cutouts.rs'),
       'utf8'
@@ -134,7 +139,7 @@ describe('Overhaul Regressions', () => {
     expect(appSrc).not.toMatch(
       /<div[^>]*className="[^"]*fixed inset-0[^"]*"[^>]*data-aether-cutout="true"/
     );
-    expect(appSrc).toContain('vpRect.right - 4');
+    expect(cutoutSyncSrc).toContain('vpRect.right - 4');
     expect(cutoutsSrc).toContain('is_full_viewport_cutout');
   });
 });

@@ -51,10 +51,10 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
     expect(DEFAULT_SHIELD_CONFIG.strictTrackingPrevention).toBe(false);
   });
 
-  it('updates TabMetricsContext on event:tab-metrics-updated without mutating TabsCoreContext.tabs reference', async () => {
+  it('updates TabMetricsContext on event:tab-metrics-updated via single native listener without mutating TabsCoreContext.tabs reference', async () => {
     const messageListeners = new Set<(ev: { data: unknown }) => void>();
-    Object.defineProperty(window, 'chrome', {
-      value: {
+    const mockWin: aetherClient.NativeIpcWindow = {
+      chrome: {
         webview: {
           addEventListener: (_type: string, cb: (ev: { data: unknown }) => void) => {
             messageListeners.add(cb);
@@ -64,11 +64,28 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
           },
         },
       },
-      configurable: true,
-    });
+    };
 
-    const api = createPreviewFallbackAPI();
-    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
+    const previewApi = createPreviewFallbackAPI();
+    const nativeApi = aetherClient.createNativeRustAPI(
+      {
+        postMessage(raw: string) {
+          const { id, channel } = JSON.parse(raw) as { id: string; channel: string };
+          queueMicrotask(async () => {
+            if (channel === 'app:get-snapshot') {
+              mockWin.__aetherResolve?.(id, true, await previewApi.app.getSnapshot());
+            } else {
+              mockWin.__aetherResolve?.(id, true, null);
+            }
+          });
+        },
+      },
+      mockWin
+    );
+    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue({
+      ...previewApi,
+      on: nativeApi.on,
+    });
 
     const seenTabsRefs: Tab[][] = [];
     let coreRenderCount = 0;
@@ -107,6 +124,9 @@ describe('Wave 3 Store Contracts: TabMetricsContext Isolation & Ultra-Eco Motion
     await waitFor(() => {
       expect(getByTestId('core-probe').getAttribute('data-ready')).toBe('true');
     });
+
+    // Exactly ONE webview message listener is registered (no duplicate JSON.parse in TabMetricsProvider)
+    expect(messageListeners.size).toBe(1);
 
     const tabsRefBeforeTick = seenTabsRefs[seenTabsRefs.length - 1]!;
     const coreRendersBeforeTick = coreRenderCount;

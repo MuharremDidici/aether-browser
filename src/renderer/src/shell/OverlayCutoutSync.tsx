@@ -1,0 +1,361 @@
+import React, { useEffect, useRef } from 'react';
+import type { OverlayCutoutRect } from '@shared/types';
+import {
+  useApi,
+  useCutoutVersion,
+  useOmniboxOverlay,
+} from '../store/useBrowserStore';
+
+function hasChromeEditableFocus(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true;
+  if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable');
+  return ce !== null && ce !== 'false';
+}
+
+export interface OverlayCutoutSyncProps {
+  hasVisibleWebTab: boolean;
+  hasBlockingOverlay: boolean;
+  hasStaticFloatingUi: boolean;
+  fullscreenChromeRevealed: boolean;
+  showBookmarksBar: boolean;
+  sidebarPanel: string;
+  verticalTabsCollapsed: boolean;
+  tabLayout: string;
+  chromeStyle: string;
+  zenMode: boolean;
+  splitViewEnabled: boolean;
+  splitViewRatio: number;
+  isFullScreen: boolean;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
+  viewportEl: HTMLDivElement | null;
+  overlayRegionRef: React.RefObject<HTMLDivElement | null>;
+  bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
+  toolbarRegionRef: React.RefObject<HTMLDivElement | null>;
+  verticalRegionRef: React.RefObject<HTMLDivElement | null>;
+  radiusCacheRef: React.MutableRefObject<WeakMap<HTMLElement, number>>;
+}
+
+/** Isolated cutout observer so Omnibox dropdown & split-drag updates never tear down DOM observers. */
+export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
+  ({
+    hasVisibleWebTab,
+    hasBlockingOverlay,
+    hasStaticFloatingUi,
+    fullscreenChromeRevealed,
+    showBookmarksBar,
+    sidebarPanel,
+    verticalTabsCollapsed,
+    tabLayout,
+    chromeStyle,
+    zenMode,
+    splitViewEnabled,
+    splitViewRatio,
+    isFullScreen: isFullScreenProp,
+    viewportRef,
+    viewportEl,
+    overlayRegionRef,
+    bookmarksRegionRef,
+    toolbarRegionRef,
+    verticalRegionRef,
+    radiusCacheRef,
+  }) => {
+    const api = useApi();
+    const { omniboxDropdownOpen } = useOmniboxOverlay();
+    const { cutoutCacheVersion } = useCutoutVersion();
+    const lastCutoutSigRef = useRef<string>('');
+    const hadCutoutsRef = useRef(false);
+    const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen || fullscreenChromeRevealed;
+
+    const stateRef = useRef({
+      isFullScreen: isFullScreenProp,
+      hasVisibleWebTab,
+      hasBlockingOverlay,
+      showBookmarksBar,
+      viewportEl,
+    });
+    stateRef.current = {
+      isFullScreen: isFullScreenProp,
+      hasVisibleWebTab,
+      hasBlockingOverlay,
+      showBookmarksBar,
+      viewportEl,
+    };
+
+    const scheduleSyncRef = useRef<() => void>(() => {});
+    const ensureObserversRef = useRef<() => void>(() => {});
+
+    // Attach observers & listeners ONCE; volatile state is read via stateRef.
+    useEffect(() => {
+      let rafId = 0;
+      const observedCutouts = new Set<HTMLElement>();
+      const observedMoRoots = new WeakSet<HTMLElement>();
+      const observedViewports = new WeakSet<HTMLElement>();
+
+      const scheduleSync = () => {
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(syncCutouts);
+        }
+      };
+
+      const ro =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
+      const mo = new MutationObserver(scheduleSync);
+
+      const attributeObserveOptions: MutationObserverInit = {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          'style',
+          'class',
+          'data-aether-cutout',
+          'data-cutout-interactive',
+          'data-aether-cutout-persistent',
+        ],
+      };
+
+      const ensureObservers = () => {
+        const s = stateRef.current;
+        const targetViewport = s.viewportEl ?? viewportRef.current;
+        if (ro && targetViewport && !observedViewports.has(targetViewport)) {
+          observedViewports.add(targetViewport);
+          ro.observe(targetViewport);
+        }
+        if (overlayRegionRef.current && !observedMoRoots.has(overlayRegionRef.current)) {
+          observedMoRoots.add(overlayRegionRef.current);
+          mo.observe(overlayRegionRef.current, attributeObserveOptions);
+        }
+        if (
+          s.showBookmarksBar &&
+          bookmarksRegionRef.current &&
+          !observedMoRoots.has(bookmarksRegionRef.current)
+        ) {
+          observedMoRoots.add(bookmarksRegionRef.current);
+          mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
+        }
+        if (toolbarRegionRef.current && !observedMoRoots.has(toolbarRegionRef.current)) {
+          observedMoRoots.add(toolbarRegionRef.current);
+          mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
+        }
+        if (verticalRegionRef.current && !observedMoRoots.has(verticalRegionRef.current)) {
+          observedMoRoots.add(verticalRegionRef.current);
+          mo.observe(verticalRegionRef.current, { childList: true, subtree: true });
+        }
+      };
+
+      const collectCutoutNodes = (showBmBar: boolean, isFullScreen: boolean): HTMLElement[] => {
+        const nodes: HTMLElement[] = [];
+        const regions: Array<HTMLElement | null> = isFullScreen
+          ? [overlayRegionRef.current]
+          : [
+              overlayRegionRef.current,
+              showBmBar ? bookmarksRegionRef.current : null,
+              toolbarRegionRef.current,
+              verticalRegionRef.current,
+            ];
+        for (const region of regions) {
+          if (!region) continue;
+          region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
+            nodes.push(el);
+          });
+        }
+        return nodes;
+      };
+
+      const clearObservedCutouts = () => {
+        if (!ro || observedCutouts.size === 0) return;
+        for (const prevEl of observedCutouts) {
+          ro.unobserve(prevEl);
+        }
+        observedCutouts.clear();
+      };
+
+      const emitEmptyCutouts = (prefix: string) => {
+        clearObservedCutouts();
+        const hadCutouts = hadCutoutsRef.current;
+        hadCutoutsRef.current = false;
+        if (!hadCutouts && lastCutoutSigRef.current.startsWith(`${prefix}#`)) {
+          return;
+        }
+        const preserveChromeFocus = hasChromeEditableFocus();
+        const emptySig = `${prefix}#${preserveChromeFocus ? 1 : 0}`;
+        if (hadCutouts || lastCutoutSigRef.current !== emptySig) {
+          lastCutoutSigRef.current = emptySig;
+          api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
+        }
+      };
+
+      function syncCutouts() {
+        rafId = 0;
+        const current = stateRef.current;
+
+        if (!current.hasVisibleWebTab || current.hasBlockingOverlay) {
+          emitEmptyCutouts('empty');
+          return;
+        }
+        if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
+
+        ensureObservers();
+        const nodes = collectCutoutNodes(current.showBookmarksBar, current.isFullScreen);
+        // Zero-cutout MPO fast-path: skip ResizeObserver tracking, layout reads, and style recalcs.
+        if (nodes.length === 0) {
+          emitEmptyCutouts(current.isFullScreen ? 'empty-fs' : 'empty');
+          return;
+        }
+
+        const activeSet = new Set<HTMLElement>(nodes);
+
+        if (ro) {
+          for (const prevEl of observedCutouts) {
+            if (!activeSet.has(prevEl)) {
+              ro.unobserve(prevEl);
+              observedCutouts.delete(prevEl);
+            }
+          }
+          for (const el of nodes) {
+            if (!observedCutouts.has(el)) {
+              ro.observe(el);
+              observedCutouts.add(el);
+            }
+          }
+        }
+
+        const rects: OverlayCutoutRect[] = [];
+        let interactive = false;
+        const vpRect = (current.viewportEl ?? viewportRef.current)?.getBoundingClientRect() ?? null;
+
+        for (const el of nodes) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          if (
+            vpRect &&
+            vpRect.width > 0 &&
+            vpRect.height > 0 &&
+            r.left <= vpRect.left + 4 &&
+            r.top <= vpRect.top + 4 &&
+            r.right >= vpRect.right - 4 &&
+            r.bottom >= vpRect.bottom - 4
+          ) {
+            continue;
+          }
+          let radius = radiusCacheRef.current.get(el);
+          if (radius === undefined) {
+            radius = Math.round(
+              parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0
+            );
+            radiusCacheRef.current.set(el, radius);
+          }
+          const persistent = el.dataset.aetherCutoutPersistent === 'true';
+          rects.push({
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            radius,
+            ...(persistent ? { persistent: true, kind: 'persistent' } : {}),
+          });
+          if (el.dataset.cutoutInteractive === 'true') {
+            interactive = true;
+          }
+        }
+
+        hadCutoutsRef.current = rects.length > 0;
+        const preserveChromeFocus = hasChromeEditableFocus();
+        const emptyPrefix = current.isFullScreen ? 'empty-fs' : 'empty';
+        const sig =
+          rects.length === 0
+            ? `${emptyPrefix}#${preserveChromeFocus ? 1 : 0}`
+            : `${rects
+                .map(
+                  (c) =>
+                    `${c.x},${c.y},${c.width},${c.height},${c.radius},${c.persistent ? 1 : 0}`
+                )
+                .join('|')}#${interactive ? 1 : 0}#${preserveChromeFocus ? 1 : 0}`;
+
+        if (sig !== lastCutoutSigRef.current) {
+          lastCutoutSigRef.current = sig;
+          api.window.setOverlayCutouts(rects, interactive, preserveChromeFocus).catch(() => {});
+        }
+      }
+
+      scheduleSyncRef.current = scheduleSync;
+      ensureObserversRef.current = ensureObservers;
+      ensureObservers();
+      scheduleSync();
+
+      const unsubDismiss = api.on.dismissOverlays(() => {
+        lastCutoutSigRef.current = '';
+        scheduleSync();
+      });
+
+      window.addEventListener('resize', scheduleSync);
+      window.addEventListener('aether:sync-cutouts', scheduleSync);
+      document.addEventListener('visibilitychange', scheduleSync);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        scheduleSyncRef.current = () => {};
+        ensureObserversRef.current = () => {};
+        unsubDismiss();
+        mo.disconnect();
+        ro?.disconnect();
+        observedCutouts.clear();
+        window.removeEventListener('resize', scheduleSync);
+        window.removeEventListener('aether:sync-cutouts', scheduleSync);
+        document.removeEventListener('visibilitychange', scheduleSync);
+      };
+    }, [
+      api,
+      viewportRef,
+      overlayRegionRef,
+      bookmarksRegionRef,
+      toolbarRegionRef,
+      verticalRegionRef,
+      radiusCacheRef,
+    ]);
+
+    // Invalidate last sig only on structural layout/cache shifts (never on 60fps splitRatio drag).
+    useEffect(() => {
+      lastCutoutSigRef.current = '';
+    }, [
+      showBookmarksBar,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      tabLayout,
+      chromeStyle,
+      zenMode,
+      cutoutCacheVersion,
+      splitViewEnabled,
+      isFullScreenProp,
+    ]);
+
+    // Lightweight trigger when layout or overlay flags change (zero observer teardown).
+    useEffect(() => {
+      ensureObserversRef.current();
+      scheduleSyncRef.current();
+    }, [
+      hasVisibleWebTab,
+      hasBlockingOverlay,
+      hasActiveFloatingUi,
+      omniboxDropdownOpen,
+      fullscreenChromeRevealed,
+      showBookmarksBar,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      tabLayout,
+      chromeStyle,
+      zenMode,
+      cutoutCacheVersion,
+      splitViewEnabled,
+      splitViewRatio,
+      isFullScreenProp,
+      viewportEl,
+    ]);
+
+    return null;
+  }
+);
+OverlayCutoutSync.displayName = 'OverlayCutoutSync';

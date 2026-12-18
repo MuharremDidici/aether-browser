@@ -42,7 +42,7 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
 
   it('verifies React 19 showToast uses toastsRef + toastTimersRef outside state updaters for auto-dismiss', () => {
     const storeSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/store/useBrowserStore.tsx'),
+      path.join(REPO_ROOT, 'src/renderer/src/store/providers/TelemetryProvider.tsx'),
       'utf8'
     );
     // showToast must read toastsRef.current and schedule setTimeout outside setToasts updater

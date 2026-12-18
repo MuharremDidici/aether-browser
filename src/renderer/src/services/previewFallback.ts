@@ -45,6 +45,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  TabMetricsDeltaMap,
   ThemeMode,
   WindowState,
   Workspace,
@@ -461,6 +462,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     window: new Set<(s: WindowState) => void>(),
     settings: new Set<(s: BrowserSettings) => void>(),
     metrics: new Set<(m: SystemMetrics) => void>(),
+    tabMetrics: new Set<(m: TabMetricsDeltaMap) => void>(),
     downloads: new Set<(d: DownloadItem[]) => void>(),
     shieldStats: new Set<(s: ShieldStats) => void>(),
     tunnelStatus: new Set<(s: TunnelStatus) => void>(),
@@ -708,6 +710,35 @@ export function createPreviewFallbackAPI(): AetherAPI {
           settings: { ...settings },
           windowState: { ...windowState },
           shieldStats: { ...shieldStats },
+          bootstrap: {
+            bookmarks: [...bookmarks],
+            downloads: [...downloads],
+            boosts: { ...boostsMap },
+            updater: {
+              status: 'idle',
+              currentVersion: APP_VERSION,
+              downloadedBytes: 0,
+              totalBytes: 0,
+              percent: 0,
+              sha256Verified: false,
+            },
+            tunnel: { ...tunnelStatus },
+            extensions: { extensions: extensionsList.map((e) => ({ ...e })) },
+            profiles: {
+              activeProfileId: profilesManifest.activeProfileId,
+              profiles: profilesManifest.profiles.map((p) => ({ ...p })),
+            },
+            sidebar: { ...sidebarAppState },
+            vaultStatus: {
+              initialized: vaultInitialized,
+              unlocked: vaultUnlocked,
+              entryCount: vaultEntries.length,
+              usesSafeStorage: false,
+              autoLockMinutes: vaultAutoLockMinutes,
+              helloAvailable: true,
+              helloEnabled: vaultInitialized && vaultHelloEnabled,
+            },
+          },
         };
       },
       async getInstallStatus(): Promise<AppInstallStatus> {
@@ -3329,6 +3360,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
       metricsUpdated(cb) {
         listeners.metrics.add(cb);
         return () => listeners.metrics.delete(cb);
+      },
+      tabMetricsUpdated(cb) {
+        listeners.tabMetrics.add(cb);
+        return () => listeners.tabMetrics.delete(cb);
       },
       downloadsUpdated(cb) {
         listeners.downloads.add(cb);
