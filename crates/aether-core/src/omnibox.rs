@@ -1589,6 +1589,10 @@ mod tests {
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         };
         let tabs = vec![
             make_tab("pub", "Secret Public", false),

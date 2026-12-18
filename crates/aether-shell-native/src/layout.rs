@@ -6,7 +6,7 @@
 //! and [`aether_core::layout::compute_split_bounds`].
 
 use aether_core::layout::{compute_single_bounds, compute_split_bounds, Rect, SplitBounds};
-use aether_core::models::ChromeLayoutInsets;
+use aether_core::models::{ChromeLayoutInsets, SplitLayoutPreset};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -282,6 +282,7 @@ pub struct ShellLayoutConfig {
     pub tab_count: usize,
     pub pinned_count: usize,
     pub modal_overlay_active: bool,
+    pub is_rtl: bool,
 }
 
 impl Default for ShellLayoutConfig {
@@ -304,6 +305,7 @@ impl Default for ShellLayoutConfig {
             tab_count: 1,
             pinned_count: 0,
             modal_overlay_active: false,
+            is_rtl: false,
         }
     }
 }
@@ -341,6 +343,7 @@ pub struct ShellLayout {
     pub split_divider_rect: Option<ShellRect>,
     pub content_insets: ChromeLayoutInsets,
     pub interactive_exclusions: Vec<InteractiveRegion>,
+    pub is_rtl: bool,
 }
 
 impl PartialEq for ShellLayout {
@@ -370,6 +373,7 @@ impl PartialEq for ShellLayout {
             && self.content_insets.right == other.content_insets.right
             && self.content_insets.bottom == other.content_insets.bottom
             && self.interactive_exclusions == other.interactive_exclusions
+            && self.is_rtl == other.is_rtl
     }
 }
 
@@ -422,9 +426,24 @@ impl ShellLayout {
                 new_tab_button_rect: None,
                 omnibox_rect: ShellRect::empty(),
                 vertical_rail_rect: None,
-                split_divider_rect,
+                split_divider_rect: if config.is_rtl {
+                    split_divider_rect.map(|r| mirror_shell_rect_x(r, vw))
+                } else {
+                    split_divider_rect
+                },
                 content_insets,
-                interactive_exclusions,
+                interactive_exclusions: if config.is_rtl {
+                    interactive_exclusions
+                        .into_iter()
+                        .map(|mut reg| {
+                            reg.rect = mirror_shell_rect_x(reg.rect, vw);
+                            reg
+                        })
+                        .collect()
+                } else {
+                    interactive_exclusions
+                },
+                is_rtl: config.is_rtl,
             };
         }
 
@@ -582,7 +601,7 @@ impl ShellLayout {
             None
         };
 
-        Self {
+        let mut out = Self {
             viewport_width: vw,
             viewport_height: vh,
             dpi_scale,
@@ -605,7 +624,33 @@ impl ShellLayout {
             split_divider_rect,
             content_insets,
             interactive_exclusions,
+            is_rtl: config.is_rtl,
+        };
+        if config.is_rtl {
+            apply_rtl_mirror(&mut out);
         }
+        out
+    }
+
+    /// Computes N-pane split view bounds supporting all 7 [`SplitLayoutPreset`] layouts with RTL mirroring.
+    pub fn compute_split_bounds_n(
+        &self,
+        layout: SplitLayoutPreset,
+        ratio: f64,
+        secondary_ratio: f64,
+        cross_ratio: f64,
+    ) -> SplitBoundsN {
+        compute_split_bounds_n(
+            self.viewport_width.round() as i32,
+            self.viewport_height.round() as i32,
+            self.content_insets,
+            layout,
+            ratio,
+            secondary_ratio,
+            cross_ratio,
+            SPLIT_DIVIDER_WIDTH as i32,
+            self.is_rtl,
+        )
     }
 
     /// Computes physical viewport dimensions `(width, height)` from logical DIPs and `dpi_scale`.
@@ -1184,4 +1229,366 @@ fn compute_split_divider(
         rect,
     });
     Some(rect)
+}
+
+#[inline]
+fn mirror_shell_rect_x(rect: ShellRect, viewport_w: f32) -> ShellRect {
+    if rect.is_empty() {
+        return rect;
+    }
+    ShellRect::new(
+        (viewport_w - rect.right()).max(0.0),
+        rect.y,
+        rect.width,
+        rect.height,
+    )
+}
+
+fn apply_rtl_mirror(layout: &mut ShellLayout) {
+    let vw = layout.viewport_width;
+    layout.caption_rect = mirror_shell_rect_x(layout.caption_rect, vw);
+    layout.toolbar_rect = layout.toolbar_rect.map(|r| mirror_shell_rect_x(r, vw));
+    layout.bookmarks_bar_rect = layout
+        .bookmarks_bar_rect
+        .map(|r| mirror_shell_rect_x(r, vw));
+    layout.window_controls.minimize = mirror_shell_rect_x(layout.window_controls.minimize, vw);
+    layout.window_controls.maximize = mirror_shell_rect_x(layout.window_controls.maximize, vw);
+    layout.window_controls.close = mirror_shell_rect_x(layout.window_controls.close, vw);
+    layout.tab_strip_rect = mirror_shell_rect_x(layout.tab_strip_rect, vw);
+    for rect in &mut layout.tab_rects {
+        *rect = mirror_shell_rect_x(*rect, vw);
+    }
+    layout.new_tab_button_rect = layout
+        .new_tab_button_rect
+        .map(|r| mirror_shell_rect_x(r, vw));
+    layout.omnibox_rect = mirror_shell_rect_x(layout.omnibox_rect, vw);
+    layout.vertical_rail_rect = layout
+        .vertical_rail_rect
+        .map(|r| mirror_shell_rect_x(r, vw));
+    layout.split_divider_rect = layout
+        .split_divider_rect
+        .map(|r| mirror_shell_rect_x(r, vw));
+    for region in &mut layout.interactive_exclusions {
+        region.rect = mirror_shell_rect_x(region.rect, vw);
+    }
+    std::mem::swap(
+        &mut layout.content_insets.left,
+        &mut layout.content_insets.right,
+    );
+}
+
+/// Solved N-pane split view geometry supporting 2–4 panes and divider tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitBoundsN {
+    pub layout: SplitLayoutPreset,
+    pub panes: Vec<Rect>,
+    pub dividers: Vec<Rect>,
+}
+
+#[inline]
+fn clamp_split_f64(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    }
+}
+
+#[inline]
+fn split_two_axis(total: i32, div: i32, ratio: f64) -> (i32, i32) {
+    let inner = total.saturating_sub(div).max(0);
+    let first = ((inner as f64) * clamp_split_f64(ratio)).floor() as i32;
+    let second = inner.saturating_sub(first).max(0);
+    (first, second)
+}
+
+#[inline]
+fn split_three_axis(total: i32, div: i32, ratio: f64, secondary_ratio: f64) -> (i32, i32, i32) {
+    let inner = total.saturating_sub(div.saturating_mul(2)).max(0);
+    let r1 = if ratio.is_finite() {
+        ratio.clamp(0.15, 0.70)
+    } else {
+        1.0 / 3.0
+    };
+    let r2 = clamp_split_f64(secondary_ratio);
+    let first = ((inner as f64) * r1).floor() as i32;
+    let rem = inner.saturating_sub(first).max(0);
+    let second = ((rem as f64) * r2).floor() as i32;
+    let third = rem.saturating_sub(second).max(0);
+    (first, second, third)
+}
+
+#[inline]
+fn mirror_core_rect_in_avail(rect: Rect, avail: Rect) -> Rect {
+    let rel_x = rect.x.saturating_sub(avail.x);
+    let mirrored_rel_x = avail.width.saturating_sub(rel_x).saturating_sub(rect.width);
+    Rect {
+        x: avail.x.saturating_add(mirrored_rel_x.max(0)),
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// Computes deterministic N-pane split view rectangles for all 7 [`SplitLayoutPreset`] modes
+/// (`cols-2`, `rows-2`, `cols-3`, `rows-3`, `main-left-3`, `main-top-3`, `grid-4`), with optional RTL mirroring.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_split_bounds_n(
+    window_width: i32,
+    window_height: i32,
+    insets: ChromeLayoutInsets,
+    layout: SplitLayoutPreset,
+    ratio: f64,
+    secondary_ratio: f64,
+    cross_ratio: f64,
+    divider_width: i32,
+    is_rtl: bool,
+) -> SplitBoundsN {
+    let avail = compute_single_bounds(window_width, window_height, insets);
+    let div = divider_width.max(0);
+
+    let (mut panes, mut dividers) = match layout {
+        SplitLayoutPreset::Cols2 => {
+            let (w0, w1) = split_two_axis(avail.width, div, ratio);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: w0,
+                height: avail.height,
+            };
+            let d0 = Rect {
+                x: avail.x.saturating_add(w0),
+                y: avail.y,
+                width: div,
+                height: avail.height,
+            };
+            let p1 = Rect {
+                x: d0.x.saturating_add(div),
+                y: avail.y,
+                width: w1,
+                height: avail.height,
+            };
+            (vec![p0, p1], vec![d0])
+        }
+        SplitLayoutPreset::Rows2 => {
+            let (h0, h1) = split_two_axis(avail.height, div, ratio);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: avail.width,
+                height: h0,
+            };
+            let d0 = Rect {
+                x: avail.x,
+                y: avail.y.saturating_add(h0),
+                width: avail.width,
+                height: div,
+            };
+            let p1 = Rect {
+                x: avail.x,
+                y: d0.y.saturating_add(div),
+                width: avail.width,
+                height: h1,
+            };
+            (vec![p0, p1], vec![d0])
+        }
+        SplitLayoutPreset::Cols3 => {
+            let (w0, w1, w2) = split_three_axis(avail.width, div, ratio, secondary_ratio);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: w0,
+                height: avail.height,
+            };
+            let d0 = Rect {
+                x: avail.x.saturating_add(w0),
+                y: avail.y,
+                width: div,
+                height: avail.height,
+            };
+            let p1 = Rect {
+                x: d0.x.saturating_add(div),
+                y: avail.y,
+                width: w1,
+                height: avail.height,
+            };
+            let d1 = Rect {
+                x: p1.x.saturating_add(w1),
+                y: avail.y,
+                width: div,
+                height: avail.height,
+            };
+            let p2 = Rect {
+                x: d1.x.saturating_add(div),
+                y: avail.y,
+                width: w2,
+                height: avail.height,
+            };
+            (vec![p0, p1, p2], vec![d0, d1])
+        }
+        SplitLayoutPreset::Rows3 => {
+            let (h0, h1, h2) = split_three_axis(avail.height, div, ratio, secondary_ratio);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: avail.width,
+                height: h0,
+            };
+            let d0 = Rect {
+                x: avail.x,
+                y: avail.y.saturating_add(h0),
+                width: avail.width,
+                height: div,
+            };
+            let p1 = Rect {
+                x: avail.x,
+                y: d0.y.saturating_add(div),
+                width: avail.width,
+                height: h1,
+            };
+            let d1 = Rect {
+                x: avail.x,
+                y: p1.y.saturating_add(h1),
+                width: avail.width,
+                height: div,
+            };
+            let p2 = Rect {
+                x: avail.x,
+                y: d1.y.saturating_add(div),
+                width: avail.width,
+                height: h2,
+            };
+            (vec![p0, p1, p2], vec![d0, d1])
+        }
+        SplitLayoutPreset::MainLeft3 => {
+            let (left_w, right_w) = split_two_axis(avail.width, div, ratio);
+            let (top_h, bottom_h) = split_two_axis(avail.height, div, cross_ratio);
+            let right_x = avail.x.saturating_add(left_w).saturating_add(div);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: left_w,
+                height: avail.height,
+            };
+            let d_vert = Rect {
+                x: avail.x.saturating_add(left_w),
+                y: avail.y,
+                width: div,
+                height: avail.height,
+            };
+            let p1 = Rect {
+                x: right_x,
+                y: avail.y,
+                width: right_w,
+                height: top_h,
+            };
+            let d_horiz = Rect {
+                x: right_x,
+                y: avail.y.saturating_add(top_h),
+                width: right_w,
+                height: div,
+            };
+            let p2 = Rect {
+                x: right_x,
+                y: d_horiz.y.saturating_add(div),
+                width: right_w,
+                height: bottom_h,
+            };
+            (vec![p0, p1, p2], vec![d_vert, d_horiz])
+        }
+        SplitLayoutPreset::MainTop3 => {
+            let (top_h, bottom_h) = split_two_axis(avail.height, div, ratio);
+            let (left_w, right_w) = split_two_axis(avail.width, div, cross_ratio);
+            let bottom_y = avail.y.saturating_add(top_h).saturating_add(div);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: avail.width,
+                height: top_h,
+            };
+            let d_horiz = Rect {
+                x: avail.x,
+                y: avail.y.saturating_add(top_h),
+                width: avail.width,
+                height: div,
+            };
+            let p1 = Rect {
+                x: avail.x,
+                y: bottom_y,
+                width: left_w,
+                height: bottom_h,
+            };
+            let d_vert = Rect {
+                x: avail.x.saturating_add(left_w),
+                y: bottom_y,
+                width: div,
+                height: bottom_h,
+            };
+            let p2 = Rect {
+                x: d_vert.x.saturating_add(div),
+                y: bottom_y,
+                width: right_w,
+                height: bottom_h,
+            };
+            (vec![p0, p1, p2], vec![d_horiz, d_vert])
+        }
+        SplitLayoutPreset::Grid4 => {
+            let (left_w, right_w) = split_two_axis(avail.width, div, ratio);
+            let (top_h, bottom_h) = split_two_axis(avail.height, div, cross_ratio);
+            let right_x = avail.x.saturating_add(left_w).saturating_add(div);
+            let bottom_y = avail.y.saturating_add(top_h).saturating_add(div);
+            let p0 = Rect {
+                x: avail.x,
+                y: avail.y,
+                width: left_w,
+                height: top_h,
+            };
+            let p1 = Rect {
+                x: right_x,
+                y: avail.y,
+                width: right_w,
+                height: top_h,
+            };
+            let p2 = Rect {
+                x: avail.x,
+                y: bottom_y,
+                width: left_w,
+                height: bottom_h,
+            };
+            let p3 = Rect {
+                x: right_x,
+                y: bottom_y,
+                width: right_w,
+                height: bottom_h,
+            };
+            let d_vert = Rect {
+                x: avail.x.saturating_add(left_w),
+                y: avail.y,
+                width: div,
+                height: avail.height,
+            };
+            let d_horiz = Rect {
+                x: avail.x,
+                y: avail.y.saturating_add(top_h),
+                width: avail.width,
+                height: div,
+            };
+            (vec![p0, p1, p2, p3], vec![d_vert, d_horiz])
+        }
+    };
+
+    if is_rtl {
+        for p in &mut panes {
+            *p = mirror_core_rect_in_avail(*p, avail);
+        }
+        for d in &mut dividers {
+            *d = mirror_core_rect_in_avail(*d, avail);
+        }
+    }
+
+    SplitBoundsN {
+        layout,
+        panes,
+        dividers,
+    }
 }

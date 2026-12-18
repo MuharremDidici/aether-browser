@@ -184,6 +184,7 @@ fn extensions_manifest_and_permissions_roundtrip_and_persist() {
         install_path: "extensions/ext-dark-reader".into(),
         installed_at: 1_700_000_000,
         icon_url: Some("aether-ext://ext-dark-reader/icon.png".into()),
+        ..Default::default()
     });
     assert!(manifest.set_enabled("ext-dark-reader", false));
     assert!(!manifest.set_enabled("missing", true));
