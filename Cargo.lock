@@ -133,6 +133,7 @@ dependencies = [
  "hmac 0.12.1",
  "proptest",
  "rand 0.8.8",
+ "regex",
  "scrypt",
  "serde",
  "serde_json",
@@ -143,6 +144,40 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.60.0",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "aether-engine-api"
+version = "3.1.1"
+dependencies = [
+ "serde",
+ "url",
+]
+
+[[package]]
+name = "aether-pilot"
+version = "3.1.1"
+dependencies = [
+ "hmac 0.12.1",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "aether-platform"
+version = "3.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -162,6 +197,8 @@ dependencies = [
  "adblock",
  "aether-core",
  "base64 0.22.1",
+ "memmap2",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -196,6 +233,8 @@ dependencies = [
  "aes-gcm",
  "aether-core",
  "base64 0.22.1",
+ "ed25519-dalek",
+ "p256",
  "rand 0.8.8",
  "scrypt",
  "serde",
@@ -1478,6 +1517,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "pem-rfc7468",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
  "sec1",
