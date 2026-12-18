@@ -176,14 +176,36 @@ pub fn should_sweep_private_profile_dir(
     }
 }
 
+/// Collects candidate `AetherBrowserPrivate-*` subdirectories inside `dir` without spawning an OS
+/// process scan. Returns empty when no private profile directories exist.
+fn collect_private_profile_candidates(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with(PRIVATE_PROFILE_PREFIX) {
+            let path = entry.path();
+            if path.is_dir() {
+                candidates.push((name_str.into_owned(), path));
+            }
+        }
+    }
+    candidates
+}
+
 /// Removes stale `%TEMP%\AetherBrowserPrivate-*` directories left behind by dead processes.
+/// Short-circuits before running any `sysinfo` OS process scan when no candidate directories exist.
 pub fn sweep_orphan_private_profiles() -> usize {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
     let temp_dir = std::env::temp_dir();
-    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+    let candidates = collect_private_profile_candidates(&temp_dir);
+    if candidates.is_empty() {
         return 0;
-    };
+    }
 
     let current_pid = std::process::id();
     let mut sys = System::new();
@@ -205,17 +227,20 @@ pub fn sweep_orphan_private_profiles() -> usize {
     }
 
     let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if entry.path().is_dir()
-            && should_sweep_private_profile_dir(&name_str, &live_pids, any_other_aether_running)
-            && std::fs::remove_dir_all(entry.path()).is_ok()
+    for (name_str, path) in candidates {
+        if should_sweep_private_profile_dir(&name_str, &live_pids, any_other_aether_running)
+            && std::fs::remove_dir_all(&path).is_ok()
         {
             removed += 1;
         }
     }
     removed
+}
+
+/// Returns `true` when `pid` is eligible to be assigned to the WebView2 `CpuLimiter` Job Object.
+/// Always excludes `0` and the host Rust UI process (`host_pid`) so browser chrome stays responsive.
+pub fn is_cpu_limiter_eligible_pid(pid: u32, host_pid: u32) -> bool {
+    pid != 0 && pid != host_pid
 }
 
 #[cfg(windows)]
@@ -357,6 +382,7 @@ mod win {
     impl Drop for ComInitGuard {
         fn drop(&mut self) {
             if self.0 {
+                // SAFETY: Matches the successful `CoInitializeEx` call made on this thread.
                 unsafe {
                     CoUninitialize();
                 }
@@ -391,7 +417,8 @@ mod win {
     // synchronized by `Mutex<CpuLimiter>`, and `CpuLimiter` exclusively owns and closes it.
     unsafe impl Send for SendJobHandle {}
 
-    /// Win32 Job Object hard CPU rate capper for Aether + its WebView2 child processes.
+    /// Win32 Job Object hard CPU rate capper for WebView2 child processes (explicitly excluding
+    /// the host Rust UI process so window chrome and event handling stay responsive under load).
     pub struct CpuLimiter {
         job: SendJobHandle,
         assigned_pids: HashSet<u32>,
@@ -400,21 +427,26 @@ mod win {
 
     impl CpuLimiter {
         pub fn new() -> Self {
+            // SAFETY: Creates an unnamed Win32 Job Object owned exclusively by `CpuLimiter`.
             let job = unsafe { CreateJobObjectW(null(), null()) };
-            let mut limiter = Self {
+            Self {
                 job: SendJobHandle(job),
                 assigned_pids: HashSet::new(),
                 current_percent: 100,
-            };
-            limiter.assign_pid(std::process::id());
-            limiter
+            }
         }
 
-        /// Assigns a process PID to the Job Object (records PID only when Win32 assignment succeeds).
+        /// Assigns a child process PID to the Job Object (excluding `0` and the host Rust PID;
+        /// records PID only when Win32 assignment succeeds).
         pub fn assign_pid(&mut self, pid: u32) {
-            if self.job.0.is_null() || pid == 0 || self.assigned_pids.contains(&pid) {
+            if self.job.0.is_null()
+                || !super::is_cpu_limiter_eligible_pid(pid, std::process::id())
+                || self.assigned_pids.contains(&pid)
+            {
                 return;
             }
+            // SAFETY: Opens `pid` with quota/terminate rights, assigns it to our valid Job Object
+            // handle, and immediately closes the temporary process handle.
             unsafe {
                 let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
                 if !proc_h.is_null() {
@@ -428,13 +460,16 @@ mod win {
         }
 
         pub fn assign_pids(&mut self, pids: &[u32]) {
-            // Prune exited PIDs so OS PID reuse never skips Job Object assignment
-            let self_pid = std::process::id();
-            self.assigned_pids
-                .retain(|&p| p == self_pid || pids.contains(&p));
+            // Prune exited PIDs so OS PID reuse never skips Job Object assignment.
+            self.assigned_pids.retain(|&p| pids.contains(&p));
             for &pid in pids {
                 self.assign_pid(pid);
             }
+        }
+
+        #[cfg(test)]
+        pub(super) fn assigned_count(&self) -> usize {
+            self.assigned_pids.len()
         }
 
         /// Sets hard CPU cap percentage (10..=100; 100 or `enabled == false` disables the cap).
@@ -465,6 +500,8 @@ mod win {
                 }
             };
 
+            // SAFETY: `self.job.0` is a valid owned Job Object handle and `info` is a properly
+            // sized `#[repr(C)]` `JobObjectCpuRateControlInformation` struct.
             let ok = unsafe {
                 SetInformationJobObject(
                     self.job.0,
@@ -489,6 +526,7 @@ mod win {
     impl Drop for CpuLimiter {
         fn drop(&mut self) {
             if !self.job.0.is_null() {
+                // SAFETY: Closes the Job Object handle exclusively owned by this `CpuLimiter`.
                 unsafe {
                     let _ = CloseHandle(self.job.0);
                 }
@@ -497,6 +535,10 @@ mod win {
         }
     }
 
+    /// Reads the current working-set size in bytes for an open process handle.
+    ///
+    /// # Safety
+    /// `proc_h` must be a valid open process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
     unsafe fn read_working_set_bytes(proc_h: Handle) -> Option<usize> {
         let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
         pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
@@ -514,6 +556,8 @@ mod win {
         if pid == 0 {
             return false;
         }
+        // SAFETY: Opens `pid` for `PROCESS_SET_INFORMATION`, applies `ProcessPowerThrottling`
+        // and priority class via properly sized `#[repr(C)]` structs, and closes the handle.
         unsafe {
             let proc_h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
             if proc_h.is_null() {
@@ -555,6 +599,8 @@ mod win {
         let mut trimmed = 0usize;
         let mut freed_bytes: u64 = 0;
         for pid in safe_pids {
+            // SAFETY: Opens each filtered child PID, trims its working set, reads before/after
+            // counters via `read_working_set_bytes`, and closes the temporary handle.
             unsafe {
                 let proc_h = OpenProcess(
                     PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -603,6 +649,7 @@ mod win {
         }
         let op_w = super::to_wide_str("open");
         let file_w = super::to_wide_os(path.as_os_str());
+        // SAFETY: `op_w` and `file_w` are null-terminated UTF-16 buffers valid for `ShellExecuteW`.
         let res = unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -626,9 +673,12 @@ mod win {
         if !path.exists() {
             return Err("File does not exist".into());
         }
+        // SAFETY: Initializes STA COM on the current thread; `ComInitGuard` balances with `CoUninitialize`.
         let hr_init = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
         let _com_guard = ComInitGuard(hr_init >= 0);
         let path_w = super::to_wide_os(path.as_os_str());
+        // SAFETY: `path_w` is null-terminated UTF-16; any non-null PIDL from `ILCreateFromPathW`
+        // is freed via `ILFree` immediately after `SHOpenFolderAndSelectItems`.
         unsafe {
             let pidl = ILCreateFromPathW(path_w.as_ptr());
             if !pidl.is_null() {
@@ -864,5 +914,36 @@ mod tests {
         assert_eq!(win::BELOW_NORMAL_PRIORITY_CLASS, WIN_BELOW_NORMAL.0);
         assert_eq!(win::NORMAL_PRIORITY_CLASS, WIN_NORMAL.0);
         assert_eq!(win::PROCESS_SET_INFORMATION, WIN_SET_INFO.0);
+    }
+
+    #[test]
+    fn cpu_limiter_excludes_host_pid_and_orphan_sweeper_short_circuits_empty_dir() {
+        let host = std::process::id();
+        assert!(!is_cpu_limiter_eligible_pid(0, host));
+        assert!(!is_cpu_limiter_eligible_pid(host, host));
+        assert!(is_cpu_limiter_eligible_pid(
+            host.wrapping_add(1).max(1),
+            host
+        ));
+
+        #[cfg(target_os = "windows")]
+        {
+            let mut limiter = CpuLimiter::new();
+            assert_eq!(limiter.assigned_count(), 0);
+            limiter.assign_pid(host);
+            assert_eq!(limiter.assigned_count(), 0);
+            limiter.assign_pids(&[0, host]);
+            assert_eq!(limiter.assigned_count(), 0);
+        }
+
+        // Empty temp subdir produces zero private profile candidates (short-circuit path).
+        let probe =
+            std::env::temp_dir().join(format!("aether-sweep-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&probe).unwrap();
+        assert!(collect_private_profile_candidates(&probe).is_empty());
+        let child = probe.join(format_private_profile_dir_name(99999, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&child).unwrap();
+        assert_eq!(collect_private_profile_candidates(&probe).len(), 1);
+        let _ = std::fs::remove_dir_all(&probe);
     }
 }

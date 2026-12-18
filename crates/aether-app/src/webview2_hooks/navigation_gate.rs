@@ -6,6 +6,7 @@ use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
 use aether_core::models::INTERNAL_ERROR_URL;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
@@ -141,6 +142,8 @@ mod oauth_popups {
         let Some(entry) = pending else {
             return false;
         };
+        // SAFETY: `entry.args` and `entry.deferral` are valid WebView2 COM objects captured
+        // on the UI STA thread, and `complete_oauth_popup` is invoked on the same UI STA thread.
         unsafe {
             let mut attached = false;
             if let Some(core) = core_webview {
@@ -168,6 +171,7 @@ mod oauth_popups {
             })
             .unwrap_or_default();
         for entry in cancelled {
+            // SAFETY: Cancels deferred WebView2 popup requests on the UI STA thread that owns them.
             unsafe {
                 let _ = entry.args.SetHandled(true);
                 let _ = entry.deferral.Complete();
@@ -300,9 +304,9 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Wraps per-site Shield cosmetic/scriptlet delta JS with host verification and a per-window
-/// deduplication key so `AddScriptToExecuteOnDocumentCreated` and `DOMContentLoaded` /
-/// `SourceChanged` fallback never double-inject on the same document.
+/// Wraps per-site Shield cosmetic/scriptlet delta JS with host verification and a
+/// closure-private `WeakMap` + `Symbol` guard so zero `window.__aether*` page-visible globals
+/// are ever created (preserving the anti-fingerprinting guarantee).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
     if site_js.trim().is_empty() {
@@ -318,8 +322,50 @@ pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
     let host_json = serde_json::to_string(&host).unwrap_or_else(|_| "\"\"".into());
     let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
     format!(
-        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const k = {key_json}; if (window.__aetherSiteDeltaKey === k) return; window.__aetherSiteDeltaKey = k; {site_js} }} catch (_) {{}} }})();"
+        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const doc = document; if (!doc) return; const seen = new WeakMap(); const tag = Symbol({key_json}); if (seen.get(doc) === tag) return; seen.set(doc, tag); {site_js} }} catch (_) {{}} }})();"
     )
+}
+
+/// Tracks the last `(normalized_url, nav_generation, shield_generation)` evaluated for a tab so
+/// `site_cosmetic_delta_script()` runs at most ONCE per navigation across `NavigationStarting`,
+/// `SourceChanged`, and `DOMContentLoaded` (while still re-running on SPA URL transitions,
+/// reloads, or Shield cosmetic generation changes).
+#[derive(Debug, Default)]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) struct SiteDeltaTracker {
+    nav_generation: u64,
+    last_injected: Option<(String, u64, u64)>,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+impl SiteDeltaTracker {
+    fn normalize_url(url: &str) -> String {
+        url.split('#').next().unwrap_or(url).trim().to_string()
+    }
+
+    pub(crate) fn begin_navigation(&mut self, url: &str, shield_generation: u64) -> u64 {
+        self.nav_generation = self.nav_generation.wrapping_add(1);
+        let norm = Self::normalize_url(url);
+        self.last_injected = Some((norm, self.nav_generation, shield_generation));
+        self.nav_generation
+    }
+
+    pub(crate) fn should_inject_for_event(&mut self, url: &str, shield_generation: u64) -> bool {
+        let norm = Self::normalize_url(url);
+        if norm.is_empty() {
+            return false;
+        }
+        if let Some((ref last_url, last_nav_gen, last_shield_gen)) = self.last_injected {
+            if last_nav_gen == self.nav_generation
+                && last_shield_gen == shield_generation
+                && last_url == &norm
+            {
+                return false;
+            }
+        }
+        self.last_injected = Some((norm, self.nav_generation, shield_generation));
+        true
+    }
 }
 
 /// Decides how `NewWindowRequested` should route a popup/new-window request.
@@ -366,6 +412,10 @@ pub(crate) fn decide_new_window_policy(
     }
 }
 
+/// Attaches navigation, source-change, DOM-content-loaded, and new-window handlers to a tab WebView2.
+///
+/// # Safety
+/// Must be called on the UI STA thread owning `core` while `core` is a valid initialized `ICoreWebView2`.
 #[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn attach_navigation_handlers(
@@ -380,6 +430,7 @@ pub(super) unsafe fn attach_navigation_handlers(
     boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     current_top_url: Arc<Mutex<String>>,
     pending_main_nav: Arc<Mutex<super::resource_filter::PendingMainFrameNav>>,
+    main_nav_active: Arc<AtomicBool>,
     https_loop_guard: Arc<Mutex<super::resource_filter::HttpsUpgradeLoopGuard>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
@@ -406,6 +457,8 @@ pub(super) unsafe fn attach_navigation_handlers(
     register_tab_workspace_id(tab_id, &workspace_id);
     let pending_nav: Arc<Mutex<(u64, String)>> = Arc::new(Mutex::new((0, String::new())));
     let local_file_slot = get_or_create_local_file_slot(tab_id, allowed_user_local_file);
+    let site_delta_tracker: Arc<Mutex<SiteDeltaTracker>> =
+        Arc::new(Mutex::new(SiteDeltaTracker::default()));
 
     // NavigationStarting
     {
@@ -422,6 +475,8 @@ pub(super) unsafe fn attach_navigation_handlers(
         let top_url_nav = current_top_url.clone();
         let pending_nav_start = pending_nav.clone();
         let pending_main_start = pending_main_nav.clone();
+        let main_nav_active_start = main_nav_active.clone();
+        let delta_tracker_nav = site_delta_tracker.clone();
         let https_guard = https_loop_guard;
         let nav_script_state = Arc::new(Mutex::new(NavScriptState::default()));
 
@@ -456,6 +511,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                     std::time::Instant::now(),
                 );
             }
+            main_nav_active_start.store(true, Ordering::Release);
 
             // Allow ONLY user-initiated safe local file:// URL (and #fragment / reloads on that same file);
             // explicitly disallow any other file: URI rather than falling through to is_url_allowed.
@@ -503,23 +559,18 @@ pub(super) unsafe fn attach_navigation_handlers(
                                     && clean
                                         .get(..8)
                                         .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-                                if upgraded_https {
-                                    let allow_upgrade = https_guard
+                                let allow_upgrade = if upgraded_https {
+                                    https_guard
                                         .lock()
                                         .map(|mut hg| {
                                             hg.allow_upgrade_at(&uri, std::time::Instant::now())
                                         })
-                                        .unwrap_or(true);
-                                    if !allow_upgrade {
-                                        // Loop breaker triggered: let original http:// load without upgrading back to https://.
-                                        let site_js = g.site_cosmetic_delta_script(&uri);
-                                        return NavOutcome::Allow {
-                                            is_http: true,
-                                            site_js,
-                                        };
-                                    }
-                                }
-                                if (stripped > 0 || upgraded_https)
+                                        .unwrap_or(true)
+                                } else {
+                                    true
+                                };
+                                if allow_upgrade
+                                    && (stripped > 0 || upgraded_https)
                                     && clean != uri
                                     && clean != "about:blank"
                                 {
@@ -543,9 +594,17 @@ pub(super) unsafe fn attach_navigation_handlers(
             match outcome {
                 NavOutcome::Disallow => {
                     let _ = args.SetCancel(true);
+                    if let Ok(mut pending_main) = pending_main_start.lock() {
+                        pending_main.clear();
+                    }
+                    main_nav_active_start.store(false, Ordering::Release);
                 }
                 NavOutcome::Threat { kind, rule } => {
                     let _ = args.SetCancel(true);
+                    if let Ok(mut pending_main) = pending_main_start.lock() {
+                        pending_main.clear();
+                    }
+                    main_nav_active_start.store(false, Ordering::Release);
                     let _ = proxy_nav.send_event(UserEvent::ShieldBlockedRequest {
                         tab_id: tab_id_nav.clone(),
                         url: uri.clone(),
@@ -554,7 +613,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                         rule_matched: rule.unwrap_or_else(|| "aether:safe-browsing".to_string()),
                         timestamp: aether_core::models::now_millis(),
                     });
-                    let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                    super::resource_filter::emit_shield_stats_changed_coalesced(&proxy_nav);
                     let _ = proxy_nav.send_event(UserEvent::TabNavigationError {
                         tab_id: tab_id_nav.clone(),
                         url: uri,
@@ -567,8 +626,9 @@ pub(super) unsafe fn attach_navigation_handlers(
                     if let Ok(mut pending_main) = pending_main_start.lock() {
                         pending_main.start_navigation(&clean_url, true, std::time::Instant::now());
                     }
+                    main_nav_active_start.store(true, Ordering::Release);
                     let _ = sender.Navigate(&HSTRING::from(clean_url));
-                    let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                    super::resource_filter::emit_shield_stats_changed_coalesced(&proxy_nav);
                 }
                 NavOutcome::Allow { is_http, site_js } => {
                     if !is_file_scheme_uri(&uri) {
@@ -579,6 +639,11 @@ pub(super) unsafe fn attach_navigation_handlers(
                     if is_http {
                         if let Ok(mut top) = top_url_nav.lock() {
                             *top = uri.clone();
+                        }
+                        let shield_gen =
+                            super::resource_filter::current_shield_cosmetic_generation();
+                        if let Ok(mut tracker) = delta_tracker_nav.lock() {
+                            tracker.begin_navigation(&uri, shield_gen);
                         }
                         let (my_gen, old_id) = nav_script_state
                             .lock()
@@ -642,6 +707,7 @@ pub(super) unsafe fn attach_navigation_handlers(
         let top_url_nc = current_top_url.clone();
         let pending_nav_done = pending_nav;
         let pending_main_done = pending_main_nav;
+        let main_nav_active_done = main_nav_active;
         let pending_scroll = Arc::new(Mutex::new(initial_scroll_y.filter(|&y| y > 0)));
         let nav_completed_handler = NavigationCompletedEventHandler::create(Box::new(
             move |sender, args| {
@@ -674,6 +740,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 if let Ok(mut pending_main) = pending_main_done.lock() {
                     pending_main.clear();
                 }
+                main_nav_active_done.store(false, Ordering::Release);
                 if is_success.as_bool() {
                     let completed_url = if !pending_url.is_empty() {
                         pending_url
@@ -750,6 +817,7 @@ pub(super) unsafe fn attach_navigation_handlers(
         let top_url_src = current_top_url;
         let tab_id_src = tab_id.to_string();
         let proxy_src = proxy.clone();
+        let delta_tracker_src = site_delta_tracker.clone();
         let src_handler = SourceChangedEventHandler::create(Box::new(move |sender, _args| {
             let Some(sender) = sender else {
                 return Ok(());
@@ -780,13 +848,20 @@ pub(super) unsafe fn attach_navigation_handlers(
                             url: current_url.clone(),
                         });
                     }
-                    let site_js = shield_src
-                        .read()
-                        .map(|g| g.site_cosmetic_delta_script(&current_url))
-                        .unwrap_or_default();
-                    let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
-                    if !wrapped_js.is_empty() {
-                        let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
+                    let shield_gen = super::resource_filter::current_shield_cosmetic_generation();
+                    let should_inject = delta_tracker_src
+                        .lock()
+                        .map(|mut t| t.should_inject_for_event(&current_url, shield_gen))
+                        .unwrap_or(false);
+                    if should_inject {
+                        let site_js = shield_src
+                            .read()
+                            .map(|g| g.site_cosmetic_delta_script(&current_url))
+                            .unwrap_or_default();
+                        let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
+                        if !wrapped_js.is_empty() {
+                            let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
+                        }
                     }
                 }
             }
@@ -796,10 +871,11 @@ pub(super) unsafe fn attach_navigation_handlers(
         let _ = core.add_SourceChanged(&src_handler, &mut token);
     }
 
-    // DOMContentLoaded (site cosmetics + Site Boost CSS)
+    // DOMContentLoaded (site cosmetics fallback + Site Boost CSS)
     if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
         let shield_dom = shield.clone();
         let boosts_dom = boost_css_map;
+        let delta_tracker_dom = site_delta_tracker;
         let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |sender, _args| {
             let Some(sender) = sender else {
                 return Ok(());
@@ -808,11 +884,27 @@ pub(super) unsafe fn attach_navigation_handlers(
             if sender.Source(&mut src_raw).is_ok() {
                 let current_url = take_pwstr(src_raw);
                 if !current_url.is_empty() {
-                    if let Ok(guard) = shield_dom.read() {
-                        let site_js = guard.site_cosmetic_delta_script(&current_url);
-                        let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
-                        if !wrapped_js.is_empty() {
-                            let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
+                    let is_http = current_url
+                        .get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                        || current_url
+                            .get(..8)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+                    if is_http {
+                        let shield_gen =
+                            super::resource_filter::current_shield_cosmetic_generation();
+                        let should_inject = delta_tracker_dom
+                            .lock()
+                            .map(|mut t| t.should_inject_for_event(&current_url, shield_gen))
+                            .unwrap_or(false);
+                        if should_inject {
+                            if let Ok(guard) = shield_dom.read() {
+                                let site_js = guard.site_cosmetic_delta_script(&current_url);
+                                let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
+                                if !wrapped_js.is_empty() {
+                                    let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
+                                }
+                            }
                         }
                     }
                     if let Ok(parsed) = url::Url::parse(&current_url) {
@@ -878,7 +970,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                         rule_matched: t.rule.unwrap_or_else(|| "aether:safe-browsing".to_string()),
                         timestamp: aether_core::models::now_millis(),
                     });
-                    let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
+                    super::resource_filter::emit_shield_stats_changed_coalesced(&proxy_nw);
                     return Ok(());
                 }
 
@@ -899,7 +991,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                         .unwrap_or(false);
                     if block_popup {
                         let _ = args.SetHandled(true);
-                        let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
+                        super::resource_filter::emit_shield_stats_changed_coalesced(&proxy_nw);
                         return Ok(());
                     }
                 }
@@ -1087,17 +1179,44 @@ mod tests {
     }
 
     #[test]
-    fn wrap_site_delta_script_guards_host_and_deduplicates_window() {
+    fn wrap_site_delta_script_guards_host_with_zero_page_visible_globals() {
         assert!(wrap_site_delta_script("https://example.com", "   ").is_empty());
         let wrapped =
             wrap_site_delta_script("https://WWW.Example.com/watch?v=1", "console.log(1);");
         assert!(wrapped.contains("if (h !== \"www.example.com\") return;"));
-        assert!(wrapped.contains("if (window.__aetherSiteDeltaKey === k) return;"));
-        assert!(wrapped.contains("window.__aetherSiteDeltaKey = k;"));
+        assert!(wrapped.contains("new WeakMap()"));
+        assert!(wrapped.contains("Symbol("));
         assert!(wrapped.contains("console.log(1);"));
+        assert!(!wrapped.contains("window.__aether"));
+        assert!(!wrapped.contains("__aetherSiteDeltaKey"));
+        assert!(!wrapped.contains("__aether"));
 
         let same_again = wrap_site_delta_script("https://www.example.com/other", "console.log(1);");
         assert_eq!(wrapped, same_again);
+    }
+
+    #[test]
+    fn site_delta_tracker_deduplicates_across_nav_source_and_dom_ready() {
+        let mut tracker = SiteDeltaTracker::default();
+        let gen1 = tracker.begin_navigation("https://www.youtube.com/watch?v=1", 1);
+        assert_eq!(gen1, 1);
+
+        // SourceChanged and DOMContentLoaded for the same navigation & generation skip injection.
+        assert!(!tracker.should_inject_for_event("https://www.youtube.com/watch?v=1", 1));
+        assert!(!tracker.should_inject_for_event("https://www.youtube.com/watch?v=1#t=30", 1));
+
+        // SPA URL transition triggers a single injection for the new URL, then deduplicates.
+        assert!(tracker.should_inject_for_event("https://www.youtube.com/watch?v=2", 1));
+        assert!(!tracker.should_inject_for_event("https://www.youtube.com/watch?v=2", 1));
+
+        // Shield cosmetic config generation bump triggers a fresh injection once.
+        assert!(tracker.should_inject_for_event("https://www.youtube.com/watch?v=2", 2));
+        assert!(!tracker.should_inject_for_event("https://www.youtube.com/watch?v=2", 2));
+
+        // Reload / new NavigationStarting bumps nav generation and deduplicates follow-up events.
+        let gen2 = tracker.begin_navigation("https://www.youtube.com/watch?v=2", 2);
+        assert_eq!(gen2, 2);
+        assert!(!tracker.should_inject_for_event("https://www.youtube.com/watch?v=2", 2));
     }
 
     #[test]

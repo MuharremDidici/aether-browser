@@ -276,6 +276,7 @@ mod imp {
     /// Reads the exact byte payload from an `IStream` using `IStream::Stat().cbSize`
     /// (prevents trailing uninitialized `GlobalSize` padding bytes in PNG/JPEG captures).
     fn read_exact_istream_bytes(stream: &IStream) -> Vec<u8> {
+        // SAFETY: `stream` is a live HGLOBAL-backed COM `IStream` returned by WebView2 `CapturePreview`.
         unsafe {
             let mut stat = STATSTG::default();
             let exact_len = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
@@ -305,6 +306,7 @@ mod imp {
 
     /// Triggers V8/Blink garbage collection on a WebView2 instance via CDP `HeapProfiler.collectGarbage`.
     pub fn collect_garbage_cdp<W: AsWebViewRef + ?Sized>(webview: &W) -> bool {
+        // SAFETY: Invokes a CDP method on `webview`'s live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return false;
@@ -322,6 +324,7 @@ mod imp {
         download_kbps: u64,
         upload_kbps: u64,
     ) -> bool {
+        // SAFETY: Invokes CDP `Network.*` methods on `webview`'s live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return false;
@@ -384,6 +387,7 @@ mod imp {
             }
             return false;
         };
+        // SAFETY: Invokes CDP `Storage.clearDataForOrigin` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
@@ -431,6 +435,7 @@ mod imp {
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(callback)));
+        // SAFETY: Invokes CDP `Page.captureScreenshot` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
@@ -488,6 +493,7 @@ mod imp {
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(callback)));
+        // SAFETY: Executes scroll-offset script and CDP `Page.captureScreenshot` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
@@ -608,6 +614,7 @@ mod imp {
 })()"#
         };
 
+        // SAFETY: Executes DOM text-extraction script on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
@@ -688,6 +695,7 @@ mod imp {
             }
         };
 
+        // SAFETY: Invokes `ICoreWebView2_7::PrintToPdf` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
@@ -806,6 +814,7 @@ mod imp {
     ) {
         let script = build_find_in_page_script(query, forward, match_case, find_next);
 
+        // SAFETY: Runs find-in-page script on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 let script_h = HSTRING::from(script);
@@ -867,6 +876,7 @@ mod imp {
             }
         };
 
+        // SAFETY: Allocates an HGLOBAL-backed `IStream` and invokes `ICoreWebView2::CapturePreview` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
@@ -1030,6 +1040,7 @@ mod imp {
   return { title, byline, siteName, blocks, fallbackText };
 })()"#;
 
+        // SAFETY: Runs reader-mode DOM extraction script on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {

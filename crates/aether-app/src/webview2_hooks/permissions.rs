@@ -231,6 +231,8 @@ mod imp {
             permission: entry.permission,
             is_private: entry.is_private,
         };
+        // SAFETY: `entry` holds live WebView2 permission/external-URI deferral COM objects
+        // resolved on the UI STA thread that created them.
         unsafe {
             match entry.target {
                 PendingPermissionTarget::Permission(args) => {
@@ -269,6 +271,7 @@ mod imp {
             .unwrap_or_default();
 
         for entry in cancelled {
+            // SAFETY: Denies and completes deferred WebView2 permission objects on the UI STA thread.
             unsafe {
                 match entry.target {
                     PendingPermissionTarget::Permission(args) => {
@@ -323,6 +326,8 @@ mod imp {
         permissions_store: PermissionsStore,
         is_private: bool,
     ) {
+        // SAFETY: Registers WebView2 permission and external-URI COM event handlers on the UI
+        // STA thread owning `webview`'s live `ICoreWebView2`.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return;

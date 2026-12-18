@@ -212,6 +212,7 @@ pub fn clear_server_certificate_error_actions<W: super::AsWebViewRef + ?Sized>(w
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_14;
     use windows::core::Interface;
 
+    // SAFETY: Clears cached TLS certificate actions on a live `ICoreWebView2_14` on the UI STA thread.
     unsafe {
         if let Some(core) = webview.wv_core() {
             if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
@@ -385,6 +386,10 @@ pub(crate) fn parse_cdp_visible_security_state(json_raw: &str) -> Option<Certifi
     })
 }
 
+/// Attaches TLS certificate error and CDP security-state handlers to a tab WebView2.
+///
+/// # Safety
+/// Caller must invoke on the UI STA thread owning `core` while `core` is a valid `ICoreWebView2`.
 #[cfg(target_os = "windows")]
 pub(super) unsafe fn attach_certificate_handlers(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,

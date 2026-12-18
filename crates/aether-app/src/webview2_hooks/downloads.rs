@@ -202,6 +202,7 @@ mod imp {
     pub fn pause_download(id: &str) -> bool {
         let op = DOWNLOAD_OPS.with(|map| map.borrow().get(id).cloned());
         if let Some(op) = op {
+            // SAFETY: `op` is a live `ICoreWebView2DownloadOperation` stored thread-locally on the UI STA thread.
             unsafe { op.Pause().is_ok() }
         } else {
             false
@@ -211,6 +212,7 @@ mod imp {
     pub fn resume_download(id: &str) -> bool {
         let op = DOWNLOAD_OPS.with(|map| map.borrow().get(id).cloned());
         if let Some(op) = op {
+            // SAFETY: `op` is a live `ICoreWebView2DownloadOperation` stored thread-locally on the UI STA thread.
             unsafe { op.Resume().is_ok() }
         } else {
             false
@@ -220,6 +222,7 @@ mod imp {
     pub fn cancel_download(id: &str) -> bool {
         let op = DOWNLOAD_OPS.with(|map| map.borrow_mut().remove(id));
         if let Some(op) = op {
+            // SAFETY: `op` is a live `ICoreWebView2DownloadOperation` stored thread-locally on the UI STA thread.
             unsafe { op.Cancel().is_ok() }
         } else {
             false
@@ -231,6 +234,7 @@ mod imp {
             let ops: Vec<ICoreWebView2DownloadOperation> =
                 map.borrow_mut().drain().map(|(_, op)| op).collect();
             for op in ops {
+                // SAFETY: Cancels a live thread-local `ICoreWebView2DownloadOperation` on the UI STA thread.
                 unsafe {
                     let _ = op.Cancel();
                 }
@@ -240,6 +244,7 @@ mod imp {
             let pending: Vec<PendingSaveAsDownload> =
                 map.borrow_mut().drain().map(|(_, p)| p).collect();
             for p in pending {
+                // SAFETY: Cancels and completes a deferred Save-As download COM object on the UI STA thread.
                 unsafe {
                     let _ = p.args.SetCancel(true);
                     if let Some(def) = p.deferral {
@@ -261,6 +266,8 @@ mod imp {
         initial_dir: Option<&str>,
         owner_hwnd_raw: Option<isize>,
     ) -> Option<String> {
+        // SAFETY: Initializes STA COM on the caller thread, creates and displays `IFileOpenDialog`,
+        // frees the `CoTaskMemAlloc`-allocated display name, and balances `CoUninitialize`.
         unsafe {
             let coinit_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let should_uninit = coinit_hr.is_ok();
@@ -318,6 +325,7 @@ mod imp {
 
     impl ComStaGuard {
         fn enter() -> Self {
+            // SAFETY: Initializes STA COM on the worker thread; `Drop` balances with `CoUninitialize`.
             let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             Self(hr.is_ok())
         }
@@ -326,6 +334,7 @@ mod imp {
     impl Drop for ComStaGuard {
         fn drop(&mut self) {
             if self.0 {
+                // SAFETY: Matches the successful `CoInitializeEx` call in `ComStaGuard::enter`.
                 unsafe {
                     CoUninitialize();
                 }
@@ -360,6 +369,7 @@ mod imp {
             ..Default::default()
         };
 
+        // SAFETY: `ofn` holds valid null-terminated UTF-16 buffers pinned for the modal dialog call.
         let ok = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
         if !ok {
             return None;
@@ -376,6 +386,10 @@ mod imp {
         }
     }
 
+    /// Attaches the WebView2 `DownloadStarting` handler to `core`.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `core` and `controller`.
     pub(in crate::webview2_hooks) unsafe fn attach_download_handler(
         core: &ICoreWebView2,
         controller: ICoreWebView2Controller,
@@ -475,6 +489,7 @@ mod imp {
                             let _com_guard = ComStaGuard::enter();
                             let owner_hwnd = if owner_hwnd_raw != 0 {
                                 let candidate = HWND(owner_hwnd_raw as *mut core::ffi::c_void);
+                                // SAFETY: `IsWindow` safely validates whether a raw HWND handle is still live.
                                 if unsafe { !IsWindow(Some(candidate)).as_bool() } {
                                     let _ =
                                         proxy_thread.send_event(UserEvent::DownloadSaveAsChosen {
@@ -519,6 +534,7 @@ mod imp {
         let Some(pending) = PENDING_SAVE_AS.with(|m| m.borrow_mut().remove(request_id)) else {
             return;
         };
+        // SAFETY: Completes a deferred WebView2 `DownloadStarting` COM object on the UI STA thread.
         unsafe {
             if let Some(chosen_path) = chosen {
                 if let Some(parent) = chosen_path.parent() {
@@ -550,6 +566,10 @@ mod imp {
         }
     }
 
+    /// Subscribes to progress/state events on a live download operation.
+    ///
+    /// # Safety
+    /// Must be called on the UI STA thread owning `op`.
     #[allow(clippy::too_many_arguments)]
     unsafe fn start_tracked_download(
         op: &ICoreWebView2DownloadOperation,
@@ -761,7 +781,7 @@ mod imp {
 pub(super) use imp::attach_download_handler;
 pub use imp::{
     cancel_all_downloads, cancel_download, complete_save_as_download, pause_download,
-    pick_folder_dialog, pick_folder_dialog_with_owner, resume_download,
+    pick_folder_dialog_with_owner, resume_download,
 };
 
 #[cfg(test)]

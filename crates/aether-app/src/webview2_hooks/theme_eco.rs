@@ -31,6 +31,7 @@ pub fn detect_primary_monitor_refresh_hz() -> u32 {
                 dmSize: std::mem::size_of::<DEVMODEW>() as u16,
                 ..Default::default()
             };
+            // SAFETY: `devmode.dmSize` is initialized to `size_of::<DEVMODEW>()` for `EnumDisplaySettingsW`.
             let ok = unsafe {
                 EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut devmode).as_bool()
             };
@@ -515,6 +516,7 @@ mod imp {
             build_background_eco_throttle_script(is_background, suspend_audioless_media, max_fps);
         let _ = webview.wv_eval(&script);
 
+        // SAFETY: Updates per-tab document-created Eco throttle script on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return;
@@ -565,6 +567,7 @@ mod imp {
         tab_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
+        // SAFETY: Invokes `ICoreWebView2_3::TrySuspend` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
@@ -591,6 +594,7 @@ mod imp {
     }
 
     pub fn resume_webview<W: AsWebViewRef + ?Sized>(webview: &W) {
+        // SAFETY: Invokes `ICoreWebView2_3::Resume` on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
@@ -603,6 +607,7 @@ mod imp {
     /// Sets WebView2 memory usage target level (`ICoreWebView2_19::SetMemoryUsageTargetLevel`).
     /// Returns `true` if applied, or `false` cleanly on older WebView2 runtimes.
     pub fn set_memory_usage_target_low<W: AsWebViewRef + ?Sized>(webview: &W, low: bool) -> bool {
+        // SAFETY: Updates memory usage target on a live `ICoreWebView2_19` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 return false;
@@ -707,6 +712,7 @@ mod imp {
         .to_string();
         type MediaFinishSlot = Arc<Mutex<Option<(String, String, EventLoopProxy<UserEvent>)>>>;
         let finish_slot: MediaFinishSlot = Arc::new(Mutex::new(Some((tab_id, ipc_id, proxy))));
+        // SAFETY: Invokes CDP `Runtime.evaluate` for media/PiP control on a live `ICoreWebView2` on the UI STA thread.
         unsafe {
             let Some(core) = webview.wv_core() else {
                 if let Some((_, id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
@@ -781,6 +787,7 @@ mod imp {
             "dark" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
             _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
         };
+        // SAFETY: Sets `PreferredColorScheme` on the live `ICoreWebView2Profile` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
@@ -800,6 +807,7 @@ mod imp {
         block_third_party_cookies: bool,
         strict: bool,
     ) {
+        // SAFETY: Sets `PreferredTrackingPreventionLevel` on a live `ICoreWebView2Profile3` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
@@ -832,6 +840,7 @@ mod imp {
     }
 
     pub fn set_webview_muted<W: AsWebViewRef + ?Sized>(webview: &W, muted: bool) {
+        // SAFETY: Toggles audio mute on a live `ICoreWebView2_8` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
@@ -843,6 +852,7 @@ mod imp {
 
     pub fn set_zoom_factor<W: AsWebViewRef + ?Sized>(webview: &W, factor: f64) {
         if let Some(ctrl) = webview.wv_controller() {
+            // SAFETY: Updates zoom factor on a live `ICoreWebView2Controller` on the UI STA thread.
             unsafe {
                 let _ = ctrl.SetZoomFactor(factor);
             }
@@ -858,6 +868,7 @@ mod imp {
             "mobile-ios" => "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
             _ => return,
         };
+        // SAFETY: Updates User-Agent on a live `ICoreWebView2Settings2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(settings) = core.Settings() {
@@ -880,6 +891,7 @@ mod imp {
         F: FnOnce(bool) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(on_done)));
+        // SAFETY: Invokes `ICoreWebView2Profile2::ClearBrowsingDataAll` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
@@ -953,6 +965,7 @@ mod imp {
         }
         let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(bits);
         let cb_slot = Arc::new(Mutex::new(Some(on_done)));
+        // SAFETY: Invokes granular `ClearBrowsingData*` on a live `ICoreWebView2Profile2` on the UI STA thread.
         unsafe {
             if let Some(core) = webview.wv_core() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
@@ -1081,7 +1094,7 @@ pub use imp::{
     clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
     clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
     set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
-    suspend_webview, update_tracking_prevention, update_tracking_prevention_with_strict,
+    suspend_webview, update_tracking_prevention_with_strict,
 };
 
 #[cfg(test)]
