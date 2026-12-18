@@ -23,10 +23,10 @@ pub use compositor::{
 };
 pub use hit_test::{
     hit_test_frameless_window, hit_test_resize_border, hit_test_shell, hit_test_shell_logical,
-    HitTestResult, ResizeEdge,
+    hit_test_split_pane_n, HitTestResult, ResizeEdge,
 };
 pub use layout::{
-    ChromeStyle, InteractiveKind, InteractiveRegion, ShellLayout, ShellLayoutConfig, ShellRect,
-    WindowControlRects,
+    compute_split_bounds_n, ChromeStyle, InteractiveKind, InteractiveRegion, ShellLayout,
+    ShellLayoutConfig, ShellRect, SplitBoundsN, WindowControlRects,
 };
 pub use theme::{PrivateOverride, Rgba8, ShellThemeTokens, ThemeModifiers, ThemePreset};

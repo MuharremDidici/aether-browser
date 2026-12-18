@@ -1,6 +1,22 @@
 use serde::{Deserialize, Serialize};
 
-use super::{BrowserSettings, ShieldStats, SiteSecurityInfo};
+use super::{default_true, BrowserSettings, ShieldStats, SiteSecurityInfo};
+
+fn default_pin_tier() -> String {
+    "none".into()
+}
+
+fn default_route_mode() -> String {
+    "direct".into()
+}
+
+fn default_external_agent_policy() -> String {
+    "read-only".into()
+}
+
+fn default_half_ratio() -> f64 {
+    0.5
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +56,14 @@ pub struct Tab {
     pub is_pip: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_url: Option<String>,
+    #[serde(default = "default_pin_tier")]
+    pub pin_tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub essential_container_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub last_touched_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +95,149 @@ pub struct ClosedTabEntry {
     pub closed_at: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFolderConfig {
+    pub source_type: String,
+    pub feed_url: String,
+    #[serde(default = "default_live_poll_interval")]
+    pub poll_interval_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    #[serde(default)]
+    pub last_polled_at: u64,
+    #[serde(default = "default_live_max_items")]
+    pub max_items: usize,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_live_poll_interval() -> u64 {
+    300
+}
+
+fn default_live_max_items() -> usize {
+    25
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFolderItem {
+    pub id: String,
+    pub folder_id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub published_at: u64,
+    #[serde(default)]
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabFolder {
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub order: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_config: Option<LiveFolderConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceRouteMatchType {
+    #[default]
+    Domain,
+    Glob,
+    Regex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpaceRouteBehavior {
+    #[default]
+    SwitchAndOpen,
+    OpenInBackground,
+    Ask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceRoutingRule {
+    pub id: String,
+    pub target_workspace_id: String,
+    #[serde(default)]
+    pub match_type: SpaceRouteMatchType,
+    pub pattern: String,
+    #[serde(default)]
+    pub behavior: SpaceRouteBehavior,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SplitLayoutPreset {
+    #[default]
+    Cols2,
+    Rows2,
+    Cols3,
+    Rows3,
+    MainLeft3,
+    MainTop3,
+    Grid4,
+}
+
+impl SplitLayoutPreset {
+    /// Returns the number of visible panes required by this split preset (`2..=4`).
+    pub const fn pane_count(self) -> usize {
+        match self {
+            Self::Cols2 | Self::Rows2 => 2,
+            Self::Cols3 | Self::Rows3 | Self::MainLeft3 | Self::MainTop3 => 3,
+            Self::Grid4 => 4,
+        }
+    }
+
+    /// Parses a preset string (`"cols-2"`, `"rows-2"`, `"cols-3"`, `"rows-3"`,
+    /// `"main-left-3"`, `"main-top-3"`, `"grid-4"`), defaulting to `Cols2`.
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rows-2" | "rows2" => Self::Rows2,
+            "cols-3" | "cols3" => Self::Cols3,
+            "rows-3" | "rows3" => Self::Rows3,
+            "main-left-3" | "mainleft3" => Self::MainLeft3,
+            "main-top-3" | "maintop3" => Self::MainTop3,
+            "grid-4" | "grid4" => Self::Grid4,
+            _ => Self::Cols2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPaneSlot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabGroup {
@@ -96,6 +263,18 @@ pub struct Workspace {
     pub theme_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_override: Option<String>,
+    #[serde(default = "default_route_mode")]
+    pub route_mode: String,
+    #[serde(default)]
+    pub locked_by_biometric: bool,
+    #[serde(default)]
+    pub biometric_auto_lock_minutes: u32,
+    #[serde(default)]
+    pub biometric_lock_on_blur: bool,
+    #[serde(default = "default_external_agent_policy")]
+    pub external_agent_policy: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing_rules: Vec<SpaceRoutingRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +293,18 @@ pub struct WorkspaceUpdate {
     pub theme_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by_biometric: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biometric_auto_lock_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biometric_lock_on_blur: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_rules: Option<Vec<SpaceRoutingRule>>,
 }
 
 pub fn default_workspaces() -> Vec<Workspace> {
@@ -128,6 +319,12 @@ pub fn default_workspaces() -> Vec<Workspace> {
             strict_isolation: false,
             theme_override: None,
             accent_override: None,
+            route_mode: default_route_mode(),
+            locked_by_biometric: false,
+            biometric_auto_lock_minutes: 0,
+            biometric_lock_on_blur: false,
+            external_agent_policy: default_external_agent_policy(),
+            routing_rules: Vec::new(),
         },
         Workspace {
             id: "ws-work".into(),
@@ -139,6 +336,12 @@ pub fn default_workspaces() -> Vec<Workspace> {
             strict_isolation: false,
             theme_override: None,
             accent_override: None,
+            route_mode: default_route_mode(),
+            locked_by_biometric: false,
+            biometric_auto_lock_minutes: 0,
+            biometric_lock_on_blur: false,
+            external_agent_policy: default_external_agent_policy(),
+            routing_rules: Vec::new(),
         },
         Workspace {
             id: "ws-research".into(),
@@ -150,6 +353,12 @@ pub fn default_workspaces() -> Vec<Workspace> {
             strict_isolation: false,
             theme_override: None,
             accent_override: None,
+            route_mode: default_route_mode(),
+            locked_by_biometric: false,
+            biometric_auto_lock_minutes: 0,
+            biometric_lock_on_blur: false,
+            external_agent_policy: default_external_agent_policy(),
+            routing_rules: Vec::new(),
         },
         Workspace {
             id: "ws-private".into(),
@@ -161,6 +370,12 @@ pub fn default_workspaces() -> Vec<Workspace> {
             strict_isolation: false,
             theme_override: None,
             accent_override: None,
+            route_mode: default_route_mode(),
+            locked_by_biometric: false,
+            biometric_auto_lock_minutes: 0,
+            biometric_lock_on_blur: false,
+            external_agent_policy: "blocked".into(),
+            routing_rules: Vec::new(),
         },
     ]
 }
@@ -173,6 +388,16 @@ pub struct SplitViewState {
     pub right_tab_id: Option<String>,
     pub active_pane: String,
     pub ratio: f64,
+    #[serde(default)]
+    pub layout: SplitLayoutPreset,
+    #[serde(default)]
+    pub panes: Vec<SplitPaneSlot>,
+    #[serde(default)]
+    pub active_pane_index: usize,
+    #[serde(default = "default_half_ratio")]
+    pub secondary_ratio: f64,
+    #[serde(default = "default_half_ratio")]
+    pub cross_ratio: f64,
 }
 
 impl Default for SplitViewState {
@@ -183,6 +408,11 @@ impl Default for SplitViewState {
             right_tab_id: None,
             active_pane: "left".into(),
             ratio: 0.5,
+            layout: SplitLayoutPreset::Cols2,
+            panes: Vec::new(),
+            active_pane_index: 0,
+            secondary_ratio: 0.5,
+            cross_ratio: 0.5,
         }
     }
 }
@@ -374,8 +604,40 @@ mod tests {
         let tab: Tab = serde_json::from_str(json).unwrap();
         assert_eq!(tab.memory_kb, 4096);
         assert!(!tab.is_pip);
+        assert_eq!(tab.pin_tier, "none");
+        assert_eq!(tab.essential_container_id, None);
+        assert_eq!(tab.folder_id, None);
+        assert_eq!(tab.last_touched_at, 0);
         let serialized = serde_json::to_string(&tab).unwrap();
         assert!(serialized.contains("\"memoryKB\":4096"));
         assert!(!serialized.contains("\"memoryKb\""));
+    }
+
+    #[test]
+    fn split_view_state_v2_and_workspace_v2_backward_compat() {
+        let legacy_split = r#"{"enabled":true,"leftTabId":"t1","rightTabId":"t2","activePane":"left","ratio":0.6}"#;
+        let split: SplitViewState = serde_json::from_str(legacy_split).unwrap();
+        assert_eq!(split.layout, SplitLayoutPreset::Cols2);
+        assert!(split.panes.is_empty());
+        assert_eq!(split.active_pane_index, 0);
+        assert_eq!(split.secondary_ratio, 0.5);
+        assert_eq!(split.cross_ratio, 0.5);
+
+        assert_eq!(SplitLayoutPreset::Grid4.pane_count(), 4);
+        assert_eq!(
+            SplitLayoutPreset::from_setting("main-left-3"),
+            SplitLayoutPreset::MainLeft3
+        );
+
+        let ws: Workspace = serde_json::from_str(
+            r#"{"id":"ws-1","name":"Work","icon":"b","color":"c","partition":"p","isPrivate":false}"#,
+        )
+        .unwrap();
+        assert_eq!(ws.route_mode, "direct");
+        assert!(!ws.locked_by_biometric);
+        assert_eq!(ws.biometric_auto_lock_minutes, 0);
+        assert!(!ws.biometric_lock_on_blur);
+        assert_eq!(ws.external_agent_policy, "read-only");
+        assert!(ws.routing_rules.is_empty());
     }
 }

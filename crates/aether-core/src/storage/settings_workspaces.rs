@@ -399,6 +399,8 @@ mod tests {
                 reader_tint: "sepia".into(),
                 custom_css: "body { color: red; }".into(),
                 css: None,
+                hidden_selectors: Vec::new(),
+                font_family: None,
             },
         );
         store.flush();

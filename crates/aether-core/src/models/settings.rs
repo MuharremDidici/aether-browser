@@ -10,14 +10,98 @@ fn default_new_tab_page() -> String {
     "aether".into()
 }
 
+/// All 15 supported Aether Browser UI locales (`en`, `tr`, `de`, `fr`, `es`,
+/// RTL `ar`, `he`, `fa`, CJK `ja`, `zh-CN`, `zh-TW`, `ko`, and Slavic `ru`, `uk`, `pl`).
+pub const SUPPORTED_LOCALES: &[&str] = &[
+    "en", "tr", "de", "fr", "es", "ar", "he", "fa", "ja", "zh-CN", "zh-TW", "ko", "ru", "uk", "pl",
+];
+
+/// Returns `true` when the locale code represents a Right-to-Left script (`ar`, `he`, `fa`).
+pub fn is_rtl_locale(locale: &str) -> bool {
+    let primary = locale
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(primary.as_str(), "ar" | "he" | "fa" | "iw")
+}
+
+/// Normalizes a BCP-47 locale tag (e.g. `"zh-Hans-CN"`, `"ar-SA"`, `"iw"`, `"en_US"`)
+/// to one of the 15 canonical entries in [`SUPPORTED_LOCALES`], defaulting to `"en"`.
+pub fn normalize_locale(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "en";
+    }
+    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
+    if normalized == "zh-tw"
+        || normalized == "zh-hk"
+        || normalized == "zh-mo"
+        || normalized.starts_with("zh-hant")
+    {
+        return "zh-TW";
+    }
+    if normalized == "zh"
+        || normalized == "zh-cn"
+        || normalized == "zh-sg"
+        || normalized.starts_with("zh-hans")
+    {
+        return "zh-CN";
+    }
+    let primary = normalized.split('-').next().unwrap_or("");
+    match primary {
+        "tr" => "tr",
+        "de" => "de",
+        "fr" => "fr",
+        "es" => "es",
+        "ar" => "ar",
+        "he" | "iw" => "he",
+        "fa" => "fa",
+        "ja" => "ja",
+        "ko" => "ko",
+        "ru" => "ru",
+        "uk" => "uk",
+        "pl" => "pl",
+        _ => "en",
+    }
+}
+
 /// Maps a Windows Win32 `LANGID` primary language identifier (`lang_id & 0x03FF`)
-/// to a supported Aether Browser UI locale code (`"tr"`, `"de"`, `"fr"`, `"es"`, or `"en"`).
+/// to the legacy 5-locale set (`"tr"`, `"de"`, `"fr"`, `"es"`, or `"en"`).
 pub fn map_win32_lang_id_to_locale(lang_id: u16) -> &'static str {
     match lang_id & 0x03FF {
         0x1F => "tr",
         0x07 => "de",
         0x0C => "fr",
         0x0A => "es",
+        _ => "en",
+    }
+}
+
+/// Maps a Windows Win32 `LANGID` (primary + sublanguage) to all 15 supported
+/// Aether Browser v4+ locales (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`, `ja`,
+/// `zh-CN`, `zh-TW`, `ko`, `ru`, `uk`, `pl`).
+pub fn map_win32_lang_id_to_supported_locale(lang_id: u16) -> &'static str {
+    let primary = lang_id & 0x03FF;
+    let sub = (lang_id >> 10) & 0x3F;
+    match primary {
+        0x1F => "tr",
+        0x07 => "de",
+        0x0C => "fr",
+        0x0A => "es",
+        0x01 => "ar",
+        0x0D => "he",
+        0x29 => "fa",
+        0x11 => "ja",
+        0x04 => match sub {
+            0x01 | 0x03 | 0x05 => "zh-TW",
+            _ => "zh-CN",
+        },
+        0x12 => "ko",
+        0x19 => "ru",
+        0x22 => "uk",
+        0x15 => "pl",
         _ => "en",
     }
 }
@@ -106,6 +190,227 @@ fn default_chrome_style() -> String {
     "island".into()
 }
 
+fn default_tab_strip_scope() -> String {
+    "workspace".into()
+}
+
+fn default_today_auto_archive_hours() -> u32 {
+    24
+}
+
+fn default_wcag_level() -> String {
+    "AA".into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersonaPreset {
+    #[default]
+    Minimal,
+    Spatial,
+    Privacy,
+    Performance,
+    Research,
+}
+
+impl PersonaPreset {
+    pub fn from_str_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "spatial" | "productivity" => Self::Spatial,
+            "privacy" | "freedom" => Self::Privacy,
+            "performance" | "gamer" | "gaming" => Self::Performance,
+            "research" | "studio" | "ai" => Self::Research,
+            _ => Self::Minimal,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Spatial => "spatial",
+            Self::Privacy => "privacy",
+            Self::Performance => "performance",
+            Self::Research => "research",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiPosture {
+    #[default]
+    Pure,
+    Assist,
+    Pilot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FeatureCapabilities {
+    pub persona: PersonaPreset,
+    pub chrome_style: String,
+    pub spaces_enabled: bool,
+    pub space_router_enabled: bool,
+    pub essentials_and_today_enabled: bool,
+    pub glance_enabled: bool,
+    pub split_max_panes: u8,
+    pub nested_and_live_folders_enabled: bool,
+    pub tunnel_ui_enabled: bool,
+    pub aggressive_shield_default: bool,
+    pub eco_hud_enabled: bool,
+    pub game_detection_enabled: bool,
+    pub work_canvas_enabled: bool,
+    pub biometric_space_lock_enabled: bool,
+    pub ai_posture: AiPosture,
+}
+
+impl Default for FeatureCapabilities {
+    fn default() -> Self {
+        Self::for_persona(PersonaPreset::Minimal)
+    }
+}
+
+impl FeatureCapabilities {
+    pub fn for_preset(preset: &str) -> Self {
+        Self::for_persona(PersonaPreset::from_str_name(preset))
+    }
+
+    pub fn for_persona(persona: PersonaPreset) -> Self {
+        match persona {
+            PersonaPreset::Minimal => Self {
+                persona,
+                chrome_style: "island".into(),
+                spaces_enabled: false,
+                space_router_enabled: false,
+                essentials_and_today_enabled: false,
+                glance_enabled: false,
+                split_max_panes: 2,
+                nested_and_live_folders_enabled: false,
+                tunnel_ui_enabled: false,
+                aggressive_shield_default: false,
+                eco_hud_enabled: false,
+                game_detection_enabled: false,
+                work_canvas_enabled: false,
+                biometric_space_lock_enabled: false,
+                ai_posture: AiPosture::Pure,
+            },
+            PersonaPreset::Spatial => Self {
+                persona,
+                chrome_style: "spatial".into(),
+                spaces_enabled: true,
+                space_router_enabled: true,
+                essentials_and_today_enabled: true,
+                glance_enabled: true,
+                split_max_panes: 4,
+                nested_and_live_folders_enabled: true,
+                tunnel_ui_enabled: false,
+                aggressive_shield_default: false,
+                eco_hud_enabled: false,
+                game_detection_enabled: false,
+                work_canvas_enabled: false,
+                biometric_space_lock_enabled: true,
+                ai_posture: AiPosture::Assist,
+            },
+            PersonaPreset::Privacy => Self {
+                persona,
+                chrome_style: "island".into(),
+                spaces_enabled: true,
+                space_router_enabled: false,
+                essentials_and_today_enabled: false,
+                glance_enabled: true,
+                split_max_panes: 2,
+                nested_and_live_folders_enabled: false,
+                tunnel_ui_enabled: true,
+                aggressive_shield_default: true,
+                eco_hud_enabled: false,
+                game_detection_enabled: false,
+                work_canvas_enabled: false,
+                biometric_space_lock_enabled: true,
+                ai_posture: AiPosture::Pure,
+            },
+            PersonaPreset::Performance => Self {
+                persona,
+                chrome_style: "island".into(),
+                spaces_enabled: true,
+                space_router_enabled: false,
+                essentials_and_today_enabled: false,
+                glance_enabled: false,
+                split_max_panes: 2,
+                nested_and_live_folders_enabled: false,
+                tunnel_ui_enabled: false,
+                aggressive_shield_default: false,
+                eco_hud_enabled: true,
+                game_detection_enabled: true,
+                work_canvas_enabled: false,
+                biometric_space_lock_enabled: false,
+                ai_posture: AiPosture::Pure,
+            },
+            PersonaPreset::Research => Self {
+                persona,
+                chrome_style: "spatial".into(),
+                spaces_enabled: true,
+                space_router_enabled: true,
+                essentials_and_today_enabled: true,
+                glance_enabled: true,
+                split_max_panes: 4,
+                nested_and_live_folders_enabled: true,
+                tunnel_ui_enabled: false,
+                aggressive_shield_default: false,
+                eco_hud_enabled: false,
+                game_detection_enabled: false,
+                work_canvas_enabled: true,
+                biometric_space_lock_enabled: true,
+                ai_posture: AiPosture::Pilot,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StudioPaletteConfig {
+    pub custom_oklch: bool,
+    pub hue: f32,
+    pub chroma: f32,
+    pub luminance: f32,
+    pub micro_grain: bool,
+    #[serde(default = "default_wcag_level")]
+    pub wcag_level: String,
+}
+
+impl Default for StudioPaletteConfig {
+    fn default() -> Self {
+        Self {
+            custom_oklch: false,
+            hue: 260.0,
+            chroma: 0.14,
+            luminance: 0.58,
+            micro_grain: false,
+            wcag_level: default_wcag_level(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AetherModManifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub safe_mode_disabled: bool,
+    #[serde(default)]
+    pub tokens: HashMap<String, String>,
+    #[serde(default)]
+    pub crash_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteBoostConfig {
@@ -132,6 +437,10 @@ pub struct SiteBoostConfig {
     pub custom_css: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_selectors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
 }
 
 impl SiteBoostConfig {
@@ -167,6 +476,8 @@ impl Default for SiteBoostConfig {
             reader_tint: String::new(),
             custom_css: String::new(),
             css: None,
+            hidden_selectors: Vec::new(),
+            font_family: None,
         }
     }
 }
@@ -335,6 +646,32 @@ pub struct BrowserSettings {
     pub mica_backdrop: bool,
     #[serde(default = "default_true")]
     pub extensions_enabled: bool,
+    #[serde(default)]
+    pub persona_preset: PersonaPreset,
+    #[serde(default)]
+    pub ai_posture: AiPosture,
+    #[serde(default)]
+    pub studio_palette: StudioPaletteConfig,
+    #[serde(default = "default_tab_strip_scope")]
+    pub tab_strip_scope: String,
+    #[serde(default = "default_true")]
+    pub unified_group_by_space: bool,
+    #[serde(default)]
+    pub sidebar_auto_hide: bool,
+    #[serde(default)]
+    pub compact_top_bar_auto_hide: bool,
+    #[serde(default = "default_today_auto_archive_hours")]
+    pub today_auto_archive_hours: u32,
+    #[serde(default = "default_true")]
+    pub little_aether_enabled: bool,
+    #[serde(default = "default_true")]
+    pub global_launcher_enabled: bool,
+    #[serde(default)]
+    pub toolbar_slots: Vec<String>,
+    #[serde(default)]
+    pub gesture_bindings: HashMap<String, String>,
+    #[serde(default)]
+    pub aether_mods: Vec<AetherModManifest>,
 }
 
 impl Default for BrowserSettings {
@@ -384,6 +721,19 @@ impl Default for BrowserSettings {
             onboarding_completed: false,
             mica_backdrop: false,
             extensions_enabled: true,
+            persona_preset: PersonaPreset::Minimal,
+            ai_posture: AiPosture::Pure,
+            studio_palette: StudioPaletteConfig::default(),
+            tab_strip_scope: default_tab_strip_scope(),
+            unified_group_by_space: true,
+            sidebar_auto_hide: false,
+            compact_top_bar_auto_hide: false,
+            today_auto_archive_hours: default_today_auto_archive_hours(),
+            little_aether_enabled: true,
+            global_launcher_enabled: true,
+            toolbar_slots: Vec::new(),
+            gesture_bindings: HashMap::new(),
+            aether_mods: Vec::new(),
         }
     }
 }
@@ -873,5 +1223,63 @@ mod tests {
             !reserialized.contains("shellEngine"),
             "removed shellEngine key should not be re-emitted on save"
         );
+    }
+
+    #[test]
+    fn persona_capabilities_rtl_locales_and_v4_settings_defaults() {
+        let min = FeatureCapabilities::for_preset("minimal");
+        assert_eq!(min.persona, PersonaPreset::Minimal);
+        assert_eq!(min.ai_posture, AiPosture::Pure);
+        assert!(!min.spaces_enabled);
+
+        let spa = FeatureCapabilities::for_preset("spatial");
+        assert_eq!(spa.persona, PersonaPreset::Spatial);
+        assert_eq!(spa.ai_posture, AiPosture::Assist);
+        assert_eq!(spa.split_max_panes, 4);
+        assert!(spa.space_router_enabled);
+
+        let priv_cap = FeatureCapabilities::for_preset("privacy");
+        assert_eq!(priv_cap.ai_posture, AiPosture::Pure);
+        assert!(priv_cap.tunnel_ui_enabled);
+        assert!(priv_cap.aggressive_shield_default);
+
+        let perf = FeatureCapabilities::for_preset("performance");
+        assert_eq!(perf.ai_posture, AiPosture::Pure);
+        assert!(perf.eco_hud_enabled);
+        assert!(perf.game_detection_enabled);
+
+        let res = FeatureCapabilities::for_preset("research");
+        assert_eq!(res.ai_posture, AiPosture::Pilot);
+        assert!(res.work_canvas_enabled);
+
+        assert!(is_rtl_locale("ar"));
+        assert!(is_rtl_locale("ar-SA"));
+        assert!(is_rtl_locale("he"));
+        assert!(is_rtl_locale("fa-IR"));
+        assert!(!is_rtl_locale("en"));
+        assert!(!is_rtl_locale("ja"));
+        assert!(!is_rtl_locale("zh-CN"));
+
+        assert_eq!(SUPPORTED_LOCALES.len(), 15);
+        assert_eq!(normalize_locale("zh_TW"), "zh-TW");
+        assert_eq!(normalize_locale("zh-Hans-CN"), "zh-CN");
+        assert_eq!(normalize_locale("uk-UA"), "uk");
+        assert_eq!(normalize_locale("pl"), "pl");
+        assert_eq!(normalize_locale("ko-KR"), "ko");
+        assert_eq!(normalize_locale("ru-RU"), "ru");
+
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x0411), "ja");
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x0804), "zh-CN");
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x0404), "zh-TW");
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x0401), "ar");
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x040D), "he");
+        assert_eq!(map_win32_lang_id_to_supported_locale(0x0429), "fa");
+
+        let boost_v2: SiteBoostConfig = serde_json::from_str(
+            r#"{"host":"example.com","hiddenSelectors":[".ad-banner"],"fontFamily":"Space Grotesk"}"#,
+        )
+        .unwrap();
+        assert_eq!(boost_v2.hidden_selectors, vec![".ad-banner"]);
+        assert_eq!(boost_v2.font_family.as_deref(), Some("Space Grotesk"));
     }
 }

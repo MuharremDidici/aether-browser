@@ -97,18 +97,18 @@ mod tests {
         BackdropMaterial, CompositorBackend, CornerStyle, RecordingCompositor,
     };
     use crate::hit_test::{
-        hit_test_shell_logical, resize_border_thickness_px, ResizeEdge, HT_BOTTOM, HT_BOTTOMLEFT,
-        HT_BOTTOMRIGHT, HT_CAPTION, HT_CLIENT, HT_LEFT, HT_MAXBUTTON, HT_RIGHT, HT_TOP, HT_TOPLEFT,
-        HT_TOPRIGHT,
+        hit_test_shell_logical, hit_test_split_pane_n, resize_border_thickness_px, ResizeEdge,
+        HT_BOTTOM, HT_BOTTOMLEFT, HT_BOTTOMRIGHT, HT_CAPTION, HT_CLIENT, HT_LEFT, HT_MAXBUTTON,
+        HT_RIGHT, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT,
     };
     use crate::layout::{
-        ChromeStyle, InteractiveKind, ShellRect, BOOKMARKS_BAR_HEIGHT,
+        compute_split_bounds_n, ChromeStyle, InteractiveKind, ShellRect, BOOKMARKS_BAR_HEIGHT,
         CLASSIC_COMPACT_TOOLBAR_HEIGHT, CLASSIC_TITLEBAR_HEIGHT, CLASSIC_TOOLBAR_HEIGHT,
         ISLAND_CAPTION_HEIGHT, ISLAND_COMPACT_CAPTION_HEIGHT, SPATIAL_CAPTION_HEIGHT,
         SPLIT_DIVIDER_WIDTH, VERTICAL_RAIL_COLLAPSED_WIDTH,
     };
     use crate::theme::{wcag_contrast_ratio, PrivateOverride};
-    use aether_core::models::ChromeLayoutInsets;
+    use aether_core::models::{ChromeLayoutInsets, SplitLayoutPreset};
 
     #[test]
     fn layout_insets_and_core_bounds_parity_across_modes() {
@@ -636,5 +636,89 @@ mod tests {
             "average frame pass exceeded 1 ms budget: {:.2} us",
             metrics.avg_us
         );
+    }
+
+    #[test]
+    fn rtl_mirroring_and_all_7_n_pane_split_presets_preserve_invariants() {
+        let rtl = ShellLayout::solve(&ShellLayoutConfig {
+            viewport_width: 1400.0,
+            viewport_height: 900.0,
+            chrome_style: ChromeStyle::Spatial,
+            vertical_rail_width: 240.0,
+            tab_count: 3,
+            is_rtl: true,
+            ..Default::default()
+        });
+        assert!(rtl.is_rtl);
+        assert_eq!(rtl.content_insets.left, 0);
+        assert_eq!(rtl.content_insets.right, 240);
+        let rail = rtl.vertical_rail_rect.unwrap();
+        assert_eq!(rail.x, 1400.0 - 240.0);
+        // Window controls mirrored to top-left in RTL (close is leftmost)
+        assert!(rtl.window_controls.close.x < rtl.window_controls.minimize.x);
+        let max_r = rtl.window_controls.maximize;
+        assert_eq!(
+            hit_test_shell_logical(
+                &rtl,
+                max_r.x + max_r.width * 0.5,
+                max_r.y + max_r.height * 0.5
+            ),
+            HitTestResult::MaximizeButton
+        );
+
+        let all_presets = [
+            SplitLayoutPreset::Cols2,
+            SplitLayoutPreset::Rows2,
+            SplitLayoutPreset::Cols3,
+            SplitLayoutPreset::Rows3,
+            SplitLayoutPreset::MainLeft3,
+            SplitLayoutPreset::MainTop3,
+            SplitLayoutPreset::Grid4,
+        ];
+        for preset in all_presets {
+            for is_rtl in [false, true] {
+                let bounds = compute_split_bounds_n(
+                    1200,
+                    800,
+                    ChromeLayoutInsets {
+                        top: 50,
+                        left: 200,
+                        right: 0,
+                        bottom: 0,
+                    },
+                    preset,
+                    0.4,
+                    0.5,
+                    0.5,
+                    6,
+                    is_rtl,
+                );
+                assert_eq!(bounds.panes.len(), preset.pane_count());
+                // Every pane has positive area and stays inside [200..1200, 50..800]
+                for p in &bounds.panes {
+                    assert!(p.width > 0 && p.height > 0, "{preset:?} rtl={is_rtl} {p:?}");
+                    assert!(p.x >= 200 && p.x + p.width <= 1200);
+                    assert!(p.y >= 50 && p.y + p.height <= 800);
+                }
+                // No pairwise pane overlap
+                for i in 0..bounds.panes.len() {
+                    let a = bounds.panes[i];
+                    let hit = hit_test_split_pane_n(&bounds.panes, a.x + 2, a.y + 2);
+                    assert_eq!(hit, Some(i));
+                    for &b in bounds.panes.iter().skip(i + 1) {
+                        let overlaps_x = a.x < b.x + b.width && a.x + a.width > b.x;
+                        let overlaps_y = a.y < b.y + b.height && a.y + a.height > b.y;
+                        assert!(
+                            !(overlaps_x && overlaps_y),
+                            "overlap in {preset:?} rtl={is_rtl}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // In RTL Cols2, pane 0 is on the right side of pane 1
+        let rtl_cols2 = rtl.compute_split_bounds_n(SplitLayoutPreset::Cols2, 0.5, 0.5, 0.5);
+        assert!(rtl_cols2.panes[0].x > rtl_cols2.panes[1].x);
     }
 }

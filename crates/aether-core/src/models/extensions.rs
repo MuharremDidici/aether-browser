@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 
 use super::default_true;
@@ -110,6 +111,14 @@ pub struct InstalledExtension {
     pub installed_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium_id: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub chromium_ids_by_profile: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_url: Option<String>,
+    #[serde(default)]
+    pub pinned_to_toolbar: bool,
 }
 
 impl Default for InstalledExtension {
@@ -125,6 +134,10 @@ impl Default for InstalledExtension {
             install_path: String::new(),
             installed_at: 0,
             icon_url: None,
+            chromium_id: None,
+            chromium_ids_by_profile: HashMap::new(),
+            update_url: None,
+            pinned_to_toolbar: false,
         }
     }
 }
@@ -163,5 +176,48 @@ impl ExtensionsManifest {
         let before = self.extensions.len();
         self.extensions.retain(|e| e.id != id);
         self.extensions.len() < before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_extension_backward_compat_and_v4_fields() {
+        let legacy_json = r#"{
+            "id": "ext-1",
+            "name": "uBlock Origin",
+            "version": "1.60.0",
+            "description": "Blocker",
+            "enabled": true,
+            "manifestVersion": 3,
+            "permissions": ["tabs", "storage"],
+            "installPath": "C:\\ext\\ublock",
+            "installedAt": 12345
+        }"#;
+        let parsed: InstalledExtension = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.chromium_id, None);
+        assert!(parsed.chromium_ids_by_profile.is_empty());
+        assert_eq!(parsed.update_url, None);
+        assert!(!parsed.pinned_to_toolbar);
+
+        let mut by_profile = HashMap::new();
+        by_profile.insert(
+            "persist:work".into(),
+            "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+        );
+        let ext = InstalledExtension {
+            id: "ext-2".into(),
+            chromium_id: Some("cjpalhdlnbpafiamejdnhcphjbkeiagm".into()),
+            chromium_ids_by_profile: by_profile,
+            update_url: Some("https://clients2.google.com/service/update2/crx".into()),
+            pinned_to_toolbar: true,
+            ..Default::default()
+        };
+
+        let rt: InstalledExtension =
+            serde_json::from_str(&serde_json::to_string(&ext).unwrap()).unwrap();
+        assert_eq!(rt, ext);
     }
 }

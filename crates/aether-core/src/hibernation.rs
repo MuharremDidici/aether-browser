@@ -15,7 +15,11 @@ fn is_protected_url(url: &str) -> bool {
 fn is_in_split_view(tab_id: &str, split_view: &SplitViewState) -> bool {
     split_view.enabled
         && (split_view.left_tab_id.as_deref() == Some(tab_id)
-            || split_view.right_tab_id.as_deref() == Some(tab_id))
+            || split_view.right_tab_id.as_deref() == Some(tab_id)
+            || split_view
+                .panes
+                .iter()
+                .any(|p| p.tab_id.as_deref() == Some(tab_id)))
 }
 
 /// Pure predicate determining whether a tab is eligible for automatic hibernation.
@@ -233,6 +237,10 @@ mod tests {
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }
     }
 
@@ -307,6 +315,7 @@ mod tests {
             right_tab_id: Some("t-right".into()),
             active_pane: "left".into(),
             ratio: 0.5,
+            ..Default::default()
         };
         assert!(!is_tab_eligible_for_hibernation(
             &tab,
