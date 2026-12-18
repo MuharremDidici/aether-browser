@@ -50,6 +50,7 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteEventPayload,
   SpaceRouteTestResult,
   SpaceRoutingRule,
   SplitLayoutPreset,
@@ -65,6 +66,8 @@ import type {
   TabPinTier,
   ThemeMode,
   TranslateStatePayload,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   WindowState,
   Workspace,
   WorkspaceUpdate,
@@ -849,8 +852,14 @@ export function createNativeRustAPI(
         if (res && typeof res === 'object' && typeof res.count === 'number') return res.count;
         return 0;
       },
-      setPinTier: (tabId: string, pinTier: TabPinTier) =>
-        invoke<Tab | null>(IPC_INVOKE.TAB_PIN_TOGGLE, { tabId, pinTier }),
+      setPinTier: (tabId: string, pinTier: TabPinTier, essentialContainerId?: string) =>
+        invoke<Tab | null>(IPC_INVOKE.TAB_SET_PIN_TIER, {
+          tabId,
+          pinTier,
+          ...(essentialContainerId !== undefined ? { essentialContainerId } : {}),
+        }),
+      setFolder: (tabId: string, folderId: string | null) =>
+        invoke<Tab | null>(IPC_INVOKE.TAB_SET_FOLDER, { tabId, folderId }),
     },
     folders: {
       upsert: (folder: TabFolder) => invoke<TabFolder[]>(IPC_INVOKE.FOLDERS_UPSERT, folder),
@@ -1190,6 +1199,16 @@ export function createNativeRustAPI(
       deleteAddress: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_ADDRESS, id),
       autofillInline: (payload: { tabId?: string; kind: InlineAutofillKind; itemId?: string }) =>
         invoke<InlineAutofillResult>(IPC_INVOKE.VAULT_AUTOFILL_INLINE, payload),
+      passkeysList: (rpId?: string) =>
+        invoke<VaultPasskeySummary[]>(
+          IPC_INVOKE.VAULT_PASSKEYS_LIST,
+          ...(rpId !== undefined ? [{ rpId }] : [])
+        ),
+      sshList: (workspaceId?: string) =>
+        invoke<VaultSshKeySummary[]>(
+          IPC_INVOKE.VAULT_SSH_LIST,
+          ...(workspaceId !== undefined ? [{ workspaceId }] : [])
+        ),
     },
     extensions: {
       list: () => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_LIST),
@@ -1547,12 +1566,16 @@ export function createNativeRustAPI(
       aiStreamChunk: (cb) => subscribe<AiStreamChunkPayload>(IPC_EVENTS.AI_STREAM_CHUNK, cb),
       aiStreamDone: (cb) => subscribe<AiStreamDonePayload>(IPC_EVENTS.AI_STREAM_DONE, cb),
       syncStatusUpdated: (cb) => subscribe<SyncStatus>(IPC_EVENTS.SYNC_STATUS_UPDATED, cb),
-      glanceUpdated: (cb) => subscribe<GlanceState>('event:glance-updated', cb),
-      foldersUpdated: (cb) => subscribe<TabFolder[]>('event:folders-updated', cb),
-      modsUpdated: (cb) => subscribe<AetherModManifest[]>('event:mods-updated', cb),
+      glanceUpdated: (cb) => subscribe<GlanceState>(IPC_EVENTS.GLANCE_UPDATED, cb),
+      foldersUpdated: (cb) => subscribe<TabFolder[]>(IPC_EVENTS.FOLDERS_UPDATED, cb),
+      modsUpdated: (cb) => subscribe<AetherModManifest[]>(IPC_EVENTS.MODS_UPDATED, cb),
       pilotCheckpoint: (cb) =>
         subscribe<CheckpointChallenge | null>('event:pilot-checkpoint', cb),
-      pilotStatusUpdated: (cb) => subscribe<PilotStatus>('event:pilot-status-updated', cb),
+      pilotStatusUpdated: (cb) => subscribe<PilotStatus>(IPC_EVENTS.PILOT_STATUS_UPDATED, cb),
+      pwaAppsUpdated: (cb) => subscribe<PwaManifestSummary[]>(IPC_EVENTS.PWA_APPS_UPDATED, cb),
+      spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),
+      spaceRoutePrompt: (cb) =>
+        subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTE_PROMPT, cb),
     },
   };
 }

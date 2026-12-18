@@ -51,6 +51,7 @@ import type {
   SessionSnapshot,
   SidebarAppState,
   SiteBoostConfig,
+  SpaceRouteEventPayload,
   SpaceRouteTestResult,
   SpaceRoutingRule,
   SplitLayoutPreset,
@@ -65,6 +66,8 @@ import type {
   TabGroupColor,
   TabPinTier,
   ThemeMode,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
   WindowState,
   Workspace,
 } from '@shared/types';
@@ -262,6 +265,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     loading: false,
   };
   let modsList: AetherModManifest[] = [];
+  let installedPwas: PwaManifestSummary[] = [];
   let pilotPosture: AiPosture = settings.aiPosture ?? 'pure';
   let pendingCheckpoint: CheckpointChallenge | null = null;
   let pilotMemories: MemoryFact[] = [];
@@ -493,6 +497,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
     split: new Set<(s: SplitViewState) => void>(),
     glance: new Set<(g: GlanceState) => void>(),
     mods: new Set<(m: AetherModManifest[]) => void>(),
+    pwaApps: new Set<(apps: PwaManifestSummary[]) => void>(),
+    spaceRouted: new Set<(p: SpaceRouteEventPayload) => void>(),
+    spaceRoutePrompt: new Set<(p: SpaceRouteEventPayload) => void>(),
     pilotCheckpoint: new Set<(c: CheckpointChallenge | null) => void>(),
     pilotStatus: new Set<(s: PilotStatus) => void>(),
     window: new Set<(s: WindowState) => void>(),
@@ -551,6 +558,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
   const emitSplit = () => listeners.split.forEach((cb) => cb({ ...splitView }));
   const emitGlance = () => listeners.glance.forEach((cb) => cb({ ...glanceState }));
   const emitMods = () => listeners.mods.forEach((cb) => cb([...modsList]));
+  const emitPwaApps = () => listeners.pwaApps.forEach((cb) => cb([...installedPwas]));
   const getPilotStatusSnapshot = (): PilotStatus => ({
     posture: pilotPosture,
     dormant: pilotPosture === 'pure',
@@ -1208,10 +1216,23 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitTabs();
         return toArchive.length;
       },
-      async setPinTier(tabId: string, pinTier: TabPinTier) {
+      async setPinTier(tabId: string, pinTier: TabPinTier, essentialContainerId?: string) {
         tabs = tabs.map((t) =>
-          t.id === tabId ? { ...t, pinTier, isPinned: pinTier !== 'none' } : t
+          t.id === tabId
+            ? {
+                ...t,
+                pinTier,
+                isPinned: pinTier !== 'none',
+                ...(essentialContainerId !== undefined ? { essentialContainerId } : {}),
+              }
+            : t
         );
+        emitTabs();
+        return tabs.find((t) => t.id === tabId) ?? null;
+      },
+      async setFolder(tabId: string, folderId: string | null) {
+        const normalized = folderId && folderId.trim() ? folderId.trim() : null;
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, folderId: normalized } : t));
         emitTabs();
         return tabs.find((t) => t.id === tabId) ?? null;
       },
@@ -2622,6 +2643,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         return { ok: true, kind: payload.kind };
       },
+      async passkeysList(_rpId?: string): Promise<VaultPasskeySummary[]> {
+        return [];
+      },
+      async sshList(_workspaceId?: string): Promise<VaultSshKeySummary[]> {
+        return [];
+      },
     },
     extensions: {
       async list(): Promise<ExtensionsManifest> {
@@ -3784,18 +3811,23 @@ export function createPreviewFallbackAPI(): AetherAPI {
         manifestUrlOrSummary: string | PwaManifestSummary,
         workspaceId = activeWorkspaceId
       ): Promise<PwaManifestSummary> {
+        let app: PwaManifestSummary;
         if (typeof manifestUrlOrSummary !== 'string') {
-          return {
+          app = {
             ...manifestUrlOrSummary,
             workspaceId,
             installedAt: Date.now(),
           };
+        } else {
+          const inspected = await this.inspectManifest(manifestUrlOrSummary);
+          if (!inspected) {
+            throw new Error('Invalid PWA manifest URL');
+          }
+          app = { ...inspected, workspaceId, installedAt: Date.now() };
         }
-        const inspected = await this.inspectManifest(manifestUrlOrSummary);
-        if (!inspected) {
-          throw new Error('Invalid PWA manifest URL');
-        }
-        return { ...inspected, workspaceId, installedAt: Date.now() };
+        installedPwas = [...installedPwas.filter((a) => a.appId !== app.appId), app];
+        emitPwaApps();
+        return app;
       },
     },
     mods: {
@@ -3939,6 +3971,18 @@ export function createPreviewFallbackAPI(): AetherAPI {
       pilotStatusUpdated(cb) {
         listeners.pilotStatus.add(cb);
         return () => listeners.pilotStatus.delete(cb);
+      },
+      pwaAppsUpdated(cb) {
+        listeners.pwaApps.add(cb);
+        return () => listeners.pwaApps.delete(cb);
+      },
+      spaceRouted(cb) {
+        listeners.spaceRouted.add(cb);
+        return () => listeners.spaceRouted.delete(cb);
+      },
+      spaceRoutePrompt(cb) {
+        listeners.spaceRoutePrompt.add(cb);
+        return () => listeners.spaceRoutePrompt.delete(cb);
       },
     },
   };
