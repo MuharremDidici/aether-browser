@@ -12,10 +12,12 @@ import {
 } from '@shared/shortcuts';
 import {
   BrowserProvider,
+  CapabilityGate,
   useApi,
   useAppUpdate,
   useAutofillOverlay,
   useBookmarksActions,
+  useCapabilities,
   useCutoutVersion,
   useOmniboxOverlay,
   useOmniboxOverlayDispatch,
@@ -38,7 +40,12 @@ import { UnifiedIslandBar } from './components/UnifiedIslandBar';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
-import type { ChromeLayoutInsets, OverlayCutoutRect } from '@shared/types';
+import type {
+  ChromeLayoutInsets,
+  OverlayCutoutRect,
+  SplitLayoutPreset,
+  SplitPaneSlot,
+} from '@shared/types';
 import { isInternalUrl } from './utils/format';
 
 const Titlebar = lazy(() =>
@@ -164,6 +171,15 @@ const RegionCaptureOverlay = lazy(() =>
 );
 const OnboardingModal = lazy(() =>
   import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
+);
+const GlanceOverlay = lazy(() =>
+  import('./components/GlanceOverlay').then((m) => ({ default: m.GlanceOverlay }))
+);
+const CheckpointModal = lazy(() =>
+  import('./components/CheckpointModal').then((m) => ({ default: m.CheckpointModal }))
+);
+const LockedSpaceGate = lazy(() =>
+  import('./components/LockedSpaceGate').then((m) => ({ default: m.LockedSpaceGate }))
 );
 
 /** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
@@ -354,6 +370,7 @@ ShellBannersRegion.displayName = 'ShellBannersRegion';
 /** Isolated shortcut & keydown dispatcher using TabsRefContext and BookmarksActionsContext. */
 const ShellShortcutController: React.FC = React.memo(() => {
   const api = useApi();
+  const capabilities = useCapabilities();
   const { settings } = useSettingsCore();
   const { windowState } = useWindowState();
   const {
@@ -392,6 +409,9 @@ const ShellShortcutController: React.FC = React.memo(() => {
     setFindBarOpen,
     setClearDataModalOpen,
     closeAllOverlays,
+    glance,
+    openGlance,
+    closeGlance,
   } = useOverlayCore();
   const { showToast } = useToast();
   const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
@@ -438,6 +458,12 @@ const ShellShortcutController: React.FC = React.memo(() => {
     zenMode,
     visualSwitcherOpen,
     currentPrompt,
+    sidebarAutoHide: Boolean(settings.sidebarAutoHide),
+    glanceOpen: Boolean(glance?.open),
+    glanceEnabled: capabilities.glanceEnabled,
+    splitLayout: splitView.layout ?? ('cols-2' as SplitLayoutPreset),
+    splitMaxPanes: capabilities.splitMaxPanes ?? 2,
+    globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
   });
   shellStateRef.current = {
     activeTabId,
@@ -456,6 +482,12 @@ const ShellShortcutController: React.FC = React.memo(() => {
     zenMode,
     visualSwitcherOpen,
     currentPrompt,
+    sidebarAutoHide: Boolean(settings.sidebarAutoHide),
+    glanceOpen: Boolean(glance?.open),
+    glanceEnabled: capabilities.glanceEnabled,
+    splitLayout: splitView.layout ?? ('cols-2' as SplitLayoutPreset),
+    splitMaxPanes: capabilities.splitMaxPanes ?? 2,
+    globalLauncherEnabled: settings.globalLauncherEnabled ?? true,
   };
 
   const runShortcut = useCallback(
@@ -759,6 +791,64 @@ const ShellShortcutController: React.FC = React.memo(() => {
               }
             }
             break;
+          case 'workspace.next': {
+            if (s.workspaces.length < 2) break;
+            const idx = s.workspaces.findIndex((w) => w.id === s.activeWorkspaceId);
+            const next = s.workspaces[(idx + 1 + s.workspaces.length) % s.workspaces.length];
+            if (next && next.id !== s.activeWorkspaceId) {
+              await api.workspaces.switch(next.id);
+            }
+            break;
+          }
+          case 'workspace.prev': {
+            if (s.workspaces.length < 2) break;
+            const idx = s.workspaces.findIndex((w) => w.id === s.activeWorkspaceId);
+            const prev = s.workspaces[(idx - 1 + s.workspaces.length) % s.workspaces.length];
+            if (prev && prev.id !== s.activeWorkspaceId) {
+              await api.workspaces.switch(prev.id);
+            }
+            break;
+          }
+          case 'workspace.lock':
+            if (s.activeWorkspaceId) {
+              await api.workspaces.lock?.(s.activeWorkspaceId);
+            }
+            break;
+          case 'view.compactSidebar':
+            await api.settings.update({ sidebarAutoHide: !s.sidebarAutoHide });
+            break;
+          case 'view.glance':
+            if (!s.glanceEnabled) break;
+            if (s.glanceOpen) {
+              await closeGlance?.();
+            } else if (currentActiveTab && !isInternalUrl(currentActiveTab.url)) {
+              await openGlance?.(currentActiveTab.url, currentActiveTab.id);
+            }
+            break;
+          case 'view.splitCycleLayout': {
+            const presets: SplitLayoutPreset[] =
+              s.splitMaxPanes >= 4
+                ? ['cols-2', 'rows-2', 'cols-3', 'rows-3', 'main-left-3', 'main-top-3', 'grid-4']
+                : ['cols-2', 'rows-2'];
+            const next =
+              presets[(presets.indexOf(s.splitLayout) + 1) % presets.length] ?? 'cols-2';
+            await api.splitView.setLayout?.(next);
+            break;
+          }
+          case 'tab.pinEssential':
+            if (currentActiveTab) {
+              await api.tabs.setPinTier?.(
+                currentActiveTab.id,
+                currentActiveTab.pinTier === 'essential' ? 'none' : 'essential',
+                currentActiveTab.workspaceId
+              );
+            }
+            break;
+          case 'tools.globalLauncher':
+            if (s.globalLauncherEnabled && !s.isFullScreen) {
+              setCommandPaletteOpen(true);
+            }
+            break;
         }
       } catch (err) {
         console.warn('[App] Shortcut failed:', shortcutId, err);
@@ -783,6 +873,8 @@ const ShellShortcutController: React.FC = React.memo(() => {
       openInternalPage,
       closeAllOverlays,
       respondPermissionPrompt,
+      openGlance,
+      closeGlance,
       showToast,
     ]
   );
@@ -917,11 +1009,6 @@ const ShellShortcutController: React.FC = React.memo(() => {
         dispatch('nav.focusOmnibox');
         return;
       }
-      if (e.altKey && !ctrl && !e.shiftKey && /^[1-4]$/.test(e.key)) {
-        e.preventDefault();
-        dispatch(`workspace.select-${e.key}`);
-        return;
-      }
       if (!ctrl) return;
 
       if (e.key === 'F4') {
@@ -942,9 +1029,6 @@ const ShellShortcutController: React.FC = React.memo(() => {
       } else if (e.key === '+') {
         e.preventDefault();
         dispatch('view.zoomIn');
-      } else if (/^[1-9]$/.test(e.key)) {
-        e.preventDefault();
-        dispatch(`tab.select-${e.key}`);
       }
     };
 
@@ -981,6 +1065,210 @@ function hasChromeEditableFocus(): boolean {
   return ce !== null && ce !== 'false';
 }
 
+// (Lazy components declared above are used directly below.)
+
+function clampRatio(val: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || Number.isNaN(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+interface MultiPaneBox {
+  paneIndex: number;
+  style: React.CSSProperties;
+}
+
+interface MultiPaneGutter {
+  id: string;
+  orientation: 'vertical' | 'horizontal';
+  ratioKey: 'ratio' | 'secondaryRatio' | 'crossRatio';
+  valueNow: number;
+  minVal: number;
+  maxVal: number;
+  style: React.CSSProperties;
+}
+
+function buildMultiPaneLayout(
+  layout: SplitLayoutPreset,
+  ratio: number,
+  secondaryRatio: number | undefined,
+  crossRatio: number | undefined
+): { boxes: MultiPaneBox[]; gutters: MultiPaneGutter[] } {
+  const r1 = clampRatio(ratio, 0.2, 0.8, 0.5);
+  const r2 = clampRatio(secondaryRatio, Math.min(0.85, r1 + 0.15), 0.85, Math.max(0.66, r1 + 0.2));
+  const rc = clampRatio(crossRatio, 0.2, 0.8, 0.5);
+
+  if (layout === 'rows-2') {
+    return {
+      boxes: [
+        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: 0, right: 0 } },
+      ],
+      gutters: [
+        {
+          id: 'gutter-rows-2',
+          orientation: 'horizontal',
+          ratioKey: 'ratio',
+          valueNow: r1,
+          minVal: 0.2,
+          maxVal: 0.8,
+          style: { top: `calc((100% - 6px) * ${r1})`, left: 0, right: 0, height: '6px' },
+        },
+      ],
+    };
+  }
+
+  if (layout === 'cols-3') {
+    const mid = Math.max(0.12, r2 - r1);
+    return {
+      boxes: [
+        { paneIndex: 0, style: { top: 0, bottom: 0, left: 0, width: `calc((100% - 12px) * ${r1})` } },
+        { paneIndex: 1, style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r1} + 6px)`, width: `calc((100% - 12px) * ${mid})` } },
+        { paneIndex: 2, style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r2} + 12px)`, right: 0 } },
+      ],
+      gutters: [
+        {
+          id: 'gutter-cols-3-a',
+          orientation: 'vertical',
+          ratioKey: 'ratio',
+          valueNow: r1,
+          minVal: 0.15,
+          maxVal: Math.max(0.2, r2 - 0.15),
+          style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r1})`, width: '6px' },
+        },
+        {
+          id: 'gutter-cols-3-b',
+          orientation: 'vertical',
+          ratioKey: 'secondaryRatio',
+          valueNow: r2,
+          minVal: Math.min(0.8, r1 + 0.15),
+          maxVal: 0.85,
+          style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r2} + 6px)`, width: '6px' },
+        },
+      ],
+    };
+  }
+
+  if (layout === 'rows-3') {
+    const mid = Math.max(0.12, r2 - r1);
+    return {
+      boxes: [
+        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 12px) * ${r1})` } },
+        { paneIndex: 1, style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r1} + 6px)`, height: `calc((100% - 12px) * ${mid})` } },
+        { paneIndex: 2, style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r2} + 12px)`, bottom: 0 } },
+      ],
+      gutters: [
+        {
+          id: 'gutter-rows-3-a',
+          orientation: 'horizontal',
+          ratioKey: 'ratio',
+          valueNow: r1,
+          minVal: 0.15,
+          maxVal: Math.max(0.2, r2 - 0.15),
+          style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r1})`, height: '6px' },
+        },
+        {
+          id: 'gutter-rows-3-b',
+          orientation: 'horizontal',
+          ratioKey: 'secondaryRatio',
+          valueNow: r2,
+          minVal: Math.min(0.8, r1 + 0.15),
+          maxVal: 0.85,
+          style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r2} + 6px)`, height: '6px' },
+        },
+      ],
+    };
+  }
+
+  if (layout === 'main-left-3') {
+    return {
+      boxes: [
+        { paneIndex: 0, style: { top: 0, bottom: 0, left: 0, width: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: `calc((100% - 6px) * ${rc})` } },
+        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0 } },
+      ],
+      gutters: [
+        {
+          id: 'gutter-main-left-v',
+          orientation: 'vertical',
+          ratioKey: 'ratio',
+          valueNow: r1,
+          minVal: 0.2,
+          maxVal: 0.8,
+          style: { top: 0, bottom: 0, left: `calc((100% - 6px) * ${r1})`, width: '6px' },
+        },
+        {
+          id: 'gutter-main-left-h',
+          orientation: 'horizontal',
+          ratioKey: 'crossRatio',
+          valueNow: rc,
+          minVal: 0.2,
+          maxVal: 0.8,
+          style: { top: `calc((100% - 6px) * ${rc})`, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: '6px' },
+        },
+      ],
+    };
+  }
+
+  if (layout === 'main-top-3') {
+    return {
+      boxes: [
+        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: 0, width: `calc((100% - 6px) * ${rc})` } },
+        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${rc} + 6px)`, right: 0 } },
+      ],
+      gutters: [
+        {
+          id: 'gutter-main-top-h',
+          orientation: 'horizontal',
+          ratioKey: 'ratio',
+          valueNow: r1,
+          minVal: 0.2,
+          maxVal: 0.8,
+          style: { top: `calc((100% - 6px) * ${r1})`, left: 0, right: 0, height: '6px' },
+        },
+        {
+          id: 'gutter-main-top-v',
+          orientation: 'vertical',
+          ratioKey: 'crossRatio',
+          valueNow: rc,
+          minVal: 0.2,
+          maxVal: 0.8,
+          style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${rc})`, width: '6px' },
+        },
+      ],
+    };
+  }
+
+  return {
+    boxes: [
+      { paneIndex: 0, style: { top: 0, left: 0, width: `calc((100% - 6px) * ${r1})`, height: `calc((100% - 6px) * ${rc})` } },
+      { paneIndex: 1, style: { top: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: `calc((100% - 6px) * ${rc})` } },
+      { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: 0, width: `calc((100% - 6px) * ${r1})` } },
+      { paneIndex: 3, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0 } },
+    ],
+    gutters: [
+      {
+        id: 'gutter-grid-4-v',
+        orientation: 'vertical',
+        ratioKey: 'ratio',
+        valueNow: r1,
+        minVal: 0.2,
+        maxVal: 0.8,
+        style: { top: 0, bottom: 0, left: `calc((100% - 6px) * ${r1})`, width: '6px' },
+      },
+      {
+        id: 'gutter-grid-4-h',
+        orientation: 'horizontal',
+        ratioKey: 'crossRatio',
+        valueNow: rc,
+        minVal: 0.2,
+        maxVal: 0.8,
+        style: { top: `calc((100% - 6px) * ${rc})`, left: 0, right: 0, height: '6px' },
+      },
+    ],
+  };
+}
+
 interface OverlayCutoutSyncProps {
   hasVisibleWebTab: boolean;
   hasReaderContent: boolean;
@@ -994,6 +1282,8 @@ interface OverlayCutoutSyncProps {
   zenMode: boolean;
   splitViewEnabled: boolean;
   splitViewRatio: number;
+  glanceOpen: boolean;
+  sidebarAutoHide: boolean;
   isFullScreen: boolean;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   viewportEl: HTMLDivElement | null;
@@ -1019,6 +1309,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     zenMode,
     splitViewEnabled,
     splitViewRatio,
+    glanceOpen,
+    sidebarAutoHide,
     isFullScreen: isFullScreenProp,
     viewportRef,
     viewportEl,
@@ -1125,6 +1417,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         for (const region of regions) {
           if (!region) continue;
           region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
+            if (el.closest('[data-aether-cutout-suppress="true"]')) return;
             nodes.push(el);
           });
         }
@@ -1312,6 +1605,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       zenMode,
       cutoutCacheVersion,
       splitViewEnabled,
+      glanceOpen,
+      sidebarAutoHide,
     ]);
 
     // Lightweight trigger when layout or overlay flags change (zero observer teardown).
@@ -1333,6 +1628,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       cutoutCacheVersion,
       splitViewEnabled,
       splitViewRatio,
+      glanceOpen,
+      sidebarAutoHide,
       isFullScreenProp,
       viewportEl,
     ]);
@@ -1351,6 +1648,8 @@ const BrowserShell: React.FC = () => {
     tabs,
     activeTab,
     activeWorkspace,
+    activeWorkspaceId,
+    lockedWorkspaceIds = [],
     splitView,
   } = useTabsCore();
   const omniboxDispatch = useOmniboxOverlayDispatch();
@@ -1369,6 +1668,7 @@ const BrowserShell: React.FC = () => {
     regionCaptureOpen,
     readerContent,
     tabContextMenu,
+    glance,
     setActivePopover,
     setCommandPaletteOpen,
     setFindBarOpen,
@@ -1411,6 +1711,25 @@ const BrowserShell: React.FC = () => {
   const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge && !windowState.isMaximized;
   const useFramedCanvasRef = useRef(useFramedCanvas);
   useFramedCanvasRef.current = useFramedCanvas;
+
+  const autoHideActive = Boolean(
+    !edgeToEdge &&
+      settings.tabLayout === 'vertical' &&
+      settings.sidebarAutoHide &&
+      effectiveChromeStyle !== 'classic'
+  );
+  const [autoHideRevealed, setAutoHideRevealed] = useState(false);
+
+  useEffect(() => {
+    if (!autoHideActive) {
+      setAutoHideRevealed(false);
+    }
+  }, [autoHideActive]);
+
+  const isActiveWorkspaceLocked = Boolean(
+    (activeWorkspace as { lockedByBiometric?: boolean } | null)?.lockedByBiometric ||
+      (activeWorkspaceId && lockedWorkspaceIds.includes(activeWorkspaceId))
+  );
 
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
@@ -1604,6 +1923,26 @@ const BrowserShell: React.FC = () => {
   }, [isPrivateMode]);
 
   const isSplitActive = splitView.enabled && !isFullScreen;
+  const splitLayout: SplitLayoutPreset =
+    splitView.layout ?? 'cols-2';
+  const isDefaultTwoColSplit =
+    splitLayout === 'cols-2' && (!splitView.panes || splitView.panes.length <= 2);
+
+  const splitPaneSlots = useMemo(() => {
+    const rawPanes: SplitPaneSlot[] =
+      splitView.panes && splitView.panes.length >= 2
+        ? splitView.panes
+        : [
+            { tabId: splitView.leftTabId ?? null },
+            { tabId: splitView.rightTabId ?? null },
+          ];
+    return rawPanes.map((slot, paneIndex) => ({
+      ...slot,
+      paneIndex,
+      tab: slot.tabId ? tabs.find((t) => t.id === slot.tabId) ?? null : null,
+    }));
+  }, [splitView.panes, splitView.leftTabId, splitView.rightTabId, tabs]);
+
   const leftSplitTab = useMemo(
     () => (isSplitActive && splitView.leftTabId ? tabs.find((tab) => tab.id === splitView.leftTabId) ?? null : null),
     [isSplitActive, splitView.leftTabId, tabs]
@@ -1614,12 +1953,11 @@ const BrowserShell: React.FC = () => {
   );
 
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
-  const hasVisibleWebTab = isSplitActive
-    ? Boolean(
-        (leftSplitTab && !isInternalUrl(leftSplitTab.url)) ||
-          (rightSplitTab && !isInternalUrl(rightSplitTab.url))
-      )
-    : Boolean(activeTab && !isInternalUrl(activeTab.url));
+  const hasVisibleWebTab = isActiveWorkspaceLocked
+    ? false
+    : isSplitActive
+      ? splitPaneSlots.some((slot) => slot.tab && !isInternalUrl(slot.tab.url))
+      : Boolean(activeTab && !isInternalUrl(activeTab.url));
 
   // Reset cached border-radius values when theme or density mode changes
   useEffect(() => {
@@ -1636,9 +1974,28 @@ const BrowserShell: React.FC = () => {
       visualSwitcherOpen ||
       qrModalOpen ||
       regionCaptureOpen ||
+      Boolean(glance?.open) ||
       tabContextMenu !== null);
 
   const splitRatio = splitView.ratio;
+
+  const multiPaneGeometry = useMemo(
+    () =>
+      isSplitActive && !isDefaultTwoColSplit
+        ? buildMultiPaneLayout(
+            splitLayout,
+            splitView.ratio,
+            splitView.secondaryRatio,
+            splitView.crossRatio
+          )
+        : null,
+    [isSplitActive, isDefaultTwoColSplit, splitLayout, splitView.ratio, splitView.secondaryRatio, splitView.crossRatio]
+  );
+
+  useEffect(() => {
+    window.dispatchEvent(new Event('aether:sync-insets'));
+    window.dispatchEvent(new Event('aether:sync-cutouts'));
+  }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, splitLayout]);
 
   const stageMainContent = (
     <main
@@ -1659,54 +2016,100 @@ const BrowserShell: React.FC = () => {
         style={{ '--split-ratio': String(splitRatio) } as React.CSSProperties}
         className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
       >
-        {isSplitActive ? (
-          <>
-            {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
-              <div
-                data-aether-internal-root="true"
-                onMouseDown={() => {
-                  if (splitView.activePane !== 'left') {
-                    void api.splitView.setActivePane('left');
-                  }
-                }}
-                style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
-                className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
-              >
-                <ErrorBoundary
-                  key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
-                  title={t('error.pageTitle')}
-                  description={t('error.genericDesc')}
-                  reloadLabel={t('toolbar.reload')}
-                  onReset={() => setInternalResetKey((k) => k + 1)}
+        {isActiveWorkspaceLocked ? (
+          <div data-aether-internal-root="true" className="relative w-full h-full overflow-hidden">
+            <CapabilityGate when={(caps) => caps.biometricSpaceLockEnabled || isActiveWorkspaceLocked}>
+              <Suspense fallback={null}>
+                <LockedSpaceGate />
+              </Suspense>
+            </CapabilityGate>
+          </div>
+        ) : isSplitActive ? (
+          isDefaultTwoColSplit ? (
+            <>
+              {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
+                <div
+                  data-aether-internal-root="true"
+                  onMouseDown={() => {
+                    if (splitView.activePane !== 'left') {
+                      void api.splitView.setActivePane('left');
+                    }
+                  }}
+                  style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
+                  className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
                 >
-                  <InternalPageRouter url={leftSplitTab.url} />
-                </ErrorBoundary>
-              </div>
-            )}
+                  <ErrorBoundary
+                    key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
+                    title={t('error.pageTitle')}
+                    description={t('error.genericDesc')}
+                    reloadLabel={t('toolbar.reload')}
+                    onReset={() => setInternalResetKey((k) => k + 1)}
+                  >
+                    <InternalPageRouter url={leftSplitTab.url} />
+                  </ErrorBoundary>
+                </div>
+              )}
 
-            {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
-              <div
-                data-aether-internal-root="true"
-                onMouseDown={() => {
-                  if (splitView.activePane !== 'right') {
-                    void api.splitView.setActivePane('right');
-                  }
-                }}
-                style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
-                className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
-              >
-                <ErrorBoundary
-                  key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
-                  title={t('error.pageTitle')}
-                  description={t('error.genericDesc')}
-                  reloadLabel={t('toolbar.reload')}
-                  onReset={() => setInternalResetKey((k) => k + 1)}
+              {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
+                <div
+                  data-aether-internal-root="true"
+                  onMouseDown={() => {
+                    if (splitView.activePane !== 'right') {
+                      void api.splitView.setActivePane('right');
+                    }
+                  }}
+                  style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
+                  className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
                 >
-                  <InternalPageRouter url={rightSplitTab.url} />
-                </ErrorBoundary>
-              </div>
-            )}
-          </>
+                  <ErrorBoundary
+                    key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
+                    title={t('error.pageTitle')}
+                    description={t('error.genericDesc')}
+                    reloadLabel={t('toolbar.reload')}
+                    onReset={() => setInternalResetKey((k) => k + 1)}
+                  >
+                    <InternalPageRouter url={rightSplitTab.url} />
+                  </ErrorBoundary>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {multiPaneGeometry?.boxes.map((box) => {
+                const slot = splitPaneSlots[box.paneIndex];
+                const paneTab = slot?.tab;
+                if (!paneTab || !isInternalUrl(paneTab.url)) return null;
+                return (
+                  <div
+                    key={`split-pane-${box.paneIndex}`}
+                    data-aether-internal-root="true"
+                    data-split-pane-index={box.paneIndex}
+                    onMouseDown={() => {
+                      if (box.paneIndex === 0) {
+                        void api.splitView.setActivePane('left');
+                      } else if (box.paneIndex === 1) {
+                        void api.splitView.setActivePane('right');
+                      } else {
+                        void api.tabs.activate(paneTab.id);
+                      }
+                    }}
+                    style={box.style}
+                    className="absolute overflow-hidden bg-chrome-bg"
+                  >
+                    <ErrorBoundary
+                      key={`split-pane-${box.paneIndex}-${paneTab.id}-${internalResetKey}`}
+                      title={t('error.pageTitle')}
+                      description={t('error.genericDesc')}
+                      reloadLabel={t('toolbar.reload')}
+                      onReset={() => setInternalResetKey((k) => k + 1)}
+                    >
+                      <InternalPageRouter url={paneTab.url} />
+                    </ErrorBoundary>
+                  </div>
+                );
+              })}
+            </>
+          )
         ) : showInternalPage ? (
           <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
             <ErrorBoundary
@@ -1724,125 +2127,241 @@ const BrowserShell: React.FC = () => {
         )}
 
         {isSplitActive && !isFullScreen && (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label={t('split.dragToResize')}
-            aria-valuenow={Math.round(splitRatio * 100)}
-            aria-valuemin={20}
-            aria-valuemax={80}
-            title={t('split.dragToResize')}
-            onDoubleClick={() => {
-              viewportRef.current?.style.setProperty('--split-ratio', '0.5');
-              void api.splitView.setRatio(0.5);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                void api.splitView.setRatio(Math.max(0.2, Number((splitRatio - 0.05).toFixed(3))));
-              } else if (e.key === 'ArrowRight') {
-                e.preventDefault();
-                void api.splitView.setRatio(Math.min(0.8, Number((splitRatio + 0.05).toFixed(3))));
-              } else if (e.key === 'Home') {
-                e.preventDefault();
-                void api.splitView.setRatio(0.2);
-              } else if (e.key === 'End') {
-                e.preventDefault();
-                void api.splitView.setRatio(0.8);
-              }
-            }}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              const vp = viewportRef.current;
-              if (!vp) return;
-              const cachedRect = vp.getBoundingClientRect();
-              if (cachedRect.width <= 0) return;
-              e.preventDefault();
-              splitDragCleanupRef.current?.();
-              const dividerEl = e.currentTarget;
-              const pointerId = e.pointerId;
-              try {
-                dividerEl.setPointerCapture(pointerId);
-              } catch {
-                // ignore synthetic events
-              }
-              let raf = 0;
-              const initialRatio = splitView.ratio;
-              let pendingRatio = initialRatio;
-              let moved = false;
-              const applyRatioDom = () => {
-                raf = 0;
-                vp.style.setProperty('--split-ratio', String(pendingRatio));
-                dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingRatio * 100)));
-              };
-              const onMove = (ev: PointerEvent) => {
-                if (ev.pointerId !== pointerId) return;
-                const raw = (ev.clientX - cachedRect.left) / cachedRect.width;
-                const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
-                if (nextRatio !== pendingRatio) {
-                  moved = true;
-                  pendingRatio = nextRatio;
+          !isActiveWorkspaceLocked && (isDefaultTwoColSplit ? (
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label={t('split.dragToResize')}
+              aria-valuenow={Math.round(splitRatio * 100)}
+              aria-valuemin={20}
+              aria-valuemax={80}
+              title={t('split.dragToResize')}
+              onDoubleClick={() => {
+                viewportRef.current?.style.setProperty('--split-ratio', '0.5');
+                void api.splitView.setRatio(0.5);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  void api.splitView.setRatio(Math.max(0.2, Number((splitRatio - 0.05).toFixed(3))));
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  void api.splitView.setRatio(Math.min(0.8, Number((splitRatio + 0.05).toFixed(3))));
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  void api.splitView.setRatio(0.2);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  void api.splitView.setRatio(0.8);
                 }
-                if (!raf) {
-                  raf = window.requestAnimationFrame(applyRatioDom);
-                }
-              };
-              const cleanup = () => {
-                if (raf) {
-                  window.cancelAnimationFrame(raf);
-                  raf = 0;
-                }
-                window.removeEventListener('pointermove', onMove, true);
-                window.removeEventListener('pointerup', onUp, true);
-                window.removeEventListener('pointercancel', onCancel, true);
-                window.removeEventListener('blur', onCancel);
+              }}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                const vp = viewportRef.current;
+                if (!vp) return;
+                const cachedRect = vp.getBoundingClientRect();
+                if (cachedRect.width <= 0) return;
+                e.preventDefault();
+                splitDragCleanupRef.current?.();
+                const dividerEl = e.currentTarget;
+                const pointerId = e.pointerId;
                 try {
-                  if (dividerEl.hasPointerCapture?.(pointerId)) {
-                    dividerEl.releasePointerCapture(pointerId);
-                  }
+                  dividerEl.setPointerCapture(pointerId);
                 } catch {
-                  // ignore
+                  // ignore synthetic events
                 }
-                if (splitDragCleanupRef.current === cleanup) {
-                  splitDragCleanupRef.current = null;
-                }
-              };
-              const onUp = (ev: PointerEvent) => {
-                if (ev.pointerId !== pointerId) return;
-                const finalR = pendingRatio;
-                const didMove = moved && finalR !== initialRatio;
-                cleanup();
-                if (didMove) {
-                  vp.style.setProperty('--split-ratio', String(finalR));
-                  dividerEl.setAttribute('aria-valuenow', String(Math.round(finalR * 100)));
-                  void api.splitView.setRatio(finalR);
-                } else {
+                let raf = 0;
+                const initialRatio = splitView.ratio;
+                let pendingRatio = initialRatio;
+                let moved = false;
+                const applyRatioDom = () => {
+                  raf = 0;
+                  vp.style.setProperty('--split-ratio', String(pendingRatio));
+                  dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingRatio * 100)));
+                };
+                const onMove = (ev: PointerEvent) => {
+                  if (ev.pointerId !== pointerId) return;
+                  const raw = (ev.clientX - cachedRect.left) / cachedRect.width;
+                  const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
+                  if (nextRatio !== pendingRatio) {
+                    moved = true;
+                    pendingRatio = nextRatio;
+                  }
+                  if (!raf) {
+                    raf = window.requestAnimationFrame(applyRatioDom);
+                  }
+                };
+                const cleanup = () => {
+                  if (raf) {
+                    window.cancelAnimationFrame(raf);
+                    raf = 0;
+                  }
+                  window.removeEventListener('pointermove', onMove, true);
+                  window.removeEventListener('pointerup', onUp, true);
+                  window.removeEventListener('pointercancel', onCancel, true);
+                  window.removeEventListener('blur', onCancel);
+                  try {
+                    if (dividerEl.hasPointerCapture?.(pointerId)) {
+                      dividerEl.releasePointerCapture(pointerId);
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  if (splitDragCleanupRef.current === cleanup) {
+                    splitDragCleanupRef.current = null;
+                  }
+                };
+                const onUp = (ev: PointerEvent) => {
+                  if (ev.pointerId !== pointerId) return;
+                  const finalR = pendingRatio;
+                  const didMove = moved && finalR !== initialRatio;
+                  cleanup();
+                  if (didMove) {
+                    vp.style.setProperty('--split-ratio', String(finalR));
+                    dividerEl.setAttribute('aria-valuenow', String(Math.round(finalR * 100)));
+                    void api.splitView.setRatio(finalR);
+                  } else {
+                    vp.style.setProperty('--split-ratio', String(initialRatio));
+                    dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
+                  }
+                };
+                const onCancel = (ev?: Event) => {
+                  if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
+                    return;
+                  }
+                  cleanup();
                   vp.style.setProperty('--split-ratio', String(initialRatio));
                   dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
+                };
+                splitDragCleanupRef.current = cleanup;
+                window.addEventListener('pointermove', onMove, true);
+                window.addEventListener('pointerup', onUp, true);
+                window.addEventListener('pointercancel', onCancel, true);
+                window.addEventListener('blur', onCancel);
+              }}
+              className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors"
+              style={{
+                left: 'calc((100% - 6px) * var(--split-ratio))',
+              }}
+            >
+              <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
+            </div>
+          ) : (
+            multiPaneGeometry?.gutters.map((gutter) => {
+              const isVerticalGutter = gutter.orientation === 'vertical';
+              const commitGutterValue = (nextVal: number) => {
+                const clamped = Number(
+                  Math.max(gutter.minVal, Math.min(gutter.maxVal, nextVal)).toFixed(3)
+                );
+                if (gutter.ratioKey === 'ratio' && !api.splitView.setRatios) {
+                  void api.splitView.setRatio(clamped);
+                } else if (api.splitView.setRatios) {
+                  void api.splitView.setRatios({ [gutter.ratioKey]: clamped });
+                } else if (gutter.ratioKey === 'ratio') {
+                  void api.splitView.setRatio(clamped);
                 }
               };
-              const onCancel = (ev?: Event) => {
-                if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
-                  return;
-                }
-                cleanup();
-                vp.style.setProperty('--split-ratio', String(initialRatio));
-                dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
-              };
-              splitDragCleanupRef.current = cleanup;
-              window.addEventListener('pointermove', onMove, true);
-              window.addEventListener('pointerup', onUp, true);
-              window.addEventListener('pointercancel', onCancel, true);
-              window.addEventListener('blur', onCancel);
-            }}
-            className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors"
-            style={{
-              left: 'calc((100% - 6px) * var(--split-ratio))',
-            }}
-          >
-            <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
-          </div>
+              return (
+                <div
+                  key={gutter.id}
+                  role="separator"
+                  tabIndex={0}
+                  data-split-gutter={gutter.id}
+                  aria-orientation={gutter.orientation}
+                  aria-label={t('split.dragToResize')}
+                  aria-valuenow={Math.round(gutter.valueNow * 100)}
+                  aria-valuemin={Math.round(gutter.minVal * 100)}
+                  aria-valuemax={Math.round(gutter.maxVal * 100)}
+                  title={t('split.dragToResize')}
+                  onDoubleClick={() => commitGutterValue(gutter.ratioKey === 'secondaryRatio' ? 0.66 : 0.5)}
+                  onKeyDown={(e) => {
+                    if ((isVerticalGutter && e.key === 'ArrowLeft') || (!isVerticalGutter && e.key === 'ArrowUp')) {
+                      e.preventDefault();
+                      commitGutterValue(gutter.valueNow - 0.05);
+                    } else if ((isVerticalGutter && e.key === 'ArrowRight') || (!isVerticalGutter && e.key === 'ArrowDown')) {
+                      e.preventDefault();
+                      commitGutterValue(gutter.valueNow + 0.05);
+                    }
+                  }}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    const vp = viewportRef.current;
+                    if (!vp) return;
+                    const rect = vp.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) return;
+                    e.preventDefault();
+                    splitDragCleanupRef.current?.();
+                    const dividerEl = e.currentTarget;
+                    const pointerId = e.pointerId;
+                    try {
+                      dividerEl.setPointerCapture(pointerId);
+                    } catch {
+                      // ignore synthetic events
+                    }
+                    let pendingVal = gutter.valueNow;
+                    let moved = false;
+                    const onMove = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
+                      const raw = isVerticalGutter
+                        ? (ev.clientX - rect.left) / rect.width
+                        : (ev.clientY - rect.top) / rect.height;
+                      const next = Number(
+                        Math.max(gutter.minVal, Math.min(gutter.maxVal, raw)).toFixed(3)
+                      );
+                      if (next !== pendingVal) {
+                        moved = true;
+                        pendingVal = next;
+                        dividerEl.setAttribute('aria-valuenow', String(Math.round(next * 100)));
+                      }
+                    };
+                    const cleanup = () => {
+                      window.removeEventListener('pointermove', onMove, true);
+                      window.removeEventListener('pointerup', onUp, true);
+                      window.removeEventListener('pointercancel', onCancel, true);
+                      window.removeEventListener('blur', onCancel);
+                      try {
+                        if (dividerEl.hasPointerCapture?.(pointerId)) {
+                          dividerEl.releasePointerCapture(pointerId);
+                        }
+                      } catch {
+                        // ignore
+                      }
+                      if (splitDragCleanupRef.current === cleanup) {
+                        splitDragCleanupRef.current = null;
+                      }
+                    };
+                    const onUp = (ev: PointerEvent) => {
+                      if (ev.pointerId !== pointerId) return;
+                      const finalVal = pendingVal;
+                      cleanup();
+                      if (moved) {
+                        commitGutterValue(finalVal);
+                      }
+                    };
+                    const onCancel = () => {
+                      cleanup();
+                    };
+                    splitDragCleanupRef.current = cleanup;
+                    window.addEventListener('pointermove', onMove, true);
+                    window.addEventListener('pointerup', onUp, true);
+                    window.addEventListener('pointercancel', onCancel, true);
+                    window.addEventListener('blur', onCancel);
+                  }}
+                  className={`group absolute z-20 flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors ${
+                    isVerticalGutter ? 'cursor-col-resize' : 'cursor-row-resize'
+                  }`}
+                  style={gutter.style}
+                >
+                  <span
+                    className={`rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors ${
+                      isVerticalGutter ? 'w-[2px] h-10' : 'h-[2px] w-10'
+                    }`}
+                  />
+                </div>
+              );
+            })
+          ))
         )}
 
         {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
@@ -1883,6 +2402,8 @@ const BrowserShell: React.FC = () => {
         zenMode={zenMode}
         splitViewEnabled={isSplitActive}
         splitViewRatio={splitRatio}
+        glanceOpen={Boolean(glance?.open)}
+        sidebarAutoHide={autoHideActive}
         isFullScreen={isFullScreen}
         viewportRef={viewportRef}
         viewportEl={viewportEl}
@@ -1899,11 +2420,41 @@ const BrowserShell: React.FC = () => {
         }`}
       >
         {useVerticalAura && (
-          <div ref={verticalRegionRef} className="contents">
-            <Suspense fallback={null}>
-              <VerticalTabBar />
-            </Suspense>
-          </div>
+          autoHideActive ? (
+            <>
+              {!autoHideRevealed && (
+                <div
+                  data-compact-autohide-trigger="true"
+                  data-aether-cutout="true"
+                  data-cutout-interactive="true"
+                  onMouseEnter={() => setAutoHideRevealed(true)}
+                  onFocus={() => setAutoHideRevealed(true)}
+                  aria-hidden="true"
+                  className="fixed top-2 bottom-2 left-0 w-[6px] z-30"
+                />
+              )}
+              <div
+                ref={verticalRegionRef}
+                data-compact-autohide="true"
+                data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
+                data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
+                onMouseLeave={() => setAutoHideRevealed(false)}
+                className={`fixed top-2 bottom-2 left-2 z-40 flex transition-opacity duration-150 ${
+                  autoHideRevealed ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <Suspense fallback={null}>
+                  <VerticalTabBar />
+                </Suspense>
+              </div>
+            </>
+          ) : (
+            <div ref={verticalRegionRef} className="contents">
+              <Suspense fallback={null}>
+                <VerticalTabBar />
+              </Suspense>
+            </div>
+          )
         )}
         <div
           className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden ${
@@ -1964,11 +2515,41 @@ const BrowserShell: React.FC = () => {
               </Suspense>
             )}
             {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
-              <div ref={verticalRegionRef} className="contents">
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
-              </div>
+              autoHideActive ? (
+                <>
+                  {!autoHideRevealed && (
+                    <div
+                      data-compact-autohide-trigger="true"
+                      data-aether-cutout="true"
+                      data-cutout-interactive="true"
+                      onMouseEnter={() => setAutoHideRevealed(true)}
+                      onFocus={() => setAutoHideRevealed(true)}
+                      aria-hidden="true"
+                      className="fixed top-12 bottom-2 left-0 w-[6px] z-30"
+                    />
+                  )}
+                  <div
+                    ref={verticalRegionRef}
+                    data-compact-autohide="true"
+                    data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
+                    data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
+                    onMouseLeave={() => setAutoHideRevealed(false)}
+                    className={`fixed top-12 bottom-2 left-0 z-40 flex transition-opacity duration-150 ${
+                      autoHideRevealed ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    <Suspense fallback={null}>
+                      <VerticalTabBar />
+                    </Suspense>
+                  </div>
+                </>
+              ) : (
+                <div ref={verticalRegionRef} className="contents">
+                  <Suspense fallback={null}>
+                    <VerticalTabBar />
+                  </Suspense>
+                </div>
+              )
             )}
             {stageMainContent}
             {!edgeToEdge && <Sidebar />}
@@ -2003,6 +2584,12 @@ const BrowserShell: React.FC = () => {
               {clearDataModalOpen && <ClearDataModal />}
               {commandPaletteOpen && <CommandPalette />}
               {tabContextMenu && <TabContextMenu />}
+              <CapabilityGate feature="glanceEnabled">
+                <GlanceOverlay />
+              </CapabilityGate>
+              <CapabilityGate when={(caps) => caps.aiPosture !== 'pure'}>
+                <CheckpointModal />
+              </CapabilityGate>
               {hydrated && settings.onboardingCompleted === false && <OnboardingModal />}
               <PermissionPromptRegion isFullScreen={isFullScreen} />
               <UpdateBannerRegion isFullScreen={isFullScreen} />

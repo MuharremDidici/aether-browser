@@ -10,9 +10,15 @@ import {
   Leaf,
   MoreHorizontal,
   PanelRight,
+  Pin,
+  PinOff,
+  Power,
+  Puzzle,
   SlidersHorizontal,
 } from 'lucide-react';
+import type { InstalledExtension } from '@shared/types';
 import {
+  ExtensionsContext,
   ProfilesContext,
   useApi,
   useOverlayCore,
@@ -22,6 +28,7 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
+import { isSafeChromeImageSrc } from '../utils/format';
 import { getContrastTextColor, shouldReduceMotionForEco } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
@@ -43,6 +50,152 @@ const LazyProfileSwitcherPopover = lazy(() =>
     default: m.ProfileSwitcherPopover,
   }))
 );
+
+const PinnedExtensionActionButton: React.FC<{
+  ext: InstalledExtension;
+  isPrivateMode: boolean;
+  onToggle: (id: string, enabled: boolean) => Promise<boolean>;
+  onUnpin: (id: string) => Promise<void>;
+  onManage: () => void;
+}> = ({ ext, isPrivateMode, onToggle, onUnpin, onManage }) => {
+  const { t } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [ext.iconUrl]);
+
+  const showImg = isSafeChromeImageSrc(ext.iconUrl) && !imgFailed;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label={ext.name}
+        aria-expanded={menuOpen}
+        title={`${ext.name} · ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
+        onClick={() => setMenuOpen((v) => !v)}
+        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+          menuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
+        } ${!ext.enabled || isPrivateMode ? 'opacity-50' : ''}`}
+      >
+        {showImg ? (
+          <img
+            src={ext.iconUrl}
+            alt=""
+            className="w-4 h-4 rounded-sm object-contain"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <Puzzle className="w-3.5 h-3.5" />
+        )}
+        <span
+          aria-hidden="true"
+          className={`absolute bottom-1 right-1 w-1.5 h-1.5 rounded-full ${
+            ext.enabled && !isPrivateMode
+              ? 'bg-[var(--aether-success-fg)]'
+              : 'bg-chrome-muted/60'
+          }`}
+        />
+      </button>
+      <AnchoredPopover
+        isOpen={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        anchorRef={btnRef}
+        align="end"
+        widthClassName="w-56 max-w-[calc(100vw-16px)]"
+        ariaLabel={ext.name}
+      >
+        <div className="p-2 space-y-1.5 text-[12px] text-chrome">
+          <div className="flex items-center justify-between gap-2 px-1.5 py-1 border-b border-chrome">
+            <span className="font-semibold truncate">{ext.name}</span>
+            <span className="text-[10px] font-mono text-chrome-muted shrink-0">
+              {t('extensions.version', { version: ext.version })}
+            </span>
+          </div>
+          {isPrivateMode && (
+            <p className="px-1.5 text-[10.5px] text-chrome-muted">{t('extensions.privateNotice')}</p>
+          )}
+          <OverflowItem
+            icon={
+              <Power
+                className={`w-3.5 h-3.5 ${
+                  ext.enabled ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
+                }`}
+              />
+            }
+            label={ext.enabled ? t('extensions.disabled') : t('extensions.enabled')}
+            onClick={() => {
+              setMenuOpen(false);
+              void onToggle(ext.id, !ext.enabled);
+            }}
+          />
+          <OverflowItem
+            icon={ext.pinnedToToolbar ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            label={ext.pinnedToToolbar ? t('tabs.unpin') : t('tabs.pin')}
+            onClick={() => {
+              setMenuOpen(false);
+              void onUnpin(ext.id);
+            }}
+          />
+          <OverflowItem
+            icon={<Puzzle className="w-3.5 h-3.5 text-accent" />}
+            label={t('extensions.title')}
+            onClick={() => {
+              setMenuOpen(false);
+              onManage();
+            }}
+          />
+        </div>
+      </AnchoredPopover>
+    </>
+  );
+};
+
+export const ToolbarExtensionStrip: React.FC<{ isPrivateMode: boolean }> = React.memo(
+  ({ isPrivateMode }) => {
+    const api = useApi();
+    const { settings } = useSettingsCore();
+    const { openInternalPage } = useTabsCore();
+    const extensionsCtx = useContext(ExtensionsContext);
+
+    if (settings.extensionsEnabled === false || !extensionsCtx) return null;
+
+    const pinned = extensionsCtx.extensions.filter((ext) => Boolean(ext.pinnedToToolbar));
+    if (pinned.length === 0) return null;
+
+    return (
+      <div
+        role="group"
+        aria-label={tLabelExtensions(extensionsCtx.extensions.length)}
+        data-aether-extensions-strip="true"
+        className="app-no-drag flex items-center gap-0.5 px-1 border-r border-chrome/60 mr-0.5 shrink-0"
+      >
+        {pinned.map((ext) => (
+          <PinnedExtensionActionButton
+            key={ext.id}
+            ext={ext}
+            isPrivateMode={isPrivateMode}
+            onToggle={extensionsCtx.toggleExtension}
+            onUnpin={async (id) => {
+              await api.extensions.pin?.(id, false);
+              await extensionsCtx.refreshExtensions();
+            }}
+            onManage={() => void openInternalPage('extensions')}
+          />
+        ))}
+      </div>
+    );
+  }
+);
+ToolbarExtensionStrip.displayName = 'ToolbarExtensionStrip';
+
+function tLabelExtensions(count: number): string {
+  return `Extensions (${count})`;
+}
 
 export const Toolbar: React.FC = React.memo(() => {
   const api = useApi();
@@ -133,6 +286,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
       {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
       <div className="app-no-drag flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
 
         {/* Dynamic Media Hub: ONLY when mediaTabCount > 0 */}

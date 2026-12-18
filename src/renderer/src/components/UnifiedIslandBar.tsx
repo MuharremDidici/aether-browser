@@ -32,6 +32,7 @@ import {
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { getLocalizedWorkspaceName } from './TabItem';
+import { ToolbarExtensionStrip } from './Toolbar';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
@@ -193,6 +194,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
       {/* Decluttered Right Utility Cluster (<= 4 resting buttons + conditional active pills) */}
       <div className="relative z-10 flex items-center gap-1 shrink-0">
+        <ToolbarExtensionStrip isPrivateMode={isPrivateMode} />
         <FocusTimerPill />
         {mediaTabCount > 0 && (
           <span className="hidden min-[1080px]:inline-flex items-center">
