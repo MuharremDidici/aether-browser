@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.aetherbrowser.Aether</id>
+  <name>Aether Browser</name>
+  <summary>Zero-bloat modular Rust browser with Spaces, Shield, and E2EE Sync</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <launchable type="desktop-id">org.aetherbrowser.Aether.desktop</launchable>
+  <description>
+    <p>
+      Aether Browser is an open-source, modular Rust desktop browser featuring adaptive persona
+      profiles, isolated Spaces with OAuth-guarded routing, multi-engine ad/tracker shielding,
+      built-in Tor and DPI/ECH circumvention, hardware-sealed Vault credentials, and zero-cost
+      end-to-end encrypted synchronization.
+    </p>
+  </description>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <provides>
+    <binary>aether-browser</binary>
+    <binary>aether</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="3.1.1" date="2026-12-18" />
+  </releases>
+</component>

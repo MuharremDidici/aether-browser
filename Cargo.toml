@@ -10,6 +10,9 @@ members = [
   "crates/aether-platform",
   "crates/aether-engine-api",
   "crates/aether-pilot",
+  "crates/aether-cli",
+  "crates/aether-platform-win",
+  "crates/aether-platform-linux",
 ]
 
 [workspace.package]

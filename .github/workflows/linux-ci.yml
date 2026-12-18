@@ -1,0 +1,67 @@
+name: Linux CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-linux:
+    name: Format, Test & Clippy (Ubuntu Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Linux-portable workspace crate tests
+        run: >
+          cargo test
+          -p aether-core
+          -p aether-shield
+          -p aether-vault
+          -p aether-tunnel
+          -p aether-platform
+          -p aether-platform-linux
+          -p aether-engine-api
+          -p aether-engine-cef
+          -p aether-pilot
+          -p aether-shell-native
+          -p aether-sync-server
+          -p aether-cli
+
+      - name: Run Clippy on Linux-portable crates
+        run: >
+          cargo clippy
+          -p aether-core
+          -p aether-shield
+          -p aether-vault
+          -p aether-tunnel
+          -p aether-platform
+          -p aether-platform-linux
+          -p aether-engine-api
+          -p aether-engine-cef
+          -p aether-pilot
+          -p aether-shell-native
+          -p aether-sync-server
+          -p aether-cli
+          --all-targets -- -D warnings

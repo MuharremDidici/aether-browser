@@ -1,0 +1,15 @@
+[package]
+name = "aether-platform-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linux implementation of aether-platform contracts with 100% portable procfs/PSI/DRM-fdinfo parsers, systemd scope builder, POSIX/oo7 store, and Wayland/X11 backdrop."
+
+[dependencies]
+aether-platform = { path = "../aether-platform" }
+serde.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
