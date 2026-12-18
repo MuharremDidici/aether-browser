@@ -41,7 +41,7 @@ export function detectBrowserLanguage(): SupportedLocale {
 }
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '3.1.1';
+export const APP_VERSION = '4.0.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_EXTENSIONS_URL = 'aether://extensions';
 export const INTERNAL_PROFILES_URL = 'aether://profiles';

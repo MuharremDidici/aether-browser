@@ -24,9 +24,9 @@ import {
 import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
 
 describe('Shared v2 Constants & Rust Model Parity', () => {
-  it('defines Aether Browser v3.1.1 identity constants', () => {
+  it('defines Aether Browser v4.0.0 identity constants', () => {
     expect(APP_NAME).toBe('Aether Browser');
-    expect(APP_VERSION).toBe('3.1.1');
+    expect(APP_VERSION).toBe('4.0.0');
     expect(INTERNAL_NEW_TAB_URL).toBe('aether://newtab');
     expect(INTERNAL_PROTOCOL).toBe('aether:');
     expect(MIN_ZOOM_FACTOR).toBeLessThan(1.0);
