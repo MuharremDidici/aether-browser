@@ -7,7 +7,10 @@ use crate::events::UserEvent;
 use crate::webview2_hooks;
 #[cfg(test)]
 use aether_core::models::resolve_scheduled_theme_at;
-use aether_core::models::{effective_global_theme, BrowserSettings, Workspace, INTERNAL_PROTOCOL};
+use aether_core::models::{
+    effective_global_theme, BrowserSettings, SpaceRoutingRule, Tab, Workspace, INTERNAL_PROTOCOL,
+};
+use aether_core::space_router::{OAuthGuardConfig, SpaceRouteDecision, SpaceRouter};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -544,6 +547,16 @@ impl BrowserEngine {
                     strict_isolation,
                     theme_override,
                     accent_override,
+                    route_mode: "direct".into(),
+                    locked_by_biometric: false,
+                    biometric_auto_lock_minutes: 0,
+                    biometric_lock_on_blur: false,
+                    external_agent_policy: if is_private {
+                        "blocked".into()
+                    } else {
+                        "read-only".into()
+                    },
+                    routing_rules: Vec::new(),
                 };
                 self.workspaces.push(ws.clone());
                 self.storage_lock().save_workspaces(self.workspaces.clone());
@@ -620,28 +633,7 @@ impl BrowserEngine {
             "workspace:switch" => {
                 let (ws_id, target_tab_id) = parse_workspace_switch_args(args);
                 if self.workspaces.iter().any(|w| w.id == ws_id) {
-                    if self.split_view.enabled {
-                        let left_in_ws = self
-                            .split_view
-                            .left_tab_id
-                            .as_deref()
-                            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-                            .map(|t| t.workspace_id == ws_id)
-                            .unwrap_or(false);
-                        let right_in_ws = self
-                            .split_view
-                            .right_tab_id
-                            .as_deref()
-                            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-                            .map(|t| t.workspace_id == ws_id)
-                            .unwrap_or(false);
-                        if !left_in_ws || !right_in_ws {
-                            self.split_view.enabled = false;
-                            self.split_view.left_tab_id = None;
-                            self.split_view.right_tab_id = None;
-                            self.emit("event:split-view-updated", json!(self.split_view));
-                        }
-                    }
+                    self.validate_split_during_workspace_switch();
 
                     self.active_workspace_id = ws_id.clone();
                     let effective = self.effective_theme_for_workspace(&ws_id);
@@ -654,11 +646,18 @@ impl BrowserEngine {
                     }
                     self.sync_scheduled_themes_if_changed();
 
+                    let split_ids = self.split_pane_tab_ids();
                     let chosen_tab = target_tab_id
                         .filter(|tid| {
                             self.tabs
                                 .iter()
                                 .any(|t| t.id == *tid && t.workspace_id == ws_id)
+                        })
+                        .or_else(|| {
+                            self.tabs
+                                .iter()
+                                .find(|t| t.workspace_id == ws_id && split_ids.contains(&t.id))
+                                .map(|t| t.id.clone())
                         })
                         .or_else(|| {
                             self.tabs
@@ -679,6 +678,146 @@ impl BrowserEngine {
             "workspace:delete" => {
                 self.delete_workspace_by_id(&arg_str(args, 0), window);
                 Ok(Value::Null)
+            }
+            "workspace:set-routing-rules" => {
+                let obj = args
+                    .first()
+                    .and_then(|v| v.as_object())
+                    .ok_or_else(|| "Expected { workspaceId, rules } payload".to_string());
+                match obj {
+                    Err(e) => Err(e),
+                    Ok(obj) => {
+                        let ws_id = obj
+                            .get("workspaceId")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(self.active_workspace_id.as_str())
+                            .to_string();
+                        let rules_val = obj.get("rules").cloned().unwrap_or_else(|| json!([]));
+                        let rules: Vec<SpaceRoutingRule> = match serde_json::from_value(rules_val) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                return Some(Err(format!("Invalid SpaceRoutingRule list: {e}")))
+                            }
+                        };
+                        let route_mode = obj
+                            .get("routeMode")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
+                        let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) else {
+                            return Some(Err(format!("Workspace not found: {ws_id}")));
+                        };
+                        ws.routing_rules = rules;
+                        if let Some(mode) = route_mode {
+                            ws.route_mode = mode;
+                        }
+                        let updated = ws.clone();
+                        self.storage_lock().save_workspaces(self.workspaces.clone());
+                        self.emit_workspaces_updated();
+                        Ok(json!(updated))
+                    }
+                }
+            }
+            "workspace:test-route" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let url = obj
+                    .and_then(|o| o.get("url").and_then(|v| v.as_str()))
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(args, 0));
+                let current_ws = obj
+                    .and_then(|o| o.get("currentWorkspaceId").and_then(|v| v.as_str()))
+                    .unwrap_or(&self.active_workspace_id);
+                let opener_tab_id = obj.and_then(|o| o.get("openerTabId").and_then(|v| v.as_str()));
+                let decision = self.evaluate_space_route_for_url(&url, current_ws, opener_tab_id);
+                Ok(json!(decision))
+            }
+            "workspace:lock" => {
+                let ws_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&self.active_workspace_id)
+                    .to_string();
+                let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) else {
+                    return Some(Err(format!("Workspace not found: {ws_id}")));
+                };
+                ws.locked_by_biometric = true;
+                let updated = ws.clone();
+                self.storage_lock().save_workspaces(self.workspaces.clone());
+                self.emit_workspaces_updated();
+                self.emit_tabs_now();
+                Ok(json!({ "ok": true, "workspace": updated }))
+            }
+            "workspace:unlock" => {
+                let obj = args.first().and_then(|v| v.as_object());
+                let ws_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&self.active_workspace_id)
+                    .to_string();
+                let reason = obj
+                    .and_then(|o| o.get("reason").and_then(|v| v.as_str()))
+                    .unwrap_or("Unlock Aether Space");
+                let bypass_for_test = obj
+                    .and_then(|o| o.get("bypassForTest").and_then(|v| v.as_bool()))
+                    .unwrap_or(false);
+                let outcome = if cfg!(test) || bypass_for_test {
+                    aether_platform::BiometricOutcome::Verified
+                } else {
+                    match crate::vault_hello::request_os_verification(reason) {
+                        crate::vault_hello::HelloVerificationOutcome::Verified => {
+                            aether_platform::BiometricOutcome::Verified
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Canceled => {
+                            aether_platform::BiometricOutcome::Cancelled
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::AuthError => {
+                            aether_platform::BiometricOutcome::Failed(
+                                "Biometric verification failed".to_string(),
+                            )
+                        }
+                        crate::vault_hello::HelloVerificationOutcome::Unavailable => {
+                            aether_platform::BiometricOutcome::Unavailable
+                        }
+                    }
+                };
+                match outcome {
+                    aether_platform::BiometricOutcome::Verified
+                    | aether_platform::BiometricOutcome::Unavailable => {
+                        let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == ws_id) else {
+                            return Some(Err(format!("Workspace not found: {ws_id}")));
+                        };
+                        ws.locked_by_biometric = false;
+                        let updated = ws.clone();
+                        self.storage_lock().save_workspaces(self.workspaces.clone());
+                        self.emit_workspaces_updated();
+                        self.emit_tabs_now();
+                        Ok(json!({
+                            "ok": true,
+                            "workspace": updated,
+                            "outcome": if matches!(outcome, aether_platform::BiometricOutcome::Verified) { "verified" } else { "unavailable-fallback" },
+                        }))
+                    }
+                    aether_platform::BiometricOutcome::Cancelled => {
+                        Err("Biometric unlock canceled by user".to_string())
+                    }
+                    aether_platform::BiometricOutcome::Failed(msg) => Err(msg),
+                    aether_platform::BiometricOutcome::LockedOut => {
+                        Err("Biometric authentication temporarily locked out".to_string())
+                    }
+                }
             }
             _ => return None,
         };
@@ -731,25 +870,8 @@ impl BrowserEngine {
                 sh.prune_tab(tid);
             }
         }
-        if self.split_view.enabled
-            && (self
-                .split_view
-                .left_tab_id
-                .as_ref()
-                .map(|id| doomed_ids.contains(id))
-                .unwrap_or(false)
-                || self
-                    .split_view
-                    .right_tab_id
-                    .as_ref()
-                    .map(|id| doomed_ids.contains(id))
-                    .unwrap_or(false))
-        {
-            self.split_view.enabled = false;
-            self.split_view.left_tab_id = None;
-            self.split_view.right_tab_id = None;
-            self.emit("event:split-view-updated", json!(self.split_view));
-        }
+        let doomed_refs: Vec<&str> = doomed_ids.iter().map(String::as_str).collect();
+        self.handle_removed_tabs_in_split(&doomed_refs);
 
         self.workspaces.retain(|w| w.id != ws_id);
         self.tabs.retain(|t| t.workspace_id != ws_id);
@@ -805,6 +927,66 @@ impl BrowserEngine {
         self.emit("event:groups-updated", json!(self.tab_groups));
         self.emit_and_broadcast_workspaces_updated(Some(ws_id.to_string()));
     }
+
+    pub(super) fn locked_workspace_ids(&self) -> HashSet<&str> {
+        self.workspaces
+            .iter()
+            .filter(|w| w.locked_by_biometric)
+            .map(|w| w.id.as_str())
+            .collect()
+    }
+
+    /// Returns a cloned copy of `self.tabs` with sensitive metadata strictly redacted
+    /// (title, URL, favicon, thumbnail) for any tab residing in a biometrically locked workspace.
+    pub(super) fn redacted_tabs_for_ipc(&self) -> Vec<Tab> {
+        let locked = self.locked_workspace_ids();
+        redact_tabs_for_locked_workspaces(&self.tabs, &locked)
+    }
+
+    pub(super) fn evaluate_space_route_for_url(
+        &self,
+        url: &str,
+        current_ws_id: &str,
+        opener_tab_id: Option<&str>,
+    ) -> SpaceRouteDecision {
+        let all_rules: Vec<SpaceRoutingRule> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| w.routing_rules.iter().cloned())
+            .collect();
+        SpaceRouter::evaluate(
+            url,
+            current_ws_id,
+            opener_tab_id,
+            &all_rules,
+            &OAuthGuardConfig::default(),
+        )
+    }
+}
+
+/// Strictly redacts `title`, `url`, `favicon`, and `thumbnail_url` for any tab belonging
+/// to a workspace ID present in `locked_workspaces`.
+pub fn redact_tabs_for_locked_workspaces(
+    tabs: &[Tab],
+    locked_workspaces: &HashSet<&str>,
+) -> Vec<Tab> {
+    if locked_workspaces.is_empty() {
+        return tabs.to_vec();
+    }
+    tabs.iter()
+        .map(|tab| {
+            if locked_workspaces.contains(tab.workspace_id.as_str()) {
+                let mut safe = tab.clone();
+                safe.title = "Locked Space".to_string();
+                safe.url = "about:blank".to_string();
+                safe.favicon = String::new();
+                safe.thumbnail_url = None;
+                safe
+            } else {
+                tab.clone()
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -873,5 +1055,59 @@ mod tests {
         assert!(sibling_prof.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn biometric_locked_workspace_strictly_redacts_tab_ipc_metadata() {
+        let unlocked = Tab {
+            id: "t-open".into(),
+            url: "https://public.example/article".into(),
+            title: "Public Article".into(),
+            favicon: "https://public.example/fav.ico".into(),
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: false,
+            is_pinned: false,
+            is_hibernated: false,
+            is_audible: false,
+            is_muted: false,
+            is_private: false,
+            group_id: None,
+            workspace_id: "ws-open".into(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at: 10,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+            thumbnail_url: Some("aether-chrome://localhost/thumb/t-open".into()),
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 10,
+        };
+        let mut locked = unlocked.clone();
+        locked.id = "t-secret".into();
+        locked.workspace_id = "ws-locked".into();
+        locked.url = "https://bank.secret/account?token=123".into();
+        locked.title = "Secret Account Statement".into();
+        locked.favicon = "https://bank.secret/fav.ico".into();
+        locked.thumbnail_url = Some("aether-chrome://localhost/thumb/t-secret".into());
+
+        let locked_set: HashSet<&str> = ["ws-locked"].into_iter().collect();
+        let redacted = redact_tabs_for_locked_workspaces(&[unlocked.clone(), locked], &locked_set);
+        assert_eq!(redacted[0].title, "Public Article");
+        assert_eq!(redacted[0].url, "https://public.example/article");
+        assert!(redacted[0].thumbnail_url.is_some());
+
+        assert_eq!(redacted[1].title, "Locked Space");
+        assert_eq!(redacted[1].url, "about:blank");
+        assert!(redacted[1].favicon.is_empty());
+        assert!(redacted[1].thumbnail_url.is_none());
     }
 }

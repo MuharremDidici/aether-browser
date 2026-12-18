@@ -297,5 +297,15 @@ pub enum UserEvent {
         origin: String,
         kind: String,
     },
+    ExtensionRegisteredInProfile {
+        ext_id: String,
+        profile_key: String,
+        chromium_id: String,
+    },
+    ExtensionPickerCompleted {
+        ipc_id: String,
+        window_id: WindowId,
+        ext: aether_core::models::InstalledExtension,
+    },
     QuitApp,
 }

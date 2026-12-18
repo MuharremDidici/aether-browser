@@ -452,6 +452,10 @@ pub(crate) fn merge_synced_open_tabs_into_tabs(
             blocked_count: None,
             island_id: st.island_id.clone(),
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now,
         });
         added += 1;
     }
@@ -1474,9 +1478,90 @@ impl BrowserEngine {
                 self.emit("event:sync-status-updated", json!(&status));
                 Ok(json!(status))
             })(),
+            "sync:create-pairing" => {
+                let code = aether_core::sync::generate_pairing_code();
+                let salt = aether_core::sync::derive_deterministic_sync_salt(&code);
+                let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+                Ok(json!({
+                    "ok": true,
+                    "pairingCode": code,
+                    "saltFingerprint": &salt_hex[..16],
+                }))
+            }
+            "sync:join-pairing" => self.handle_sync_join_pairing(args),
+            "sync:set-tier" => self.handle_sync_set_tier(args),
             _ => return None,
         };
         Some(res)
+    }
+
+    fn handle_sync_join_pairing(&mut self, args: &[Value]) -> Result<Value, String> {
+        let raw = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("code").and_then(|c| c.as_str()))
+            })
+            .unwrap_or("");
+        let normalized = aether_core::sync::validate_pairing_code(raw)?;
+        let salt = aether_core::sync::derive_deterministic_sync_salt(&normalized);
+        let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
+        let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = load_sync_state(&self.runtime.data_dir);
+        if state.kdf.is_none() {
+            state.kdf = Some(aether_core::sync::SyncKdfMeta {
+                algorithm: "pairing-v2".to_string(),
+                salt: salt_hex.clone(),
+                log_n: 15,
+                r: 8,
+                p: 1,
+                key_len: 32,
+            });
+        }
+        state.last_error = None;
+        save_sync_state(&self.runtime.data_dir, &state)?;
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        self.emit("event:sync-status-updated", json!(&status));
+        Ok(json!({
+            "ok": true,
+            "normalizedCode": normalized,
+            "saltFingerprint": &salt_hex[..16],
+            "status": status,
+        }))
+    }
+
+    fn handle_sync_set_tier(&self, args: &[Value]) -> Result<Value, String> {
+        let obj = args.first().and_then(|v| v.as_object());
+        let tier = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("tier").and_then(|t| t.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| matches!(*s, "tier1-spake2" | "tier2-byoc" | "tier3-byos"))
+            .ok_or_else(|| {
+                "Invalid sync tier: expected tier1-spake2, tier2-byoc, or tier3-byos".to_string()
+            })?;
+        let byoc_provider = obj
+            .and_then(|o| o.get("byocProvider").and_then(|v| v.as_str()))
+            .map(String::from);
+        let payload = json!({
+            "tier": tier,
+            "byocProvider": byoc_provider,
+        });
+        let bytes = serde_json::to_vec_pretty(&payload)
+            .map_err(|e| format!("Failed to serialize sync tier config: {e}"))?;
+        aether_core::storage::write_bytes_atomic(
+            &self.runtime.data_dir.join("sync_tier.json"),
+            &bytes,
+        )
+        .map_err(|e| format!("Failed to persist sync tier config: {e}"))?;
+        Ok(json!({
+            "ok": true,
+            "tier": tier,
+            "byocProvider": byoc_provider,
+        }))
     }
 }
 
@@ -1666,6 +1751,10 @@ mod tests {
             parent_tab_id: None,
             scroll_y: None,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 0,
         }];
         let synced = vec![
             SavedTab {

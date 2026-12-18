@@ -196,6 +196,10 @@ impl BrowserEngine {
             blocked_count: None,
             island_id,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now_millis(),
         };
 
         let insert_idx =
@@ -332,6 +336,10 @@ impl BrowserEngine {
             blocked_count: None,
             island_id,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: now_millis(),
         };
         let insert_idx = compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id));
         if self.html_fullscreen {
@@ -627,24 +635,8 @@ impl BrowserEngine {
             self.exit_html_fullscreen_if_active(window);
         }
         if self.split_view.enabled {
-            let split_affected = self
-                .split_view
-                .left_tab_id
-                .as_deref()
-                .map(|id| removed.iter().any(|t| t.id == id))
-                .unwrap_or(false)
-                || self
-                    .split_view
-                    .right_tab_id
-                    .as_deref()
-                    .map(|id| removed.iter().any(|t| t.id == id))
-                    .unwrap_or(false);
-            if split_affected {
-                self.split_view.enabled = false;
-                self.split_view.left_tab_id = None;
-                self.split_view.right_tab_id = None;
-                self.emit("event:split-view-updated", json!(self.split_view));
-            }
+            let removed_ids: Vec<&str> = removed.iter().map(|t| t.id.as_str()).collect();
+            self.handle_removed_tabs_in_split(&removed_ids);
         }
         let forgetful_domains = self
             .storage_lock()
@@ -726,6 +718,36 @@ impl BrowserEngine {
         self.tab_media_states.remove(tab_id);
         let zoom_override = ipc_vault::extract_origin_strict(&target)
             .and_then(|o| self.runtime.get_origin_zoom(&o));
+        let route_event = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id && !t.is_private)
+            .filter(|_| {
+                !target.starts_with(INTERNAL_PROTOCOL)
+                    && self.workspaces.iter().any(|w| !w.routing_rules.is_empty())
+            })
+            .and_then(|t| {
+                let decision = self.evaluate_space_route_for_url(&target, &t.workspace_id, None);
+                match decision {
+                    aether_core::space_router::SpaceRouteDecision::Route {
+                        rule_id,
+                        target_workspace_id,
+                        behavior,
+                        ..
+                    } => {
+                        let target_unlocked = self
+                            .workspaces
+                            .iter()
+                            .any(|w| w.id == target_workspace_id && !w.locked_by_biometric);
+                        if target_unlocked {
+                            Some((rule_id, target_workspace_id, behavior))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            });
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -733,10 +755,21 @@ impl BrowserEngine {
             tab.scroll_y = None;
         }
         let was_suspended = tab.is_suspended;
+        let now_ts = now_millis();
         tab.url = target.clone();
         tab.is_hibernated = false;
         tab.is_suspended = false;
-        tab.last_active_at = now_millis();
+        tab.last_active_at = now_ts;
+        tab.last_touched_at = now_ts;
+        if let Some((ref _rule_id, ref target_ws, behavior)) = route_event {
+            if matches!(
+                behavior,
+                aether_core::models::SpaceRouteBehavior::SwitchAndOpen
+                    | aether_core::models::SpaceRouteBehavior::OpenInBackground
+            ) {
+                tab.workspace_id = target_ws.clone();
+            }
+        }
         if let Some(z) = zoom_override {
             tab.zoom_factor = z;
         }
@@ -786,6 +819,45 @@ impl BrowserEngine {
                 let _ = wv.load_url(&target);
             } else {
                 self.ensure_tab_webview(tab_id, &target, window);
+            }
+        }
+        if let Some((rule_id, target_ws, behavior)) = route_event {
+            match behavior {
+                aether_core::models::SpaceRouteBehavior::SwitchAndOpen => {
+                    self.active_workspace_id = target_ws.clone();
+                    self.emit_workspaces_updated();
+                    self.emit(
+                        "event:space-routed",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
+                aether_core::models::SpaceRouteBehavior::OpenInBackground => {
+                    self.emit(
+                        "event:space-routed",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
+                aether_core::models::SpaceRouteBehavior::Ask => {
+                    self.emit(
+                        "event:space-route-prompt",
+                        json!({
+                            "tabId": tab_id,
+                            "url": target,
+                            "ruleId": rule_id,
+                            "targetWorkspaceId": target_ws,
+                        }),
+                    );
+                }
             }
         }
         self.layout_webviews(window);

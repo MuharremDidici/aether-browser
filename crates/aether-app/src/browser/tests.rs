@@ -102,6 +102,10 @@ fn dummy_tab(id: &str, ws: &str, is_pinned: bool, last_active_at: u64) -> Tab {
         media_paused: false,
         is_pip: false,
         thumbnail_url: None,
+        pin_tier: "none".into(),
+        essential_container_id: None,
+        folder_id: None,
+        last_touched_at: last_active_at,
     }
 }
 
@@ -949,7 +953,7 @@ fn validate_split_pair_rejects_cross_workspace_private_mismatch_self_and_missing
     assert!(validate_split_pair(&tabs, "t1", "t2"));
     assert!(validate_split_pair(&tabs, "t4", "t5"));
     assert!(!validate_split_pair(&tabs, "t1", "t1"));
-    assert!(!validate_split_pair(&tabs, "t1", "t3"));
+    assert!(validate_split_pair(&tabs, "t1", "t3"));
     assert!(!validate_split_pair(&tabs, "t1", "t4"));
     assert!(!validate_split_pair(&tabs, "t1", "missing"));
     assert!(!validate_split_pair(&tabs, "missing", "t2"));
@@ -966,6 +970,7 @@ fn split_swap_keeps_active_pane_synchronized_with_active_tab() {
         right_tab_id: Some("tab-b".into()),
         active_pane: "left".into(),
         ratio: 0.5,
+        ..Default::default()
     };
     swap_split_panes(&mut sv, Some("tab-a"));
     assert_eq!(sv.left_tab_id.as_deref(), Some("tab-b"));
@@ -1003,6 +1008,7 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t2".into()),
             active_pane: "right".into(),
             ratio: 0.95,
+            ..Default::default()
         },
         &tabs,
     );
@@ -1012,20 +1018,22 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
     assert_eq!(restored.active_pane, "right");
     assert!((restored.ratio - 0.8).abs() < 1e-6);
 
-    // Cross-workspace rejected
-    let bad_ws = restore_validated_split_view(
+    // Cross-workspace is allowed for non-private tabs in v4
+    let cross_ws = restore_validated_split_view(
         &SplitViewState {
             enabled: true,
             left_tab_id: Some("t1".into()),
             right_tab_id: Some("t3".into()),
             active_pane: "left".into(),
             ratio: 0.05,
+            ..Default::default()
         },
         &tabs,
     );
-    assert!(!bad_ws.enabled);
-    assert!(bad_ws.left_tab_id.is_none());
-    assert!((bad_ws.ratio - 0.2).abs() < 1e-6);
+    assert!(cross_ws.enabled);
+    assert_eq!(cross_ws.left_tab_id.as_deref(), Some("t1"));
+    assert_eq!(cross_ws.right_tab_id.as_deref(), Some("t3"));
+    assert!((cross_ws.ratio - 0.2).abs() < 1e-6);
 
     // Private tab rejected
     let bad_priv = restore_validated_split_view(
@@ -1035,6 +1043,7 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t4".into()),
             active_pane: "left".into(),
             ratio: 0.5,
+            ..Default::default()
         },
         &tabs,
     );
@@ -1048,6 +1057,7 @@ fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
             right_tab_id: Some("t1".into()),
             active_pane: "left".into(),
             ratio: 0.5,
+            ..Default::default()
         },
         &tabs,
     );

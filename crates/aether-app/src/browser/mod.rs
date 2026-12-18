@@ -14,6 +14,7 @@ mod ipc_sync;
 mod ipc_tab_groups;
 mod ipc_tabs;
 mod ipc_tunnel;
+mod ipc_v4;
 mod ipc_vault;
 mod ipc_workspaces;
 mod layout_chrome;
@@ -357,6 +358,7 @@ pub struct BrowserEngine {
     pub(super) tab_media_states: HashMap<String, TabMediaState>,
     pub(super) boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     pub(super) permissions_map: PermissionsStore,
+    pub(super) synced_extension_profiles: HashSet<String>,
     pub(super) download_settings: Arc<Mutex<DownloadSettings>>,
     pub(super) block_heavy_media: Arc<AtomicBool>,
     pub(super) mounted_partitions: HashSet<String>,
@@ -406,6 +408,12 @@ pub struct BrowserEngine {
     pub(super) last_selection_open: Instant,
     pub(super) last_ram_enforce: Instant,
     pub(super) last_aggressive_gc_ms: u64,
+    pub(super) glance: Option<ipc_v4::GlanceState>,
+    pub(super) tab_folders: Vec<aether_core::models::TabFolder>,
+    pub(super) installed_pwas: Vec<aether_core::pwa::InstalledWebApp>,
+    pub(super) pilot: aether_pilot::PilotSlot,
+    pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
+    pub(super) engine_kind: aether_engine_api::EngineKind,
 }
 
 impl BrowserEngine {
@@ -415,7 +423,7 @@ impl BrowserEngine {
         is_secondary_window: bool,
         window_id: Option<WindowId>,
     ) -> Self {
-        let (downloads, mut workspaces, active_workspace_id, tab_groups) = {
+        let (downloads, mut workspaces, active_workspace_id, tab_groups, ai_posture, data_dir) = {
             let storage = runtime.storage.lock().unwrap_or_else(|e| e.into_inner());
             let mut ws = storage.workspaces();
             if ws.is_empty() {
@@ -425,7 +433,16 @@ impl BrowserEngine {
                 .first()
                 .map(|w| w.id.clone())
                 .unwrap_or_else(|| "ws-default".to_string());
-            (storage.list_downloads(), ws, act_ws, storage.tab_groups())
+            let ai_posture = storage.settings_ref().ai_posture;
+            let data_dir = storage.data_dir().to_path_buf();
+            (
+                storage.list_downloads(),
+                ws,
+                act_ws,
+                storage.tab_groups(),
+                ai_posture,
+                data_dir,
+            )
         };
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -493,6 +510,7 @@ impl BrowserEngine {
             tab_certificates: HashMap::new(),
             tab_media_states: HashMap::new(),
             mounted_partitions: HashSet::new(),
+            synced_extension_profiles: HashSet::new(),
             pending_partition_wipes: HashMap::new(),
             tab_env_proxy_ports: HashMap::new(),
             pending_env_migration_tabs: HashSet::new(),
@@ -547,6 +565,20 @@ impl BrowserEngine {
             last_selection_open: now - SELECTION_OPEN_COOLDOWN,
             last_ram_enforce: now,
             last_aggressive_gc_ms: 0,
+            glance: None,
+            tab_folders: ipc_v4::load_tab_folders(&data_dir),
+            installed_pwas: ipc_v4::load_installed_pwas(&data_dir),
+            pilot: {
+                let mut slot = aether_pilot::PilotSlot::Dormant;
+                slot.transition(ipc_v4::ai_posture_to_pilot(ai_posture));
+                slot
+            },
+            pending_checkpoints: HashMap::new(),
+            engine_kind: if cfg!(target_os = "windows") {
+                aether_engine_api::EngineKind::WebView2
+            } else {
+                aether_engine_api::EngineKind::WebKit
+            },
         }
     }
 

@@ -1124,13 +1124,14 @@ impl BrowserEngine {
                 let isolated_workspace_ids: HashSet<String> = self
                     .workspaces
                     .iter()
-                    .filter(|w| w.strict_isolation || w.is_private)
+                    .filter(|w| w.strict_isolation || w.is_private || w.locked_by_biometric)
                     .map(|w| w.id.clone())
                     .collect();
+                let redacted_tabs = self.redacted_tabs_for_ipc();
                 let ws_ctx = OmniboxWorkspaceContext {
                     active_workspace_id: Some(self.active_workspace_id.as_str()),
                     strict_isolation: active_ws
-                        .map(|w| w.strict_isolation || w.is_private)
+                        .map(|w| w.strict_isolation || w.is_private || w.locked_by_biometric)
                         .unwrap_or(false),
                     isolated_workspace_ids,
                 };
@@ -1140,7 +1141,7 @@ impl BrowserEngine {
                     &q,
                     &settings.default_search_engine_id,
                     &settings.custom_search_engines,
-                    &self.tabs,
+                    &redacted_tabs,
                     storage.bookmarks_ref(),
                     storage.all_history(),
                     !active_is_private,
@@ -1917,9 +1918,9 @@ impl BrowserEngine {
                         if stripped > 0 {
                             stripped_any = true;
                         }
-                        url
+                        aether_shield::sanitize_copied_url(&url)
                     })
-                    .unwrap_or(raw_url);
+                    .unwrap_or_else(|_| aether_shield::sanitize_copied_url(&raw_url));
                 if stripped_any {
                     self.shield_stats_dirty = true;
                     self.mark_coalesced_dirty();
@@ -2059,6 +2060,10 @@ impl BrowserEngine {
                             media_paused: false,
                             is_pip: false,
                             thumbnail_url: None,
+                            pin_tier: "none".into(),
+                            essential_container_id: None,
+                            folder_id: None,
+                            last_touched_at: now_millis(),
                         });
                     }
                     if let Some(first_id) = first_new_id {
@@ -2150,6 +2155,10 @@ impl BrowserEngine {
                         media_paused: false,
                         is_pip: false,
                         thumbnail_url: None,
+                        pin_tier: "none".into(),
+                        essential_container_id: None,
+                        folder_id: None,
+                        last_touched_at: now_millis(),
                     });
                     restored += 1;
                 }
@@ -2416,6 +2425,10 @@ pub(super) fn build_session_data_from_parts(input: SessionBuildInput<'_>) -> Ses
             media_paused: false,
             is_pip: false,
             thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: c.closed_at,
         })
         .collect();
 

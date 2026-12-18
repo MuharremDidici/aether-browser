@@ -2,12 +2,14 @@
 
 use super::{arg_str, clamp_window_to_monitor, BrowserEngine, FocusOwner};
 use crate::webview2_hooks;
-use aether_core::models::{now_millis, SplitViewState, Tab, Workspace};
+use aether_core::models::{
+    now_millis, SplitLayoutPreset, SplitPaneSlot, SplitViewState, Tab, Workspace,
+};
 use serde_json::{json, Value};
 use tao::window::{Fullscreen, Window};
 
-/// Validates that `left_id` and `right_id` are distinct tabs in `tabs` belonging to
-/// the same workspace and matching `is_private` isolation parity.
+/// Validates that `left_id` and `right_id` are distinct tabs in `tabs` matching
+/// `is_private` isolation parity (non-private tabs may span different workspaces).
 pub fn validate_split_pair(tabs: &[Tab], left_id: &str, right_id: &str) -> bool {
     if left_id == right_id {
         return false;
@@ -18,28 +20,68 @@ pub fn validate_split_pair(tabs: &[Tab], left_id: &str, right_id: &str) -> bool 
     let Some(right) = tabs.iter().find(|t| t.id == right_id) else {
         return false;
     };
-    left.workspace_id == right.workspace_id && left.is_private == right.is_private
+    left.is_private == right.is_private
 }
 
-/// Swaps `left_tab_id` and `right_tab_id` while keeping `active_pane` synchronized with
-/// `active_tab_id` (or flipping `"left"` <-> `"right"` when `active_tab_id` is absent).
+/// Validates 2..=4 distinct pane tab IDs in `tabs` sharing `is_private` parity.
+pub fn validate_split_panes(tabs: &[Tab], pane_ids: &[String]) -> bool {
+    if !(2..=4).contains(&pane_ids.len()) {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut expected_private: Option<bool> = None;
+    for pid in pane_ids {
+        if pid.is_empty() || !seen.insert(pid.as_str()) {
+            return false;
+        }
+        let Some(tab) = tabs.iter().find(|t| &t.id == pid) else {
+            return false;
+        };
+        match expected_private {
+            None => expected_private = Some(tab.is_private),
+            Some(priv_flag) if tab.is_private != priv_flag => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn build_pane_slot(tabs: &[Tab], tab_id: &str) -> SplitPaneSlot {
+    SplitPaneSlot {
+        tab_id: Some(tab_id.to_string()),
+        workspace_id: tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.workspace_id.clone()),
+    }
+}
+
+/// Swaps `left_tab_id` and `right_tab_id` (and `panes[0]` / `panes[1]`) while keeping
+/// `active_pane` and `active_pane_index` synchronized with `active_tab_id`.
 pub fn swap_split_panes(split_view: &mut SplitViewState, active_tab_id: Option<&str>) {
     std::mem::swap(&mut split_view.left_tab_id, &mut split_view.right_tab_id);
+    if split_view.panes.len() >= 2 {
+        split_view.panes.swap(0, 1);
+    }
     if let Some(active_id) = active_tab_id {
         if split_view.left_tab_id.as_deref() == Some(active_id) {
             split_view.active_pane = "left".into();
+            split_view.active_pane_index = 0;
             return;
         }
         if split_view.right_tab_id.as_deref() == Some(active_id) {
             split_view.active_pane = "right".into();
+            split_view.active_pane_index = 1;
             return;
         }
     }
-    split_view.active_pane = if split_view.active_pane == "right" {
-        "left".into()
+    if split_view.active_pane == "right" {
+        split_view.active_pane = "left".into();
+        split_view.active_pane_index = 0;
     } else {
-        "right".into()
-    };
+        split_view.active_pane = "right".into();
+        split_view.active_pane_index = 1;
+    }
 }
 
 /// Restores a validated non-private `SplitViewState` from persisted session data.
@@ -59,6 +101,7 @@ pub fn restore_validated_split_view(
             right_tab_id: None,
             active_pane: "left".into(),
             ratio,
+            ..Default::default()
         };
     }
     let (Some(left_id), Some(right_id)) = (&saved.left_tab_id, &saved.right_tab_id) else {
@@ -68,6 +111,7 @@ pub fn restore_validated_split_view(
             right_tab_id: None,
             active_pane: "left".into(),
             ratio,
+            ..Default::default()
         };
     };
     let both_non_private = restored_tabs
@@ -85,6 +129,7 @@ pub fn restore_validated_split_view(
             right_tab_id: None,
             active_pane: "left".into(),
             ratio,
+            ..Default::default()
         };
     }
     let active_pane = if saved.active_pane == "right" {
@@ -92,12 +137,48 @@ pub fn restore_validated_split_view(
     } else {
         "left".into()
     };
+    let mut panes: Vec<SplitPaneSlot> = saved
+        .panes
+        .iter()
+        .filter_map(|slot| {
+            let tid = slot.tab_id.as_deref()?;
+            let t = restored_tabs
+                .iter()
+                .find(|t| t.id == tid && !t.is_private)?;
+            Some(SplitPaneSlot {
+                tab_id: Some(t.id.clone()),
+                workspace_id: Some(t.workspace_id.clone()),
+            })
+        })
+        .collect();
+    if panes.len() < 2 {
+        panes = vec![
+            build_pane_slot(restored_tabs, left_id),
+            build_pane_slot(restored_tabs, right_id),
+        ];
+    }
+    let secondary_ratio = if saved.secondary_ratio.is_finite() {
+        saved.secondary_ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    };
+    let cross_ratio = if saved.cross_ratio.is_finite() {
+        saved.cross_ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    };
+    let active_pane_index = saved.active_pane_index.min(panes.len().saturating_sub(1));
     SplitViewState {
         enabled: true,
         left_tab_id: Some(left_id.clone()),
         right_tab_id: Some(right_id.clone()),
         active_pane,
         ratio,
+        layout: saved.layout,
+        panes,
+        active_pane_index,
+        secondary_ratio,
+        cross_ratio,
     }
 }
 
@@ -406,12 +487,26 @@ impl BrowserEngine {
                 } else {
                     left_id.clone()
                 };
+                let panes = if enabled {
+                    vec![
+                        build_pane_slot(&self.tabs, &left_id),
+                        build_pane_slot(&self.tabs, &right_id),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let active_pane_index = usize::from(active_pane == "right");
                 self.split_view = SplitViewState {
                     enabled,
                     left_tab_id: Some(left_id),
                     right_tab_id: Some(right_id),
                     active_pane,
                     ratio: self.split_view.ratio,
+                    layout: SplitLayoutPreset::Cols2,
+                    panes,
+                    active_pane_index,
+                    secondary_ratio: self.split_view.secondary_ratio,
+                    cross_ratio: self.split_view.cross_ratio,
                 };
                 if enabled {
                     let now = now_millis();
@@ -442,6 +537,7 @@ impl BrowserEngine {
                     right_tab_id: None,
                     active_pane: "left".into(),
                     ratio: self.split_view.ratio,
+                    ..Default::default()
                 };
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
@@ -463,13 +559,36 @@ impl BrowserEngine {
                 Ok(json!(self.split_view))
             }
             "split:set-active-pane" => {
-                let pane = arg_str(args, 0);
-                if pane == "left" || pane == "right" {
-                    self.split_view.active_pane = pane.clone();
-                    let next_active = if pane == "left" {
-                        self.split_view.left_tab_id.clone()
+                let raw = arg_str(args, 0);
+                let mut target_idx: Option<usize> = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.get("index").and_then(|i| i.as_u64()))
+                    })
+                    .map(|u| u as usize)
+                    .or_else(|| raw.trim().parse::<usize>().ok());
+                if raw == "left" {
+                    target_idx = Some(0);
+                } else if raw == "right" {
+                    target_idx = Some(1);
+                }
+                if let Some(idx) = target_idx {
+                    let pane_ids = self.split_pane_tab_ids();
+                    let next_active = pane_ids.get(idx).cloned().or_else(|| {
+                        if idx == 0 {
+                            self.split_view.left_tab_id.clone()
+                        } else if idx == 1 {
+                            self.split_view.right_tab_id.clone()
+                        } else {
+                            None
+                        }
+                    });
+                    self.split_view.active_pane_index = idx;
+                    self.split_view.active_pane = if idx == 1 {
+                        "right".into()
                     } else {
-                        self.split_view.right_tab_id.clone()
+                        "left".into()
                     };
                     if let Some(id) = next_active {
                         let now = now_millis();
@@ -491,8 +610,218 @@ impl BrowserEngine {
                 }
                 Ok(json!(self.split_view))
             }
+            "split:set-layout" => {
+                let raw_layout = args
+                    .first()
+                    .and_then(|v| v.get("layout").or(Some(v)))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let layout: SplitLayoutPreset = match serde_json::from_value(raw_layout) {
+                    Ok(l) => l,
+                    Err(e) => return Some(Err(format!("Invalid split layout preset: {e}"))),
+                };
+                self.split_view.layout = layout;
+                self.layout_webviews(window);
+                self.apply_eco_throttle_all();
+                self.emit("event:split-view-updated", json!(self.split_view));
+                Ok(json!(self.split_view))
+            }
+            "split:set-panes" => {
+                if self.html_fullscreen {
+                    self.exit_html_fullscreen_if_active(window);
+                }
+                let Some(raw_panes) = args
+                    .first()
+                    .and_then(|v| v.get("panes").or(Some(v)))
+                    .and_then(|v| v.as_array())
+                else {
+                    return Some(Err("Expected array of pane tab IDs".to_string()));
+                };
+                let mut pane_ids = Vec::with_capacity(raw_panes.len());
+                for item in raw_panes {
+                    let tid = item
+                        .as_str()
+                        .or_else(|| item.get("tabId").and_then(|s| s.as_str()))
+                        .or_else(|| item.get("tab_id").and_then(|s| s.as_str()))
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if !tid.is_empty() {
+                        pane_ids.push(tid.to_string());
+                    }
+                }
+                if !validate_split_panes(&self.tabs, &pane_ids) {
+                    return Some(Err(
+                        "Split panes require 2..=4 distinct valid tabs sharing is_private parity"
+                            .to_string(),
+                    ));
+                }
+                if let Some(layout_val) = args
+                    .first()
+                    .and_then(|v| v.get("layout"))
+                    .or_else(|| args.get(1))
+                {
+                    if let Ok(preset) =
+                        serde_json::from_value::<SplitLayoutPreset>(layout_val.clone())
+                    {
+                        self.split_view.layout = preset;
+                    }
+                } else if self.split_view.layout.pane_count() != pane_ids.len() {
+                    self.split_view.layout = match pane_ids.len() {
+                        2 => SplitLayoutPreset::Cols2,
+                        3 => SplitLayoutPreset::Cols3,
+                        _ => SplitLayoutPreset::Grid4,
+                    };
+                }
+                for id in &pane_ids {
+                    let needs_wake = self
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == id)
+                        .map(|t| t.is_hibernated || t.is_suspended)
+                        .unwrap_or(false)
+                        || self.pending_env_migration_tabs.contains(id);
+                    if needs_wake {
+                        self.wake_tab(id, window);
+                    }
+                }
+                let slots: Vec<SplitPaneSlot> = pane_ids
+                    .iter()
+                    .map(|id| build_pane_slot(&self.tabs, id))
+                    .collect();
+                let active_idx = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|aid| pane_ids.iter().position(|p| p == aid))
+                    .unwrap_or(0);
+                self.split_view.enabled = true;
+                self.split_view.left_tab_id = Some(pane_ids[0].clone());
+                self.split_view.right_tab_id = Some(pane_ids[1].clone());
+                self.split_view.panes = slots;
+                self.split_view.active_pane_index = active_idx;
+                self.split_view.active_pane = if active_idx == 1 {
+                    "right".into()
+                } else {
+                    "left".into()
+                };
+                self.layout_webviews(window);
+                self.apply_eco_throttle_all();
+                self.emit("event:split-view-updated", json!(self.split_view));
+                Ok(json!(self.split_view))
+            }
+            "split:set-ratios" => {
+                let obj = args.first();
+                let ratio = obj
+                    .and_then(|v| v.get("ratio").and_then(|x| x.as_f64()))
+                    .or_else(|| args.first().and_then(|v| v.as_f64()));
+                let secondary = obj
+                    .and_then(|v| v.get("secondaryRatio").and_then(|x| x.as_f64()))
+                    .or_else(|| args.get(1).and_then(|v| v.as_f64()));
+                let cross = obj
+                    .and_then(|v| v.get("crossRatio").and_then(|x| x.as_f64()))
+                    .or_else(|| args.get(2).and_then(|v| v.as_f64()));
+                if let Some(r) = ratio.filter(|v| v.is_finite()) {
+                    self.split_view.ratio = r.clamp(0.2, 0.8);
+                }
+                if let Some(r) = secondary.filter(|v| v.is_finite()) {
+                    self.split_view.secondary_ratio = r.clamp(0.2, 0.8);
+                }
+                if let Some(r) = cross.filter(|v| v.is_finite()) {
+                    self.split_view.cross_ratio = r.clamp(0.2, 0.8);
+                }
+                self.layout_webviews(window);
+                self.emit("event:split-view-updated", json!(self.split_view));
+                Ok(json!(self.split_view))
+            }
             _ => return None,
         })
+    }
+
+    /// Returns ordered active split pane tab IDs (preferring `panes`, falling back to `left`/`right`).
+    pub(super) fn split_pane_tab_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for slot in &self.split_view.panes {
+            if let Some(ref tid) = slot.tab_id {
+                if !ids.contains(tid) {
+                    ids.push(tid.clone());
+                }
+            }
+        }
+        if ids.is_empty() {
+            if let Some(ref l) = self.split_view.left_tab_id {
+                ids.push(l.clone());
+            }
+            if let Some(ref r) = self.split_view.right_tab_id {
+                if !ids.contains(r) {
+                    ids.push(r.clone());
+                }
+            }
+        }
+        ids
+    }
+
+    pub(super) fn is_ui_rtl(&self) -> bool {
+        matches!(
+            self.storage_lock().settings_ref().language.as_str(),
+            "ar" | "he" | "fa" | "ur"
+        )
+    }
+
+    pub(super) fn handle_removed_tabs_in_split(&mut self, removed_ids: &[&str]) {
+        if !self.split_view.enabled {
+            return;
+        }
+        let ids = self.split_pane_tab_ids();
+        if !ids.iter().any(|id| removed_ids.contains(&id.as_str())) {
+            return;
+        }
+        let remaining: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !removed_ids.contains(&id.as_str()))
+            .collect();
+        if remaining.len() < 2 {
+            self.split_view.enabled = false;
+            self.split_view.left_tab_id = None;
+            self.split_view.right_tab_id = None;
+            self.split_view.panes.clear();
+            self.split_view.active_pane = "left".into();
+            self.split_view.active_pane_index = 0;
+        } else {
+            self.split_view.left_tab_id = Some(remaining[0].clone());
+            self.split_view.right_tab_id = Some(remaining[1].clone());
+            self.split_view.panes = remaining
+                .iter()
+                .map(|id| build_pane_slot(&self.tabs, id))
+                .collect();
+            self.split_view.active_pane_index = self
+                .split_view
+                .active_pane_index
+                .min(self.split_view.panes.len().saturating_sub(1));
+            self.split_view.active_pane = if self.split_view.active_pane_index == 1 {
+                "right".into()
+            } else {
+                "left".into()
+            };
+        }
+        self.emit("event:split-view-updated", json!(self.split_view));
+    }
+
+    /// Preserves valid cross-workspace splits during `workspace:switch`, tearing down
+    /// only if a pane tab is missing or `is_private` parity mismatches.
+    pub(super) fn validate_split_during_workspace_switch(&mut self) {
+        if !self.split_view.enabled {
+            return;
+        }
+        let pane_ids = self.split_pane_tab_ids();
+        if validate_split_panes(&self.tabs, &pane_ids) {
+            return;
+        }
+        self.split_view.enabled = false;
+        self.split_view.left_tab_id = None;
+        self.split_view.right_tab_id = None;
+        self.split_view.panes.clear();
+        self.split_view.active_pane = "left".into();
+        self.split_view.active_pane_index = 0;
+        self.emit("event:split-view-updated", json!(self.split_view));
     }
 }
 
@@ -595,5 +924,106 @@ mod fullscreen_tests {
                 restore_maximized: false
             }
         );
+    }
+
+    #[test]
+    fn validate_split_panes_allows_cross_workspace_and_rejects_mixed_privacy() {
+        use super::{restore_validated_split_view, validate_split_panes};
+        use aether_core::models::{SplitLayoutPreset, SplitPaneSlot, SplitViewState, Tab};
+
+        let make_tab = |id: &str, ws: &str, is_private: bool| Tab {
+            id: id.into(),
+            url: "https://example.com".into(),
+            title: id.into(),
+            favicon: String::new(),
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: false,
+            is_pinned: false,
+            is_hibernated: false,
+            is_audible: false,
+            is_muted: false,
+            is_private,
+            group_id: None,
+            workspace_id: ws.into(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at: 1,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+            thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: 1,
+        };
+
+        let tabs = vec![
+            make_tab("t1", "ws-a", false),
+            make_tab("t2", "ws-b", false),
+            make_tab("t3", "ws-c", false),
+            make_tab("t4", "ws-d", false),
+            make_tab("t5", "ws-e", false),
+            make_tab("tp", "ws-a", true),
+        ];
+
+        assert!(validate_split_panes(
+            &tabs,
+            &["t1".into(), "t2".into(), "t3".into(), "t4".into()]
+        ));
+        assert!(!validate_split_panes(
+            &tabs,
+            &[
+                "t1".into(),
+                "t2".into(),
+                "t3".into(),
+                "t4".into(),
+                "t5".into()
+            ]
+        ));
+        assert!(!validate_split_panes(&tabs, &["t1".into(), "tp".into()]));
+
+        let restored = restore_validated_split_view(
+            &SplitViewState {
+                enabled: true,
+                left_tab_id: Some("t1".into()),
+                right_tab_id: Some("t2".into()),
+                active_pane: "left".into(),
+                ratio: 0.6,
+                layout: SplitLayoutPreset::Grid4,
+                panes: vec![
+                    SplitPaneSlot {
+                        tab_id: Some("t1".into()),
+                        workspace_id: Some("ws-a".into()),
+                    },
+                    SplitPaneSlot {
+                        tab_id: Some("t2".into()),
+                        workspace_id: Some("ws-b".into()),
+                    },
+                    SplitPaneSlot {
+                        tab_id: Some("t3".into()),
+                        workspace_id: Some("ws-c".into()),
+                    },
+                    SplitPaneSlot {
+                        tab_id: Some("t4".into()),
+                        workspace_id: Some("ws-d".into()),
+                    },
+                ],
+                active_pane_index: 2,
+                secondary_ratio: 0.4,
+                cross_ratio: 0.7,
+            },
+            &tabs,
+        );
+        assert!(restored.enabled);
+        assert_eq!(restored.layout, SplitLayoutPreset::Grid4);
+        assert_eq!(restored.panes.len(), 4);
+        assert_eq!(restored.active_pane_index, 2);
     }
 }

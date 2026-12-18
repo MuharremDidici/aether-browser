@@ -1645,6 +1645,30 @@ impl BrowserEngine {
             | "vault:save-address"
             | "vault:delete-address" => self.handle_card_address_vault_ipc(channel, args),
             "vault:autofill-inline" => Ok(self.handle_autofill_inline(args)),
+            "vault:passkeys-list" => {
+                let rp_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("rpId").and_then(|r| r.as_str()))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let passkeys = self.vault_lock().list_passkeys(rp_id);
+                Ok(json!(passkeys))
+            }
+            "vault:ssh-list" => {
+                let ws_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let keys = self.vault_lock().list_ssh_keys(ws_id);
+                Ok(json!(keys))
+            }
             _ => return None,
         };
         Some(res)
