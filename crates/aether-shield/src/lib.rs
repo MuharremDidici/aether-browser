@@ -34,7 +34,9 @@ pub use updater::{
 };
 
 use cosmetic::extract_generic_selectors;
-use snapshot::compile_categorized_engines;
+use snapshot::{
+    cached_lists_fingerprint, compile_categorized_engines, compile_categorized_engines_owned,
+};
 use threat::{is_cookie_banner_request, is_cryptominer, is_exempt_infrastructure_path_parts};
 
 pub(crate) const EASYLIST_ADS: &str = include_str!("../filters/easylist_ads.txt");
@@ -132,7 +134,8 @@ pub struct ShieldEngine {
     pub(crate) site_overrides: HashMap<String, SiteShieldOverride>,
     pub(crate) generic_ad_selectors: Vec<String>,
     pub(crate) generic_annoyance_selectors: Vec<String>,
-    pub(crate) cached_lists: Vec<CategorizedRuleList>,
+    pub(crate) has_compiled_community_lists: bool,
+    pub(crate) compiled_lists_fp: Option<[u8; 32]>,
     pub(crate) filter_statuses: Vec<FilterListStatus>,
     pub(crate) cache_dir: Option<std::path::PathBuf>,
     pub(crate) total_rule_count: usize,
@@ -242,7 +245,8 @@ impl ShieldEngine {
             site_overrides,
             generic_ad_selectors,
             generic_annoyance_selectors,
-            cached_lists: Vec::new(),
+            has_compiled_community_lists: false,
+            compiled_lists_fp: None,
             filter_statuses,
             cache_dir: None,
             total_rule_count,
@@ -295,21 +299,27 @@ impl ShieldEngine {
         self.whitelist = build_whitelist(&config.custom_whitelist);
         self.site_overrides = normalized_overrides;
         if blocklist_changed {
-            if self.cached_lists.is_empty() || disabled_changed {
-                if let Some(cache_dir) = self.cache_dir.clone() {
-                    if disabled_changed {
-                        let _ = updater::sync_disabled_filter_lists(
-                            &cache_dir,
-                            &config.disabled_filter_lists,
-                        );
-                    }
-                    let (categorized, statuses) =
-                        self.load_filtered_cached_lists(&cache_dir, &config.disabled_filter_lists);
-                    self.cached_lists = categorized;
-                    self.filter_statuses = Self::combine_filter_statuses(&config, statuses);
+            let mut disk_lists = Vec::new();
+            if let Some(cache_dir) = self.cache_dir.clone() {
+                if disabled_changed {
+                    let _ = updater::sync_disabled_filter_lists(
+                        &cache_dir,
+                        &config.disabled_filter_lists,
+                    );
                 }
+                let (categorized, statuses) =
+                    self.load_filtered_cached_lists(&cache_dir, &config.disabled_filter_lists);
+                self.filter_statuses = Self::combine_filter_statuses(&config, statuses);
+                disk_lists = categorized;
             }
-            let compiled = compile_categorized_engines(&config, &self.cached_lists);
+            self.has_compiled_community_lists = !disk_lists.is_empty();
+            self.compiled_lists_fp = if disk_lists.is_empty() && self.cache_dir.is_none() {
+                None
+            } else {
+                Some(cached_lists_fingerprint(&disk_lists, &self.filter_statuses))
+            };
+            // Raw filter text is moved into compilation and freed immediately afterwards.
+            let compiled = compile_categorized_engines_owned(&config, disk_lists);
             self.ad_engine = compiled.ad_engine;
             self.tracker_engine = compiled.tracker_engine;
             self.malware_engine = compiled.malware_engine;

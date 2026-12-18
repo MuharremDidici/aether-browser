@@ -3,7 +3,9 @@ pub mod history_downloads;
 pub mod sessions_notes;
 pub mod settings_workspaces;
 
-pub use crate::secrets::harden_path_user_only_acl;
+pub use crate::secrets::{
+    harden_path_user_only_acl, harden_path_user_only_acl_if_needed, is_path_user_only_acl_hardened,
+};
 pub use bookmarks::{decode_html_entities, parse_netscape_bookmarks_html};
 pub use history_downloads::is_transient_auth_or_redirect_url;
 
@@ -19,7 +21,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -27,6 +29,16 @@ use uuid::Uuid;
 const WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
 const SENTINEL_FILENAME: &str = "session.active";
 const PROFILE_LOCK_FILENAME: &str = "profile.lock";
+const STARTUP_SENSITIVE_FILES: &[&str] = &[
+    "settings.json",
+    "vault.enc.json",
+    "vault.hello.json",
+    "vault.lockout.json",
+    "vault.lockout.key",
+    "sync.state.json",
+    "profiles.json",
+    "extensions.json",
+];
 
 type WriteJob = Box<dyn FnOnce() -> serde_json::Result<String> + Send>;
 
@@ -192,9 +204,8 @@ pub struct StorageManager {
     pub(crate) settings_encrypted_ai_key_raw: Option<String>,
     pub(crate) settings_encrypted_proxy_url_raw: Option<String>,
     pub(crate) bookmarks: Arc<Vec<Bookmark>>,
-    pub(crate) history: Vec<HistoryEntry>,
-    pub(crate) history_index: HashMap<String, usize>,
-    pub(crate) history_head_seq: usize,
+    pub(crate) history: history_downloads::HistoryLru,
+    pub(crate) history_slice_cache: OnceLock<Arc<Vec<HistoryEntry>>>,
     pub(crate) last_history_persist_at: Option<Instant>,
     pub(crate) history_dirty: AtomicBool,
     pub(crate) workspaces: Arc<Vec<Workspace>>,
@@ -233,6 +244,61 @@ fn try_acquire_profile_lock(data_dir: &Path) -> std::io::Result<fs::File> {
     }
 }
 
+fn harden_data_dir_and_sensitive_files(data_dir: &Path) {
+    // Non-inheriting, single-object directory ACL (O(1) skip on repeat launches; never walks WebView2Profile/).
+    if let Err(err) = harden_path_user_only_acl_if_needed(data_dir) {
+        eprintln!(
+            "[aether-storage] warning: could not harden ACL on {}: {err}",
+            data_dir.display()
+        );
+    }
+    // Apply user-only file ACLs strictly to direct sensitive files in `data_dir`.
+    for filename in STARTUP_SENSITIVE_FILES {
+        let file_path = data_dir.join(filename);
+        if file_path.is_file() {
+            if let Err(err) = harden_path_user_only_acl_if_needed(&file_path) {
+                eprintln!(
+                    "[aether-storage] warning: could not harden ACL on {}: {err}",
+                    file_path.display()
+                );
+            }
+        }
+    }
+}
+
+fn load_settings_single_parse(path: &Path) -> BrowserSettings {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return BrowserSettings::default();
+    };
+    match serde_json::from_str::<serde_json::Value>(&raw) {
+        Ok(val) => {
+            let predates_onboarding = val
+                .as_object()
+                .is_some_and(|obj| !obj.contains_key("onboardingCompleted"));
+            match serde_json::from_value::<BrowserSettings>(val) {
+                Ok(mut settings) => {
+                    if predates_onboarding {
+                        settings.onboarding_completed = true;
+                    }
+                    settings
+                }
+                Err(_) => {
+                    if !raw.trim().is_empty() {
+                        backup_corrupt_file(path);
+                    }
+                    BrowserSettings::default()
+                }
+            }
+        }
+        Err(_) => {
+            if !raw.trim().is_empty() {
+                backup_corrupt_file(path);
+            }
+            BrowserSettings::default()
+        }
+    }
+}
+
 impl StorageManager {
     pub fn default_data_dir() -> PathBuf {
         dirs::config_dir()
@@ -244,24 +310,14 @@ impl StorageManager {
     /// Returns `Err(WouldBlock)` if another active `StorageManager` holds the lock.
     pub fn try_new(data_dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&data_dir)?;
-        if let Err(err) = harden_path_user_only_acl(&data_dir) {
-            eprintln!(
-                "[aether-storage] warning: could not harden ACL on {}: {err}",
-                data_dir.display()
-            );
-        }
+        harden_data_dir_and_sensitive_files(&data_dir);
         let lock = try_acquire_profile_lock(&data_dir)?;
         Ok(Self::init_with_lock(data_dir, Some(lock)))
     }
 
     pub fn new(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&data_dir);
-        if let Err(err) = harden_path_user_only_acl(&data_dir) {
-            eprintln!(
-                "[aether-storage] warning: could not harden ACL on {}: {err}",
-                data_dir.display()
-            );
-        }
+        harden_data_dir_and_sensitive_files(&data_dir);
         let lock = match try_acquire_profile_lock(&data_dir) {
             Ok(file) => Some(file),
             Err(err) => {
@@ -280,18 +336,7 @@ impl StorageManager {
         let sentinel_exists = sentinel_path.exists();
 
         let settings_path = data_dir.join("settings.json");
-        let existing_settings_predates_onboarding = fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| {
-                v.as_object()
-                    .map(|obj| !obj.contains_key("onboardingCompleted"))
-            })
-            .unwrap_or(false);
-        let mut settings: BrowserSettings = read_json(&settings_path).unwrap_or_default();
-        if existing_settings_predates_onboarding {
-            settings.onboarding_completed = true;
-        }
+        let mut settings = load_settings_single_parse(&settings_path);
         let mut settings_encrypted_ai_key_raw: Option<String> = None;
         let mut settings_encrypted_proxy_url_raw: Option<String> = None;
         let mut migrate_plaintext_secret = false;
@@ -382,7 +427,8 @@ impl StorageManager {
                 .map(|s| s.unclean_shutdown)
                 .unwrap_or(false);
 
-        let mut mgr = Self {
+        let history = history_downloads::HistoryLru::from_vec(history);
+        Self {
             data_dir,
             _profile_lock: profile_lock,
             writer: BackgroundWriter::spawn(),
@@ -392,8 +438,7 @@ impl StorageManager {
             settings_encrypted_proxy_url_raw,
             bookmarks: Arc::new(bookmarks),
             history,
-            history_index: HashMap::new(),
-            history_head_seq: 0,
+            history_slice_cache: OnceLock::new(),
             last_history_persist_at: None,
             history_dirty: AtomicBool::new(false),
             workspaces: Arc::new(workspaces),
@@ -409,9 +454,7 @@ impl StorageManager {
             downloads_dirty: false,
             profiles_manifest,
             extensions_manifest,
-        };
-        mgr.rebuild_history_index();
-        mgr
+        }
     }
 
     /// Returns `true` if this `StorageManager` currently holds the exclusive `profile.lock`.
@@ -426,8 +469,7 @@ impl StorageManager {
     /// Synchronously flushes all queued debounced writes to disk.
     pub fn flush(&self) {
         if self.history_dirty.swap(false, Ordering::AcqRel) {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.schedule_history_persist();
         }
         self.writer.flush();
     }
@@ -493,17 +535,11 @@ pub fn load_profiles_manifest(data_dir: &Path) -> ProfilesManifest {
     manifest
 }
 
-/// Atomically writes `profiles.json` inside `data_dir` and hardens user-only ACLs.
+/// Atomically writes `profiles.json` inside `data_dir` (user-only ACLs are hardened once inside
+/// `write_bytes_atomic` via `is_sensitive_filename`).
 pub fn save_profiles_manifest(data_dir: &Path, manifest: &ProfilesManifest) -> std::io::Result<()> {
     let path = data_dir.join("profiles.json");
-    write_json_atomic(&path, manifest)?;
-    if let Err(err) = harden_path_user_only_acl(&path) {
-        eprintln!(
-            "[aether-storage] warning: could not harden ACL on {}: {err}",
-            path.display()
-        );
-    }
-    Ok(())
+    write_json_atomic(&path, manifest)
 }
 
 /// Loads `extensions.json` from `data_dir`, returning an empty manifest if absent or unreadable.
@@ -511,28 +547,21 @@ pub fn load_extensions_manifest(data_dir: &Path) -> ExtensionsManifest {
     read_json(&data_dir.join("extensions.json")).unwrap_or_default()
 }
 
-/// Atomically writes `extensions.json` inside `data_dir` and hardens user-only ACLs.
+/// Atomically writes `extensions.json` inside `data_dir` (user-only ACLs are hardened once inside
+/// `write_bytes_atomic` via `is_sensitive_filename`).
 pub fn save_extensions_manifest(
     data_dir: &Path,
     manifest: &ExtensionsManifest,
 ) -> std::io::Result<()> {
     let path = data_dir.join("extensions.json");
-    write_json_atomic(&path, manifest)?;
-    if let Err(err) = harden_path_user_only_acl(&path) {
-        eprintln!(
-            "[aether-storage] warning: could not harden ACL on {}: {err}",
-            path.display()
-        );
-    }
-    Ok(())
+    write_json_atomic(&path, manifest)
 }
 
 impl Drop for StorageManager {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         if self.history_dirty.swap(false, Ordering::AcqRel) {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.schedule_history_persist();
         }
         if self.downloads_dirty {
             self.writer.schedule_arc(
@@ -819,5 +848,45 @@ mod tests {
         let _ = fs::remove_dir_all(&fresh_dir);
         let _ = fs::remove_dir_all(&upgrade_dir);
         let _ = fs::remove_dir_all(&explicit_dir);
+    }
+
+    #[test]
+    fn startup_acl_hardens_data_dir_and_sensitive_files_without_touching_webview_profile() {
+        let dir = std::env::temp_dir().join(format!("aether-startup-acl-{}", Uuid::new_v4()));
+        let wv_dir = dir
+            .join("WebView2Profile")
+            .join("EBWebView")
+            .join("Default");
+        fs::create_dir_all(&wv_dir).unwrap();
+        let wv_blob = wv_dir.join("Cache_Data.bin");
+        fs::write(&wv_blob, b"chromium-cache-data").unwrap();
+        let settings_path = dir.join("settings.json");
+        fs::write(
+            &settings_path,
+            r#"{"theme":"dark","onboardingCompleted":true}"#,
+        )
+        .unwrap();
+        let vault_path = dir.join("vault.enc.json");
+        fs::write(&vault_path, b"{}").unwrap();
+
+        let store = StorageManager::try_new(dir.clone()).expect("try_new must succeed");
+        assert!(is_path_user_only_acl_hardened(&dir));
+        assert!(is_path_user_only_acl_hardened(&settings_path));
+        assert!(is_path_user_only_acl_hardened(&vault_path));
+        assert!(
+            !is_path_user_only_acl_hardened(&wv_dir),
+            "WebView2Profile subdirectory must not be recursively hardened on startup"
+        );
+        assert!(
+            !is_path_user_only_acl_hardened(&wv_blob),
+            "WebView2Profile files must not be recursively hardened on startup"
+        );
+        drop(store);
+
+        // Repeat launch must be an O(1) no-op on already hardened data_dir and sensitive files.
+        assert!(!harden_path_user_only_acl_if_needed(&dir).unwrap());
+        assert!(!harden_path_user_only_acl_if_needed(&settings_path).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

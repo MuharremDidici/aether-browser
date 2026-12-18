@@ -5,9 +5,44 @@
 //! `adblock::Engine::use_resources`, plus deterministic per-session + per-eTLD+1
 //! anti-fingerprinting that protects BOTH top-level documents and all nested iframes.
 
-use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
+use std::sync::{Arc, OnceLock};
+
+use adblock::resources::{
+    InMemoryResourceStorage, MimeType, PermissionMask, Resource, ResourceImpl,
+    ResourceStorageBackend, ResourceType,
+};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+
+/// Thread-safe shared wrapper over a single `InMemoryResourceStorage` instance so all
+/// `adblock::Engine`s (ad, tracker, annoyance) share one process-wide decoded copy of
+/// `standard_ubo_scriptlets()` without cloning or re-encoding resources per engine.
+#[derive(Clone)]
+pub(crate) struct SharedResourceStorage(Arc<InMemoryResourceStorage>);
+
+impl SharedResourceStorage {
+    #[cfg(test)]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl ResourceStorageBackend for SharedResourceStorage {
+    fn get_resource(&self, resource_ident: &str) -> Option<ResourceImpl> {
+        self.0.get_resource(resource_ident)
+    }
+}
+
+/// Returns a lightweight `Arc`-backed `ResourceStorageBackend` sharing one process-wide
+/// decoded copy of `standard_ubo_scriptlets()`.
+pub(crate) fn shared_ubo_resource_storage() -> SharedResourceStorage {
+    static STORAGE: OnceLock<Arc<InMemoryResourceStorage>> = OnceLock::new();
+    SharedResourceStorage(Arc::clone(STORAGE.get_or_init(|| {
+        Arc::new(InMemoryResourceStorage::from_resources(
+            standard_ubo_scriptlets(),
+        ))
+    })))
+}
 
 /// Permission bit required by high-privilege scriptlets (`trusted-replace-fetch-response`,
 /// `trusted-replace-xhr-response`) so untrusted custom filter lists cannot activate them.
@@ -1751,24 +1786,99 @@ const REMOVE_ATTR_JS: &str = r#"
 function aetherRemoveAttr(rawAttrs, selector) {
   try {
     if (!rawAttrs) return;
-    var attrs = String(rawAttrs).split('|').filter(Boolean);
-    var sel = selector || '*';
-    var clean = function() {
+    var attrs = String(rawAttrs).split('|').map(function(a) { return a.trim(); }).filter(Boolean);
+    if (!attrs.length) return;
+    var esc = function(s) {
+      return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+        ? CSS.escape(s)
+        : s.replace(/([^\w-])/g, '\\$1');
+    };
+    var rawSel = selector ? String(selector).trim() : '';
+    var sel = (!rawSel || rawSel === '*')
+      ? attrs.map(function(a) { return '[' + esc(a) + ']'; }).join(',')
+      : rawSel;
+    if (!sel) return;
+    var stripEl = function(el) {
+      if (!el || typeof el.removeAttribute !== 'function') return;
+      for (var a = 0; a < attrs.length; a++) {
+        if (typeof el.hasAttribute !== 'function' || el.hasAttribute(attrs[a])) {
+          el.removeAttribute(attrs[a]);
+        }
+      }
+    };
+    var observer = null;
+    var applying = false;
+    var cleanRoot = function(root) {
+      if (!root) return;
+      applying = true;
       try {
-        var nodes = document.querySelectorAll(sel);
-        for (var i = 0; i < nodes.length; i++) {
-          for (var a = 0; a < attrs.length; a++) nodes[i].removeAttribute(attrs[a]);
+        if (root.nodeType === 1 && typeof root.matches === 'function') {
+          try { if (root.matches(sel)) stripEl(root); } catch (_) {}
+        }
+        if (typeof root.querySelectorAll === 'function') {
+          var nodes = root.querySelectorAll(sel);
+          for (var i = 0; i < nodes.length; i++) stripEl(nodes[i]);
         }
       } catch (_) {}
+      finally {
+        if (observer && typeof observer.takeRecords === 'function') observer.takeRecords();
+        applying = false;
+      }
     };
-    clean();
-    if (document.documentElement) {
+    cleanRoot(document);
+    if (document.documentElement && typeof MutationObserver === 'function') {
       var timer = 0;
-      var schedule = function() {
-        if (timer) return;
-        timer = setTimeout(function() { timer = 0; clean(); }, 50);
+      var pending = new Set();
+      var enqueue = function(node) {
+        if (!node || node.nodeType !== 1) return;
+        if (pending.size > 256) {
+          pending.clear();
+          if (document.documentElement) pending.add(document.documentElement);
+          return;
+        }
+        pending.add(node);
       };
-      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+      var flush = function() {
+        timer = 0;
+        var batch = pending;
+        pending = new Set();
+        applying = true;
+        try {
+          batch.forEach(function(el) {
+            if (el.isConnected === false) return;
+            try {
+              if (typeof el.matches === 'function' && el.matches(sel)) stripEl(el);
+              if (typeof el.querySelectorAll === 'function') {
+                var sub = el.querySelectorAll(sel);
+                for (var j = 0; j < sub.length; j++) stripEl(sub[j]);
+              }
+            } catch (_) {}
+          });
+        } finally {
+          if (observer && typeof observer.takeRecords === 'function') observer.takeRecords();
+          applying = false;
+        }
+      };
+      observer = new MutationObserver(function(mutations) {
+        if (applying) return;
+        for (var m = 0; m < mutations.length; m++) {
+          var rec = mutations[m];
+          if (rec.type === 'attributes') {
+            enqueue(rec.target);
+          } else if (rec.addedNodes) {
+            for (var n = 0; n < rec.addedNodes.length; n++) enqueue(rec.addedNodes[n]);
+          }
+        }
+        if (pending.size && !timer) {
+          timer = setTimeout(flush, 50);
+        }
+      });
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: attrs
+      });
     }
   } catch (_) {}
 }
@@ -1778,24 +1888,99 @@ const REMOVE_CLASS_JS: &str = r#"
 function aetherRemoveClass(rawClasses, selector) {
   try {
     if (!rawClasses) return;
-    var classes = String(rawClasses).split('|').filter(Boolean);
-    var sel = selector || '*';
-    var clean = function() {
+    var classes = String(rawClasses).split('|').map(function(c) { return c.trim(); }).filter(Boolean);
+    if (!classes.length) return;
+    var esc = function(s) {
+      return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+        ? CSS.escape(s)
+        : s.replace(/([^\w-])/g, '\\$1');
+    };
+    var rawSel = selector ? String(selector).trim() : '';
+    var sel = (!rawSel || rawSel === '*')
+      ? classes.map(function(c) { return '.' + esc(c); }).join(',')
+      : rawSel;
+    if (!sel) return;
+    var stripEl = function(el) {
+      if (!el || !el.classList || typeof el.classList.remove !== 'function') return;
+      for (var c = 0; c < classes.length; c++) {
+        if (typeof el.classList.contains !== 'function' || el.classList.contains(classes[c])) {
+          el.classList.remove(classes[c]);
+        }
+      }
+    };
+    var observer = null;
+    var applying = false;
+    var cleanRoot = function(root) {
+      if (!root) return;
+      applying = true;
       try {
-        var nodes = document.querySelectorAll(sel);
-        for (var i = 0; i < nodes.length; i++) {
-          for (var c = 0; c < classes.length; c++) nodes[i].classList.remove(classes[c]);
+        if (root.nodeType === 1 && typeof root.matches === 'function') {
+          try { if (root.matches(sel)) stripEl(root); } catch (_) {}
+        }
+        if (typeof root.querySelectorAll === 'function') {
+          var nodes = root.querySelectorAll(sel);
+          for (var i = 0; i < nodes.length; i++) stripEl(nodes[i]);
         }
       } catch (_) {}
+      finally {
+        if (observer && typeof observer.takeRecords === 'function') observer.takeRecords();
+        applying = false;
+      }
     };
-    clean();
-    if (document.documentElement) {
+    cleanRoot(document);
+    if (document.documentElement && typeof MutationObserver === 'function') {
       var timer = 0;
-      var schedule = function() {
-        if (timer) return;
-        timer = setTimeout(function() { timer = 0; clean(); }, 50);
+      var pending = new Set();
+      var enqueue = function(node) {
+        if (!node || node.nodeType !== 1) return;
+        if (pending.size > 256) {
+          pending.clear();
+          if (document.documentElement) pending.add(document.documentElement);
+          return;
+        }
+        pending.add(node);
       };
-      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+      var flush = function() {
+        timer = 0;
+        var batch = pending;
+        pending = new Set();
+        applying = true;
+        try {
+          batch.forEach(function(el) {
+            if (el.isConnected === false) return;
+            try {
+              if (typeof el.matches === 'function' && el.matches(sel)) stripEl(el);
+              if (typeof el.querySelectorAll === 'function') {
+                var sub = el.querySelectorAll(sel);
+                for (var j = 0; j < sub.length; j++) stripEl(sub[j]);
+              }
+            } catch (_) {}
+          });
+        } finally {
+          if (observer && typeof observer.takeRecords === 'function') observer.takeRecords();
+          applying = false;
+        }
+      };
+      observer = new MutationObserver(function(mutations) {
+        if (applying) return;
+        for (var m = 0; m < mutations.length; m++) {
+          var rec = mutations[m];
+          if (rec.type === 'attributes') {
+            enqueue(rec.target);
+          } else if (rec.addedNodes) {
+            for (var n = 0; n < rec.addedNodes.length; n++) enqueue(rec.addedNodes[n]);
+          }
+        }
+        if (pending.size && !timer) {
+          timer = setTimeout(flush, 50);
+        }
+      });
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+      });
     }
   } catch (_) {}
 }
@@ -1897,18 +2082,37 @@ function aetherSetSessionStorageItem(key, val) {
 const OVERLAY_BUSTER_JS: &str = r#"
 function aetherOverlayBuster() {
   try {
-    var unlock = function() {
-      if (document.documentElement) {
-        document.documentElement.style.setProperty('overflow', 'auto', 'important');
+    var observer = null;
+    var unlocking = false;
+    var ensureProp = function(el, prop, val) {
+      if (!el || !el.style) return;
+      var curVal = typeof el.style.getPropertyValue === 'function' ? el.style.getPropertyValue(prop) : el.style[prop];
+      var curPrio = typeof el.style.getPropertyPriority === 'function' ? el.style.getPropertyPriority(prop) : '';
+      if (curVal !== val || curPrio !== 'important') {
+        el.style.setProperty(prop, val, 'important');
       }
-      if (document.body) {
-        document.body.style.setProperty('overflow', 'auto', 'important');
-        document.body.style.setProperty('position', 'static', 'important');
+    };
+    var unlock = function() {
+      if (unlocking) return;
+      unlocking = true;
+      try {
+        ensureProp(document.documentElement, 'overflow', 'auto');
+        ensureProp(document.body, 'overflow', 'auto');
+        ensureProp(document.body, 'position', 'static');
+      } finally {
+        if (observer && typeof observer.takeRecords === 'function') {
+          observer.takeRecords();
+        }
+        unlocking = false;
       }
     };
     unlock();
-    if (document.documentElement) {
-      new MutationObserver(unlock).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    if (document.documentElement && typeof MutationObserver === 'function') {
+      observer = new MutationObserver(unlock);
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+      if (document.body) {
+        observer.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+      }
     }
   } catch (_) {}
 }
@@ -2372,6 +2576,165 @@ assert.strictEqual(Object.getOwnPropertySymbols(d1).length, 0);
         assert!(
             output.status.success(),
             "Node.js anti-FP probe failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn shared_ubo_resource_storage_reuses_single_allocation_across_engines() {
+        let s1 = shared_ubo_resource_storage();
+        let s2 = shared_ubo_resource_storage();
+        assert!(s1.ptr_eq(&s2));
+        assert!(s1.get_resource("set-constant.js").is_some());
+        assert!(s2.get_resource("noopjs").is_some());
+    }
+
+    #[test]
+    fn remove_attr_class_and_overlay_buster_avoid_wildcard_scans_and_observer_loops() {
+        // Static checks: no default wildcard querySelectorAll('*') and overlay buster guards mutations
+        assert!(!REMOVE_ATTR_JS.contains("selector || '*'"));
+        assert!(!REMOVE_CLASS_JS.contains("selector || '*'"));
+        assert!(OVERLAY_BUSTER_JS.contains("getPropertyValue"));
+        assert!(OVERLAY_BUSTER_JS.contains("takeRecords"));
+
+        let Ok(check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !check.status.success() {
+            return;
+        }
+
+        let probe = format!(
+            r#"
+const assert = require('assert');
+{REMOVE_ATTR_JS}
+{REMOVE_CLASS_JS}
+{OVERLAY_BUSTER_JS}
+
+const docQueries = [];
+const observers = [];
+global.MutationObserver = class MockMutationObserver {{
+  constructor(cb) {{
+    this.cb = cb;
+    this.records = [];
+    this.targets = [];
+    observers.push(this);
+  }}
+  observe(target, opts) {{
+    this.targets.push({{ target, opts }});
+  }}
+  takeRecords() {{
+    const out = this.records.slice();
+    this.records.length = 0;
+    return out;
+  }}
+  trigger(records) {{
+    this.cb(records);
+  }}
+}};
+
+function makeStyle(onMutate) {{
+  const map = new Map();
+  return {{
+    setProperty(k, v, p) {{
+      map.set(k, [v, p || '']);
+      if (onMutate) onMutate(k, v, p || '');
+    }},
+    getPropertyValue(k) {{ return map.has(k) ? map.get(k)[0] : ''; }},
+    getPropertyPriority(k) {{ return map.has(k) ? map.get(k)[1] : ''; }}
+  }};
+}}
+
+let overlayWriteCount = 0;
+let overlayObserver = null;
+const docEl = {{
+  nodeType: 1,
+  isConnected: true,
+  style: makeStyle(() => {{
+    overlayWriteCount++;
+    if (overlayObserver) {{
+      // Simulate browser queueing an attribute mutation when style changes
+      overlayObserver.records.push({{ type: 'attributes', target: docEl }});
+    }}
+  }})
+}};
+const bodyEl = {{
+  nodeType: 1,
+  isConnected: true,
+  style: makeStyle(() => {{}})
+}};
+global.document = {{
+  documentElement: docEl,
+  body: bodyEl,
+  querySelectorAll(sel) {{
+    docQueries.push(sel);
+    return [];
+  }}
+}};
+
+// 1. aetherRemoveAttr without selector uses targeted [attr] selector, never '*'
+aetherRemoveAttr('disabled|onclick');
+assert.strictEqual(docQueries[0], '[disabled],[onclick]');
+assert.ok(!docQueries.includes('*'));
+
+// Mutated node is cleaned scoped to the added node (not global document.querySelectorAll)
+const removedAttrs = [];
+const childNode = {{
+  nodeType: 1,
+  isConnected: true,
+  matches(s) {{ return s === '[disabled],[onclick]'; }},
+  hasAttribute(a) {{ return a === 'disabled'; }},
+  removeAttribute(a) {{ removedAttrs.push(a); }},
+  querySelectorAll() {{ return []; }}
+}};
+const attrObs = observers[observers.length - 1];
+const beforeDocQueries = docQueries.length;
+attrObs.trigger([{{ type: 'childList', addedNodes: [childNode] }}]);
+
+// 2. aetherRemoveClass without selector uses targeted .cls selector, never '*'
+aetherRemoveClass('modal-open|scroll-lock');
+assert.strictEqual(docQueries[docQueries.length - 1], '.modal-open,.scroll-lock');
+assert.ok(!docQueries.includes('*'));
+
+// 3. aetherOverlayBuster does not self-trigger an infinite observer loop
+const obsStart = observers.length;
+aetherOverlayBuster();
+overlayObserver = observers[obsStart];
+assert.strictEqual(docEl.style.getPropertyValue('overflow'), 'auto');
+assert.strictEqual(docEl.style.getPropertyPriority('overflow'), 'important');
+assert.strictEqual(bodyEl.style.getPropertyValue('position'), 'static');
+const writesAfterInit = overlayWriteCount;
+
+// Even if observer fires again while styles are already unlocked, zero extra style mutations occur
+overlayObserver.trigger([{{ type: 'attributes', target: docEl }}]);
+assert.strictEqual(overlayWriteCount, writesAfterInit);
+
+// If page re-locks overflow, observer unlocks once and drains its own self-mutation record
+docEl.style.setProperty('overflow', 'hidden', '');
+const writesBeforeRelock = overlayWriteCount;
+overlayObserver.records.length = 0;
+overlayObserver.trigger([{{ type: 'attributes', target: docEl }}]);
+assert.strictEqual(docEl.style.getPropertyValue('overflow'), 'auto');
+assert.strictEqual(overlayWriteCount, writesBeforeRelock + 1);
+assert.strictEqual(overlayObserver.records.length, 0, 'takeRecords must drain self-mutations');
+
+// Verify debounced attr flush cleans scoped node without hitting global document.querySelectorAll
+setTimeout(() => {{
+  assert.deepStrictEqual(removedAttrs, ['disabled']);
+  assert.strictEqual(docQueries.length, beforeDocQueries + 1); // only the 1 initial removeClass query
+}}, 90);
+"#
+        );
+
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&probe)
+            .output()
+            .expect("node execution");
+        assert!(
+            output.status.success(),
+            "Node.js MutationObserver scriptlet test failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );

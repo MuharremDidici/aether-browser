@@ -1,5 +1,6 @@
 //! Binary engine snapshot serialization/deserialization and embedded/community filter loading.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use adblock::lists::{FilterSet, ParseOptions};
@@ -85,20 +86,24 @@ impl ShieldEngine {
         self.total_rule_count
     }
 
-    /// Hot-swaps the compiled `adblock::Engine`s atomically with newly downloaded community lists.
+    /// Hot-swaps the compiled `adblock::Engine`s atomically with newly downloaded community lists,
+    /// releasing raw UTF-8 list text immediately after compilation to avoid retaining 10-25+ MB in RAM.
     pub fn apply_categorized_rules(
         &mut self,
         categorized: Vec<CategorizedRuleList>,
         statuses: Vec<FilterListStatus>,
     ) {
-        let compiled = compile_categorized_engines(&self.config, &categorized);
         let combined_statuses = Self::combine_filter_statuses(&self.config, statuses);
+        let has_community = !categorized.is_empty();
+        let lists_fp = cached_lists_fingerprint(&categorized, &combined_statuses);
+        let compiled = compile_categorized_engines_owned(&self.config, categorized);
 
         self.ad_engine = compiled.ad_engine;
         self.tracker_engine = compiled.tracker_engine;
         self.malware_engine = compiled.malware_engine;
         self.annoyance_engine = compiled.annoyance_engine;
-        self.cached_lists = categorized;
+        self.has_compiled_community_lists = has_community;
+        self.compiled_lists_fp = Some(lists_fp);
         self.filter_statuses = combined_statuses;
         self.total_rule_count = compiled.total_rules;
         self.rebuild_script_caches();
@@ -106,7 +111,7 @@ impl ShieldEngine {
 
     /// Backwards-compatible wrapper accepting untagged rule strings (inferred from `statuses` IDs).
     /// When `extra_rules` is empty while `statuses` reports active cached rules (e.g. all-304
-    /// conditional refresh), loads from `cache_dir` if `cached_lists` is not yet compiled, or
+    /// conditional refresh), loads from `cache_dir` if community lists are not yet compiled, or
     /// refreshes `filter_statuses` when already loaded.
     pub fn apply_downloaded_rules(
         &mut self,
@@ -126,7 +131,7 @@ impl ShieldEngine {
             }
         }
         if extra_rules.is_empty() && statuses.iter().any(|s| s.enabled && s.rule_count > 0) {
-            if self.cached_lists.is_empty() {
+            if !self.has_compiled_community_lists {
                 if let Some(cache_dir) = self.cache_dir.clone() {
                     let (categorized, _) = self
                         .load_filtered_cached_lists(&cache_dir, &self.config.disabled_filter_lists);
@@ -137,7 +142,7 @@ impl ShieldEngine {
                 }
             }
             let embedded_count = count_embedded_rules(&self.config);
-            let community_count: usize = if self.cached_lists.is_empty() {
+            let community_count: usize = if !self.has_compiled_community_lists {
                 0
             } else {
                 statuses
@@ -192,23 +197,33 @@ impl ShieldEngine {
             self.malware_engine.serialize(),
             self.annoyance_engine.serialize(),
         ];
-        let (disk_lists, disk_statuses);
-        let (lists_ref, statuses_ref) = if !self.cached_lists.is_empty() {
-            (&self.cached_lists[..], &self.filter_statuses[..])
+        let (lists_fp, warm_statuses) = if let Some(fp) = self.compiled_lists_fp {
+            let ws = self
+                .filter_statuses
+                .iter()
+                .filter(|s| s.id != "aether-embedded")
+                .cloned()
+                .collect();
+            (fp, ws)
         } else if let Some(ref cache_dir) = self.cache_dir {
-            (disk_lists, disk_statuses) =
+            let (disk_lists, disk_statuses) =
                 self.load_filtered_cached_lists(cache_dir, &self.config.disabled_filter_lists);
-            (&disk_lists[..], &disk_statuses[..])
+            let fp = cached_lists_fingerprint(&disk_lists, &disk_statuses);
+            let ws = disk_statuses
+                .into_iter()
+                .filter(|s| s.id != "aether-embedded")
+                .collect();
+            (fp, ws)
         } else {
-            (&self.cached_lists[..], &self.filter_statuses[..])
+            let fp = cached_lists_fingerprint(&[], &self.filter_statuses);
+            let ws = self
+                .filter_statuses
+                .iter()
+                .filter(|s| s.id != "aether-embedded")
+                .cloned()
+                .collect();
+            (fp, ws)
         };
-
-        let lists_fp = cached_lists_fingerprint(lists_ref, statuses_ref);
-        let warm_statuses: Vec<FilterListStatus> = statuses_ref
-            .iter()
-            .filter(|s| s.id != "aether-embedded")
-            .cloned()
-            .collect();
         let (has_disk_meta, files) = if let Some(ref cache_dir) = self.cache_dir {
             let metas = updater::cached_metadata_filenames(cache_dir)
                 .into_iter()
@@ -257,23 +272,15 @@ impl ShieldEngine {
     /// Restores all 4 compiled `adblock::Engine`s from a binary snapshot created by
     /// `serialize_engine_snapshot()`.
     pub fn load_engine_snapshot(&mut self, data: &[u8]) -> Result<(), String> {
-        let (lists, statuses) = (&self.cached_lists.clone(), &self.filter_statuses.clone());
-        self.load_engine_snapshot_with_lists(data, lists, statuses)
-    }
-
-    fn load_engine_snapshot_with_lists(
-        &mut self,
-        data: &[u8],
-        cached_lists: &[CategorizedRuleList],
-        filter_statuses: &[FilterListStatus],
-    ) -> Result<(), String> {
         let parsed = parse_snapshot_bytes(data)?;
-        let expected_trailer = compute_snapshot_trailer_with_lists(
+        let lists_fp = self
+            .compiled_lists_fp
+            .unwrap_or_else(|| cached_lists_fingerprint(&[], &self.filter_statuses));
+        let expected_trailer = compute_snapshot_trailer_with_fp(
             parsed.payload,
             &self.config.custom_blocklist,
             &self.config.disabled_filter_lists,
-            cached_lists,
-            filter_statuses,
+            lists_fp,
         );
         if !ct_eq_32(parsed.trailer, &expected_trailer) {
             return Err("Snapshot integrity check failed or config changed".to_string());
@@ -282,24 +289,46 @@ impl ShieldEngine {
         self.install_parsed_snapshot(parsed.rule_count, &parsed.slices, false)
     }
 
+    fn load_engine_snapshot_with_lists(
+        &mut self,
+        data: &[u8],
+        cached_lists: &[CategorizedRuleList],
+        filter_statuses: &[FilterListStatus],
+    ) -> Result<[u8; 32], String> {
+        let parsed = parse_snapshot_bytes(data)?;
+        let lists_fp = cached_lists_fingerprint(cached_lists, filter_statuses);
+        let expected_trailer = compute_snapshot_trailer_with_fp(
+            parsed.payload,
+            &self.config.custom_blocklist,
+            &self.config.disabled_filter_lists,
+            lists_fp,
+        );
+        if !ct_eq_32(parsed.trailer, &expected_trailer) {
+            return Err("Snapshot integrity check failed or config changed".to_string());
+        }
+
+        self.install_parsed_snapshot(parsed.rule_count, &parsed.slices, false)?;
+        Ok(lists_fp)
+    }
+
     fn install_parsed_snapshot(
         &mut self,
         rule_count: usize,
         slices: &[&[u8]],
         fast_boot: bool,
     ) -> Result<(), String> {
-        let resources = scriptlets::standard_ubo_scriptlets();
+        let resources = scriptlets::shared_ubo_resource_storage();
         let mut ad_engine = Engine::default();
         ad_engine
             .deserialize(slices[0])
             .map_err(|e| format!("Failed to deserialize ad engine: {e:?}"))?;
-        ad_engine.use_resources(resources.clone());
+        ad_engine.use_resource_storage(resources.clone());
 
         let mut tracker_engine = Engine::default();
         tracker_engine
             .deserialize(slices[1])
             .map_err(|e| format!("Failed to deserialize tracker engine: {e:?}"))?;
-        tracker_engine.use_resources(resources.clone());
+        tracker_engine.use_resource_storage(resources.clone());
 
         let mut malware_engine = Engine::default();
         malware_engine
@@ -310,7 +339,7 @@ impl ShieldEngine {
         annoyance_engine
             .deserialize(slices[3])
             .map_err(|e| format!("Failed to deserialize annoyance engine: {e:?}"))?;
-        annoyance_engine.use_resources(resources);
+        annoyance_engine.use_resource_storage(resources);
 
         self.ad_engine = ad_engine;
         self.tracker_engine = tracker_engine;
@@ -352,20 +381,25 @@ impl ShieldEngine {
                 if !ct_eq_32(parsed.trailer, &expected_trailer) {
                     return Err("Snapshot integrity check failed or config changed".to_string());
                 }
+                let lists_fp = parsed.warm_meta.lists_fp;
                 let statuses = parsed.warm_meta.statuses;
+                let has_community = statuses.iter().any(|s| s.enabled && s.rule_count > 0);
                 self.install_parsed_snapshot(parsed.rule_count, &parsed.slices, true)?;
                 self.cache_dir = Some(parent.to_path_buf());
-                self.cached_lists.clear();
+                self.has_compiled_community_lists = has_community;
+                self.compiled_lists_fp = Some(lists_fp);
                 self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
                 return Ok(());
             }
 
             let (categorized, statuses) =
                 self.load_filtered_cached_lists(parent, &self.config.disabled_filter_lists);
-            self.load_engine_snapshot_with_lists(&bytes, &categorized, &statuses)?;
+            let lists_fp = self.load_engine_snapshot_with_lists(&bytes, &categorized, &statuses)?;
             self.cache_dir = Some(parent.to_path_buf());
-            self.cached_lists = categorized;
+            self.has_compiled_community_lists = !categorized.is_empty();
+            self.compiled_lists_fp = Some(lists_fp);
             self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
+            // `categorized` raw filter list strings drop here instead of remaining in RAM.
         } else {
             self.load_engine_snapshot(&bytes)?;
         }
@@ -378,19 +412,69 @@ impl ShieldEngine {
     }
 }
 
-fn collect_exception_rules(list_text: &str, out: &mut String) {
-    for line in list_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("@@") {
-            out.push_str(trimmed);
-            out.push('\n');
+const CAT_AD: usize = 0;
+const CAT_TRACKER: usize = 1;
+const CAT_MALWARE: usize = 2;
+const CAT_ANNOYANCE: usize = 3;
+
+fn category_slot(cat: FilterCategory) -> usize {
+    match cat {
+        FilterCategory::Ad => CAT_AD,
+        FilterCategory::Tracker => CAT_TRACKER,
+        FilterCategory::Malware => CAT_MALWARE,
+        FilterCategory::Annoyance => CAT_ANNOYANCE,
+    }
+}
+
+#[derive(Default)]
+struct ExceptionBuckets {
+    per_cat: [HashSet<String>; 4],
+}
+
+impl ExceptionBuckets {
+    fn collect(&mut self, cat: FilterCategory, list_text: &str) {
+        let slot = &mut self.per_cat[category_slot(cat)];
+        for line in list_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("@@") && !slot.contains(trimmed) {
+                slot.insert(trimmed.to_string());
+            }
         }
+    }
+
+    /// Builds a single deduplicated `@@` filter list for `target_cat` containing every unique
+    /// exception from the other categories that is not already present in `target_cat`.
+    fn cross_category_exceptions_for(&self, target_cat: FilterCategory) -> String {
+        let target_idx = category_slot(target_cat);
+        let own = &self.per_cat[target_idx];
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut out = String::new();
+        for (idx, bucket) in self.per_cat.iter().enumerate() {
+            if idx == target_idx {
+                continue;
+            }
+            for rule in bucket {
+                let s = rule.as_str();
+                if !own.contains(s) && seen.insert(s) {
+                    out.push_str(s);
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 }
 
 pub(crate) fn compile_categorized_engines(
     config: &ShieldConfig,
     extra_lists: &[CategorizedRuleList],
+) -> CompiledEngines {
+    compile_categorized_engines_owned(config, extra_lists.to_vec())
+}
+
+pub(crate) fn compile_categorized_engines_owned(
+    config: &ShieldConfig,
+    extra_lists: Vec<CategorizedRuleList>,
 ) -> CompiledEngines {
     let untrusted_opts = ParseOptions::default();
     let trusted_opts = ParseOptions {
@@ -401,36 +485,33 @@ pub(crate) fn compile_categorized_engines(
     let mut tracker_set = FilterSet::new(true);
     let mut malware_set = FilterSet::new(true);
     let mut annoyance_set = FilterSet::new(true);
-    let mut ad_exceptions = String::new();
-    let mut tracker_exceptions = String::new();
-    let mut malware_exceptions = String::new();
-    let mut annoyance_exceptions = String::new();
+    let mut exceptions = ExceptionBuckets::default();
     let mut total_rules = 0usize;
 
     // Embedded Ads + Regional + Cosmetic (built-in -> trusted)
     total_rules += count_active_rules(EASYLIST_ADS);
     ad_set.add_filter_list(EASYLIST_ADS.to_string(), trusted_opts);
-    collect_exception_rules(EASYLIST_ADS, &mut ad_exceptions);
+    exceptions.collect(FilterCategory::Ad, EASYLIST_ADS);
     total_rules += count_active_rules(TURKISH_REGIONAL_ADS);
     ad_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), trusted_opts);
-    collect_exception_rules(TURKISH_REGIONAL_ADS, &mut ad_exceptions);
+    exceptions.collect(FilterCategory::Ad, TURKISH_REGIONAL_ADS);
     total_rules += count_active_rules(COSMETIC_RULES);
     ad_set.add_filter_list(COSMETIC_RULES.to_string(), trusted_opts);
 
     // Embedded Trackers (built-in -> trusted)
     total_rules += count_active_rules(EASYPRIVACY_TRACKERS);
     tracker_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), trusted_opts);
-    collect_exception_rules(EASYPRIVACY_TRACKERS, &mut tracker_exceptions);
+    exceptions.collect(FilterCategory::Tracker, EASYPRIVACY_TRACKERS);
 
     // Embedded Malware, Phishing & Cryptominers (built-in -> trusted)
     total_rules += count_active_rules(MALWARE_PHISHING);
     malware_set.add_filter_list(MALWARE_PHISHING.to_string(), trusted_opts);
-    collect_exception_rules(MALWARE_PHISHING, &mut malware_exceptions);
+    exceptions.collect(FilterCategory::Malware, MALWARE_PHISHING);
 
     // Embedded Annoyances & Cookie Banners (built-in -> trusted)
     total_rules += count_active_rules(ANNOYANCES_COOKIES);
     annoyance_set.add_filter_list(ANNOYANCES_COOKIES.to_string(), trusted_opts);
-    collect_exception_rules(ANNOYANCES_COOKIES, &mut annoyance_exceptions);
+    exceptions.collect(FilterCategory::Annoyance, ANNOYANCES_COOKIES);
 
     // Downloaded / Cached Lists routed by category:
     // ONLY built-in bundled lists embedded in the binary receive `trusted_opts`.
@@ -445,34 +526,18 @@ pub(crate) fn compile_categorized_engines(
         let is_official_community = list.is_trusted
             && !list.id.starts_with("custom-")
             && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == list.id);
-        let list_opts = untrusted_opts;
         total_rules += count_active_rules(&list.content);
-        match list.category {
-            FilterCategory::Ad => {
-                if is_official_community {
-                    collect_exception_rules(&list.content, &mut ad_exceptions);
-                }
-                ad_set.add_filter_list(list.content.clone(), list_opts);
-            }
-            FilterCategory::Tracker => {
-                if is_official_community {
-                    collect_exception_rules(&list.content, &mut tracker_exceptions);
-                }
-                tracker_set.add_filter_list(list.content.clone(), list_opts);
-            }
-            FilterCategory::Malware => {
-                if is_official_community {
-                    collect_exception_rules(&list.content, &mut malware_exceptions);
-                }
-                malware_set.add_filter_list(list.content.clone(), list_opts);
-            }
-            FilterCategory::Annoyance => {
-                if is_official_community {
-                    collect_exception_rules(&list.content, &mut annoyance_exceptions);
-                }
-                annoyance_set.add_filter_list(list.content.clone(), list_opts);
-            }
+        if is_official_community {
+            exceptions.collect(list.category, &list.content);
         }
+        // Move `list.content` directly without cloning raw list text.
+        let target_set = match list.category {
+            FilterCategory::Ad => &mut ad_set,
+            FilterCategory::Tracker => &mut tracker_set,
+            FilterCategory::Malware => &mut malware_set,
+            FilterCategory::Annoyance => &mut annoyance_set,
+        };
+        target_set.add_filter_list(list.content, untrusted_opts);
     }
 
     // User custom_blocklist -> Ad engine (untrusted `PermissionMask::default()`)
@@ -504,41 +569,32 @@ pub(crate) fn compile_categorized_engines(
         }
     }
 
-    // Propagate cross-category `@@` exception rules across ad/tracker/annoyance engines.
+    // Propagate deduplicated cross-category `@@` exception rules across ad/tracker/annoyance engines.
     // Never propagate ad/tracker/annoyance exceptions into `malware_set` so EasyList allowlists
     // cannot accidentally bypass Safe Browsing malware rules.
-    for exc in [
-        &tracker_exceptions,
-        &malware_exceptions,
-        &annoyance_exceptions,
+    for (cat, target_set) in [
+        (FilterCategory::Ad, &mut ad_set),
+        (FilterCategory::Tracker, &mut tracker_set),
+        (FilterCategory::Annoyance, &mut annoyance_set),
     ] {
-        if !exc.is_empty() {
-            ad_set.add_filter_list(exc.to_string(), untrusted_opts);
-        }
-    }
-    for exc in [&ad_exceptions, &malware_exceptions, &annoyance_exceptions] {
-        if !exc.is_empty() {
-            tracker_set.add_filter_list(exc.to_string(), untrusted_opts);
-        }
-    }
-    for exc in [&ad_exceptions, &tracker_exceptions, &malware_exceptions] {
-        if !exc.is_empty() {
-            annoyance_set.add_filter_list(exc.to_string(), untrusted_opts);
+        let cross_exc = exceptions.cross_category_exceptions_for(cat);
+        if !cross_exc.is_empty() {
+            target_set.add_filter_list(cross_exc, untrusted_opts);
         }
     }
 
-    let resources = scriptlets::standard_ubo_scriptlets();
+    let resources = scriptlets::shared_ubo_resource_storage();
 
     let mut ad_engine = Engine::new_with_filter_set(ad_set);
-    ad_engine.use_resources(resources.clone());
+    ad_engine.use_resource_storage(resources.clone());
 
     let mut tracker_engine = Engine::new_with_filter_set(tracker_set);
-    tracker_engine.use_resources(resources.clone());
+    tracker_engine.use_resource_storage(resources.clone());
 
     let malware_engine = Engine::new_with_filter_set(malware_set);
 
     let mut annoyance_engine = Engine::new_with_filter_set(annoyance_set);
-    annoyance_engine.use_resources(resources);
+    annoyance_engine.use_resource_storage(resources);
 
     CompiledEngines {
         ad_engine,
@@ -622,7 +678,7 @@ fn embedded_filters_fingerprint() -> &'static [u8; 32] {
     })
 }
 
-fn cached_lists_fingerprint(
+pub(crate) fn cached_lists_fingerprint(
     cached_lists: &[CategorizedRuleList],
     filter_statuses: &[FilterListStatus],
 ) -> [u8; 32] {
@@ -794,6 +850,7 @@ fn warm_meta_matches_disk(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn compute_snapshot_trailer_with_lists(
     payload: &[u8],
     custom_blocklist: &[String],
@@ -1247,6 +1304,95 @@ mod tests {
         .unwrap();
         let mut stale = ShieldEngine::new_empty(ShieldConfig::default());
         assert!(stale.load_snapshot_from_disk(&snap_path).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shield_releases_raw_filter_lists_after_compile_and_deduplicates_exceptions() {
+        // 1. Verify ExceptionBuckets deduplicates identical `@@` rules across categories
+        let mut buckets = ExceptionBuckets::default();
+        buckets.collect(
+            FilterCategory::Ad,
+            "@@||shared.example^\n@@||shared.example^\n@@||ad-only.example^\n||blocked.example^\n",
+        );
+        buckets.collect(
+            FilterCategory::Tracker,
+            "@@||shared.example^\n@@||tracker-only.example^\n",
+        );
+        buckets.collect(FilterCategory::Annoyance, "@@||tracker-only.example^\n");
+
+        let for_ad = buckets.cross_category_exceptions_for(FilterCategory::Ad);
+        // `shared.example` is already in Ad, and `tracker-only.example` appears in both Tracker
+        // and Annoyance — it must be emitted strictly ONCE.
+        assert!(!for_ad.contains("@@||shared.example^"));
+        assert_eq!(for_ad.matches("@@||tracker-only.example^").count(), 1);
+
+        // 2. Verify ShieldEngine compiles large raw list text, retains only a 32-byte fingerprint,
+        // still serializes valid snapshots, and reloads from `cache_dir` cleanly when rules change.
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-mem-release-{}",
+            aether_core::models::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut big_list = String::from("||mem-release-ad.example^\n");
+        for i in 0..2000 {
+            big_list.push_str(&format!("||filler-ad-{i}.example^\n"));
+        }
+        std::fs::write(dir.join("easylist.txt"), &big_list).unwrap();
+        let snap_path = dir.join("shield_snapshot.bin");
+
+        let mut engine = ShieldEngine::new_empty(ShieldConfig::default());
+        let total = engine.load_cached_lists(&dir);
+        assert!(total > 2000);
+        assert!(engine.has_compiled_community_lists);
+        assert!(engine.compiled_lists_fp.is_some());
+        assert!(
+            engine
+                .check_request_with_frame(
+                    "https://mem-release-ad.example/script.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        // Snapshot serialization succeeds using the stored 32-byte fingerprint without retained raw lists
+        engine.save_snapshot_to_disk(&snap_path).unwrap();
+        let mut restored = ShieldEngine::new_empty(ShieldConfig::default());
+        restored.load_snapshot_from_disk(&snap_path).unwrap();
+        assert!(restored.has_compiled_community_lists);
+        assert_eq!(restored.compiled_lists_fp, engine.compiled_lists_fp);
+
+        // Editing custom_blocklist reloads cached lists transiently from disk, compiles, and releases again
+        let mut next_cfg = restored.config().clone();
+        next_cfg.custom_blocklist = vec!["||reloaded-custom.example^".to_string()];
+        restored.update_config(next_cfg);
+        assert!(restored.has_compiled_community_lists);
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://mem-release-ad.example/script.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://reloaded-custom.example/pop.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

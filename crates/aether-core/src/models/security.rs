@@ -427,25 +427,16 @@ pub struct VaultEntry {
 
 impl Drop for VaultEntry {
     fn drop(&mut self) {
-        fn zeroize_str(s: &mut String) {
-            if !s.is_empty() {
-                // SAFETY: writing zero bytes keeps valid UTF-8 before `clear()`.
-                unsafe {
-                    crate::secrets::zeroize_bytes(s.as_bytes_mut());
-                }
-                s.clear();
-            }
-        }
-        zeroize_str(&mut self.id);
-        zeroize_str(&mut self.title);
-        zeroize_str(&mut self.origin);
-        zeroize_str(&mut self.username);
-        zeroize_str(&mut self.password);
+        zeroize_string_in_place(&mut self.id);
+        zeroize_string_in_place(&mut self.title);
+        zeroize_string_in_place(&mut self.origin);
+        zeroize_string_in_place(&mut self.username);
+        zeroize_string_in_place(&mut self.password);
         if let Some(ref mut notes) = self.notes {
-            zeroize_str(notes);
+            zeroize_string_in_place(notes);
         }
         if let Some(ref mut totp) = self.totp_secret {
-            zeroize_str(totp);
+            zeroize_string_in_place(totp);
         }
     }
 }
@@ -491,13 +482,8 @@ impl From<&VaultEntry> for VaultEntrySummary {
 }
 
 pub(crate) fn zeroize_string_in_place(s: &mut String) {
-    if !s.is_empty() {
-        // SAFETY: writing zero bytes keeps valid UTF-8 before `clear()`.
-        unsafe {
-            crate::secrets::zeroize_bytes(s.as_bytes_mut());
-        }
-        s.clear();
-    }
+    use zeroize::Zeroize;
+    s.zeroize();
 }
 
 /// Extracts the last up to 4 ASCII digits from a card number string.

@@ -2280,7 +2280,7 @@ pub fn sync_with_byos(
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn sync_with_byos_with_agent(
     state: &mut SyncLocalState,
     sync_root_key: &[u8; SYNC_KEY_LEN],
