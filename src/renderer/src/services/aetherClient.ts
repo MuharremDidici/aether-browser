@@ -125,12 +125,9 @@ let cachedClient: AetherAPI | null = null;
  */
 export function getAetherAPI(): AetherAPI {
   if (cachedClient) return cachedClient;
-  if (typeof window !== 'undefined') {
-    const win = window as unknown as NativeIpcWindow;
-    if (typeof win.ipc?.postMessage === 'function') {
-      cachedClient = createNativeRustAPI(win.ipc, win);
-      return cachedClient;
-    }
+  if (typeof window !== 'undefined' && typeof window.ipc?.postMessage === 'function') {
+    cachedClient = createNativeRustAPI(window.ipc, window);
+    return cachedClient;
   }
   if (import.meta.env.DEV) {
     cachedClient = createPreviewFallbackAPI();

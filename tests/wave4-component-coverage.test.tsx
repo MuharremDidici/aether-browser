@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import React, { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AetherAPI } from '@shared/ipc';
 import {
@@ -733,26 +733,30 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
     expect(maxSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('renders extracted v3.1 chrome/shell components (AetherMonogram, MouseGestureOverlay, ShellBanners, InlineAutofillBanner) cleanly', () => {
+  it('renders extracted v3.1 chrome/shell components (AetherMonogram, MouseGestureOverlay, ShellBanners, InlineAutofillBanner) cleanly', async () => {
     const dismissHungTab = vi.fn();
-    const { container } = render(
-      <CoverageBrowserWrapper>
-        <div>
-          <AetherMonogram size={18} className="text-accent" />
-          <MouseGestureOverlay isFullScreen={false} />
-          <ShellBanners
-            edgeToEdge={false}
-            unresponsiveTabIds={[]}
-            onDismissHungTab={dismissHungTab}
-          />
-          <BrowserProvider>
-            <I18nProvider>
-              <InlineAutofillBanner isFullScreen={false} />
-            </I18nProvider>
-          </BrowserProvider>
-        </div>
-      </CoverageBrowserWrapper>
-    );
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(
+        <CoverageBrowserWrapper>
+          <div>
+            <AetherMonogram size={18} className="text-accent" />
+            <MouseGestureOverlay isFullScreen={false} />
+            <ShellBanners
+              edgeToEdge={false}
+              unresponsiveTabIds={[]}
+              onDismissHungTab={dismissHungTab}
+            />
+            <BrowserProvider>
+              <I18nProvider>
+                <InlineAutofillBanner isFullScreen={false} />
+              </I18nProvider>
+            </BrowserProvider>
+          </div>
+        </CoverageBrowserWrapper>
+      ));
+      await Promise.resolve();
+    });
 
     const svg = container.querySelector('svg[width="18"][height="18"]');
     expect(svg).not.toBeNull();

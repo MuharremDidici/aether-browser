@@ -1,0 +1,317 @@
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { AetherAPI } from '@shared/ipc';
+import type { ReaderModeContent, ScreenshotResult } from '@shared/types';
+import type {
+  VaultAutofillStatePayload,
+  VaultPasswordPromptPayload,
+} from '@shared/security-types';
+import { flushClipboardAutoClear } from '../../utils/clipboard';
+import {
+  ApiContext,
+  AutofillOverlayContext,
+  CutoutVersionContext,
+  OmniboxOverlayContext,
+  OmniboxOverlayDispatchContext,
+  OverlayCoreContext,
+  OverlayDispatchContext,
+  SettingsCoreContext,
+} from '../contexts';
+import type {
+  ActivePopover,
+  AutofillOverlayContextValue,
+  CutoutVersionContextValue,
+  ExtendedSidebarPanel,
+  OmniboxOverlayContextValue,
+  OmniboxOverlayInternalDispatch,
+  OverlayCoreContextValue,
+  OverlayInternalDispatch,
+  TabContextMenuState,
+} from '../types';
+
+export const OmniboxOverlayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [omniboxDropdownOpen, setOmniboxDropdownOpen] = useState(false);
+  const [omniboxFocusTrigger, setOmniboxFocusTrigger] = useState(0);
+  const omniboxDropdownOpenRef = useRef(omniboxDropdownOpen);
+  omniboxDropdownOpenRef.current = omniboxDropdownOpen;
+
+  const focusOmnibox = useCallback(() => {
+    setOmniboxFocusTrigger((n) => n + 1);
+  }, []);
+
+  const dispatch = useMemo<OmniboxOverlayInternalDispatch>(
+    () => ({
+      setOmniboxDropdownOpen,
+      focusOmnibox,
+      omniboxDropdownOpenRef,
+    }),
+    [focusOmnibox]
+  );
+
+  const value = useMemo<OmniboxOverlayContextValue>(
+    () => ({
+      omniboxDropdownOpen,
+      setOmniboxDropdownOpen,
+      omniboxFocusTrigger,
+      focusOmnibox,
+    }),
+    [omniboxDropdownOpen, omniboxFocusTrigger, focusOmnibox]
+  );
+
+  return (
+    <OmniboxOverlayDispatchContext.Provider value={dispatch}>
+      <OmniboxOverlayContext.Provider value={value}>{children}</OmniboxOverlayContext.Provider>
+    </OmniboxOverlayDispatchContext.Provider>
+  );
+};
+
+export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
+  children,
+}) => {
+  const ctxApi = useContext(ApiContext);
+  const api = apiProp ?? ctxApi;
+  if (!api) throw new Error('OverlayProvider must be used inside BrowserProvider');
+  const omniboxDispatch = useContext(OmniboxOverlayDispatchContext);
+  const settingsCore = useContext(SettingsCoreContext);
+
+  const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
+  const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
+  const [glassDrawerOpen, setGlassDrawerOpen] = useState(false);
+  const [activePopover, setActivePopover] = useState<ActivePopover>('none');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [clearDataModalOpen, setClearDataModalOpen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [visualSwitcherOpen, setVisualSwitcherOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [regionCaptureOpen, setRegionCaptureOpen] = useState(false);
+  const [lastScreenshot, setLastScreenshot] = useState<ScreenshotResult | null>(null);
+  const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
+  const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
+  const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
+
+  const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
+  readerContentRef.current = readerContent;
+  const findBarOpenRef = useRef<boolean>(findBarOpen);
+  findBarOpenRef.current = findBarOpen;
+  const autofillReqSeqRef = useRef(0);
+  const dismissHandlersRef = useRef<Set<() => void>>(new Set());
+  const [cutoutCacheVersion, setCutoutCacheVersion] = useState(0);
+
+  const registerDismissHandler = useCallback((handler: () => void) => {
+    dismissHandlersRef.current.add(handler);
+    return () => {
+      dismissHandlersRef.current.delete(handler);
+    };
+  }, []);
+
+  const invalidateCutouts = useCallback(() => {
+    setCutoutCacheVersion((v) => v + 1);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    }
+  }, []);
+
+  const runRegisteredDismissHandlers = useCallback(() => {
+    for (const handler of Array.from(dismissHandlersRef.current)) {
+      try {
+        handler();
+      } catch (err) {
+        console.error('[OverlayProvider] Dismiss handler failed:', err);
+      }
+    }
+  }, []);
+
+  const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
+    setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
+  }, []);
+
+  const focusOmnibox = useCallback(() => {
+    omniboxDispatch?.focusOmnibox();
+  }, [omniboxDispatch]);
+
+  const closeAllOverlays = useCallback(
+    (activeTabId?: string | null) => {
+      setActivePopover('none');
+      omniboxDispatch?.setOmniboxDropdownOpen(false);
+      setCommandPaletteOpen(false);
+      setTabContextMenu(null);
+      setReaderContent(null);
+      setClearDataModalOpen(false);
+      setVisualSwitcherOpen(false);
+      setQrModalOpen(false);
+      setRegionCaptureOpen(false);
+      if (findBarOpenRef.current && activeTabId) {
+        api.tabs.stopFind(activeTabId).catch(() => {});
+      }
+      findBarOpenRef.current = false;
+      setFindBarOpen(false);
+      runRegisteredDismissHandlers();
+    },
+    [api, omniboxDispatch, runRegisteredDismissHandlers]
+  );
+
+  const dismissFloatingOverlays = useCallback(() => {
+    setActivePopover('none');
+    omniboxDispatch?.setOmniboxDropdownOpen(false);
+    setCommandPaletteOpen(false);
+    setTabContextMenu(null);
+    setClearDataModalOpen(false);
+    setVisualSwitcherOpen(false);
+    setQrModalOpen(false);
+    runRegisteredDismissHandlers();
+  }, [omniboxDispatch, runRegisteredDismissHandlers]);
+
+  useEffect(() => {
+    const unsubs = [
+      api.on.dismissOverlays((payload) => {
+        if (payload && payload.keepPersistent === false) {
+          closeAllOverlays();
+        } else {
+          dismissFloatingOverlays();
+        }
+      }),
+      api.on.vaultPasswordPrompt((payload) => {
+        setPasswordPrompt(payload);
+        if (payload) {
+          setActivePopover('password');
+        } else {
+          setActivePopover((prev) => (prev === 'password' ? 'none' : prev));
+        }
+      }),
+      api.on.vaultAutofillState((payload) => {
+        autofillReqSeqRef.current += 1;
+        setAutofillState(payload);
+        if (payload?.showPicker && !payload.locked && payload.entries.length > 0) {
+          setActivePopover('password');
+        }
+      }),
+      api.on.vaultStatus((status) => {
+        if (status && !status.unlocked) {
+          void flushClipboardAutoClear();
+        }
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [api, closeAllOverlays, dismissFloatingOverlays]);
+
+  // Full-viewport blocking modals & overlays hide child WebView2 so dimmed scrims render
+  // cleanly and clicking outside dismisses the modal without clicking through into live pages.
+  // Non-blocking floating popovers/dropdowns/menus stay live at 60 FPS via `setOverlayCutouts`.
+  const onboardingOpen = Boolean(
+    settingsCore?.hydrated && settingsCore.settings.onboardingCompleted === false
+  );
+  const hasOverlay =
+    readerContent !== null ||
+    regionCaptureOpen ||
+    commandPaletteOpen ||
+    visualSwitcherOpen ||
+    clearDataModalOpen ||
+    qrModalOpen ||
+    onboardingOpen;
+  const prevHasOverlayRef = useRef(false);
+
+  useEffect(() => {
+    if (prevHasOverlayRef.current === hasOverlay) return;
+    prevHasOverlayRef.current = hasOverlay;
+    api.window.setOverlayVisible(hasOverlay).catch(() => {});
+  }, [api, hasOverlay]);
+
+  const dispatch = useMemo<OverlayInternalDispatch>(
+    () => ({
+      setActivePopover,
+      setCommandPaletteOpen,
+      setReaderContent,
+      setAutofillState,
+      readerContentRef,
+      autofillReqSeqRef,
+    }),
+    []
+  );
+
+  const coreValue = useMemo<OverlayCoreContextValue>(
+    () => ({
+      sidebarPanel,
+      setSidebarPanel,
+      toggleSidebarPanel,
+      verticalTabsCollapsed,
+      setVerticalTabsCollapsed,
+      glassDrawerOpen,
+      setGlassDrawerOpen,
+      activePopover,
+      setActivePopover,
+      focusOmnibox,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      findBarOpen,
+      setFindBarOpen,
+      clearDataModalOpen,
+      setClearDataModalOpen,
+      zenMode,
+      setZenMode,
+      visualSwitcherOpen,
+      setVisualSwitcherOpen,
+      qrModalOpen,
+      setQrModalOpen,
+      regionCaptureOpen,
+      setRegionCaptureOpen,
+      readerContent,
+      setReaderContent,
+      tabContextMenu,
+      setTabContextMenu,
+      hasOverlay,
+      closeAllOverlays,
+      registerDismissHandler,
+      invalidateCutouts,
+    }),
+    [
+      sidebarPanel,
+      toggleSidebarPanel,
+      verticalTabsCollapsed,
+      glassDrawerOpen,
+      activePopover,
+      focusOmnibox,
+      commandPaletteOpen,
+      findBarOpen,
+      clearDataModalOpen,
+      zenMode,
+      visualSwitcherOpen,
+      qrModalOpen,
+      regionCaptureOpen,
+      readerContent,
+      tabContextMenu,
+      hasOverlay,
+      closeAllOverlays,
+      registerDismissHandler,
+      invalidateCutouts,
+    ]
+  );
+
+  const cutoutValue = useMemo<CutoutVersionContextValue>(
+    () => ({ cutoutCacheVersion, invalidateCutouts }),
+    [cutoutCacheVersion, invalidateCutouts]
+  );
+
+  const autofillValue = useMemo<AutofillOverlayContextValue>(
+    () => ({
+      autofillState,
+      setAutofillState,
+      passwordPrompt,
+      setPasswordPrompt,
+      lastScreenshot,
+      setLastScreenshot,
+    }),
+    [autofillState, passwordPrompt, lastScreenshot]
+  );
+
+  return (
+    <OverlayDispatchContext.Provider value={dispatch}>
+      <CutoutVersionContext.Provider value={cutoutValue}>
+        <AutofillOverlayContext.Provider value={autofillValue}>
+          <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
+        </AutofillOverlayContext.Provider>
+      </CutoutVersionContext.Provider>
+    </OverlayDispatchContext.Provider>
+  );
+};

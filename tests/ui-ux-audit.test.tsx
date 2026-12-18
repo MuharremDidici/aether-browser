@@ -297,7 +297,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
   it('exposes keyboard-accessible resize separators in App, VerticalTabBar, and Sidebar', () => {
     for (const rel of [
-      'src/renderer/src/App.tsx',
+      'src/renderer/src/shell/SplitViewStage.tsx',
       'src/renderer/src/components/VerticalTabBar.tsx',
       'src/renderer/src/components/Sidebar.tsx',
     ]) {
@@ -366,25 +366,40 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
   it('eliminates fullscreen bottom bars, clears cutouts, resets insets, and exposes maxButtonRect', () => {
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('<PermissionPromptRegion isFullScreen={isFullScreen} />');
-    expect(appSrc).toContain('<UpdateBannerRegion isFullScreen={isFullScreen} />');
-    expect(appSrc).toMatch(/if\s*\(isFullScreen\s*\|\|\s*!currentPrompt\)\s*return null;\s*return\s*<PermissionPromptBanner\s*\/>/);
-    expect(appSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
-    expect(appSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
-    expect(appSrc).toContain('{!isFullScreen && <StatusBarPill />}');
-    expect(appSrc).toContain('{!isFullScreen && <ToastContainer />}');
+    const regionsSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/shell/ShellRegions.tsx'), 'utf8');
+    const overlaysSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/shell/ShellOverlaysLayer.tsx'),
+      'utf8'
+    );
+    const cutoutSyncSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/shell/OverlayCutoutSync.tsx'),
+      'utf8'
+    );
+    const stageSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/shell/SplitViewStage.tsx'),
+      'utf8'
+    );
+    expect(overlaysSrc).toContain('<PermissionPromptRegion isFullScreen={isFullScreen} />');
+    expect(overlaysSrc).toContain('<UpdateBannerRegion isFullScreen={isFullScreen} />');
+    expect(regionsSrc).toMatch(
+      /if\s*\(isFullScreen\s*\|\|\s*!currentPrompt\)\s*return null;\s*return\s*<PermissionPromptBanner\s*\/>/
+    );
+    expect(regionsSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
+    expect(overlaysSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
+    expect(overlaysSrc).toMatch(/\{!isFullScreen && \(\s*<StatusBarPill/);
+    expect(overlaysSrc).toContain('{!isFullScreen && <ToastContainer />}');
 
-    // OverlayCutoutSync clears cutouts and returns early in fullscreen
-    expect(appSrc).toMatch(/if\s*\(isFullScreen\)\s*\{[\s\S]*?setOverlayCutouts\(\[\],\s*false/);
+    // OverlayCutoutSync clears cutouts cleanly when no visible web tab, blocking overlay, or zero cutouts
+    expect(cutoutSyncSrc).toContain('setOverlayCutouts([], false, preserveChromeFocus)');
     // syncInsets sends zeroed insets unconditionally in fullscreen and queries maxButtonRect otherwise
     expect(appSrc).toMatch(
       /if\s*\(isFullScreenRef\.current\)\s*\{[\s\S]*?top:\s*0,\s*left:\s*0,\s*right:\s*0,\s*bottom:\s*0,\s*cornerRadius:\s*0,\s*maxButtonRect:\s*null/
     );
     expect(appSrc).toContain('[data-aether-max-button="true"]');
     // Split divider stays usable in Zen mode (when not fullscreen)
-    expect(appSrc).toContain('{isSplitActive && !isFullScreen && (');
+    expect(stageSrc).toContain('{isSplitActive && !isFullScreen && (');
     // GlassDrawer enables live performance telemetry
-    expect(appSrc).toMatch(/const isPerfOpen =[\s\S]*glassDrawerOpen/);
+    expect(regionsSrc).toMatch(/const isPerfOpen =[\s\S]*glassDrawerOpen/);
 
     const windowControlsSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/chrome/WindowControls.tsx'),

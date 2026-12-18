@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AetherAPI } from '@shared/ipc';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
@@ -333,8 +333,14 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     );
 
     // Re-open and switch provider to OpenAI
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenAI-Compatible API' }));
+    await act(async () => {
+      fireEvent.click(trigger);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenAI-Compatible API' }));
+      await Promise.resolve();
+    });
     await waitFor(() =>
       expect(updateSettingsSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -344,8 +350,14 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     );
 
     // Re-open and click Settings link
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+    await act(async () => {
+      fireEvent.click(trigger);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+      await Promise.resolve();
+    });
     expect(openInternalPage).toHaveBeenCalledWith('settings?section=ai');
   });
 

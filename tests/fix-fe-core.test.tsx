@@ -312,14 +312,21 @@ describe('fix-fe-core regression & behavioral suite', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
     });
 
-    // Shortcuts for CommandPalette / ClearData / VisualSwitcher / Shield must stay blocked in fullscreen
+    // Shortcuts for toolbar-anchored popovers / ClearData / VisualSwitcher stay blocked in fullscreen
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
       fireEvent.keyDown(window, { key: 'Delete', ctrlKey: true, shiftKey: true });
       fireEvent.keyDown(window, { key: 'Y', ctrlKey: true, shiftKey: true });
       fireEvent.keyDown(window, { key: 'U', ctrlKey: true, shiftKey: true });
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Core navigation/search shortcuts (Ctrl+K, Ctrl+F, Ctrl+L) remain ergonomic in F11 fullscreen
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    });
   });
 
   it('3. useFocusTrap maintains LIFO stack, supports escapeDisabled, and App defers Escape to active child trap', async () => {

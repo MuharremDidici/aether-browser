@@ -110,7 +110,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(html).not.toContain('fonts.googleapis.com');
   });
 
-  it('renders View Mode Switcher in AuraCaptionBar toggling VisualTabSwitcher', () => {
+  it('renders View Mode Switcher in AuraCaptionBar toggling VisualTabSwitcher', async () => {
     const api = createPreviewFallbackAPI();
     let latestSwitcherOpen = false;
     const OverlaySpy: React.FC = () => {
@@ -119,46 +119,56 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       return null;
     };
 
-    render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <OverlaySpy />
-            <AuraCaptionBar />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <OverlaySpy />
+              <AuraCaptionBar />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
 
     const activePageTab = screen.getByRole('tab', { name: tEn('shell.viewActivePage') });
     const tabMgmtTab = screen.getByRole('tab', { name: tEn('shell.viewTabManagement') });
     expect(activePageTab.getAttribute('aria-selected')).toBe('true');
     expect(tabMgmtTab.getAttribute('aria-selected')).toBe('false');
 
-    fireEvent.click(tabMgmtTab);
+    await act(async () => {
+      fireEvent.click(tabMgmtTab);
+    });
     expect(latestSwitcherOpen).toBe(true);
     expect(tabMgmtTab.getAttribute('aria-selected')).toBe('true');
   });
 
-  it('renders customizable NtpBentoGrid in standard mode and disables it completely in Private Mode', () => {
+  it('renders customizable NtpBentoGrid in standard mode and disables it completely in Private Mode', async () => {
     const api = createPreviewFallbackAPI();
-    const { rerender, queryByText } = render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <NtpBentoGrid
-              isPrivateMode={false}
-              recentHistory={[]}
-              closedTabsCount={0}
-              onOpenUrl={vi.fn()}
-              onReopenClosed={vi.fn()}
-              onOpenTunnel={vi.fn()}
-              onOpenAi={vi.fn()}
-            />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    let utils!: ReturnType<typeof render>;
+    await act(async () => {
+      utils = render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <NtpBentoGrid
+                isPrivateMode={false}
+                recentHistory={[]}
+                closedTabsCount={0}
+                onOpenUrl={vi.fn()}
+                onReopenClosed={vi.fn()}
+                onOpenTunnel={vi.fn()}
+                onOpenAi={vi.fn()}
+              />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
+    const { rerender, queryByText } = utils;
 
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
     expect(screen.getByText(tEn('bento.tasksTitle'))).toBeTruthy();
@@ -184,42 +194,48 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
 
     // Private mode guard
-    rerender(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <NtpBentoGrid
-              isPrivateMode={true}
-              recentHistory={[]}
-              closedTabsCount={0}
-              onOpenUrl={vi.fn()}
-              onReopenClosed={vi.fn()}
-              onOpenTunnel={vi.fn()}
-              onOpenAi={vi.fn()}
-            />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      rerender(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <NtpBentoGrid
+                isPrivateMode={true}
+                recentHistory={[]}
+                closedTabsCount={0}
+                onOpenUrl={vi.fn()}
+                onReopenClosed={vi.fn()}
+                onOpenTunnel={vi.fn()}
+                onOpenAi={vi.fn()}
+              />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
     expect(queryByText(tEn('bento.tasksTitle'))).toBeNull();
   });
 
-  it('keeps NewTabPage free of disallowed patterns while rendering Bento grid', () => {
+  it('keeps NewTabPage free of disallowed patterns while rendering Bento grid', async () => {
     const api = createPreviewFallbackAPI();
-    render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <I18nProvider>
-            <NewTabPage />
-          </I18nProvider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <I18nProvider>
+              <NewTabPage />
+            </I18nProvider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
 
     expect(screen.getByText(tEn('bento.focusTitle'))).toBeTruthy();
   });
 
-  it('supports CommandPalette category filter chips and Tab cycling', () => {
+  it('supports CommandPalette category filter chips and Tab cycling', async () => {
     const api = createPreviewFallbackAPI();
     const tabsValue = makeTabsCoreValue([makeTab({ id: 't1', url: 'https://example.com', title: 'Example' })]);
     const OpenTrigger: React.FC = () => {
@@ -231,26 +247,34 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       );
     };
 
-    render(
-      <ApiContext.Provider value={api}>
-        <BrowserProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
-            <I18nProvider>
-              <OpenTrigger />
-              <CommandPalette />
-            </I18nProvider>
-          </TabsCoreContext.Provider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={api}>
+          <BrowserProvider>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <I18nProvider>
+                <OpenTrigger />
+                <CommandPalette />
+              </I18nProvider>
+            </TabsCoreContext.Provider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
 
-    fireEvent.click(screen.getByText('open-palette'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-palette'));
+      await Promise.resolve();
+    });
     const allChip = screen.getByRole('tab', { name: tEn('palette.filterAll') });
     const aiChip = screen.getByRole('tab', { name: tEn('palette.filterAi') });
     expect(allChip.getAttribute('aria-selected')).toBe('true');
 
     const input = screen.getByPlaceholderText(tEn('palette.placeholder'));
-    fireEvent.keyDown(input, { key: 'Tab' });
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Tab' });
+    });
     expect(aiChip.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText(tEn('palette.aiSynthesizeTabs'))).toBeTruthy();
   });
@@ -295,20 +319,25 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       );
     };
 
-    render(
-      <BrowserProvider>
-        <ApiContext.Provider value={customApi}>
-          <TabsCoreContext.Provider value={tabsValue}>
-            <I18nProvider>
-              <OpenSwitcher />
-              <VisualTabSwitcher />
-            </I18nProvider>
-          </TabsCoreContext.Provider>
-        </ApiContext.Provider>
-      </BrowserProvider>
-    );
+    await act(async () => {
+      render(
+        <BrowserProvider>
+          <ApiContext.Provider value={customApi}>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <I18nProvider>
+                <OpenSwitcher />
+                <VisualTabSwitcher />
+              </I18nProvider>
+            </TabsCoreContext.Provider>
+          </ApiContext.Provider>
+        </BrowserProvider>
+      );
+      await Promise.resolve();
+    });
 
-    fireEvent.click(screen.getByText('open-switcher'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-switcher'));
+    });
     expect(screen.getByText(tEn('tabsBoard.title'))).toBeTruthy();
 
     const autoBtn = screen.getByRole('button', { name: tEn('tabsBoard.autoGroup') });
@@ -325,7 +354,7 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     expect(setGroupMock).toHaveBeenCalledTimes(2);
   });
 
-  it('renders SplitViewBar Sentezle button and opens AI sidebar with synthesis prompt', () => {
+  it('renders SplitViewBar Sentezle button and opens AI sidebar with synthesis prompt', async () => {
     const baseApi = createPreviewFallbackAPI();
     let latestPanel = 'none';
     const tabsValue = makeTabsCoreValue(
@@ -348,21 +377,26 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
       return null;
     };
 
-    render(
-      <ApiContext.Provider value={baseApi}>
-        <BrowserProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
-            <I18nProvider>
-              <PanelSpy />
-              <SplitViewBar />
-            </I18nProvider>
-          </TabsCoreContext.Provider>
-        </BrowserProvider>
-      </ApiContext.Provider>
-    );
+    await act(async () => {
+      render(
+        <ApiContext.Provider value={baseApi}>
+          <BrowserProvider>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <I18nProvider>
+                <PanelSpy />
+                <SplitViewBar />
+              </I18nProvider>
+            </TabsCoreContext.Provider>
+          </BrowserProvider>
+        </ApiContext.Provider>
+      );
+      await Promise.resolve();
+    });
 
     const synthBtn = screen.getByRole('button', { name: tEn('split.synthesize') });
-    fireEvent.click(synthBtn);
+    await act(async () => {
+      fireEvent.click(synthBtn);
+    });
     expect(latestPanel).toBe('ai');
   });
 });

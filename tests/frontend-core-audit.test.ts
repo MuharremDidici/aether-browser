@@ -328,22 +328,22 @@ describe('Frontend Core Performance & Transport Lifecycle', () => {
     expect(getTabIslandKey({ url: 'https://www.github.com/a', islandId: null }, true, empty)).toBe('github.com');
   });
 
-  it('keeps React 19 state updaters pure in useBrowserStore and auxiliaryProviders', () => {
-    const storeSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/store/useBrowserStore.tsx'),
+  it('keeps React 19 state updaters pure in TelemetryProvider and OverlayProviders', () => {
+    const telemetrySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/store/providers/TelemetryProvider.tsx'),
       'utf8'
     );
-    const auxSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/renderer/src/store/auxiliaryProviders.tsx'),
+    const overlaySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/store/providers/OverlayProviders.tsx'),
       'utf8'
     );
 
-    const focusUpdater = storeSrc.match(/setFocusTimer\(\(prev\) => \{[\s\S]*?\n      \}\);/);
+    const focusUpdater = telemetrySrc.match(/setFocusTimer\(\(prev\) => \{[\s\S]*?\n      \}\);/);
     expect(focusUpdater?.[0]).toBeTruthy();
     expect(focusUpdater![0]).not.toContain('showToast(');
 
-    expect(auxSrc).not.toMatch(/setFindBarOpen\(\(wasOpen\) =>/);
-    expect(auxSrc).toContain('findBarOpenRef');
+    expect(overlaySrc).not.toMatch(/setFindBarOpen\(\(wasOpen\) =>/);
+    expect(overlaySrc).toContain('findBarOpenRef');
   });
 
   it('scopes history.deleteDomain by workspaceId across nativeTransport, previewFallback, and HistoryPage', async () => {

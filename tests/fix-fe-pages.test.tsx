@@ -1010,7 +1010,7 @@ describe('fe-pages fixes verification', () => {
     expect(updateTunnelSpy).toHaveBeenCalledWith({ dpiChunkSize: 8 });
   });
 
-  it('13. AiImportSection disables showApiKey when empty, preserves draft on aiModel update, resets endpoint on ollama switch, and clears CSV', () => {
+  it('13. AiImportSection disables showApiKey when empty, preserves draft on aiModel update, resets endpoint on ollama switch, and clears CSV', async () => {
     const api = createPreviewFallbackAPI();
     const listModelsSpy = vi.spyOn(api.ai, 'listModels').mockResolvedValue({ ok: true, models: [] });
 
@@ -1031,22 +1031,28 @@ describe('fe-pages fixes verification', () => {
 
     // Switching to ollama resets non-local custom endpoint to localhost ollama default
     const ollamaBtn = screen.getByRole('button', { name: translateCached('en', 'ai.providerOllama') });
-    fireEvent.click(ollamaBtn);
+    await act(async () => {
+      fireEvent.click(ollamaBtn);
+      await Promise.resolve();
+    });
     const endpointInput = screen.getByLabelText(translateCached('en', 'ai.endpoint')) as HTMLInputElement;
     expect(endpointInput.value).toBe('http://127.0.0.1:11434');
     expect(listModelsSpy).toHaveBeenCalled();
 
     // Unrelated model update must not wipe unsaved aiApiKey draft
-    rerender(
-      <TestWrapper
-        options={{
-          api,
-          settings: { aiProvider: 'custom', aiEndpoint: 'https://custom.llm/v1', aiModel: 'new-model' },
-        }}
-      >
-        <AiAssistantSection />
-      </TestWrapper>
-    );
+    await act(async () => {
+      rerender(
+        <TestWrapper
+          options={{
+            api,
+            settings: { aiProvider: 'custom', aiEndpoint: 'https://custom.llm/v1', aiModel: 'new-model' },
+          }}
+        >
+          <AiAssistantSection />
+        </TestWrapper>
+      );
+      await Promise.resolve();
+    });
     expect(keyInput.value).toBe('sk-draft-123');
   });
 

@@ -646,31 +646,38 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
     it('closes open sidebar/overlays on Escape and hides status pill + clears cutouts on fullscreen', async () => {
       const harness = setupAppHarness();
-      render(<App />);
+      await act(async () => {
+        render(<App />);
+        await Promise.resolve();
+      });
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
       // Open sidebar, then press Escape to close it
-      fireEvent.click(screen.getByRole('button', { name: en['toolbar.sidebar'] }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: en['toolbar.sidebar'] }));
+      });
       await waitFor(() => {
         expect(screen.getByRole('complementary')).toBeTruthy();
       });
-      fireEvent.keyDown(window, { key: 'Escape' });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'Escape' });
+      });
       await waitFor(() => {
         expect(screen.queryByRole('complementary')).toBeNull();
       });
 
       // Emit status bar link preview, then enter fullscreen -> status pill hidden & cutouts cleared
-      act(() => {
+      await act(async () => {
         harness.emit('statusBarText', { text: 'https://hover.example', tabId: 'tab-app-1' });
       });
       await waitFor(() => {
         expect(screen.getByText('https://hover.example')).toBeTruthy();
       });
 
-      act(() => {
+      await act(async () => {
         harness.setWindowState({ isFullScreen: true });
       });
       await waitFor(() => {
@@ -681,14 +688,16 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
     it('shows gesture HUD on right-button drag, dispatches nav.back, and suppresses contextmenu once', async () => {
       const harness = setupAppHarness({ mouseGesturesEnabled: true });
-      render(<App />);
+      await import('../src/renderer/src/components/shell/MouseGestureOverlay');
+      await act(async () => {
+        render(<App />);
+        await Promise.resolve();
+      });
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: en['toolbar.sidebar'] })).toBeTruthy();
       });
 
-      // Ensure lazy MouseGestureOverlay chunk has loaded and attached window listeners
-      await import('../src/renderer/src/components/shell/MouseGestureOverlay');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 20));
       });
@@ -723,7 +732,13 @@ describe('Wave 5 Behavioral DOM Coverage', () => {
 
     it('toggles maximize on double-clicking empty AuraCaptionBar flex-1 space without triggering inside Omnibox', async () => {
       const harness = setupAppHarness({ tabLayout: 'vertical', chromeStyle: 'spatial' });
-      const { container } = render(<App />);
+      await import('../src/renderer/src/components/AuraCaptionBar');
+      await import('../src/renderer/src/components/VerticalTabBar');
+      let container!: HTMLElement;
+      await act(async () => {
+        ({ container } = render(<App />));
+        await Promise.resolve();
+      });
 
       await waitFor(() => {
         expect(container.querySelector('form.aether-omnibox[data-caption-inline="true"]')).toBeTruthy();

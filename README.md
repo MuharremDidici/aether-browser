@@ -2,7 +2,7 @@
 
 **A next-generation, low-overhead, security-hardened native Windows web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / Arti Tor with `.onion` v3 & bridges)**, **pure-Rust Vault v2 (Passwords, Cards & Addresses + TPM-CNG Windows Hello + BYOS E2EE Sync)**, and a **Quiet Native Craft v3.1 + DWM Mica** **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **21.27 MB native release binary (`22,298,112` bytes, `tao` + `http = "1"` + `webview2-com`) · Idle NTP (UI E2E Gate 8/8 PASS): `618.3 ms` cold visible HWND (`5505180`), `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS (`S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private), clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) · Active `example.com`: `8` processes (`-38.5%`), `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`) · Active `wikipedia.org`: `8` processes (`-38.5%`), `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`) · 952 / 952 automated tests (591 Rust + 361 Vitest across 45 files) + 4 libFuzzer targets · 100% 5-locale parity (1,427 keys each) · 0 high/critical prod vulnerabilities.**
+> **21.27 MB native release binary (`22,298,112` bytes, `tao` + `http = "1"` + `webview2-com`) · Idle NTP (UI E2E Gate 8/8 PASS): `618.3 ms` cold visible HWND (`5505180`), `7` processes, `55.54 MB` Host WS / `445.43 MB` Total WS (`S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private), clean teardown (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`) · Active `example.com`: `8` processes (`-38.5%`), `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`) · Active `wikipedia.org`: `8` processes (`-38.5%`), `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`) · 970 / 970 automated tests (593 Rust + 377 Vitest across 47 files, 0 React `act(...)` warnings) + 4 libFuzzer targets · 100% 5-locale parity (1,496 keys each) · 0 high/critical prod vulnerabilities.**
 
 ---
 
@@ -41,7 +41,7 @@
   - **One-Click Trim Memory & End Tab Process** directly from the Eco popover or Performance Task Manager.
 - **Unified Single-Engine WebView2 Environment (`SharedTabEnvManager`):** Hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` scheme registered ONLY on `direct_env`) alongside web content tabs (`WebView2Profile` non-destructively reused in-place for v2.6.8 continuity or `Profiles/shared-tabs/direct`, unified Direct/Tunneled UDF with `BrowserProcessExited` flush wait). Uses `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions` (`SetProfileName` per workspace + `SetIsInPrivateModeEnabled`) over a single shared Direct HTTP/3 QUIC environment (`--enable-quic`) plus a lazy Tunneled environment with live migration and lazy spare pre-warming.
 - **Quiet Native Craft v3.1 + Hardware DWM Mica Chrome UI:**
-  - Split React contexts (`src/renderer/src/store/contexts.ts`, including `TabMetricsContext` and `BookmarksActionsContext`, plus `ApiContext`, `I18nContext`, and compatibility wrappers) decouple high-frequency telemetry (`event:tab-metrics-updated`) from chrome trees, eliminating re-render storms.
+  - Split React contexts (`src/renderer/src/store/contexts.ts` + modular `store/providers/*`, including `TabMetricsContext` wired cleanly via `IPC_EVENTS.TAB_METRICS_UPDATED` and `BookmarksActionsContext`, plus structural `Tab` reference sharing and single-IPC `app:get-snapshot` bootstrap hydration) decouple high-frequency telemetry from chrome trees, eliminating re-render storms and cold-start IPC waterfalls; `vite.config.ts` bundles `lucide-react` into a single `icons` chunk.
   - **Hardware Windows 11 DWM Mica Backdrop (`html.aether-mica`):** Uses native DWM Mica & rounded-corner composition (`Win32DwmCompositor`, `DwmWindowPolicy` in `crates/aether-shell-native`) with zero `backdrop-filter: blur`, zero `transition-all` / `transition-[width]` animations, `'cobalt'` default accent, and `'minimal'` calm NTP backdrop.
   - **`aether-chrome://localhost/favicon/<hash>` & `/thumb/<tab_id>` LRU Protocol Caches:** Bounded 256-entry favicon LRU cache plus `CapturePreview` live PNG tab thumbnails (`aether-chrome://localhost/thumb/<tab_id>`, **24-entry / 6 MB LRU**) in `assets.rs` eliminate base64 IPC churn.
   - **Eco Motion Discipline:** Visual micro-transitions remain active in `Balanced` and `Eco`; full motion-kill (`.eco-reduced-motion`) is reserved strictly for **`Ultra-Eco`** and `@media (prefers-reduced-motion: reduce)`.
@@ -63,7 +63,7 @@
 - **Transparency Note on Network Requests:** Aether collects **zero analytics or telemetry**. Background requests are limited to optional filter list updates (`15 MiB` cap, ETag/304) and optional GitHub Releases update checks (`autoCheckUpdates`), plus explicit user-triggered BYOS Sync, HIBP k-anonymity checks, AI requests, or Translation (with an explicit external-translation privacy notice before sending page text).
 
 ### Productivity, Onboarding & UX
-- **3-Step Onboarding Wizard & OS Locale Detection:** `OnboardingModal.tsx` guides first-run setup (Language & Welcome, Theme & Chrome Shell, Browser Import), initialized via Windows **`GetUserDefaultUILanguage`** across **5 locales (`EN`, `TR`, `DE`, `FR`, `ES`) at 100% key parity (`1,427` keys each)**.
+- **3-Step Onboarding Wizard & OS Locale Detection:** `OnboardingModal.tsx` guides first-run setup (Language & Welcome, Theme & Chrome Shell, Browser Import), initialized via Windows **`GetUserDefaultUILanguage`** across **5 locales (`EN`, `TR`, `DE`, `FR`, `ES`) at 100% key parity (`1,496` keys each)**.
 - **Streaming Privacy-First AI Assistant (`ai:chat-stream` & `ai:cancel`):** Real-time token streaming from Local Ollama (100% private) or BYOK (OpenAI / Anthropic / Custom) with one-click **Summarize Current Page** and instant cancellation.
 - **Multi-Profile Browser Data Importer (`crates/aether-core/src/importer.rs`):** Detects `Default` + `Profile 1..N` across Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, and Firefox (bookmarks, history, and **CSV import** for browser passwords).
 - **Cross-Frame & Shadow-DOM Find-in-Page:** CSS Custom Highlight API search supporting up to **5,000 matches** across open `shadowRoot` and same-origin `iframe` documents.
@@ -86,7 +86,7 @@
 
 ```text
 aether-browser/
-├── Cargo.toml                           # Rust Cargo workspace root (v3.0.0, 6 crates)
+├── Cargo.toml                           # Rust Cargo workspace root (v3.1.0, 6 crates)
 ├── vite.config.ts                       # Pure Vite 6 build -> out/renderer/ (zero Electron deps)
 ├── crates/
 │   ├── aether-core/                     # Pure-Rust browser engine logic (104 tests)
@@ -137,7 +137,7 @@ aether-browser/
 │   │   ├── tests/dwm_compositor_integration.rs
 │   │   └── src/
 │   │       ├── lib.rs, layout.rs, hit_test.rs, compositor.rs, theme.rs, bench.rs
-│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 314 tests)
+│   └── aether-app/                      # Native Windows host binary (aether-browser.exe — 21.27 MB, 316 tests)
 │       ├── Cargo.toml                   # Features: `require-release-signing`
 │       ├── build.rs                     # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
 │       └── src/
@@ -163,15 +163,16 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets + corpora (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 (8/8 Windows UI E2E checks) & sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 3.0.0)
+│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 3.1.0)
 │   └── renderer/                        # React 19 + Pure Vite 6 + Tailwind Aura Glass + DWM Mica Chrome UI
 │       └── src/
-│           ├── App.tsx                  # Split-context shell, html.aether-mica, shortcuts, gestures, conditional overlays
-│           ├── store/                   # Granular split React contexts (incl. TabMetricsContext, BookmarksActionsContext)
+│           ├── App.tsx                  # Lean shell root, inset sync, html.aether-mica & private mode coordination
+│           ├── shell/                   # Modular shell controllers (shortcuts, cutouts, split stage, F11 fullscreen, overlays)
+│           ├── store/                   # Granular split React contexts & modular domain providers + single-IPC bootstrap
 │           ├── services/aetherClient.ts # Native WebView2 JSON-RPC bridge + standalone preview fallback
-│           ├── i18n/                    # 5-locale (EN/TR/DE/FR/ES) 100%-parity localization
+│           ├── i18n/                    # 5-locale (EN/TR/DE/FR/ES) 100%-parity localization (1,496 keys each)
 │           └── components/              # ExtensionsPage, ProfileSwitcherPopover, SidebarAppWebView, VaultPage (Cards/Addresses), OnboardingModal, etc.
-├── tests/                               # 45 Vitest test files (361 tests)
+├── tests/                               # 47 Vitest test files (377 tests, 0 act warnings)
 ├── docs/                                # PRD, PRD-01..03, Architecture, Security & Performance documentation
 └── package.json
 ```
@@ -208,12 +209,12 @@ Each GitHub Release ships both an end-user installer and a portable single-file 
 pnpm install
 pnpm build
 
-# 2. Run frontend TypeScript check, Vitest suite (45 files / 361 tests) & production dependency audit
+# 2. Run frontend TypeScript check, Vitest suite (47 files / 377 tests) & production dependency audit
 pnpm typecheck
 pnpm test
 pnpm audit --prod --audit-level=high
 
-# 3. Check formatting, strict Clippy & all Rust unit/integration tests (591 tests across 6 crates)
+# 3. Check formatting, strict Clippy & all Rust unit/integration tests (593 tests across 6 crates)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
@@ -283,7 +284,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — Verified product specification (`v3.0.0` / Quiet Native Craft v3.1), complete feature matrix, and honest scope boundaries.
-- [System Architecture](docs/ARCHITECTURE.md) — Single-Engine Aura Shell architecture (`SharedTabEnvManager` hosting `chrome_webview` + web tabs in `direct_env`, `aether-shell-native` Win32 `WM_NCHITTEST` & DWM Mica), 6-crate Cargo workspace (`591` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
+- [Product Requirements Document (PRD)](docs/PRD.md) — Verified product specification (`v3.1.0` / Quiet Native Craft), complete feature matrix, and honest scope boundaries.
+- [System Architecture](docs/ARCHITECTURE.md) — Single-Engine Aura Shell architecture (`SharedTabEnvManager` hosting `chrome_webview` + web tabs in `direct_env`, `aether-shell-native` Win32 `WM_NCHITTEST` & DWM Mica), 6-crate Cargo workspace (`593` Rust tests), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
 - [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, `SharedTabEnvManager` 4-layer isolation, 4-engine `adblock-rust` + built-in-only scriptlets, `aether-tunnel` (`.onion` v3 + bridges + Ephemeral Private Tor), Vault v2 (Passwords, Cards & Addresses + closed Shadow-DOM autofill) + TPM-CNG Hello, zip-slip-safe MV3/Chrome extension extractor, Ed25519 updater verification, BYOS E2EE Sync, and `4` libFuzzer targets.
 - [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Live Windows 11 Single-Engine benchmarks (Idle NTP, `example.com`, `wikipedia.org` vs. legacy dual-env baseline), `SharedTabEnvManager` (unified `direct_env` HTTP/3 QUIC + lazy `tunneled_env`), single-pass `evaluate_network_request_fast`, lazy 0-thread `TunnelManager`, real DXGI VRAM + PDH GPU telemetry, `CapturePreview` thumbnail LRU (`24-entry / 6 MB`), and event-driven `Condvar` + EcoQoS governance.

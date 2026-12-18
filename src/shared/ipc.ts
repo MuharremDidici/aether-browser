@@ -44,6 +44,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  TabMetricsDeltaMap,
   ThemeMode,
   TranslateStatePayload,
   WindowState,
@@ -371,6 +372,7 @@ export const IPC_EVENTS = {
   WINDOW_STATE_UPDATED: 'event:window-state-updated',
   SETTINGS_UPDATED: 'event:settings-updated',
   METRICS_UPDATED: 'event:metrics-updated',
+  TAB_METRICS_UPDATED: 'event:tab-metrics-updated',
   DOWNLOADS_UPDATED: 'event:downloads-updated',
   SHIELD_STATS_UPDATED: 'event:shield-stats-updated',
   SHIELD_BLOCKED_REQUEST: 'event:shield-blocked-request',
@@ -808,6 +810,7 @@ export interface AetherAPI {
     windowStateUpdated(cb: (state: WindowState) => void): () => void;
     settingsUpdated(cb: (settings: BrowserSettings) => void): () => void;
     metricsUpdated(cb: (metrics: SystemMetrics) => void): () => void;
+    tabMetricsUpdated(cb: (metrics: TabMetricsDeltaMap) => void): () => void;
     downloadsUpdated(cb: (downloads: DownloadItem[]) => void): () => void;
     shieldStatsUpdated(cb: (stats: ShieldStats) => void): () => void;
     shieldBlockedRequest(cb: (event: BlockedRequestEvent) => void): () => void;

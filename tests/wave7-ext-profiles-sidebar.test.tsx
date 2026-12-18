@@ -844,6 +844,10 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
       'src/renderer/src/components/UnifiedIslandBar.tsx',
       'src/renderer/src/components/Toolbar.tsx',
       'src/renderer/src/App.tsx',
+      'src/renderer/src/shell/FullscreenChromeOverlay.tsx',
+      'src/renderer/src/shell/ShellOverlaysLayer.tsx',
+      'src/renderer/src/shell/ShellRegions.tsx',
+      'src/renderer/src/shell/SplitViewStage.tsx',
     ];
 
     for (const rel of ownedFiles) {

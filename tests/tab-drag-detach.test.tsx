@@ -110,9 +110,12 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
     vi.restoreAllMocks();
   });
 
-  it('detaches vertical tab when pointerdown begins directly on the tab title inside role="tab"', () => {
+  it('detaches vertical tab when pointerdown begins directly on the tab title inside role="tab"', async () => {
     const onDetach = vi.fn();
-    render(<TabDragHarness orientation="vertical" onDetachToWindow={onDetach} />);
+    await act(async () => {
+      render(<TabDragHarness orientation="vertical" onDetachToWindow={onDetach} />);
+      await Promise.resolve();
+    });
 
     const strip = screen.getByTestId('tab-strip');
     vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({
@@ -169,9 +172,12 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
     expect(onDetach).toHaveBeenCalledWith('t1', { screenX: 420, screenY: 160 });
   });
 
-  it('detaches horizontal tab when dragged downward and ignores action buttons', () => {
+  it('detaches horizontal tab when dragged downward and ignores action buttons', async () => {
     const onDetach = vi.fn();
-    render(<TabDragHarness orientation="horizontal" onDetachToWindow={onDetach} />);
+    await act(async () => {
+      render(<TabDragHarness orientation="horizontal" onDetachToWindow={onDetach} />);
+      await Promise.resolve();
+    });
 
     const strip = screen.getByTestId('tab-strip');
     vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({
@@ -247,19 +253,22 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
     expect(onDetach).toHaveBeenCalledWith('t2', { screenX: 240, screenY: 150 });
   });
 
-  it('starts native window drag immediately after 6px activation in a single-tab window (vertical & horizontal)', () => {
+  it('starts native window drag immediately after 6px activation in a single-tab window (vertical & horizontal)', async () => {
     for (const orientation of ['vertical', 'horizontal'] as const) {
       cleanup();
       const onDetach = vi.fn();
       const onStartWindowDrag = vi.fn();
-      render(
-        <TabDragHarness
-          orientation={orientation}
-          tabCount={1}
-          onDetachToWindow={onDetach}
-          onStartWindowDrag={onStartWindowDrag}
-        />
-      );
+      await act(async () => {
+        render(
+          <TabDragHarness
+            orientation={orientation}
+            tabCount={1}
+            onDetachToWindow={onDetach}
+            onStartWindowDrag={onStartWindowDrag}
+          />
+        );
+        await Promise.resolve();
+      });
 
       const titleEl = screen.getByText('Alpha Tab');
       act(() => {
@@ -285,7 +294,7 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
     }
   });
 
-  it('emits throttled onDragHoverChange(true) while detached and onDragHoverChange(false) on cleanup', () => {
+  it('emits throttled onDragHoverChange(true) while detached and onDragHoverChange(false) on cleanup', async () => {
     let nowMs = 1_000;
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
@@ -296,14 +305,17 @@ describe('Tab press-and-drag tear-off (detach to new window)', () => {
 
     const onDetach = vi.fn();
     const onHoverChange = vi.fn();
-    render(
-      <TabDragHarness
-        orientation="horizontal"
-        tabCount={2}
-        onDetachToWindow={onDetach}
-        onDragHoverChange={onHoverChange}
-      />
-    );
+    await act(async () => {
+      render(
+        <TabDragHarness
+          orientation="horizontal"
+          tabCount={2}
+          onDetachToWindow={onDetach}
+          onDragHoverChange={onHoverChange}
+        />
+      );
+      await Promise.resolve();
+    });
 
     const strip = screen.getByTestId('tab-strip');
     vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({

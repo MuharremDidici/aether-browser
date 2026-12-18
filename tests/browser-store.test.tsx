@@ -472,7 +472,14 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
   it('isolates BrowserShell from hot tunnel/autofill/cutout ticks, avoids observer teardown on split drag, and handles Pomodoro completion in store', () => {
     const root = path.resolve(__dirname, '..');
     const appSrc = fs.readFileSync(path.join(root, 'src/renderer/src/App.tsx'), 'utf8');
-    const storeSrc = fs.readFileSync(path.join(root, 'src/renderer/src/store/useBrowserStore.tsx'), 'utf8');
+    const overlaysSrc = fs.readFileSync(
+      path.join(root, 'src/renderer/src/shell/ShellOverlaysLayer.tsx'),
+      'utf8'
+    );
+    const telemetrySrc = fs.readFileSync(
+      path.join(root, 'src/renderer/src/store/providers/TelemetryProvider.tsx'),
+      'utf8'
+    );
 
     const shellStart = appSrc.indexOf('const BrowserShell: React.FC');
     const shellBody = appSrc.slice(shellStart);
@@ -485,13 +492,13 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(shellBody).not.toContain('useSettings()');
     expect(appSrc).toContain('TorConnectReloader');
     expect(appSrc).toContain('AutofillToastWatcher');
-    expect(appSrc).toContain('UpdateBannerRegion');
+    expect(overlaysSrc).toContain('UpdateBannerRegion');
     expect(appSrc).toContain('scheduleSyncInsetsRef');
 
     // WCU-04: store increments Pomodoro count, plays chime, and dispatches custom event
-    expect(storeSrc).toContain("localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount))");
-    expect(storeSrc).toContain('playFocusChime()');
-    expect(storeSrc).toContain("new CustomEvent('aether:focus-timer-completed'");
+    expect(telemetrySrc).toContain("localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount))");
+    expect(telemetrySrc).toContain('playFocusChime()');
+    expect(telemetrySrc).toContain("new CustomEvent('aether:focus-timer-completed'");
   });
 
   it('merges live tab metric deltas cleanly and falls back to Tab snapshot fields', () => {

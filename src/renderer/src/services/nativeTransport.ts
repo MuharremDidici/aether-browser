@@ -45,6 +45,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  TabMetricsDeltaMap,
   ThemeMode,
   TranslateStatePayload,
   WindowState,
@@ -162,6 +163,12 @@ export interface NativeIpcWindow {
   };
   __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void;
   __aetherEmit?: (channel: string, payload: unknown) => void;
+}
+
+declare global {
+  interface Window extends NativeIpcWindow {
+    webkitAudioContext?: typeof AudioContext;
+  }
 }
 
 export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
@@ -408,8 +415,7 @@ export function resetNativeTransportRefs(): void {
 
 export function isNativeRustBridgeAvailable(): boolean {
   if (typeof window === 'undefined') return false;
-  const win = window as unknown as NativeIpcWindow;
-  return typeof win.ipc?.postMessage === 'function';
+  return typeof window.ipc?.postMessage === 'function';
 }
 
 /**
@@ -423,7 +429,7 @@ export function isNativeRustBridgeAvailable(): boolean {
  */
 export function createNativeRustAPI(
   ipc: { postMessage: (message: string) => void },
-  targetWindow: NativeIpcWindow = window as unknown as NativeIpcWindow
+  targetWindow: NativeIpcWindow = window
 ): AetherAPI {
   if (targetWindow && typeof targetWindow === 'object') {
     activeTransportCleanups.get(targetWindow as object)?.();
@@ -1388,6 +1394,8 @@ export function createNativeRustAPI(
       windowStateUpdated: (cb) => subscribe<WindowState>(IPC_EVENTS.WINDOW_STATE_UPDATED, cb),
       settingsUpdated: (cb) => subscribe<BrowserSettings>(IPC_EVENTS.SETTINGS_UPDATED, cb),
       metricsUpdated: (cb) => subscribe<SystemMetrics>(IPC_EVENTS.METRICS_UPDATED, cb),
+      tabMetricsUpdated: (cb) =>
+        subscribe<TabMetricsDeltaMap>(IPC_EVENTS.TAB_METRICS_UPDATED, cb),
       downloadsUpdated: (cb) => subscribe<DownloadItem[]>(IPC_EVENTS.DOWNLOADS_UPDATED, cb),
       shieldStatsUpdated: (cb) => subscribe<ShieldStats>(IPC_EVENTS.SHIELD_STATS_UPDATED, cb),
       shieldBlockedRequest: (cb) =>

@@ -100,7 +100,6 @@ const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
   'event:chrome-theme-changed',
   'event:fullscreen-changed',
   'event:tab-unresponsive',
-  'event:tab-metrics-updated',
 ]);
 
 function extractEmittedRustEvents(source: string): Set<string> {
@@ -187,6 +186,7 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
     const eventKeys = Object.keys(IPC_EVENTS) as Array<keyof typeof IPC_EVENTS>;
     const eventValues = Object.values(IPC_EVENTS) as string[];
     expect(eventValues).toContain('event:vault-status');
+    expect(eventValues).toContain('event:tab-metrics-updated');
     expect(eventValues).not.toContain('event:overlay-backdrop');
     expect(eventValues).not.toContain('event:page-context-menu');
 
