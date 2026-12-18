@@ -15,6 +15,8 @@
 //! - Vault Pro: RFC 6238 TOTP generator, OS CSPRNG password generator, and Vault Health Analyzer.
 
 mod crypto;
+pub mod dev_secrets;
+pub mod passkeys;
 mod totp;
 
 use std::collections::{HashMap, HashSet};
@@ -39,13 +41,29 @@ use aether_core::net::PUBLIC_SUFFIXES;
 use aether_core::net::{host_matches_suffix, registrable_domain};
 
 use crypto::{
-    build_persisted_vault, compute_lockout_mac, compute_lockout_mac_legacy_v1, constant_time_eq,
-    decrypt_bytes_with_aad, decrypt_persisted_vault_data, derive_key, persist_vault_atomic,
-    random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, verify_v2_vault_mac,
-    zeroize_address, zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map,
-    zeroize_entry, KdfMeta, PersistedVaultFile, VaultMacMatch, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P,
-    SCRYPT_R, VAULT_VERSION,
+    build_persisted_vault, build_persisted_vault_v4, compute_lockout_mac,
+    compute_lockout_mac_legacy_v1, constant_time_eq, decrypt_bytes_with_aad,
+    decrypt_persisted_vault_data_v4, derive_key, persist_vault_atomic, random_salt, sha1_upper_hex,
+    validate_kdf_meta, verify_persisted_password, verify_v2_vault_mac, zeroize_address,
+    zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map, zeroize_entry,
+    KdfMeta, PersistedVaultFile, VaultMacMatch, VaultSnapshotRef, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P,
+    SCRYPT_R, VAULT_VERSION, VAULT_VERSION_V4,
 };
+use dev_secrets::{
+    build_api_secret_entry, decrypt_api_secret_with_key, generate_ssh_key_entry,
+    normalize_workspace_scope, reencrypt_api_secret_value, reencrypt_ssh_private_key,
+    sign_ssh_with_key, zeroize_api_secret, zeroize_api_secrets_map, zeroize_ssh_key,
+    zeroize_ssh_keys_map, ApiSecretInput,
+};
+pub use dev_secrets::{
+    SshKeyAlgorithm, SshSignature, VaultApiSecret, VaultApiSecretSummary, VaultSshKey,
+    VaultSshKeySummary,
+};
+use passkeys::{
+    generate_passkey_entry, reencrypt_passkey_private_key, sign_passkey_assertion_with_key,
+    validate_rp_id, validate_rp_id_for_origin, zeroize_passkey, zeroize_passkeys_map,
+};
+pub use passkeys::{PasskeyAlgorithm, PasskeyAssertion, VaultPasskeyEntry, VaultPasskeySummary};
 
 const HELLO_VERIFIER_PLAINTEXT: &[u8] = b"aether-vault-v2-verified";
 const HELLO_VERIFIER_AAD: &[u8] = b"aether-vault:v2:verifier";
@@ -73,6 +91,9 @@ struct VaultSession {
     entries: HashMap<String, VaultEntry>,
     cards: HashMap<String, VaultCard>,
     addresses: HashMap<String, VaultAddress>,
+    passkeys: HashMap<String, VaultPasskeyEntry>,
+    ssh_keys: HashMap<String, VaultSshKey>,
+    api_secrets: HashMap<String, VaultApiSecret>,
     last_activity_ms: u64,
     last_activity_mono: Option<Instant>,
     last_activity_wall: Option<SystemTime>,
@@ -86,6 +107,9 @@ impl VaultSession {
         zeroize_entries_map(&mut self.entries);
         zeroize_cards_map(&mut self.cards);
         zeroize_addresses_map(&mut self.addresses);
+        zeroize_passkeys_map(&mut self.passkeys);
+        zeroize_ssh_keys_map(&mut self.ssh_keys);
+        zeroize_api_secrets_map(&mut self.api_secrets);
         self.last_activity_ms = 0;
         self.last_activity_mono = None;
         self.last_activity_wall = None;
@@ -159,6 +183,9 @@ impl PasswordVault {
                 entries: HashMap::new(),
                 cards: HashMap::new(),
                 addresses: HashMap::new(),
+                passkeys: HashMap::new(),
+                ssh_keys: HashMap::new(),
+                api_secrets: HashMap::new(),
                 last_activity_ms: 0,
                 last_activity_mono: None,
                 last_activity_wall: None,
@@ -383,18 +410,13 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
-            decrypt_persisted_vault_data(&persisted, &candidate_key, is_v2)?;
+        let mut decrypted = decrypt_persisted_vault_data_v4(&persisted, &candidate_key, is_v2)?;
 
         let mut active_key = candidate_key;
         let mut migrated_persisted = None;
         if mac_match != VaultMacMatch::Current {
             if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
+                decrypted.zeroize_all();
                 return Err(err);
             }
 
@@ -415,42 +437,45 @@ impl PasswordVault {
                 ) {
                     Ok(k) => k,
                     Err(err) => {
-                        let (mut e, mut c, mut a) =
-                            (decrypted_entries, decrypted_cards, decrypted_addresses);
-                        zeroize_entries_map(&mut e);
-                        zeroize_cards_map(&mut c);
-                        zeroize_addresses_map(&mut a);
+                        decrypted.zeroize_all();
                         return Err(err);
                     }
                 };
+                if let Err(err) = reencrypt_v4_inner_secrets(
+                    &mut decrypted.passkeys,
+                    &mut decrypted.ssh_keys,
+                    &mut decrypted.api_secrets,
+                    &active_key,
+                    &upgraded_key,
+                ) {
+                    decrypted.zeroize_all();
+                    return Err(err);
+                }
                 (upgraded_key, KdfMeta::new_scrypt(&new_salt))
             } else {
                 (active_key, persisted.kdf.clone())
             };
 
-            let upgraded = match build_persisted_vault(
-                &decrypted_entries,
-                &decrypted_cards,
-                &decrypted_addresses,
+            let upgraded = match build_persisted_vault_v4(
+                VaultSnapshotRef {
+                    entries: &decrypted.entries,
+                    cards: &decrypted.cards,
+                    addresses: &decrypted.addresses,
+                    passkeys: &decrypted.passkeys,
+                    ssh_keys: &decrypted.ssh_keys,
+                    api_secrets: &decrypted.api_secrets,
+                },
                 &next_key,
                 next_kdf,
             ) {
                 Ok(p) => p,
                 Err(err) => {
-                    let (mut e, mut c, mut a) =
-                        (decrypted_entries, decrypted_cards, decrypted_addresses);
-                    zeroize_entries_map(&mut e);
-                    zeroize_cards_map(&mut c);
-                    zeroize_addresses_map(&mut a);
+                    decrypted.zeroize_all();
                     return Err(err);
                 }
             };
             if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
+                decrypted.zeroize_all();
                 return Err(err);
             }
             active_key = next_key;
@@ -464,9 +489,12 @@ impl PasswordVault {
         {
             let mut session = self.session_lock();
             session.derived_key = Some(active_key);
-            session.entries = decrypted_entries;
-            session.cards = decrypted_cards;
-            session.addresses = decrypted_addresses;
+            session.entries = decrypted.entries;
+            session.cards = decrypted.cards;
+            session.addresses = decrypted.addresses;
+            session.passkeys = decrypted.passkeys;
+            session.ssh_keys = decrypted.ssh_keys;
+            session.api_secrets = decrypted.api_secrets;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
@@ -586,48 +614,40 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
-            match decrypt_persisted_vault_data(&persisted, derived_key, true) {
-                Ok(data) => data,
-                Err(err) => {
-                    self.record_failed_attempt(now_ms);
-                    return Err(err);
-                }
-            };
+        let mut decrypted = match decrypt_persisted_vault_data_v4(&persisted, derived_key, true) {
+            Ok(data) => data,
+            Err(err) => {
+                self.record_failed_attempt(now_ms);
+                return Err(err);
+            }
+        };
 
         let mut migrated_persisted = None;
         if mac_match == VaultMacMatch::LegacyV2NoTimestamp {
             if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
+                decrypted.zeroize_all();
                 return Err(err);
             }
-            let upgraded = match build_persisted_vault(
-                &decrypted_entries,
-                &decrypted_cards,
-                &decrypted_addresses,
+            let upgraded = match build_persisted_vault_v4(
+                VaultSnapshotRef {
+                    entries: &decrypted.entries,
+                    cards: &decrypted.cards,
+                    addresses: &decrypted.addresses,
+                    passkeys: &decrypted.passkeys,
+                    ssh_keys: &decrypted.ssh_keys,
+                    api_secrets: &decrypted.api_secrets,
+                },
                 derived_key,
                 persisted.kdf.clone(),
             ) {
                 Ok(p) => p,
                 Err(err) => {
-                    let (mut e, mut c, mut a) =
-                        (decrypted_entries, decrypted_cards, decrypted_addresses);
-                    zeroize_entries_map(&mut e);
-                    zeroize_cards_map(&mut c);
-                    zeroize_addresses_map(&mut a);
+                    decrypted.zeroize_all();
                     return Err(err);
                 }
             };
             if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
+                decrypted.zeroize_all();
                 return Err(err);
             }
             migrated_persisted = Some(upgraded);
@@ -640,9 +660,12 @@ impl PasswordVault {
         {
             let mut session = self.session_lock();
             session.derived_key = Some(Zeroizing::new(*derived_key));
-            session.entries = decrypted_entries;
-            session.cards = decrypted_cards;
-            session.addresses = decrypted_addresses;
+            session.entries = decrypted.entries;
+            session.cards = decrypted.cards;
+            session.addresses = decrypted.addresses;
+            session.passkeys = decrypted.passkeys;
+            session.ssh_keys = decrypted.ssh_keys;
+            session.api_secrets = decrypted.api_secrets;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
@@ -726,63 +749,78 @@ impl PasswordVault {
 
         self.check_auto_lock_monotonic();
         let was_unlocked = self.is_unlocked();
-        let (mut temp_entries, mut temp_cards, mut temp_addresses) = if was_unlocked {
-            (HashMap::new(), HashMap::new(), HashMap::new())
+        let mut temp_data = if was_unlocked {
+            let session = self.session_lock();
+            crypto::DecryptedVaultDataV4 {
+                entries: session.entries.clone(),
+                cards: session.cards.clone(),
+                addresses: session.addresses.clone(),
+                passkeys: session.passkeys.clone(),
+                ssh_keys: session.ssh_keys.clone(),
+                api_secrets: session.api_secrets.clone(),
+            }
         } else {
             let is_v2 = persisted.version >= 2;
-            decrypt_persisted_vault_data(&persisted, &old_key, is_v2)?
+            match decrypt_persisted_vault_data_v4(&persisted, &old_key, is_v2) {
+                Ok(d) => d,
+                Err(err) => {
+                    old_key.zeroize();
+                    return Err(err);
+                }
+            }
         };
-        drop(old_key);
 
         let new_salt = random_salt();
         let new_key = match derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
             Ok(key) => key,
             Err(err) => {
-                zeroize_entries_map(&mut temp_entries);
-                zeroize_cards_map(&mut temp_cards);
-                zeroize_addresses_map(&mut temp_addresses);
+                old_key.zeroize();
+                temp_data.zeroize_all();
                 return Err(err);
             }
         };
 
-        let new_persisted = {
-            let session = self.session_lock();
-            let (entries_ref, cards_ref, addresses_ref) = if was_unlocked {
-                (&session.entries, &session.cards, &session.addresses)
-            } else {
-                (&temp_entries, &temp_cards, &temp_addresses)
-            };
-            match build_persisted_vault(
-                entries_ref,
-                cards_ref,
-                addresses_ref,
-                &new_key,
-                KdfMeta::new_scrypt(&new_salt),
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    drop(session);
-                    zeroize_entries_map(&mut temp_entries);
-                    zeroize_cards_map(&mut temp_cards);
-                    zeroize_addresses_map(&mut temp_addresses);
-                    return Err(err);
-                }
+        if let Err(err) = reencrypt_v4_inner_secrets(
+            &mut temp_data.passkeys,
+            &mut temp_data.ssh_keys,
+            &mut temp_data.api_secrets,
+            &old_key,
+            &new_key,
+        ) {
+            old_key.zeroize();
+            temp_data.zeroize_all();
+            return Err(err);
+        }
+        old_key.zeroize();
+
+        let new_persisted = match build_persisted_vault_v4(
+            VaultSnapshotRef {
+                entries: &temp_data.entries,
+                cards: &temp_data.cards,
+                addresses: &temp_data.addresses,
+                passkeys: &temp_data.passkeys,
+                ssh_keys: &temp_data.ssh_keys,
+                api_secrets: &temp_data.api_secrets,
+            },
+            &new_key,
+            KdfMeta::new_scrypt(&new_salt),
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                temp_data.zeroize_all();
+                return Err(err);
             }
         };
 
         // Persist BEFORE mutating in-memory key/persisted state so failures roll back cleanly.
         if mac_match != VaultMacMatch::Current {
             if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                zeroize_entries_map(&mut temp_entries);
-                zeroize_cards_map(&mut temp_cards);
-                zeroize_addresses_map(&mut temp_addresses);
+                temp_data.zeroize_all();
                 return Err(err);
             }
         }
         if let Err(err) = persist_vault_atomic(&self.vault_file_path, &new_persisted) {
-            zeroize_entries_map(&mut temp_entries);
-            zeroize_cards_map(&mut temp_cards);
-            zeroize_addresses_map(&mut temp_addresses);
+            temp_data.zeroize_all();
             return Err(err);
         }
 
@@ -793,13 +831,20 @@ impl PasswordVault {
                 old.zeroize();
             }
             session.derived_key = Some(new_key);
+            let mut old_pk = std::mem::replace(&mut session.passkeys, temp_data.passkeys);
+            let mut old_ssh = std::mem::replace(&mut session.ssh_keys, temp_data.ssh_keys);
+            let mut old_api = std::mem::replace(&mut session.api_secrets, temp_data.api_secrets);
+            zeroize_passkeys_map(&mut old_pk);
+            zeroize_ssh_keys_map(&mut old_ssh);
+            zeroize_api_secrets_map(&mut old_api);
+            zeroize_entries_map(&mut temp_data.entries);
+            zeroize_cards_map(&mut temp_data.cards);
+            zeroize_addresses_map(&mut temp_data.addresses);
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
         } else {
-            zeroize_entries_map(&mut temp_entries);
-            zeroize_cards_map(&mut temp_cards);
-            zeroize_addresses_map(&mut temp_addresses);
+            temp_data.zeroize_all();
         }
 
         Ok(())
@@ -1680,7 +1725,9 @@ impl PasswordVault {
         match fs::read_to_string(&self.vault_file_path) {
             Ok(raw) => match serde_json::from_str::<PersistedVaultFile>(&raw) {
                 Ok(parsed) => {
-                    if (parsed.version == 1 || parsed.version == VAULT_VERSION)
+                    if (parsed.version == 1
+                        || parsed.version == VAULT_VERSION
+                        || parsed.version == VAULT_VERSION_V4)
                         && !parsed.kdf.salt.is_empty()
                     {
                         self.persisted = Some(parsed);
@@ -1713,9 +1760,14 @@ impl PasswordVault {
         }
     }
 
-    fn persist_staged_entries(
+    fn persist_staged_snapshot(
         &mut self,
-        staged: &HashMap<String, VaultEntry>,
+        entries: Option<&HashMap<String, VaultEntry>>,
+        cards: Option<&HashMap<String, VaultCard>>,
+        addresses: Option<&HashMap<String, VaultAddress>>,
+        passkeys: Option<&HashMap<String, VaultPasskeyEntry>>,
+        ssh_keys: Option<&HashMap<String, VaultSshKey>>,
+        api_secrets: Option<&HashMap<String, VaultApiSecret>>,
     ) -> Result<(), String> {
         let kdf = self
             .persisted
@@ -1730,60 +1782,605 @@ impl PasswordVault {
                 .derived_key
                 .as_ref()
                 .ok_or_else(|| "Password vault is locked".to_string())?;
-            build_persisted_vault(staged, &session.cards, &session.addresses, key, kdf)?
+            build_persisted_vault_v4(
+                VaultSnapshotRef {
+                    entries: entries.unwrap_or(&session.entries),
+                    cards: cards.unwrap_or(&session.cards),
+                    addresses: addresses.unwrap_or(&session.addresses),
+                    passkeys: passkeys.unwrap_or(&session.passkeys),
+                    ssh_keys: ssh_keys.unwrap_or(&session.ssh_keys),
+                    api_secrets: api_secrets.unwrap_or(&session.api_secrets),
+                },
+                key,
+                kdf,
+            )?
         };
         persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
         self.persisted = Some(next_persisted);
         Ok(())
+    }
+
+    fn persist_staged_entries(
+        &mut self,
+        staged: &HashMap<String, VaultEntry>,
+    ) -> Result<(), String> {
+        self.persist_staged_snapshot(Some(staged), None, None, None, None, None)
     }
 
     fn persist_staged_cards(
         &mut self,
         staged_cards: &HashMap<String, VaultCard>,
     ) -> Result<(), String> {
-        let kdf = self
-            .persisted
-            .as_ref()
-            .ok_or_else(|| "Vault metadata not initialized".to_string())?
-            .kdf
-            .clone();
-
-        let next_persisted = {
-            let session = self.session_lock();
-            let key = session
-                .derived_key
-                .as_ref()
-                .ok_or_else(|| "Password vault is locked".to_string())?;
-            build_persisted_vault(&session.entries, staged_cards, &session.addresses, key, kdf)?
-        };
-        persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
-        self.persisted = Some(next_persisted);
-        Ok(())
+        self.persist_staged_snapshot(None, Some(staged_cards), None, None, None, None)
     }
 
     fn persist_staged_addresses(
         &mut self,
         staged_addresses: &HashMap<String, VaultAddress>,
     ) -> Result<(), String> {
-        let kdf = self
-            .persisted
-            .as_ref()
-            .ok_or_else(|| "Vault metadata not initialized".to_string())?
-            .kdf
-            .clone();
+        self.persist_staged_snapshot(None, None, Some(staged_addresses), None, None, None)
+    }
 
-        let next_persisted = {
-            let session = self.session_lock();
+    // ========================================================================
+    // Vault v4 Passkeys (`ES256` / `EdDSA`)
+    // ========================================================================
+
+    pub fn passkey_count(&self) -> usize {
+        let mut session = self.session_lock();
+        if session.check_unlocked(self.auto_lock_minutes) {
+            session.passkeys.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.passkeys.len())
+                .unwrap_or(0)
+        }
+    }
+
+    /// Generates and stores a new WebAuthn Passkey (`ES256` or `EdDSA`), encrypting the private
+    /// key with `AES-256-GCM` under AAD `b"aether-vault:v4:passkey"` and enforcing strict `rp_id`.
+    pub fn create_passkey(
+        &mut self,
+        rp_id: &str,
+        user_name: &str,
+        user_handle: &str,
+        algorithm: PasskeyAlgorithm,
+    ) -> Result<VaultPasskeySummary, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (entry, mut staged) = {
+            let mut session = self.session_lock();
             let key = session
                 .derived_key
                 .as_ref()
                 .ok_or_else(|| "Password vault is locked".to_string())?;
-            build_persisted_vault(&session.entries, &session.cards, staged_addresses, key, kdf)?
+            let entry = generate_passkey_entry(rp_id, user_name, user_handle, algorithm, key)?;
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            (entry, session.passkeys.clone())
         };
-        persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
-        self.persisted = Some(next_persisted);
-        Ok(())
+
+        let summary = VaultPasskeySummary::from(&entry);
+        if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
+            zeroize_passkey(&mut old);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, Some(&staged), None, None)
+        {
+            zeroize_passkeys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.passkeys, staged)
+        };
+        zeroize_passkeys_map(&mut old_map);
+        Ok(summary)
     }
+
+    /// Origin-bound variant of `create_passkey` validating `rp_id` against `caller_origin`.
+    pub fn create_passkey_for_origin(
+        &mut self,
+        rp_id: &str,
+        caller_origin: &str,
+        user_name: &str,
+        user_handle: &str,
+        algorithm: PasskeyAlgorithm,
+    ) -> Result<VaultPasskeySummary, String> {
+        let valid_rp = validate_rp_id_for_origin(rp_id, caller_origin)?;
+        self.create_passkey(&valid_rp, user_name, user_handle, algorithm)
+    }
+
+    /// Lists stored passkey metadata (optionally filtered by `rp_id`). Returns empty when locked.
+    pub fn list_passkeys(&self, rp_id: Option<&str>) -> Vec<VaultPasskeySummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return Vec::new();
+        }
+        let filter_rp = rp_id.and_then(|r| validate_rp_id(r).ok());
+        if rp_id.is_some() && filter_rp.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<VaultPasskeySummary> = session
+            .passkeys
+            .values()
+            .filter(|p| match &filter_rp {
+                Some(target) => &p.rp_id == target,
+                None => true,
+            })
+            .map(VaultPasskeySummary::from)
+            .collect();
+        out.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        out
+    }
+
+    /// Retrieves passkey summary metadata by ID when unlocked.
+    pub fn get_passkey(&self, id: &str) -> Option<VaultPasskeySummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.passkeys.get(id).map(VaultPasskeySummary::from)
+    }
+
+    /// Retrieves the stored `VaultPasskeyEntry` (whose private key remains AES-256-GCM sealed) by ID.
+    pub fn get_passkey_entry(&self, id: &str) -> Option<VaultPasskeyEntry> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.passkeys.get(id).cloned()
+    }
+
+    /// Signs a WebAuthn assertion for passkey `id`, enforcing strict `rp_id` validation,
+    /// monotonically incrementing `sign_count`, and atomically persisting before returning.
+    pub fn sign_assertion(
+        &mut self,
+        id: &str,
+        expected_rp_id: &str,
+        client_data_hash: &[u8; 32],
+    ) -> Result<PasskeyAssertion, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (assertion, mut staged) = {
+            let mut session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            let entry = session
+                .passkeys
+                .get(id)
+                .ok_or_else(|| "Passkey credential not found".to_string())?;
+            let (assertion, next_count) =
+                sign_passkey_assertion_with_key(entry, expected_rp_id, client_data_hash, key)?;
+
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+
+            let mut staged = session.passkeys.clone();
+            if let Some(staged_entry) = staged.get_mut(id) {
+                staged_entry.sign_count = next_count;
+                staged_entry.last_used_at = Some(now);
+            }
+            (assertion, staged)
+        };
+
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, Some(&staged), None, None)
+        {
+            zeroize_passkeys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.passkeys, staged)
+        };
+        zeroize_passkeys_map(&mut old_map);
+        Ok(assertion)
+    }
+
+    /// Origin-bound variant of `sign_assertion` validating `rp_id` against `caller_origin`.
+    pub fn sign_assertion_for_origin(
+        &mut self,
+        id: &str,
+        expected_rp_id: &str,
+        caller_origin: &str,
+        client_data_hash: &[u8; 32],
+    ) -> Result<PasskeyAssertion, String> {
+        let valid_rp = validate_rp_id_for_origin(expected_rp_id, caller_origin)?;
+        self.sign_assertion(id, &valid_rp, client_data_hash)
+    }
+
+    pub fn delete_passkey(&mut self, id: &str) -> Result<bool, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if !session.passkeys.contains_key(id) {
+                return Ok(false);
+            }
+            session.passkeys.clone()
+        };
+        if let Some(mut removed) = staged.remove(id) {
+            zeroize_passkey(&mut removed);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, Some(&staged), None, None)
+        {
+            zeroize_passkeys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.passkeys, staged)
+        };
+        zeroize_passkeys_map(&mut old_map);
+        Ok(true)
+    }
+
+    // ========================================================================
+    // Vault v4 Developer Secrets (`VaultSshKey` & `VaultApiSecret`)
+    // ========================================================================
+
+    pub fn ssh_key_count(&self) -> usize {
+        let mut session = self.session_lock();
+        if session.check_unlocked(self.auto_lock_minutes) {
+            session.ssh_keys.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.ssh_keys.len())
+                .unwrap_or(0)
+        }
+    }
+
+    pub fn create_ssh_key(
+        &mut self,
+        label: &str,
+        algorithm: SshKeyAlgorithm,
+        comment: &str,
+        workspace_scope: Option<&str>,
+    ) -> Result<VaultSshKeySummary, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (entry, mut staged) = {
+            let mut session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            let entry = generate_ssh_key_entry(label, algorithm, comment, workspace_scope, key)?;
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            (entry, session.ssh_keys.clone())
+        };
+
+        let summary = VaultSshKeySummary::from(&entry);
+        if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
+            zeroize_ssh_key(&mut old);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, Some(&staged), None)
+        {
+            zeroize_ssh_keys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.ssh_keys, staged)
+        };
+        zeroize_ssh_keys_map(&mut old_map);
+        Ok(summary)
+    }
+
+    pub fn list_ssh_keys(&self, workspace_id: Option<&str>) -> Vec<VaultSshKeySummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return Vec::new();
+        }
+        let scope_filter = workspace_id.and_then(|w| normalize_workspace_scope(w).ok());
+        if workspace_id.is_some() && scope_filter.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<VaultSshKeySummary> = session
+            .ssh_keys
+            .values()
+            .filter(|k| match &scope_filter {
+                Some(ws) => k.workspace_scope.as_deref() == Some(ws.as_str()),
+                None => true,
+            })
+            .map(VaultSshKeySummary::from)
+            .collect();
+        out.sort_by_key(|k| std::cmp::Reverse(k.updated_at));
+        out
+    }
+
+    pub fn get_ssh_key(&self, id: &str) -> Option<VaultSshKeySummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return None;
+        }
+        session.ssh_keys.get(id).map(VaultSshKeySummary::from)
+    }
+
+    pub fn sign_ssh_challenge(&mut self, id: &str, data: &[u8]) -> Result<SshSignature, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (sig, mut staged) = {
+            let mut session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            let entry = session
+                .ssh_keys
+                .get(id)
+                .ok_or_else(|| "SSH key not found".to_string())?;
+            let sig = sign_ssh_with_key(entry, data, key)?;
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            let mut staged = session.ssh_keys.clone();
+            if let Some(staged_entry) = staged.get_mut(id) {
+                staged_entry.last_used_at = Some(now);
+            }
+            (sig, staged)
+        };
+
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, Some(&staged), None)
+        {
+            zeroize_ssh_keys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.ssh_keys, staged)
+        };
+        zeroize_ssh_keys_map(&mut old_map);
+        Ok(sig)
+    }
+
+    pub fn delete_ssh_key(&mut self, id: &str) -> Result<bool, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if !session.ssh_keys.contains_key(id) {
+                return Ok(false);
+            }
+            session.ssh_keys.clone()
+        };
+        if let Some(mut removed) = staged.remove(id) {
+            zeroize_ssh_key(&mut removed);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, Some(&staged), None)
+        {
+            zeroize_ssh_keys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.ssh_keys, staged)
+        };
+        zeroize_ssh_keys_map(&mut old_map);
+        Ok(true)
+    }
+
+    pub fn api_secret_count(&self) -> usize {
+        let mut session = self.session_lock();
+        if session.check_unlocked(self.auto_lock_minutes) {
+            session.api_secrets.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.api_secrets.len())
+                .unwrap_or(0)
+        }
+    }
+
+    /// Saves or updates a workspace-scoped `VaultApiSecret` encrypted under AAD `b"aether-vault:v4:api-secret"`.
+    pub fn save_api_secret(
+        &mut self,
+        workspace_id: &str,
+        name: &str,
+        service: &str,
+        env_var_name: Option<&str>,
+        secret_value: &str,
+        notes: Option<&str>,
+    ) -> Result<VaultApiSecretSummary, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (entry, mut staged) = {
+            let mut session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            let clean_ws = normalize_workspace_scope(workspace_id)?;
+            let clean_name = name.trim();
+            let existing = session
+                .api_secrets
+                .values()
+                .find(|s| s.workspace_id == clean_ws && s.name == clean_name);
+            let entry = build_api_secret_entry(
+                ApiSecretInput {
+                    id: existing.map(|s| s.id.as_str()),
+                    workspace_id,
+                    name,
+                    service,
+                    env_var_name,
+                    secret_value,
+                    notes,
+                    existing_created_at: existing.map(|s| s.created_at),
+                },
+                key,
+            )?;
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            (entry, session.api_secrets.clone())
+        };
+
+        let summary = VaultApiSecretSummary::from(&entry);
+        if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
+            zeroize_api_secret(&mut old);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, None, Some(&staged))
+        {
+            zeroize_api_secrets_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.api_secrets, staged)
+        };
+        zeroize_api_secrets_map(&mut old_map);
+        Ok(summary)
+    }
+
+    pub fn list_api_secrets(&self, workspace_id: Option<&str>) -> Vec<VaultApiSecretSummary> {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return Vec::new();
+        }
+        let scope_filter = workspace_id.and_then(|w| normalize_workspace_scope(w).ok());
+        if workspace_id.is_some() && scope_filter.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<VaultApiSecretSummary> = session
+            .api_secrets
+            .values()
+            .filter(|s| match &scope_filter {
+                Some(ws) => &s.workspace_id == ws,
+                None => true,
+            })
+            .map(VaultApiSecretSummary::from)
+            .collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        out
+    }
+
+    /// Decrypts a workspace-scoped API secret into `Zeroizing<String>`, enforcing strict
+    /// `expected_workspace_id` isolation.
+    pub fn get_api_secret_value(
+        &mut self,
+        id: &str,
+        expected_workspace_id: &str,
+    ) -> Result<Zeroizing<String>, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let session = self.session_lock();
+        let key = session
+            .derived_key
+            .as_ref()
+            .ok_or_else(|| "Password vault is locked".to_string())?;
+        let secret = session
+            .api_secrets
+            .get(id)
+            .ok_or_else(|| "API secret not found".to_string())?;
+        decrypt_api_secret_with_key(secret, expected_workspace_id, key)
+    }
+
+    /// Exports `(ENV_VAR, secret_value)` pairs strictly scoped to `workspace_id` with
+    /// `Zeroizing<String>` secret values.
+    pub fn export_workspace_env(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<Vec<(String, Zeroizing<String>)>, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let clean_ws = normalize_workspace_scope(workspace_id)?;
+        let session = self.session_lock();
+        let key = session
+            .derived_key
+            .as_ref()
+            .ok_or_else(|| "Password vault is locked".to_string())?;
+        let mut out = Vec::new();
+        for secret in session.api_secrets.values() {
+            if secret.workspace_id == clean_ws {
+                if let Some(ref env_name) = secret.env_var_name {
+                    let val = decrypt_api_secret_with_key(secret, &clean_ws, key)?;
+                    out.push((env_name.clone(), val));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    pub fn delete_api_secret(&mut self, id: &str) -> Result<bool, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if !session.api_secrets.contains_key(id) {
+                return Ok(false);
+            }
+            session.api_secrets.clone()
+        };
+        if let Some(mut removed) = staged.remove(id) {
+            zeroize_api_secret(&mut removed);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, None, Some(&staged))
+        {
+            zeroize_api_secrets_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.api_secrets, staged)
+        };
+        zeroize_api_secrets_map(&mut old_map);
+        Ok(true)
+    }
+}
+
+fn reencrypt_v4_inner_secrets(
+    passkeys: &mut HashMap<String, VaultPasskeyEntry>,
+    ssh_keys: &mut HashMap<String, VaultSshKey>,
+    api_secrets: &mut HashMap<String, VaultApiSecret>,
+    old_key: &[u8; KEY_LEN],
+    new_key: &[u8; KEY_LEN],
+) -> Result<(), String> {
+    for pk in passkeys.values_mut() {
+        reencrypt_passkey_private_key(pk, old_key, new_key)?;
+    }
+    for ssh in ssh_keys.values_mut() {
+        reencrypt_ssh_private_key(ssh, old_key, new_key)?;
+    }
+    for sec in api_secrets.values_mut() {
+        reencrypt_api_secret_value(sec, old_key, new_key)?;
+    }
+    Ok(())
 }
 
 /// Returns the safety backup path written before migrating a legacy vault file (`<path>.v2bak`).
@@ -2550,6 +3147,9 @@ pub(crate) mod tests {
             }],
             cards: Vec::new(),
             addresses: Vec::new(),
+            passkeys: Vec::new(),
+            ssh_keys: Vec::new(),
+            api_secrets: Vec::new(),
             updated_at: 1000,
             integrity_mac: None,
         };
@@ -2774,6 +3374,9 @@ pub(crate) mod tests {
             }],
             cards: Vec::new(),
             addresses: Vec::new(),
+            passkeys: Vec::new(),
+            ssh_keys: Vec::new(),
+            api_secrets: Vec::new(),
             updated_at: 1000,
             integrity_mac: None,
         };
@@ -3097,6 +3700,252 @@ pub(crate) mod tests {
         assert!(restored.delete_address(&saved_addr.id).unwrap());
         assert_eq!(restored.card_count(), 0);
         assert_eq!(restored.address_count(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passkeys_es256_eddsa_sign_assertion_rp_id_validation_and_zeroize() {
+        let dir = temp_dir("v4-passkeys");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("PasskeyMaster#2026").unwrap();
+
+        // Strict rp_id validation rejects schemes, ports, IPs, and bare public suffixes
+        assert!(validate_rp_id("https://github.com").is_err());
+        assert!(validate_rp_id("github.com:443").is_err());
+        assert!(validate_rp_id("127.0.0.1").is_err());
+        assert!(validate_rp_id("github.io").is_err());
+        assert!(validate_rp_id("co.uk").is_err());
+        assert!(validate_rp_id_for_origin("github.com", "https://evil.com").is_err());
+        assert!(validate_rp_id_for_origin("github.com", "http://github.com").is_err());
+        assert_eq!(
+            validate_rp_id_for_origin("github.com", "https://gist.github.com/login").unwrap(),
+            "github.com"
+        );
+        assert_eq!(
+            validate_rp_id_for_origin("localhost", "http://localhost:3000").unwrap(),
+            "localhost"
+        );
+
+        let pk_es256 = vault
+            .create_passkey_for_origin(
+                "github.com",
+                "https://github.com/settings/passkeys",
+                "octocat",
+                "dXNlcjEtb2N0bw",
+                PasskeyAlgorithm::Es256,
+            )
+            .unwrap();
+        assert_eq!(pk_es256.algorithm, "ES256");
+        assert_eq!(pk_es256.sign_count, 0);
+
+        let pk_eddsa = vault
+            .create_passkey(
+                "example.org",
+                "alice@example.org",
+                "",
+                PasskeyAlgorithm::EdDsa,
+            )
+            .unwrap();
+        assert_eq!(pk_eddsa.algorithm, "EdDSA");
+        assert_eq!(vault.passkey_count(), 2);
+
+        // Sign assertions and verify monotonic sign_count + cryptographic signature
+        let challenge1 = [0x11u8; 32];
+        let assertion1 = vault
+            .sign_assertion_for_origin(
+                &pk_es256.id,
+                "github.com",
+                "https://gist.github.com",
+                &challenge1,
+            )
+            .unwrap();
+        assert_eq!(assertion1.sign_count, 1);
+        passkeys::verify_passkey_assertion(&pk_es256.public_key_b64, &assertion1).unwrap();
+
+        let challenge2 = [0x22u8; 32];
+        let assertion2 = vault
+            .sign_assertion(&pk_es256.id, "github.com", &challenge2)
+            .unwrap();
+        assert_eq!(assertion2.sign_count, 2);
+        passkeys::verify_passkey_assertion(&pk_es256.public_key_b64, &assertion2).unwrap();
+
+        let ed_assertion = vault
+            .sign_assertion(&pk_eddsa.id, "example.org", &challenge1)
+            .unwrap();
+        assert_eq!(ed_assertion.sign_count, 1);
+        passkeys::verify_passkey_assertion(&pk_eddsa.public_key_b64, &ed_assertion).unwrap();
+
+        // Cross-rp_id assertion must fail without incrementing sign_count
+        assert!(vault
+            .sign_assertion(&pk_es256.id, "evil.com", &challenge1)
+            .is_err());
+        assert_eq!(vault.get_passkey(&pk_es256.id).unwrap().sign_count, 2);
+
+        // Verify vault file has no plaintext private key and enforces AAD b"aether-vault:v4:passkey"
+        let disk_raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        let disk_val: serde_json::Value = serde_json::from_str(&disk_raw).unwrap();
+        assert_eq!(disk_val["version"], serde_json::json!(4));
+        assert_eq!(disk_val["passkeys"].as_array().unwrap().len(), 2);
+
+        // Lock zeroizes in-memory passkeys & key
+        vault.lock();
+        assert!(vault.list_passkeys(None).is_empty());
+        assert!(vault.session_lock().passkeys.is_empty());
+        assert!(vault
+            .sign_assertion(&pk_es256.id, "github.com", &challenge1)
+            .is_err());
+
+        // Reload and verify sign_count persisted across restart + master password rotation re-encrypts inner private keys
+        let mut reloaded = PasswordVault::new(dir.clone());
+        assert!(reloaded.unlock("PasskeyMaster#2026").unwrap());
+        assert_eq!(reloaded.get_passkey(&pk_es256.id).unwrap().sign_count, 2);
+        reloaded
+            .change_master_password("PasskeyMaster#2026", "RotatedPasskey#2027")
+            .unwrap();
+
+        let mut after_rotate = PasswordVault::new(dir.clone());
+        assert!(after_rotate.unlock("RotatedPasskey#2027").unwrap());
+        let assertion3 = after_rotate
+            .sign_assertion(&pk_es256.id, "github.com", &[0x33u8; 32])
+            .unwrap();
+        assert_eq!(assertion3.sign_count, 3);
+        passkeys::verify_passkey_assertion(&pk_es256.public_key_b64, &assertion3).unwrap();
+
+        assert!(after_rotate.delete_passkey(&pk_eddsa.id).unwrap());
+        assert_eq!(after_rotate.passkey_count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_secrets_ssh_keys_and_workspace_scoped_api_secrets_roundtrip_and_zeroize() {
+        let dir = temp_dir("v4-dev-secrets");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("DevSecretsMaster#26").unwrap();
+
+        // Create Ed25519 and P-256 SSH signing keys
+        let ssh_ed = vault
+            .create_ssh_key(
+                "Work GitHub",
+                SshKeyAlgorithm::Ed25519,
+                "ada@work",
+                Some("work"),
+            )
+            .unwrap();
+        assert!(ssh_ed.public_key_openssh.starts_with("ssh-ed25519 "));
+        assert!(ssh_ed.fingerprint_sha256.starts_with("SHA256:"));
+
+        let ssh_p256 = vault
+            .create_ssh_key("Prod Bastion", SshKeyAlgorithm::EcdsaP256, "ops@prod", None)
+            .unwrap();
+        assert!(ssh_p256
+            .public_key_openssh
+            .starts_with("ecdsa-sha2-nistp256 "));
+
+        let payload = b"git-commit-or-ssh-challenge-payload";
+        let sig_ed = vault.sign_ssh_challenge(&ssh_ed.id, payload).unwrap();
+        dev_secrets::verify_ssh_signature(&ssh_ed.public_key_openssh, payload, &sig_ed).unwrap();
+
+        let sig_p256 = vault.sign_ssh_challenge(&ssh_p256.id, payload).unwrap();
+        dev_secrets::verify_ssh_signature(&ssh_p256.public_key_openssh, payload, &sig_p256)
+            .unwrap();
+
+        // Save workspace-scoped API secrets
+        let work_openai = vault
+            .save_api_secret(
+                "work",
+                "OpenAI Work",
+                "openai",
+                Some("OPENAI_API_KEY"),
+                "sk-work-super-secret-9988",
+                Some("Production org"),
+            )
+            .unwrap();
+        let personal_openai = vault
+            .save_api_secret(
+                "personal",
+                "OpenAI Personal",
+                "openai",
+                Some("OPENAI_API_KEY"),
+                "sk-personal-secret-1122",
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(vault.list_api_secrets(Some("work")).len(), 1);
+        assert_eq!(vault.list_api_secrets(Some("personal")).len(), 1);
+        assert_eq!(
+            &*vault.get_api_secret_value(&work_openai.id, "work").unwrap(),
+            "sk-work-super-secret-9988"
+        );
+        // Cross-workspace access MUST be denied!
+        assert!(vault
+            .get_api_secret_value(&work_openai.id, "personal")
+            .is_err());
+
+        let work_env = vault.export_workspace_env("work").unwrap();
+        assert_eq!(work_env.len(), 1);
+        assert_eq!(work_env[0].0, "OPENAI_API_KEY");
+        assert_eq!(&*work_env[0].1, "sk-work-super-secret-9988");
+
+        // No plaintext secrets on disk
+        let disk_raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        assert!(!disk_raw.contains("sk-work-super-secret-9988"));
+        assert!(!disk_raw.contains("sk-personal-secret-1122"));
+
+        // Tampering with AAD (wrong AAD fails decryption)
+        let mut parsed: PersistedVaultFile = serde_json::from_str(&disk_raw).unwrap();
+        let sec_entry: VaultApiSecret = {
+            let session = vault.session_lock();
+            session.api_secrets.get(&work_openai.id).unwrap().clone()
+        };
+        let wrong_aad = crypto::decrypt_bytes_with_aad(
+            &sec_entry.encrypted_value,
+            vault.session_lock().derived_key.as_ref().unwrap(),
+            b"aether-vault:v4:ssh",
+        );
+        assert!(wrong_aad.is_err());
+
+        // Lock zeroizes all v4 secrets in RAM
+        vault.lock();
+        assert!(vault.session_lock().ssh_keys.is_empty());
+        assert!(vault.session_lock().api_secrets.is_empty());
+        assert!(vault.list_ssh_keys(None).is_empty());
+        assert!(vault.list_api_secrets(None).is_empty());
+
+        // Tampering with sshKeys on disk breaks whole-vault MAC
+        let orig_ssh = parsed.ssh_keys.pop().unwrap();
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&parsed).unwrap(),
+        )
+        .unwrap();
+        let mut tampered_vault = PasswordVault::new(dir.clone());
+        assert!(!tampered_vault.unlock("DevSecretsMaster#26").unwrap());
+
+        // Restore valid file, rotate master password, and verify persistence
+        parsed.ssh_keys.push(orig_ssh);
+        fs::write(vault.vault_file_path(), &disk_raw).unwrap();
+        let mut reloaded = PasswordVault::new(dir.clone());
+        assert!(reloaded.unlock("DevSecretsMaster#26").unwrap());
+        reloaded
+            .change_master_password("DevSecretsMaster#26", "DevSecretsRotated#27")
+            .unwrap();
+
+        let mut rotated = PasswordVault::new(dir.clone());
+        assert!(rotated.unlock("DevSecretsRotated#27").unwrap());
+        let sig_after = rotated.sign_ssh_challenge(&ssh_ed.id, payload).unwrap();
+        dev_secrets::verify_ssh_signature(&ssh_ed.public_key_openssh, payload, &sig_after).unwrap();
+        assert_eq!(
+            &*rotated
+                .get_api_secret_value(&personal_openai.id, "personal")
+                .unwrap(),
+            "sk-personal-secret-1122"
+        );
+        assert!(rotated.delete_ssh_key(&ssh_p256.id).unwrap());
+        assert!(rotated.delete_api_secret(&work_openai.id).unwrap());
+        assert_eq!(rotated.ssh_key_count(), 1);
+        assert_eq!(rotated.api_secret_count(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

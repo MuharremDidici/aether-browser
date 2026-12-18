@@ -1,5 +1,6 @@
 pub mod doh;
 pub mod dpi;
+pub mod lanes;
 pub mod proxy;
 pub mod security;
 pub mod tor;
@@ -29,6 +30,9 @@ use crate::upstream::{
     connect_via_upstream, parse_upstream_proxy_url, sanitize_upstream_proxy_url,
 };
 
+pub use crate::lanes::{
+    WebRtcIpPolicy, WorkspaceLaneRouter, WorkspaceRouteMode, WorkspaceRoutePolicy,
+};
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
 pub use crate::security::is_onion_supported;
 
@@ -372,6 +376,7 @@ impl TunnelRuntimeSlot {
 pub struct TunnelManager {
     slot: Arc<TunnelRuntimeSlot>,
     state: Arc<ProxySharedState>,
+    lane_router: Arc<WorkspaceLaneRouter>,
     proxy_port: Arc<AtomicU16>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_called: Arc<AtomicBool>,
@@ -548,6 +553,7 @@ impl TunnelManager {
         let manager = Self {
             slot: Arc::clone(&slot),
             state,
+            lane_router: Arc::new(WorkspaceLaneRouter::new()),
             proxy_port,
             shutdown_tx,
             shutdown_called,
@@ -619,6 +625,12 @@ impl TunnelManager {
                 on_adopted(adopted_port);
             }),
         );
+    }
+
+    /// Returns the per-workspace multi-lane router managing route bindings,
+    /// `ws-<id>` circuit isolation keys, and SSRF/WebRTC fail-closed flags.
+    pub fn lane_router(&self) -> &Arc<WorkspaceLaneRouter> {
+        &self.lane_router
     }
 
     pub fn proxy_port(&self) -> u16 {
