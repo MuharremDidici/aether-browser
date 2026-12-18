@@ -149,50 +149,340 @@ fn history_index_key(normalized_ws: &str, url: &str) -> String {
     key
 }
 
+struct HistoryNode {
+    entry: Arc<HistoryEntry>,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// O(1) recency-ordered history container backed by an arena doubly-linked list + `HashMap` index.
+///
+/// - New front insertions, capacity evictions, deep revisits (move-to-front), and in-place
+///   title/favicon updates all run in strictly O(1) without shifting 5,000 entries.
+/// - Storing entries in `Arc<HistoryEntry>` lets background JSON persistence snapshot the list
+///   via cheap reference-count increments instead of deep-cloning 5,000 entries on the UI thread.
+pub(crate) struct HistoryLru {
+    nodes: Vec<Option<HistoryNode>>,
+    free_slots: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    len: usize,
+    index: HashMap<String, usize>,
+}
+
+impl HistoryLru {
+    pub(crate) fn from_vec(entries: Vec<HistoryEntry>) -> Self {
+        let len = entries.len();
+        let mut nodes = Vec::with_capacity(len);
+        let mut index = HashMap::with_capacity(len);
+        for (i, entry) in entries.into_iter().enumerate() {
+            let ws = entry.workspace_id.as_deref().unwrap_or("ws-default");
+            let key = history_index_key(ws, &entry.url);
+            index.entry(key).or_insert(i);
+            nodes.push(Some(HistoryNode {
+                entry: Arc::new(entry),
+                prev: i.checked_sub(1),
+                next: if i + 1 < len { Some(i + 1) } else { None },
+            }));
+        }
+        Self {
+            nodes,
+            free_slots: Vec::new(),
+            head: if len > 0 { Some(0) } else { None },
+            tail: if len > 0 { Some(len - 1) } else { None },
+            len,
+            index,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn iter(&self) -> HistoryLruIter<'_> {
+        HistoryLruIter {
+            nodes: &self.nodes,
+            curr: self.head,
+        }
+    }
+
+    pub(crate) fn ordered_arcs(&self) -> Vec<Arc<HistoryEntry>> {
+        let mut out = Vec::with_capacity(self.len);
+        let mut curr = self.head;
+        while let Some(slot) = curr {
+            if let Some(node) = self.nodes[slot].as_ref() {
+                out.push(Arc::clone(&node.entry));
+                curr = node.next;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    pub(crate) fn to_ordered_vec(&self) -> Vec<HistoryEntry> {
+        let mut out = Vec::with_capacity(self.len);
+        let mut curr = self.head;
+        while let Some(slot) = curr {
+            if let Some(node) = self.nodes[slot].as_ref() {
+                out.push((*node.entry).clone());
+                curr = node.next;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    fn get_slot(&self, normalized_ws: &str, url: &str) -> Option<usize> {
+        if let Some(head_slot) = self.head {
+            if let Some(head_node) = self.nodes[head_slot].as_ref() {
+                if head_node.entry.url == url
+                    && StorageManager::matches_workspace(
+                        head_node.entry.workspace_id.as_deref(),
+                        normalized_ws,
+                    )
+                {
+                    return Some(head_slot);
+                }
+            }
+        }
+        let key = history_index_key(normalized_ws, url);
+        let &slot = self.index.get(&key)?;
+        self.nodes
+            .get(slot)
+            .and_then(|opt| opt.as_ref())
+            .filter(|n| {
+                n.entry.url == url
+                    && StorageManager::matches_workspace(
+                        n.entry.workspace_id.as_deref(),
+                        normalized_ws,
+                    )
+            })
+            .map(|_| slot)
+    }
+
+    fn get(&self, slot: usize) -> Option<&HistoryEntry> {
+        self.nodes
+            .get(slot)
+            .and_then(|opt| opt.as_ref())
+            .map(|n| &*n.entry)
+    }
+
+    fn get_mut(&mut self, slot: usize) -> Option<&mut HistoryEntry> {
+        self.nodes
+            .get_mut(slot)
+            .and_then(|opt| opt.as_mut())
+            .map(|n| Arc::make_mut(&mut n.entry))
+    }
+
+    fn move_to_front(&mut self, slot: usize) {
+        if self.head == Some(slot) {
+            return;
+        }
+        let Some((prev, next)) = self.nodes[slot].as_ref().map(|n| (n.prev, n.next)) else {
+            return;
+        };
+        if let Some(p) = prev {
+            if let Some(pn) = self.nodes[p].as_mut() {
+                pn.next = next;
+            }
+        }
+        if let Some(n) = next {
+            if let Some(nn) = self.nodes[n].as_mut() {
+                nn.prev = prev;
+            }
+        } else {
+            self.tail = prev;
+        }
+
+        let old_head = self.head;
+        if let Some(node) = self.nodes[slot].as_mut() {
+            node.prev = None;
+            node.next = old_head;
+        }
+        if let Some(oh) = old_head {
+            if let Some(ohn) = self.nodes[oh].as_mut() {
+                ohn.prev = Some(slot);
+            }
+        } else {
+            self.tail = Some(slot);
+        }
+        self.head = Some(slot);
+    }
+
+    fn pop_back(&mut self) -> Option<Arc<HistoryEntry>> {
+        let tail_slot = self.tail?;
+        let node = self.nodes[tail_slot].take()?;
+        self.tail = node.prev;
+        if let Some(prev) = node.prev {
+            if let Some(pn) = self.nodes[prev].as_mut() {
+                pn.next = None;
+            }
+        } else {
+            self.head = None;
+        }
+        let ws = node.entry.workspace_id.as_deref().unwrap_or("ws-default");
+        let key = history_index_key(ws, &node.entry.url);
+        if self.index.get(&key) == Some(&tail_slot) {
+            self.index.remove(&key);
+        }
+        self.free_slots.push(tail_slot);
+        self.len -= 1;
+        Some(node.entry)
+    }
+
+    fn push_front(&mut self, entry: HistoryEntry) {
+        let ws = entry.workspace_id.as_deref().unwrap_or("ws-default");
+        let key = history_index_key(ws, &entry.url);
+        let old_head = self.head;
+        let node = HistoryNode {
+            entry: Arc::new(entry),
+            prev: None,
+            next: old_head,
+        };
+        let slot = if let Some(free) = self.free_slots.pop() {
+            self.nodes[free] = Some(node);
+            free
+        } else {
+            let idx = self.nodes.len();
+            self.nodes.push(Some(node));
+            idx
+        };
+        if let Some(oh) = old_head {
+            if let Some(ohn) = self.nodes[oh].as_mut() {
+                ohn.prev = Some(slot);
+            }
+        } else {
+            self.tail = Some(slot);
+        }
+        self.head = Some(slot);
+        self.len += 1;
+        self.index.insert(key, slot);
+    }
+
+    fn retain<F: FnMut(&HistoryEntry) -> bool>(&mut self, mut keep: F) -> usize {
+        let mut removed = 0usize;
+        let mut curr = self.head;
+        while let Some(slot) = curr {
+            let next = self.nodes[slot].as_ref().and_then(|n| n.next);
+            let should_keep = self.nodes[slot].as_ref().is_some_and(|n| keep(&n.entry));
+            if !should_keep {
+                if let Some(node) = self.nodes[slot].take() {
+                    match node.prev {
+                        Some(p) => {
+                            if let Some(pn) = self.nodes[p].as_mut() {
+                                pn.next = node.next;
+                            }
+                        }
+                        None => self.head = node.next,
+                    }
+                    match node.next {
+                        Some(n) => {
+                            if let Some(nn) = self.nodes[n].as_mut() {
+                                nn.prev = node.prev;
+                            }
+                        }
+                        None => self.tail = node.prev,
+                    }
+                    let ws = node.entry.workspace_id.as_deref().unwrap_or("ws-default");
+                    let key = history_index_key(ws, &node.entry.url);
+                    if self.index.get(&key) == Some(&slot) {
+                        self.index.remove(&key);
+                    }
+                    self.free_slots.push(slot);
+                    self.len -= 1;
+                    removed += 1;
+                }
+            }
+            curr = next;
+        }
+        if self.len == 0 {
+            self.nodes.clear();
+            self.free_slots.clear();
+            self.index.clear();
+        }
+        removed
+    }
+}
+
+pub(crate) struct HistoryLruIter<'a> {
+    nodes: &'a [Option<HistoryNode>],
+    curr: Option<usize>,
+}
+
+impl<'a> Iterator for HistoryLruIter<'a> {
+    type Item = &'a HistoryEntry;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let slot = self.curr?;
+        let node = self.nodes.get(slot)?.as_ref()?;
+        self.curr = node.next;
+        Some(&*node.entry)
+    }
+}
+
+struct HistoryArcSnapshot(Vec<Arc<HistoryEntry>>);
+
+impl serde::Serialize for HistoryArcSnapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for entry in &self.0 {
+            seq.serialize_element(&**entry)?;
+        }
+        seq.end()
+    }
+}
+
 impl StorageManager {
     fn matches_workspace(entry_ws: Option<&str>, target_ws: &str) -> bool {
         entry_ws == Some(target_ws) || (target_ws == "ws-default" && entry_ws.is_none())
     }
 
-    pub(crate) fn rebuild_history_index(&mut self) {
-        self.history_index.clear();
-        let len = self.history.len();
-        self.history_head_seq = len;
-        if self.history_index.capacity() < len {
-            self.history_index
-                .reserve(len.saturating_sub(self.history_index.capacity()));
-        }
-        for (pos, entry) in self.history.iter().enumerate() {
-            let ws = entry.workspace_id.as_deref().unwrap_or("ws-default");
-            let seq = len - pos;
-            self.history_index
-                .entry(history_index_key(ws, &entry.url))
-                .or_insert(seq);
-        }
-    }
-
+    #[cfg(test)]
     fn find_history_pos(&self, normalized_ws: &str, url: &str) -> Option<usize> {
-        if let Some(first) = self.history.first() {
-            if first.url == url
-                && Self::matches_workspace(first.workspace_id.as_deref(), normalized_ws)
-            {
-                return Some(0);
+        let target_slot = self.history.get_slot(normalized_ws, url)?;
+        let mut curr = self.history.head;
+        let mut pos = 0usize;
+        while let Some(slot) = curr {
+            if slot == target_slot {
+                return Some(pos);
             }
+            curr = self.history.nodes[slot].as_ref().and_then(|n| n.next);
+            pos += 1;
         }
-        let key = history_index_key(normalized_ws, url);
-        let &seq = self.history_index.get(&key)?;
-        let pos = self.history_head_seq.checked_sub(seq)?;
-        self.history
-            .get(pos)
-            .filter(|h| {
-                h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), normalized_ws)
-            })
-            .map(|_| pos)
+        None
     }
 
-    fn schedule_history_persist(&self) {
-        self.writer
-            .schedule(self.data_dir.join("history.json"), &self.history, false);
+    pub(crate) fn schedule_history_persist(&self) {
+        let path = self.data_dir.join("history.json");
+        if let Some(cached) = self.history_slice_cache.get() {
+            self.writer.schedule_arc(path, Arc::clone(cached), false);
+        } else {
+            let snapshot = HistoryArcSnapshot(self.history.ordered_arcs());
+            self.writer.schedule_owned(path, snapshot, false);
+        }
+    }
+
+    fn persist_history_throttled(&mut self) {
+        let interval_elapsed = self
+            .last_history_persist_at
+            .map(|t| t.elapsed() >= HISTORY_PERSIST_INTERVAL)
+            .unwrap_or(true);
+        if interval_elapsed {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
+            self.schedule_history_persist();
+        } else {
+            self.history_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    fn persist_history_now(&mut self) {
+        self.last_history_persist_at = Some(Instant::now());
+        self.history_dirty.store(false, Ordering::Release);
+        self.schedule_history_persist();
     }
 
     pub fn record_history(
@@ -211,73 +501,41 @@ impl StorageManager {
         }
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let now = now_millis();
-        if let Some(pos) = self.find_history_pos(&normalized_ws, url) {
-            if pos > 0 {
-                self.history[..=pos].rotate_right(1);
-                for idx in 1..=pos {
-                    let moved = &self.history[idx];
-                    let ws = moved.workspace_id.as_deref().unwrap_or("ws-default");
-                    let seq = self.history_head_seq - idx;
-                    self.history_index
-                        .insert(history_index_key(ws, &moved.url), seq);
+        if let Some(slot) = self.history.get_slot(&normalized_ws, url) {
+            self.history.move_to_front(slot);
+            if let Some(existing) = self.history.get_mut(slot) {
+                if !title.is_empty() {
+                    existing.title = title.to_string();
                 }
-                let head_key = history_index_key(&normalized_ws, url);
-                self.history_index.insert(head_key, self.history_head_seq);
-            }
-            let existing = &mut self.history[0];
-            if !title.is_empty() {
-                existing.title = title.to_string();
-            }
-            if favicon.is_some() {
-                existing.favicon = favicon;
-            }
-            existing.visit_count = existing.visit_count.saturating_add(1);
-            existing.last_visited_at = now;
-            if existing.workspace_id.is_none() {
-                existing.workspace_id = Some(normalized_ws);
+                if favicon.is_some() {
+                    existing.favicon = favicon;
+                }
+                existing.visit_count = existing.visit_count.saturating_add(1);
+                existing.last_visited_at = now;
+                if existing.workspace_id.is_none() {
+                    existing.workspace_id = Some(normalized_ws);
+                }
             }
         } else {
             while self.history.len() >= MAX_HISTORY_ENTRIES {
-                if let Some(removed) = self.history.pop() {
-                    let rem_ws = removed.workspace_id.as_deref().unwrap_or("ws-default");
-                    self.history_index
-                        .remove(&history_index_key(rem_ws, &removed.url));
-                }
+                let _ = self.history.pop_back();
             }
-            if self.history_head_seq == usize::MAX {
-                self.rebuild_history_index();
-            }
-            self.history_head_seq += 1;
-            let head_key = history_index_key(&normalized_ws, url);
-            self.history_index.insert(head_key, self.history_head_seq);
-            self.history.insert(
-                0,
-                HistoryEntry {
-                    id: Uuid::new_v4().to_string(),
-                    url: url.to_string(),
-                    title: if title.is_empty() {
-                        url.to_string()
-                    } else {
-                        title.to_string()
-                    },
-                    favicon,
-                    visit_count: 1,
-                    last_visited_at: now,
-                    workspace_id: Some(normalized_ws),
+            self.history.push_front(HistoryEntry {
+                id: Uuid::new_v4().to_string(),
+                url: url.to_string(),
+                title: if title.is_empty() {
+                    url.to_string()
+                } else {
+                    title.to_string()
                 },
-            );
+                favicon,
+                visit_count: 1,
+                last_visited_at: now,
+                workspace_id: Some(normalized_ws),
+            });
         }
-        let interval_elapsed = self
-            .last_history_persist_at
-            .map(|t| t.elapsed() >= HISTORY_PERSIST_INTERVAL)
-            .unwrap_or(true);
-        if interval_elapsed {
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
-        } else {
-            self.history_dirty.store(true, Ordering::Release);
-        }
+        self.history_slice_cache.take();
+        self.persist_history_throttled();
     }
 
     /// Batch-inserts imported history entries in a single write, merging duplicates by URL
@@ -286,8 +544,9 @@ impl StorageManager {
         if items.is_empty() {
             return 0;
         }
-        let mut by_url: HashMap<String, usize> = HashMap::with_capacity(self.history.len());
-        for (idx, existing) in self.history.iter().enumerate() {
+        let mut flat = self.history.to_ordered_vec();
+        let mut by_url: HashMap<String, usize> = HashMap::with_capacity(flat.len());
+        for (idx, existing) in flat.iter().enumerate() {
             if Self::matches_workspace(existing.workspace_id.as_deref(), "ws-default") {
                 by_url.entry(existing.url.clone()).or_insert(idx);
             }
@@ -304,7 +563,7 @@ impl StorageManager {
             }
             item.url = trimmed_url;
             if let Some(&idx) = by_url.get(&item.url) {
-                let existing = &mut self.history[idx];
+                let existing = &mut flat[idx];
                 existing.visit_count = existing.visit_count.saturating_add(item.visit_count.max(1));
                 if item.last_visited_at > existing.last_visited_at {
                     existing.last_visited_at = item.last_visited_at;
@@ -327,29 +586,28 @@ impl StorageManager {
             if item.workspace_id.is_none() {
                 item.workspace_id = Some("ws-default".to_string());
             }
-            by_url.insert(item.url.clone(), self.history.len());
-            self.history.push(item);
+            by_url.insert(item.url.clone(), flat.len());
+            flat.push(item);
             imported += 1;
             changed = true;
         }
 
         if changed {
-            self.history
-                .sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
-            if self.history.len() > MAX_HISTORY_ENTRIES {
-                self.history.truncate(MAX_HISTORY_ENTRIES);
+            flat.sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
+            if flat.len() > MAX_HISTORY_ENTRIES {
+                flat.truncate(MAX_HISTORY_ENTRIES);
             }
-            self.rebuild_history_index();
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+            self.history = HistoryLru::from_vec(flat);
+            self.history_slice_cache.take();
+            self.persist_history_now();
         }
         imported
     }
 
-    /// Updates an existing history entry's title in-place without shifting the Vec or
-    /// inflating visit_count. Skips writing altogether if the title and favicon are unchanged.
-    /// Returns `true` when history was mutated/scheduled.
+    /// Updates an existing history entry's title/favicon in-place in O(1) without shifting
+    /// order or inflating `visit_count`, honoring `HISTORY_PERSIST_INTERVAL` throttling.
+    /// Skips mutating/writing altogether if the title and favicon are unchanged.
+    /// Returns `true` when history was mutated.
     pub fn record_history_title_update(
         &mut self,
         url: &str,
@@ -367,23 +625,27 @@ impl StorageManager {
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let norm_favicon = favicon.filter(|s| !s.is_empty());
 
-        if let Some(pos) = self.find_history_pos(&normalized_ws, url) {
-            let existing = &self.history[pos];
-            let title_changed = !title.is_empty() && existing.title != title;
-            let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
+        if let Some(slot) = self.history.get_slot(&normalized_ws, url) {
+            let (title_changed, favicon_changed) = match self.history.get(slot) {
+                Some(existing) => (
+                    !title.is_empty() && existing.title != title,
+                    norm_favicon.is_some() && existing.favicon != norm_favicon,
+                ),
+                None => return false,
+            };
             if !title_changed && !favicon_changed {
                 return false;
             }
-            let existing = &mut self.history[pos];
-            if title_changed {
-                existing.title = title.to_string();
+            if let Some(existing) = self.history.get_mut(slot) {
+                if title_changed {
+                    existing.title = title.to_string();
+                }
+                if favicon_changed {
+                    existing.favicon = norm_favicon;
+                }
             }
-            if favicon_changed {
-                existing.favicon = norm_favicon;
-            }
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+            self.history_slice_cache.take();
+            self.persist_history_throttled();
             return true;
         }
 
@@ -392,7 +654,9 @@ impl StorageManager {
     }
 
     pub fn all_history(&self) -> &[HistoryEntry] {
-        &self.history
+        self.history_slice_cache
+            .get_or_init(|| Arc::new(self.history.to_ordered_vec()))
+            .as_slice()
     }
 
     pub fn query_history(&self, search: &str, limit: usize) -> Vec<HistoryEntry> {
@@ -437,13 +701,10 @@ impl StorageManager {
     }
 
     pub fn delete_history(&mut self, id: &str) -> bool {
-        let before = self.history.len();
-        self.history.retain(|h| h.id != id);
-        if self.history.len() != before {
-            self.rebuild_history_index();
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+        let removed = self.history.retain(|h| h.id != id);
+        if removed > 0 {
+            self.history_slice_cache.take();
+            self.persist_history_now();
             true
         } else {
             false
@@ -461,20 +722,16 @@ impl StorageManager {
         if target_host.is_empty() {
             return 0;
         }
-        let before = self.history.len();
-        self.history.retain(|h| {
+        let removed = self.history.retain(|h| {
             let in_target_ws = match workspace_id {
                 Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
                 None => true,
             };
             !(in_target_ws && normalize_host(&h.url) == target_host)
         });
-        let removed = before - self.history.len();
         if removed > 0 {
-            self.rebuild_history_index();
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+            self.history_slice_cache.take();
+            self.persist_history_now();
         }
         removed
     }
@@ -492,17 +749,13 @@ impl StorageManager {
             return 0;
         }
         let suffix = format!(".{target_host}");
-        let before = self.history.len();
-        self.history.retain(|h| {
+        let removed = self.history.retain(|h| {
             let host = normalize_host(&h.url);
             host != target_host && !host.ends_with(&suffix)
         });
-        let removed = before - self.history.len();
         if removed > 0 {
-            self.rebuild_history_index();
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+            self.history_slice_cache.take();
+            self.persist_history_now();
         }
         removed
     }
@@ -513,14 +766,10 @@ impl StorageManager {
             return 0;
         }
         let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let before = self.history.len();
-        self.history.retain(|h| !id_set.contains(h.id.as_str()));
-        let removed = before - self.history.len();
+        let removed = self.history.retain(|h| !id_set.contains(h.id.as_str()));
         if removed > 0 {
-            self.rebuild_history_index();
-            self.last_history_persist_at = Some(Instant::now());
-            self.history_dirty.store(false, Ordering::Release);
-            self.schedule_history_persist();
+            self.history_slice_cache.take();
+            self.persist_history_now();
         }
         removed
     }
@@ -548,10 +797,8 @@ impl StorageManager {
                 Some(ts) => h.last_visited_at < ts,
             }
         });
-        self.rebuild_history_index();
-        self.last_history_persist_at = Some(Instant::now());
-        self.history_dirty.store(false, Ordering::Release);
-        self.schedule_history_persist();
+        self.history_slice_cache.take();
+        self.persist_history_now();
     }
 
     pub fn clear_history(&mut self, range: &str) {
@@ -1192,6 +1439,65 @@ mod tests {
         assert!(store.record_history_title_update(mid_url, "Mid Updated", None, None));
         assert_eq!(store.find_history_pos("ws-default", mid_url), Some(mid_pos));
         assert_eq!(store.all_history()[mid_pos].title, "Mid Updated");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_title_update_honors_persist_interval_and_flushes_cleanly() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-title-throt-{}", Uuid::new_v4()));
+        {
+            let mut store = StorageManager::new(dir.clone());
+            // Initial record triggers immediate persist and sets `last_history_persist_at`.
+            store.record_history("https://throttle.example/page", "Initial", None, None);
+            assert!(!store.history_dirty.load(Ordering::Acquire));
+
+            // Title & favicon updates arriving within HISTORY_PERSIST_INTERVAL must be throttled
+            // (marking dirty rather than scheduling an immediate write on every title mutation).
+            assert!(store.record_history_title_update(
+                "https://throttle.example/page",
+                "Loaded Title",
+                Some("https://throttle.example/favicon.ico".into()),
+                None,
+            ));
+            assert!(
+                store.history_dirty.load(Ordering::Acquire),
+                "title update within HISTORY_PERSIST_INTERVAL must defer persistence"
+            );
+
+            // Once the persist interval has elapsed, the next title update schedules persistence.
+            store.last_history_persist_at =
+                Some(Instant::now() - HISTORY_PERSIST_INTERVAL - Duration::from_millis(50));
+            assert!(store.record_history_title_update(
+                "https://throttle.example/page",
+                "Final Title",
+                None,
+                None,
+            ));
+            assert!(
+                !store.history_dirty.load(Ordering::Acquire),
+                "title update after HISTORY_PERSIST_INTERVAL must schedule persistence"
+            );
+
+            // Another rapid title update marks dirty again, and Drop/flush persists it cleanly.
+            assert!(store.record_history_title_update(
+                "https://throttle.example/page",
+                "Flushed Title",
+                None,
+                None,
+            ));
+            assert!(store.history_dirty.load(Ordering::Acquire));
+            store.flush();
+            assert!(!store.history_dirty.load(Ordering::Acquire));
+        }
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert_eq!(reloaded.all_history().len(), 1);
+        assert_eq!(reloaded.all_history()[0].title, "Flushed Title");
+        assert_eq!(
+            reloaded.all_history()[0].favicon.as_deref(),
+            Some("https://throttle.example/favicon.ico")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
