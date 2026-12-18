@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 
+use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
-use sha2::{Digest, Sha512};
+use sha2::Sha512;
 use zeroize::{Zeroize, Zeroizing};
+
+type HmacSha512 = Hmac<Sha512>;
 
 use crate::crypto::{hmac_sha256, sha1};
 
@@ -605,38 +608,11 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
 }
 
 fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
-    const BLOCK_LEN: usize = 128;
-    let mut key_block = [0u8; BLOCK_LEN];
-    if key.len() > BLOCK_LEN {
-        let mut digest: [u8; 64] = Sha512::digest(key).into();
-        key_block[..64].copy_from_slice(&digest);
-        digest.zeroize();
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_LEN];
-    let mut opad = [0x5cu8; BLOCK_LEN];
-    for i in 0..BLOCK_LEN {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha512::new();
-    inner.update(ipad);
-    inner.update(data);
-    let mut inner_hash: [u8; 64] = inner.finalize().into();
-
-    let mut outer = Sha512::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out: [u8; 64] = outer.finalize().into();
-
-    key_block.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    inner_hash.zeroize();
-    out
+    let Ok(mut mac) = <HmacSha512 as Mac>::new_from_slice(key) else {
+        unreachable!("HMAC-SHA512 accepts keys of any length");
+    };
+    mac.update(data);
+    mac.finalize().into_bytes().into()
 }
 
 #[cfg(test)]

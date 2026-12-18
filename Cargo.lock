@@ -186,6 +186,7 @@ dependencies = [
  "tor-rtcompat",
  "url",
  "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -196,11 +197,13 @@ dependencies = [
  "aes-gcm",
  "aether-core",
  "base64 0.22.1",
+ "hmac 0.12.1",
  "rand 0.8.8",
  "scrypt",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "url",
  "uuid",
  "zeroize",

@@ -367,6 +367,17 @@ impl TunnelRuntimeSlot {
     }
 }
 
+struct StartOptions {
+    data_dir: std::path::PathBuf,
+    initial_mode: TunnelMode,
+    initial_config: TunnelRuntimeConfig,
+    doh_provider: String,
+    doh_custom_url: String,
+    on_status_cb: StatusCallback,
+    preferred_port: Option<u16>,
+    lazy_off: bool,
+}
+
 /// Owns the local loopback HTTP/1.1 switchboard proxy runtime, Bootstrapped DoH resolver,
 /// DPI engine, and embedded Arti Tor engine.
 pub struct TunnelManager {
@@ -430,16 +441,16 @@ impl TunnelManager {
         on_status_cb: StatusCallback,
         preferred_port: Option<u16>,
     ) -> Result<Self, String> {
-        Self::start_internal(
-            data_dir,
-            TunnelMode::Off,
+        Self::start_internal(StartOptions {
+            data_dir: data_dir.as_ref().to_path_buf(),
+            initial_mode: TunnelMode::Off,
             initial_config,
-            doh_provider,
-            doh_custom_url,
+            doh_provider: doh_provider.into(),
+            doh_custom_url: doh_custom_url.into(),
             on_status_cb,
             preferred_port,
-            true,
-        )
+            lazy_off: true,
+        })
     }
 
     /// Starts the local loopback proxy strictly on `127.0.0.1`, preferring `preferred_port`
@@ -455,32 +466,31 @@ impl TunnelManager {
         on_status_cb: StatusCallback,
         preferred_port: Option<u16>,
     ) -> Result<Self, String> {
-        Self::start_internal(
-            data_dir,
+        Self::start_internal(StartOptions {
+            data_dir: data_dir.as_ref().to_path_buf(),
             initial_mode,
             initial_config,
-            doh_provider,
-            doh_custom_url,
+            doh_provider: doh_provider.into(),
+            doh_custom_url: doh_custom_url.into(),
             on_status_cb,
             preferred_port,
-            false,
-        )
+            lazy_off: false,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn start_internal(
-        data_dir: impl AsRef<Path>,
-        initial_mode: TunnelMode,
-        initial_config: TunnelRuntimeConfig,
-        doh_provider: impl Into<String>,
-        doh_custom_url: impl Into<String>,
-        on_status_cb: StatusCallback,
-        preferred_port: Option<u16>,
-        lazy_off: bool,
-    ) -> Result<Self, String> {
+    fn start_internal(opts: StartOptions) -> Result<Self, String> {
+        let StartOptions {
+            data_dir: data_dir_buf,
+            initial_mode,
+            initial_config,
+            doh_provider: doh_provider_str,
+            doh_custom_url: doh_custom_str,
+            on_status_cb,
+            preferred_port,
+            lazy_off,
+        } = opts;
         ensure_rustls_ring_provider();
 
-        let data_dir_buf = data_dir.as_ref().to_path_buf();
         if data_dir_buf.as_os_str().is_empty() {
             return Err("tunnel data_dir cannot be empty".into());
         }
@@ -492,8 +502,6 @@ impl TunnelManager {
             (Some(listener), port)
         };
 
-        let doh_provider_str = doh_provider.into();
-        let doh_custom_str = doh_custom_url.into();
         let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
         let tor = Arc::new(TorEngine::new(data_dir_buf));
         let proxy_config_err = validate_custom_proxy_url_error(&initial_config.custom_proxy_url);

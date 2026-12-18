@@ -27,6 +27,7 @@ tao = "0.32"
 http = "1"
 sha2 = "0.10"
 hmac = "0.12"
+subtle = "2"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 scrypt = "0.11"
 rand = "0.8"
@@ -51,8 +52,20 @@ opt-level = 3
 [profile.release.package.aether-core]
 opt-level = 3
 
+[profile.release.package.aether-vault]
+opt-level = 3
+
+[profile.release.package.scrypt]
+opt-level = 3
+
+[profile.release.package.aes-gcm]
+opt-level = 3
+
 [profile.release.package.adblock]
 opt-level = 3
 
 [profile.release.package.serde_json]
+opt-level = 3
+
+[profile.test.package.scrypt]
 opt-level = 3

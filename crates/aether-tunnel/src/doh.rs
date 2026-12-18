@@ -923,6 +923,14 @@ impl DohResolver {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DohRequestTarget<'a> {
+    bootstrap_ip: IpAddr,
+    port: u16,
+    sni_host: &'a str,
+    path: &'a str,
+}
+
 async fn send_doh_with_fallback_inner(
     tls: &TlsConnector,
     pool: &DohConnPool,
@@ -932,32 +940,17 @@ async fn send_doh_with_fallback_inner(
     path: &str,
     dns_wire: &[u8],
 ) -> Result<Vec<u8>, DohError> {
-    match send_doh_http_request(
-        tls,
-        pool,
+    let target = DohRequestTarget {
         bootstrap_ip,
         port,
         sni_host,
         path,
-        dns_wire,
-        false,
-    )
-    .await
-    {
+    };
+    match send_doh_http_request(tls, pool, target, dns_wire, false).await {
         Ok(resp) => Ok(resp),
         Err(DohError::HttpStatus(405 | 415 | 501)) => {
             // Automatic RFC 8484 GET ?dns=<base64url> fallback for GET-only custom DoH servers.
-            send_doh_http_request(
-                tls,
-                pool,
-                bootstrap_ip,
-                port,
-                sni_host,
-                path,
-                dns_wire,
-                true,
-            )
-            .await
+            send_doh_http_request(tls, pool, target, dns_wire, true).await
         }
         Err(e) => Err(e),
     }
@@ -991,17 +984,19 @@ async fn connect_doh_tls_stream(
         .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_doh_http_request(
     tls: &TlsConnector,
     pool: &DohConnPool,
-    bootstrap_ip: IpAddr,
-    port: u16,
-    sni_host: &str,
-    path: &str,
+    target: DohRequestTarget<'_>,
     dns_wire: &[u8],
     use_get: bool,
 ) -> Result<Vec<u8>, DohError> {
+    let DohRequestTarget {
+        bootstrap_ip,
+        port,
+        sni_host,
+        path,
+    } = target;
     let host_disp = if sni_host.contains(':') && !sni_host.starts_with('[') {
         format!("[{sni_host}]")
     } else {
@@ -2201,20 +2196,18 @@ mod tests {
         let pool = DohConnPool::new();
         let key: DohPoolKey = (server_ip, port, "localhost".to_string());
 
+        let target = DohRequestTarget {
+            bootstrap_ip: server_ip,
+            port,
+            sni_host: "localhost",
+            path: "/dns-query",
+        };
+
         // Query 1 -> opens TCP+TLS #1, returns stream to pool
         let q1 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x1111).unwrap();
-        let raw1 = send_doh_http_request(
-            &connector,
-            &pool,
-            server_ip,
-            port,
-            "localhost",
-            "/dns-query",
-            &q1,
-            false,
-        )
-        .await
-        .unwrap();
+        let raw1 = send_doh_http_request(&connector, &pool, target, &q1, false)
+            .await
+            .unwrap();
         let (ips1, _) = decode_dns_response_doh(&raw1, 0x1111, "example.com").unwrap();
         assert_eq!(ips1, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
         assert_eq!(tcp_accepts.load(Ordering::Relaxed), 1);
@@ -2222,18 +2215,9 @@ mod tests {
 
         // Query 2 -> reuses pooled TLS stream #1 (still only 1 TCP accept!)
         let q2 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x2222).unwrap();
-        let raw2 = send_doh_http_request(
-            &connector,
-            &pool,
-            server_ip,
-            port,
-            "localhost",
-            "/dns-query",
-            &q2,
-            false,
-        )
-        .await
-        .unwrap();
+        let raw2 = send_doh_http_request(&connector, &pool, target, &q2, false)
+            .await
+            .unwrap();
         let (ips2, _) = decode_dns_response_doh(&raw2, 0x2222, "example.com").unwrap();
         assert_eq!(ips2, vec!["93.184.216.35".parse::<IpAddr>().unwrap()]);
         assert_eq!(tcp_accepts.load(Ordering::Relaxed), 1);
@@ -2245,18 +2229,9 @@ mod tests {
         // Query 3 -> takes stale stream, hits close/EOF, transparently retries on TCP+TLS #2!
         // Server responds with `Connection: close` -> NOT returned to pool.
         let q3 = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x3333).unwrap();
-        let raw3 = send_doh_http_request(
-            &connector,
-            &pool,
-            server_ip,
-            port,
-            "localhost",
-            "/dns-query",
-            &q3,
-            false,
-        )
-        .await
-        .unwrap();
+        let raw3 = send_doh_http_request(&connector, &pool, target, &q3, false)
+            .await
+            .unwrap();
         let (ips3, _) = decode_dns_response_doh(&raw3, 0x3333, "example.com").unwrap();
         assert_eq!(ips3, vec!["93.184.216.36".parse::<IpAddr>().unwrap()]);
         assert_eq!(tcp_accepts.load(Ordering::Relaxed), 2);
