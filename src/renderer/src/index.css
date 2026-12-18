@@ -113,6 +113,15 @@
   --text-secondary: var(--aether-text-secondary);
   --text-muted: var(--aether-text-muted);
   --accent-ring: var(--aether-accent-ring);
+
+  /* Declarative Aether Mods (--mod-*) CSS variable hooks */
+  --mod-radius-scale: 1;
+  --mod-tab-height: var(--aether-tab-h);
+  --mod-chrome-density: 1;
+  --mod-surface-tint: transparent;
+  --mod-border-width: 1px;
+  --mod-accent-override: var(--aether-accent);
+  --aether-grain-opacity: 0;
 }
 
 /* Warm Paper Theme (Light Polarity) */
@@ -1568,4 +1577,98 @@ html.aether-eco .aether-glass-capsule,
   .aether-glass-capsule {
     background-color: var(--aether-elevated);
   }
+}
+
+/* ==========================================================================
+   Stage 2A: Zero-GPU Micro-Grain, 0px Auto-Hide Compact Mode, RTL & Aether Mods
+   ========================================================================== */
+
+/* Static 64x64 micro-grain surface (zero SVG filter / zero GPU animation cost) */
+.aether-grain-surface {
+  position: relative;
+}
+
+.aether-grain-surface::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--aether-grain-opacity, 0.035);
+  background-image:
+    radial-gradient(rgba(128, 128, 128, 0.35) 0.5px, transparent 0.5px),
+    radial-gradient(rgba(255, 255, 255, 0.25) 0.5px, transparent 0.5px);
+  background-size: 64px 64px;
+  background-position: 0 0, 32px 32px;
+}
+
+.high-contrast .aether-grain-surface::before,
+.eco-reduced-motion .aether-grain-surface::before,
+html.aether-eco .aether-grain-surface::before {
+  background-image: none;
+  opacity: 0;
+}
+
+/* 0px Auto-Hide Compact Mode: opacity-only, zero-transform so Win32 WebView2 cutouts never drift */
+.aether-compact-hotspot {
+  position: fixed;
+  top: var(--aether-chrome-top, 0px);
+  bottom: 0;
+  inset-inline-start: 0;
+  width: 6px;
+  z-index: 40;
+  background: transparent;
+}
+
+.aether-compact-rail {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+}
+
+.aether-compact-rail[data-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.aether-compact-topbar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+}
+
+.aether-compact-topbar[data-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Declarative Aether Mods (--mod-*) surface hook */
+[data-aether-mods] .aether-card,
+[data-aether-mods] .aether-tab-capsule {
+  border-width: var(--mod-border-width, 1px);
+  border-radius: calc(var(--r-md, 8px) * var(--mod-radius-scale, 1));
+}
+
+[data-aether-mods] .unified-frame {
+  background-image: linear-gradient(180deg, var(--mod-surface-tint, transparent), transparent);
+}
+
+/* Full RTL Logical Layout Mirroring (ar, he, fa) */
+html[dir="rtl"] {
+  direction: rtl;
+}
+
+html[dir="rtl"] .aether-menu-item {
+  text-align: start;
+}
+
+html[dir="rtl"] .aether-rail-card,
+html[dir="rtl"] .aether-sidebar-rail {
+  border-inline-end: 1px solid var(--aether-border);
+  border-inline-start: 0;
+}
+
+html[dir="rtl"] .aether-compact-hotspot {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
 }

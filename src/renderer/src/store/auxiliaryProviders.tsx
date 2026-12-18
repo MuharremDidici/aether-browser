@@ -4,6 +4,7 @@ import type {
   AppUpdateState,
   BrowserProfile,
   ExtensionInstallResult,
+  GlanceState,
   InstalledExtension,
   ProfileSwitchResult,
   ProfilesManifest,
@@ -138,6 +139,14 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
   const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
+  const [glance, setGlance] = useState<GlanceState>({
+    open: false,
+    url: null,
+    title: null,
+    sourceTabId: null,
+    workspaceId: null,
+    loading: false,
+  });
 
   const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
   readerContentRef.current = readerContent;
@@ -190,6 +199,9 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       setVisualSwitcherOpen(false);
       setQrModalOpen(false);
       setRegionCaptureOpen(false);
+      setGlance((prev) =>
+        prev.open ? { open: false, url: null, title: null, sourceTabId: null } : prev
+      );
       if (findBarOpenRef.current && activeTabId) {
         api.tabs.stopFind(activeTabId).catch(() => {});
       }
@@ -199,6 +211,52 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     },
     [api, omniboxDispatch, runRegisteredDismissHandlers]
   );
+
+  const openGlance = useCallback(
+    async (url: string, sourceTabId?: string | null) => {
+      setGlance({
+        open: true,
+        url,
+        title: url,
+        sourceTabId: sourceTabId ?? null,
+        loading: true,
+      });
+      try {
+        if (api.glance?.open) {
+          const next = await api.glance.open(url, sourceTabId);
+          setGlance(next);
+        }
+      } catch (err) {
+        console.warn('[OverlayProvider] Failed to open glance:', err);
+      }
+    },
+    [api]
+  );
+
+  const closeGlance = useCallback(async () => {
+    setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+    try {
+      await api.glance?.close();
+    } catch {
+      // ignore
+    }
+  }, [api]);
+
+  const promoteGlanceToTab = useCallback(async () => {
+    try {
+      await api.glance?.promoteToTab();
+    } finally {
+      setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+    }
+  }, [api]);
+
+  const promoteGlanceToSplit = useCallback(async () => {
+    try {
+      await api.glance?.promoteToSplit();
+    } finally {
+      setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+    }
+  }, [api]);
 
   const dismissFloatingOverlays = useCallback(() => {
     setActivePopover('none');
@@ -240,6 +298,13 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
           void flushClipboardAutoClear();
         }
       }),
+      ...(api.on.glanceUpdated
+        ? [
+            api.on.glanceUpdated((next) => {
+              setGlance(next);
+            }),
+          ]
+        : []),
     ];
     return () => unsubs.forEach((u) => u());
   }, [api, dismissFloatingOverlays]);
@@ -301,6 +366,11 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       closeAllOverlays,
       registerDismissHandler,
       invalidateCutouts,
+      glance,
+      openGlance,
+      closeGlance,
+      promoteGlanceToTab,
+      promoteGlanceToSplit,
     }),
     [
       sidebarPanel,
@@ -322,6 +392,11 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       closeAllOverlays,
       registerDismissHandler,
       invalidateCutouts,
+      glance,
+      openGlance,
+      closeGlance,
+      promoteGlanceToTab,
+      promoteGlanceToSplit,
     ]
   );
 

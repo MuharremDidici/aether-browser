@@ -42,6 +42,8 @@ import {
   compileBoostCss,
   isBoostActive,
   normalizeBoostConfig,
+  sanitizeBoostFontFamily,
+  sanitizeBoostSelector,
 } from './boostUtils';
 import {
   createNativeRustAPI,
@@ -105,6 +107,8 @@ export {
   compileBoostCss,
   isBoostActive,
   normalizeBoostConfig,
+  sanitizeBoostFontFamily,
+  sanitizeBoostSelector,
   createNativeRustAPI,
   createPreviewFallbackAPI,
   isNativeRustBridgeAvailable,
