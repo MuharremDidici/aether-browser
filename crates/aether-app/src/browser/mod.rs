@@ -67,7 +67,7 @@ pub use forgetful::{
 use forgetful::{
     normalize_domain_host, safely_remove_unmounted_partition_files, sanitize_partition_dir,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
 pub use fullscreen_split::resolve_split_fallback_right;
 pub use ipc_data::compile_boost_css;
 #[allow(unused_imports)]

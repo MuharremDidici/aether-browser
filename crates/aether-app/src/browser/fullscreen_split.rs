@@ -2,9 +2,7 @@
 
 use super::{arg_str, clamp_window_to_monitor, BrowserEngine, FocusOwner};
 use crate::webview2_hooks;
-use aether_core::models::{
-    now_millis, SplitLayoutPreset, SplitPaneSlot, SplitViewState, Tab, Workspace,
-};
+use aether_core::models::{now_millis, SplitLayoutPreset, SplitPaneSlot, SplitViewState, Tab};
 use serde_json::{json, Value};
 use tao::window::{Fullscreen, Window};
 
@@ -251,9 +249,10 @@ pub fn resolve_split_fallback_right_with_history(
 }
 
 /// Legacy signature delegating to [`resolve_split_fallback_right_with_history`] with empty history.
+#[cfg(test)]
 pub fn resolve_split_fallback_right(
     tabs: &[Tab],
-    _workspaces: &[Workspace],
+    _workspaces: &[aether_core::models::Workspace],
     left_id: Option<&str>,
     active_workspace_id: &str,
 ) -> (String, bool, Option<String>) {
