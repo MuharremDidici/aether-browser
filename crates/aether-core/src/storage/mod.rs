@@ -245,7 +245,8 @@ fn try_acquire_profile_lock(data_dir: &Path) -> std::io::Result<fs::File> {
 }
 
 fn harden_data_dir_and_sensitive_files(data_dir: &Path) {
-    // Non-inheriting, single-object directory ACL (O(1) skip on repeat launches; never walks WebView2Profile/).
+    // Single-object O(1) directory ACL with `(OI)(CI)` inheritance for newly created children
+    // (via `SetKernelObjectSecurity`; skips on repeat launches and never walks existing `WebView2Profile/`).
     if let Err(err) = harden_path_user_only_acl_if_needed(data_dir) {
         eprintln!(
             "[aether-storage] warning: could not harden ACL on {}: {err}",

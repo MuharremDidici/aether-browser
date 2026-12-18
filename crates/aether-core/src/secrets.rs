@@ -469,7 +469,7 @@ mod platform {
         use windows::Win32::Security::{
             AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         };
         use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
@@ -531,6 +531,11 @@ mod platform {
             return false;
         }
 
+        let expected_ace_flags = if path.is_dir() {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT.0 as u8
+        } else {
+            0
+        };
         let mut has_user = false;
         let mut has_system = false;
         for idx in 0..2 {
@@ -541,8 +546,10 @@ mod platform {
             }
             // SAFETY: `GetAce` returned a valid `ACE_HEADER` inside `dacl`.
             let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
-            // Require strictly non-inheriting (`AceFlags == 0`) user-only ACEs.
-            if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8 || header.AceFlags != 0 {
+            // Directories require `(OI)(CI)` so newly created children (e.g. WebView2 `Cache_Data`)
+            // inherit user/SYSTEM full access; files require strictly non-inheriting (`AceFlags == 0`).
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8 || header.AceFlags != expected_ace_flags
+            {
                 return false;
             }
             // SAFETY: `AceType == ACCESS_ALLOWED_ACE_TYPE_U8`, so `ace_ptr` points to an `ACCESS_ALLOWED_ACE`.
@@ -580,6 +587,7 @@ mod platform {
             InitializeSecurityDescriptor, SetKernelObjectSecurity, SetSecurityDescriptorControl,
             SetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
             PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         };
         use windows::Win32::Storage::FileSystem::{
             CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
@@ -589,11 +597,19 @@ mod platform {
         const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
         let sids = cached_process_sids()?;
+        // Preserve `(OI)(CI)` inheritance on directories so newly created subdirectories
+        // (notably Chromium/WebView2 LPAC `Cache_Data`) still inherit user & SYSTEM full access,
+        // while `SetKernelObjectSecurity` avoids walking existing children (strictly O(1)).
+        let inheritance = if path.is_dir() {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        } else {
+            NO_INHERITANCE
+        };
         let entries = [
             EXPLICIT_ACCESS_W {
                 grfAccessPermissions: FILE_ALL_ACCESS.0,
                 grfAccessMode: SET_ACCESS,
-                grfInheritance: NO_INHERITANCE,
+                grfInheritance: inheritance,
                 Trustee: TRUSTEE_W {
                     pMultipleTrustee: ptr::null_mut(),
                     MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -605,7 +621,7 @@ mod platform {
             EXPLICIT_ACCESS_W {
                 grfAccessPermissions: FILE_ALL_ACCESS.0,
                 grfAccessMode: SET_ACCESS,
-                grfInheritance: NO_INHERITANCE,
+                grfInheritance: inheritance,
                 Trustee: TRUSTEE_W {
                     pMultipleTrustee: ptr::null_mut(),
                     MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -924,6 +940,15 @@ mod tests {
         assert!(!harden_path_user_only_acl_if_needed(&sensitive_file)
             .expect("repeat sensitive file check must skip rewriting"));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // Newly created subdirectories/files after hardening `dir` must inherit user/SYSTEM
+        // full access cleanly (regression check for WebView2 LPAC `Cache_Data` lockout).
+        let fresh_dir = dir.join("FreshChild").join("Cache_Data");
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        let fresh_file = fresh_dir.join("data_0");
+        std::fs::write(&fresh_file, b"cache-entry").unwrap();
+        assert_eq!(std::fs::read(&fresh_file).unwrap(), b"cache-entry");
+
+        std::fs::remove_dir_all(&dir)
+            .expect("removing hardened dir with newly created children must succeed");
     }
 }
