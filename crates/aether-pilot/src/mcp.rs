@@ -1,0 +1,204 @@
+use crate::checkpoints::{classify_action, ActionKind, RiskTier};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// Workspace permission policy governing external coding agents (`aether` CLI & `aether-mcp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExternalAgentPolicy {
+    /// All external agent access is hard-blocked (mandatory for Private/Strict workspaces).
+    Blocked,
+    /// Only read-only inspection (`ax-tree`, `console`, `network`, `tabs-list`, `screenshot`).
+    ReadOnly,
+    /// Mutating commands allowed only after interactive HITL checkpoint approval.
+    InteractiveWithCheckpoints,
+    /// Autonomous mutations allowed for `localhost`/`127.0.0.1`/`[::1]`; HTTPS still gated by checkpoints.
+    AutonomousLocalhost,
+}
+
+/// Workspace context passed to [`McpCommandRouter::authorize`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePolicyContext {
+    /// Ephemeral private workspace.
+    pub is_private: bool,
+    /// Strict-isolation workspace.
+    pub strict_isolation: bool,
+    /// User-configured workspace external agent policy.
+    pub configured_policy: ExternalAgentPolicy,
+}
+
+impl WorkspacePolicyContext {
+    /// Returns the enforced policy. Private and Strict workspaces are hardcoded to [`ExternalAgentPolicy::Blocked`].
+    pub fn effective_policy(&self) -> ExternalAgentPolicy {
+        if self.is_private || self.strict_isolation {
+            ExternalAgentPolicy::Blocked
+        } else {
+            self.configured_policy
+        }
+    }
+}
+
+/// Scoped `aether` CLI and `aether-mcp` server commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AetherCliCommand {
+    /// Inspect sanitized AX-tree for a tab (`aether ax-tree`).
+    AxTree {
+        /// Target tab ID.
+        tab_id: String,
+    },
+    /// Stream/read recent console logs (`aether console`).
+    Console {
+        /// Target tab ID.
+        tab_id: String,
+    },
+    /// Inspect network log entries (`aether network`).
+    Network {
+        /// Target tab ID.
+        tab_id: String,
+    },
+    /// List non-private tabs in the workspace.
+    TabsList,
+    /// Capture viewport screenshot.
+    Screenshot {
+        /// Target tab ID.
+        tab_id: String,
+    },
+    /// Click an ephemeral handle (`aether click <eN>`).
+    Click {
+        /// Target tab ID.
+        tab_id: String,
+        /// Ephemeral AX handle (`e1`, `e2`, ...).
+        handle: String,
+        /// Current page URL of the tab.
+        page_url: String,
+        /// Action classification (e.g. `ClickSafe` vs `FormSubmit` / `DeleteResource`).
+        action_kind: ActionKind,
+    },
+    /// Type text into an ephemeral handle.
+    Type {
+        /// Target tab ID.
+        tab_id: String,
+        /// Ephemeral AX handle.
+        handle: String,
+        /// Text to input.
+        text: String,
+        /// Current page URL of the tab.
+        page_url: String,
+    },
+    /// Navigate a tab to `url`.
+    Navigate {
+        /// Target tab ID.
+        tab_id: String,
+        /// Destination URL.
+        url: String,
+    },
+}
+
+/// Authorization outcome returned by [`McpCommandRouter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpDecision {
+    /// Command may execute immediately.
+    Allowed,
+    /// Command requires a signed HITL checkpoint before execution.
+    RequiresCheckpoint {
+        /// Risk tier requiring confirmation.
+        tier: RiskTier,
+        /// Explanation shown in the privileged shell dialog.
+        reason: String,
+    },
+    /// Command is denied by workspace policy.
+    Denied {
+        /// Reason for denial.
+        reason: String,
+    },
+}
+
+/// Scoped command router enforcing workspace policies on `aether` CLI and `aether-mcp`.
+#[derive(Debug, Default)]
+pub struct McpCommandRouter;
+
+impl McpCommandRouter {
+    /// Evaluates whether `cmd` is allowed under `ctx`.
+    pub fn authorize(ctx: &WorkspacePolicyContext, cmd: &AetherCliCommand) -> McpDecision {
+        let policy = ctx.effective_policy();
+        if policy == ExternalAgentPolicy::Blocked {
+            return McpDecision::Denied {
+                reason: "external agents are blocked in Private, Strict, or Blocked workspaces"
+                    .to_string(),
+            };
+        }
+
+        let (is_read_only, target_url, action_kind) = match cmd {
+            AetherCliCommand::AxTree { .. }
+            | AetherCliCommand::Console { .. }
+            | AetherCliCommand::Network { .. }
+            | AetherCliCommand::TabsList
+            | AetherCliCommand::Screenshot { .. } => (true, None, ActionKind::ReadDom),
+            AetherCliCommand::Click {
+                page_url,
+                action_kind,
+                ..
+            } => (false, Some(page_url.as_str()), *action_kind),
+            AetherCliCommand::Type { page_url, .. } => {
+                (false, Some(page_url.as_str()), ActionKind::FormInput)
+            }
+            AetherCliCommand::Navigate { url, .. } => {
+                (false, Some(url.as_str()), ActionKind::NavigateCrossOrigin)
+            }
+        };
+
+        if is_read_only {
+            return McpDecision::Allowed;
+        }
+
+        match policy {
+            ExternalAgentPolicy::Blocked => McpDecision::Denied {
+                reason: "external agents blocked".to_string(),
+            },
+            ExternalAgentPolicy::ReadOnly => McpDecision::Denied {
+                reason: "workspace policy is ReadOnly; mutating commands are forbidden".to_string(),
+            },
+            ExternalAgentPolicy::InteractiveWithCheckpoints => McpDecision::RequiresCheckpoint {
+                tier: classify_action(action_kind).max(RiskTier::Tier2MediumConfirm),
+                reason:
+                    "InteractiveWithCheckpoints policy requires HITL confirmation for mutations"
+                        .to_string(),
+            },
+            ExternalAgentPolicy::AutonomousLocalhost => {
+                let tier = classify_action(action_kind);
+                let is_local = target_url.is_some_and(is_loopback_http_url);
+                if is_local && tier < RiskTier::Tier3HardStop {
+                    McpDecision::Allowed
+                } else if !is_local {
+                    McpDecision::RequiresCheckpoint {
+                        tier: tier.max(RiskTier::Tier2MediumConfirm),
+                        reason:
+                            "AutonomousLocalhost requires HITL checkpoint for non-localhost origins"
+                                .to_string(),
+                    }
+                } else {
+                    McpDecision::RequiresCheckpoint {
+                        tier,
+                        reason:
+                            "Tier-3 hard-stop action requires HITL checkpoint even on localhost"
+                                .to_string(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` if `raw_url` uses `http`/`https` and targets `localhost`, `127.0.0.1`, or `::1`.
+pub fn is_loopback_http_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
+}
