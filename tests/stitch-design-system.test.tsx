@@ -4,7 +4,7 @@ import path from 'node:path';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_WORKSPACES } from '@shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
 import type { SplitViewState, Tab, TabGroup, TabGroupColor } from '@shared/types';
 import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
 import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
@@ -18,6 +18,8 @@ import { createPreviewFallbackAPI } from '../src/renderer/src/services/aetherCli
 import {
   ApiContext,
   BrowserProvider,
+  SettingsCoreContext,
+  type SettingsCoreContextValue,
   TabsCoreContext,
   type TabsCoreContextValue,
   useOverlayCore,
@@ -48,6 +50,21 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     zoomFactor: 1,
     blockedCount: 0,
     ...overrides,
+  };
+}
+
+function makeAiStudioSettingsCore(): SettingsCoreContextValue {
+  return {
+    settings: {
+      ...DEFAULT_SETTINGS,
+      personaPreset: 'ai-studio',
+      aiPosture: 'assist',
+    },
+    accentId: 'indigo',
+    setAccentId: () => {},
+    customAccentHex: '',
+    setCustomAccentHex: () => {},
+    hydrated: true,
   };
 }
 
@@ -234,12 +251,14 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     render(
       <ApiContext.Provider value={api}>
         <BrowserProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
-            <I18nProvider>
-              <OpenTrigger />
-              <CommandPalette />
-            </I18nProvider>
-          </TabsCoreContext.Provider>
+          <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <I18nProvider>
+                <OpenTrigger />
+                <CommandPalette />
+              </I18nProvider>
+            </TabsCoreContext.Provider>
+          </SettingsCoreContext.Provider>
         </BrowserProvider>
       </ApiContext.Provider>
     );
@@ -351,12 +370,14 @@ describe('Stitch Tonal Design System (5-Phase Integration)', () => {
     render(
       <ApiContext.Provider value={baseApi}>
         <BrowserProvider>
-          <TabsCoreContext.Provider value={tabsValue}>
-            <I18nProvider>
-              <PanelSpy />
-              <SplitViewBar />
-            </I18nProvider>
-          </TabsCoreContext.Provider>
+          <SettingsCoreContext.Provider value={makeAiStudioSettingsCore()}>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <I18nProvider>
+                <PanelSpy />
+                <SplitViewBar />
+              </I18nProvider>
+            </TabsCoreContext.Provider>
+          </SettingsCoreContext.Provider>
         </BrowserProvider>
       </ApiContext.Provider>
     );
