@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 use uuid::Uuid;
@@ -105,6 +105,21 @@ impl fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+/// Resolves a sibling GUI browser executable (`aether-browser`, falling back to `aether-gpui`)
+/// located in the same directory as `current_exe`.
+pub fn resolve_sibling_browser_exe(current_exe: &Path) -> Option<PathBuf> {
+    let dir = current_exe.parent()?;
+    let candidates: &[&str] = if cfg!(windows) {
+        &["aether-browser.exe", "aether-gpui.exe"]
+    } else {
+        &["aether-browser", "aether-gpui"]
+    };
+    candidates
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
 
 /// Parses CLI arguments (excluding `argv[0]`).
 pub fn parse_cli_args<I, S>(args: I) -> Result<CliInvocation, CliError>
@@ -1609,5 +1624,40 @@ mod tests {
 
         // ws-private rejected with JSON-RPC policy error.
         assert_eq!(lines[7]["error"]["code"], JSONRPC_POLICY_DENIED);
+    }
+
+    #[test]
+    fn resolve_sibling_browser_exe_prefers_browser_over_gpui_and_handles_missing() {
+        let dir = std::env::temp_dir().join(format!("aether-cli-sibling-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let self_exe = dir.join(if cfg!(windows) {
+            "aether.exe"
+        } else {
+            "aether"
+        });
+        std::fs::write(&self_exe, b"cli").unwrap();
+        assert_eq!(resolve_sibling_browser_exe(&self_exe), None);
+
+        let gpui_exe = dir.join(if cfg!(windows) {
+            "aether-gpui.exe"
+        } else {
+            "aether-gpui"
+        });
+        std::fs::write(&gpui_exe, b"gpui").unwrap();
+        assert_eq!(
+            resolve_sibling_browser_exe(&self_exe),
+            Some(gpui_exe.clone())
+        );
+
+        let browser_exe = dir.join(if cfg!(windows) {
+            "aether-browser.exe"
+        } else {
+            "aether-browser"
+        });
+        std::fs::write(&browser_exe, b"browser").unwrap();
+        assert_eq!(resolve_sibling_browser_exe(&self_exe), Some(browser_exe));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
