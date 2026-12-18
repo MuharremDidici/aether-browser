@@ -43,8 +43,8 @@ use crypto::{
     decrypt_bytes_with_aad, decrypt_persisted_vault_data, derive_key, persist_vault_atomic,
     random_salt, sha1_upper_hex, validate_kdf_meta, verify_persisted_password, verify_v2_vault_mac,
     zeroize_address, zeroize_addresses_map, zeroize_card, zeroize_cards_map, zeroize_entries_map,
-    zeroize_entry, KdfMeta, PersistedVaultFile, VaultMacMatch, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P,
-    SCRYPT_R, VAULT_VERSION,
+    zeroize_entry, DecryptedVaultData, KdfMeta, PersistedVaultFile, VaultMacMatch, KEY_LEN,
+    SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R, VAULT_VERSION,
 };
 
 const HELLO_VERIFIER_PLAINTEXT: &[u8] = b"aether-vault-v2-verified";
@@ -76,6 +76,12 @@ struct VaultSession {
     last_activity_ms: u64,
     last_activity_mono: Option<Instant>,
     last_activity_wall: Option<SystemTime>,
+}
+
+impl Drop for VaultSession {
+    fn drop(&mut self) {
+        self.lock_and_zeroize();
+    }
 }
 
 impl VaultSession {
@@ -383,20 +389,12 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
-            decrypt_persisted_vault_data(&persisted, &candidate_key, is_v2)?;
+        let decrypted = decrypt_persisted_vault_data(&persisted, &candidate_key, is_v2)?;
 
         let mut active_key = candidate_key;
         let mut migrated_persisted = None;
         if mac_match != VaultMacMatch::Current {
-            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
-                return Err(err);
-            }
+            ensure_migration_backup(&self.vault_file_path)?;
 
             let needs_kdf_upgrade = mac_match == VaultMacMatch::LegacyV1NoMac
                 || persisted.kdf.log_n < SCRYPT_LOG_N
@@ -406,53 +404,21 @@ impl PasswordVault {
             let (next_key, next_kdf) = if needs_kdf_upgrade {
                 // Re-derive key with current hardened scrypt parameters (`SCRYPT_LOG_N`/`R`/`P`) and fresh salt.
                 let new_salt = random_salt();
-                let upgraded_key = match derive_key(
-                    master_password,
-                    &new_salt,
-                    SCRYPT_LOG_N,
-                    SCRYPT_R,
-                    SCRYPT_P,
-                ) {
-                    Ok(k) => k,
-                    Err(err) => {
-                        let (mut e, mut c, mut a) =
-                            (decrypted_entries, decrypted_cards, decrypted_addresses);
-                        zeroize_entries_map(&mut e);
-                        zeroize_cards_map(&mut c);
-                        zeroize_addresses_map(&mut a);
-                        return Err(err);
-                    }
-                };
+                let upgraded_key =
+                    derive_key(master_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
                 (upgraded_key, KdfMeta::new_scrypt(&new_salt))
             } else {
                 (active_key, persisted.kdf.clone())
             };
 
-            let upgraded = match build_persisted_vault(
-                &decrypted_entries,
-                &decrypted_cards,
-                &decrypted_addresses,
+            let upgraded = build_persisted_vault(
+                &decrypted.entries,
+                &decrypted.cards,
+                &decrypted.addresses,
                 &next_key,
                 next_kdf,
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    let (mut e, mut c, mut a) =
-                        (decrypted_entries, decrypted_cards, decrypted_addresses);
-                    zeroize_entries_map(&mut e);
-                    zeroize_cards_map(&mut c);
-                    zeroize_addresses_map(&mut a);
-                    return Err(err);
-                }
-            };
-            if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
-                return Err(err);
-            }
+            )?;
+            persist_vault_atomic(&self.vault_file_path, &upgraded)?;
             active_key = next_key;
             migrated_persisted = Some(upgraded);
         }
@@ -462,6 +428,7 @@ impl PasswordVault {
             self.persisted = Some(upgraded);
         }
         {
+            let (decrypted_entries, decrypted_cards, decrypted_addresses) = decrypted.take_into();
             let mut session = self.session_lock();
             session.derived_key = Some(active_key);
             session.entries = decrypted_entries;
@@ -586,50 +553,25 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let (decrypted_entries, decrypted_cards, decrypted_addresses) =
-            match decrypt_persisted_vault_data(&persisted, derived_key, true) {
-                Ok(data) => data,
-                Err(err) => {
-                    self.record_failed_attempt(now_ms);
-                    return Err(err);
-                }
-            };
+        let decrypted = match decrypt_persisted_vault_data(&persisted, derived_key, true) {
+            Ok(data) => data,
+            Err(err) => {
+                self.record_failed_attempt(now_ms);
+                return Err(err);
+            }
+        };
 
         let mut migrated_persisted = None;
         if mac_match == VaultMacMatch::LegacyV2NoTimestamp {
-            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
-                return Err(err);
-            }
-            let upgraded = match build_persisted_vault(
-                &decrypted_entries,
-                &decrypted_cards,
-                &decrypted_addresses,
+            ensure_migration_backup(&self.vault_file_path)?;
+            let upgraded = build_persisted_vault(
+                &decrypted.entries,
+                &decrypted.cards,
+                &decrypted.addresses,
                 derived_key,
                 persisted.kdf.clone(),
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    let (mut e, mut c, mut a) =
-                        (decrypted_entries, decrypted_cards, decrypted_addresses);
-                    zeroize_entries_map(&mut e);
-                    zeroize_cards_map(&mut c);
-                    zeroize_addresses_map(&mut a);
-                    return Err(err);
-                }
-            };
-            if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                let (mut e, mut c, mut a) =
-                    (decrypted_entries, decrypted_cards, decrypted_addresses);
-                zeroize_entries_map(&mut e);
-                zeroize_cards_map(&mut c);
-                zeroize_addresses_map(&mut a);
-                return Err(err);
-            }
+            )?;
+            persist_vault_atomic(&self.vault_file_path, &upgraded)?;
             migrated_persisted = Some(upgraded);
         }
 
@@ -638,6 +580,7 @@ impl PasswordVault {
             self.persisted = Some(upgraded);
         }
         {
+            let (decrypted_entries, decrypted_cards, decrypted_addresses) = decrypted.take_into();
             let mut session = self.session_lock();
             session.derived_key = Some(Zeroizing::new(*derived_key));
             session.entries = decrypted_entries;
@@ -726,8 +669,8 @@ impl PasswordVault {
 
         self.check_auto_lock_monotonic();
         let was_unlocked = self.is_unlocked();
-        let (mut temp_entries, mut temp_cards, mut temp_addresses) = if was_unlocked {
-            (HashMap::new(), HashMap::new(), HashMap::new())
+        let temp_data = if was_unlocked {
+            DecryptedVaultData::default()
         } else {
             let is_v2 = persisted.version >= 2;
             decrypt_persisted_vault_data(&persisted, &old_key, is_v2)?
@@ -735,56 +678,29 @@ impl PasswordVault {
         drop(old_key);
 
         let new_salt = random_salt();
-        let new_key = match derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
-            Ok(key) => key,
-            Err(err) => {
-                zeroize_entries_map(&mut temp_entries);
-                zeroize_cards_map(&mut temp_cards);
-                zeroize_addresses_map(&mut temp_addresses);
-                return Err(err);
-            }
-        };
+        let new_key = derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
 
         let new_persisted = {
             let session = self.session_lock();
             let (entries_ref, cards_ref, addresses_ref) = if was_unlocked {
                 (&session.entries, &session.cards, &session.addresses)
             } else {
-                (&temp_entries, &temp_cards, &temp_addresses)
+                (&temp_data.entries, &temp_data.cards, &temp_data.addresses)
             };
-            match build_persisted_vault(
+            build_persisted_vault(
                 entries_ref,
                 cards_ref,
                 addresses_ref,
                 &new_key,
                 KdfMeta::new_scrypt(&new_salt),
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    drop(session);
-                    zeroize_entries_map(&mut temp_entries);
-                    zeroize_cards_map(&mut temp_cards);
-                    zeroize_addresses_map(&mut temp_addresses);
-                    return Err(err);
-                }
-            }
+            )?
         };
 
         // Persist BEFORE mutating in-memory key/persisted state so failures roll back cleanly.
         if mac_match != VaultMacMatch::Current {
-            if let Err(err) = ensure_migration_backup(&self.vault_file_path) {
-                zeroize_entries_map(&mut temp_entries);
-                zeroize_cards_map(&mut temp_cards);
-                zeroize_addresses_map(&mut temp_addresses);
-                return Err(err);
-            }
+            ensure_migration_backup(&self.vault_file_path)?;
         }
-        if let Err(err) = persist_vault_atomic(&self.vault_file_path, &new_persisted) {
-            zeroize_entries_map(&mut temp_entries);
-            zeroize_cards_map(&mut temp_cards);
-            zeroize_addresses_map(&mut temp_addresses);
-            return Err(err);
-        }
+        persist_vault_atomic(&self.vault_file_path, &new_persisted)?;
 
         self.persisted = Some(new_persisted);
         if was_unlocked {
@@ -796,10 +712,6 @@ impl PasswordVault {
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());
-        } else {
-            zeroize_entries_map(&mut temp_entries);
-            zeroize_cards_map(&mut temp_cards);
-            zeroize_addresses_map(&mut temp_addresses);
         }
 
         Ok(())

@@ -8,12 +8,16 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
+
+type HmacSha256 = Hmac<Sha256>;
 
 use aether_core::models::{now_millis, VaultAddress, VaultCard, VaultEntry};
 
@@ -254,18 +258,49 @@ where
     Ok(encrypted_items)
 }
 
-pub(crate) type DecryptedVaultData = (
-    HashMap<String, VaultEntry>,
-    HashMap<String, VaultCard>,
-    HashMap<String, VaultAddress>,
-);
+/// RAII container for decrypted vault collections that automatically zeroizes all
+/// remaining entries, payment cards, and addresses on `Drop` (including early `?` returns
+/// and unwinds).
+#[derive(Default)]
+pub(crate) struct DecryptedVaultData {
+    pub(crate) entries: HashMap<String, VaultEntry>,
+    pub(crate) cards: HashMap<String, VaultCard>,
+    pub(crate) addresses: HashMap<String, VaultAddress>,
+}
+
+impl DecryptedVaultData {
+    /// Transfers ownership of the three decrypted maps out of this guard (leaving empty maps
+    /// for `Drop`).
+    pub(crate) fn take_into(
+        mut self,
+    ) -> (
+        HashMap<String, VaultEntry>,
+        HashMap<String, VaultCard>,
+        HashMap<String, VaultAddress>,
+    ) {
+        (
+            std::mem::take(&mut self.entries),
+            std::mem::take(&mut self.cards),
+            std::mem::take(&mut self.addresses),
+        )
+    }
+}
+
+impl Drop for DecryptedVaultData {
+    fn drop(&mut self) {
+        zeroize_entries_map(&mut self.entries);
+        zeroize_cards_map(&mut self.cards);
+        zeroize_addresses_map(&mut self.addresses);
+    }
+}
 
 pub(crate) fn decrypt_persisted_vault_data(
     persisted: &PersistedVaultFile,
     key: &[u8; KEY_LEN],
     is_v2: bool,
 ) -> Result<DecryptedVaultData, String> {
-    let mut entries = decrypt_persisted_collection(
+    let mut data = DecryptedVaultData::default();
+    data.entries = decrypt_persisted_collection(
         &persisted.entries,
         key,
         is_v2,
@@ -273,36 +308,23 @@ pub(crate) fn decrypt_persisted_vault_data(
         entry_aad_bytes,
         zeroize_entries_map,
     )?;
-    let mut cards = match decrypt_persisted_collection(
+    data.cards = decrypt_persisted_collection(
         &persisted.cards,
         key,
         is_v2,
         |c: &VaultCard| c.id.as_str(),
         card_aad_bytes,
         zeroize_cards_map,
-    ) {
-        Ok(c) => c,
-        Err(err) => {
-            zeroize_entries_map(&mut entries);
-            return Err(err);
-        }
-    };
-    let addresses = match decrypt_persisted_collection(
+    )?;
+    data.addresses = decrypt_persisted_collection(
         &persisted.addresses,
         key,
         is_v2,
         |a: &VaultAddress| a.id.as_str(),
         address_aad_bytes,
         zeroize_addresses_map,
-    ) {
-        Ok(a) => a,
-        Err(err) => {
-            zeroize_entries_map(&mut entries);
-            zeroize_cards_map(&mut cards);
-            return Err(err);
-        }
-    };
-    Ok((entries, cards, addresses))
+    )?;
+    Ok(data)
 }
 
 pub(crate) fn build_persisted_vault(
@@ -682,50 +704,18 @@ pub(crate) fn compute_lockout_mac(
     encoded
 }
 
+/// Computes RFC 2104 HMAC-SHA256 using workspace `hmac` + `sha2`.
 pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_LEN: usize = 64;
-    let mut key_block = [0u8; BLOCK_LEN];
-    if key.len() > BLOCK_LEN {
-        let mut digest: [u8; 32] = Sha256::digest(key).into();
-        key_block[..32].copy_from_slice(&digest);
-        digest.zeroize();
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_LEN];
-    let mut opad = [0x5cu8; BLOCK_LEN];
-    for i in 0..BLOCK_LEN {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let mut inner_hash: [u8; 32] = inner.finalize().into();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out: [u8; 32] = outer.finalize().into();
-
-    key_block.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    inner_hash.zeroize();
-    out
+    let Ok(mut mac) = <HmacSha256 as Mac>::new_from_slice(key) else {
+        unreachable!("HMAC-SHA256 accepts keys of any length");
+    };
+    mac.update(data);
+    mac.finalize().into_bytes().into()
 }
 
+/// Constant-time equality comparison backed by `subtle::ConstantTimeEq`.
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= std::hint::black_box(x) ^ std::hint::black_box(y);
-    }
-    std::hint::black_box(diff) == 0
+    bool::from(a.ct_eq(b))
 }
 
 /// Pure-Rust RFC 3174 / FIPS 180-4 SHA-1 digest, zeroizing intermediate padding and schedule buffers.
@@ -944,5 +934,51 @@ mod tests {
         assert!(!constant_time_eq(b"short", b"longer"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_vectors_and_decrypted_data_transfers_cleanly() {
+        // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        let mac_short = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            mac_short,
+            [
+                0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
+                0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
+                0x64, 0xec, 0x38, 0x43,
+            ]
+        );
+
+        // RFC 4231 Test Case 6: key > block size (131 bytes of 0xaa)
+        let long_key = [0xaau8; 131];
+        let mac_long = hmac_sha256(
+            &long_key,
+            b"Test Using Larger Than Block-Size Key - Hash Key First",
+        );
+        assert_eq!(
+            mac_long,
+            [
+                0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
+                0xb7, 0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f,
+                0x0e, 0xe3, 0x7f, 0x54,
+            ]
+        );
+
+        // DecryptedVaultData transfers ownership intact via `take_into` and drops cleanly on early exit
+        let mut guard = DecryptedVaultData::default();
+        let entry = sample_entry("Test", "https://example.com", "alice", "Secret#123456");
+        guard.entries.insert("e1".to_string(), entry);
+        let (entries, cards, addresses) = guard.take_into();
+        assert_eq!(entries.len(), 1);
+        assert!(cards.is_empty());
+        assert!(addresses.is_empty());
+
+        let mut drop_guard = DecryptedVaultData {
+            entries,
+            cards,
+            addresses,
+        };
+        drop_guard.entries.get_mut("e1").unwrap().password = "WillZeroizeOnDrop".to_string();
+        drop(drop_guard);
     }
 }

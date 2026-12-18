@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
@@ -27,8 +29,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 const MAX_CONNECT_CANDIDATES: usize = 6;
 const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
-const RELAY_BUF_SIZE: usize = 64 * 1024;
-const RELAY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(5);
+const RELAY_BUF_SIZE: usize = 16 * 1024;
 const MAX_OVERLOAD_RESPONDER_TASKS: usize = 32;
 const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(30);
 const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(10);
@@ -652,6 +653,289 @@ async fn write_with_handshake_timeout<W: AsyncWrite + Unpin>(
     })?
 }
 
+enum ModeUpstreamStream {
+    Tcp(TcpStream),
+    Tor(Box<arti_client::DataStream>),
+    Proxy(Box<crate::upstream::UpstreamStream>),
+}
+
+impl AsyncRead for ModeUpstreamStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tor(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+            Self::Proxy(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for ModeUpstreamStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tor(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+            Self::Proxy(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Self::Tor(s) => Pin::new(s.as_mut()).poll_flush(cx),
+            Self::Proxy(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tor(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+            Self::Proxy(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+struct ConnectedUpstream {
+    stream: ModeUpstreamStream,
+    mode: TunnelMode,
+    cfg: TunnelRuntimeConfig,
+    mode_rx: watch::Receiver<u64>,
+    initial_mode_epoch: u64,
+    circuit_watch: Option<(watch::Receiver<u64>, u64)>,
+    flush_initial_write: bool,
+    flush_upstream_per_chunk: bool,
+}
+
+async fn validate_proxy_target_policy(
+    client: &mut TcpStream,
+    state: &ProxySharedState,
+    host: &str,
+    port: u16,
+    strict_no_lan: bool,
+) -> std::io::Result<Option<Vec<u16>>> {
+    if is_cloud_metadata_target(host) || (strict_no_lan && is_lan_or_local_host(host)) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(client, 403, "Forbidden", "Cloud metadata target blocked").await?;
+        return Ok(None);
+    }
+    let local_ports = state.bound_proxy_ports_snapshot();
+    if is_self_loop_target_ports(host, port, &local_ports) {
+        write_http_error(
+            client,
+            403,
+            "Forbidden",
+            "Self-referential proxy loop blocked",
+        )
+        .await?;
+        return Ok(None);
+    }
+    Ok(Some(local_ports))
+}
+
+async fn connect_upstream_for_mode(
+    client: &mut TcpStream,
+    state: &ProxySharedState,
+    host: &str,
+    port: u16,
+    local_ports: &[u16],
+    strict_no_lan: bool,
+    first_party: Option<&str>,
+) -> std::io::Result<Option<ConnectedUpstream>> {
+    let mode_rx = state.subscribe_mode_epoch();
+    let initial_mode_epoch = *mode_rx.borrow();
+    let mode = state.current_mode();
+    let cfg = state.current_config();
+
+    if mode != TunnelMode::Tor && is_onion_host(host) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(
+            client,
+            403,
+            "Forbidden",
+            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)",
+        )
+        .await?;
+        return Ok(None);
+    }
+
+    let (stream, circuit_watch, flush_initial_write, flush_upstream_per_chunk) = match mode {
+        TunnelMode::Off => {
+            let upstream = match connect_direct(host, port, local_ports, strict_no_lan).await {
+                Ok(s) => s,
+                Err(e) => {
+                    write_connect_error(client, state, e).await?;
+                    return Ok(None);
+                }
+            };
+            (ModeUpstreamStream::Tcp(upstream), None, false, false)
+        }
+        TunnelMode::Doh => {
+            let upstream = match connect_doh_or_direct(
+                host,
+                port,
+                local_ports,
+                &state.doh,
+                true,
+                strict_no_lan,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(client, state, e).await?;
+                    return Ok(None);
+                }
+            };
+            (ModeUpstreamStream::Tcp(upstream), None, false, false)
+        }
+        TunnelMode::FastDpi => {
+            let upstream = match connect_doh_or_direct(
+                host,
+                port,
+                local_ports,
+                &state.doh,
+                state.doh.is_enabled(),
+                strict_no_lan,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(client, state, e).await?;
+                    return Ok(None);
+                }
+            };
+            let _ = upstream.set_nodelay(true);
+            (ModeUpstreamStream::Tcp(upstream), None, false, false)
+        }
+        TunnelMode::Tor => {
+            let circuit_rx = state.tor.subscribe_circuit_epoch();
+            let initial_circuit_epoch = *circuit_rx.borrow();
+            // Fail-closed: NEVER resolve locally or fall back to direct/DoH/FastDpi.
+            let tor_stream = match state
+                .tor
+                .connect_with_first_party(
+                    host,
+                    port,
+                    cfg.block_lan_in_tor || strict_no_lan,
+                    first_party,
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(TorConnectError::BlockedTarget(msg)) => {
+                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                    let err_body = if msg.contains(".onion") {
+                        msg.as_str()
+                    } else {
+                        "Target blocked by Tor LAN/SSRF protection"
+                    };
+                    write_http_error(client, 403, "Forbidden", err_body).await?;
+                    return Ok(None);
+                }
+                Err(TorConnectError::NotReady(_)) => {
+                    write_http_error(
+                        client,
+                        503,
+                        "Service Unavailable",
+                        "Tor is unavailable or still bootstrapping (fail-closed)",
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+                Err(TorConnectError::ConnectFailed(_)) => {
+                    write_http_error(
+                        client,
+                        502,
+                        "Bad Gateway",
+                        "Tor exit stream connection failed",
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            };
+            (
+                ModeUpstreamStream::Tor(Box::new(tor_stream)),
+                Some((circuit_rx, initial_circuit_epoch)),
+                true,
+                true,
+            )
+        }
+        TunnelMode::Proxy => {
+            let Ok(upstream_cfg) = parse_upstream_proxy_url(&cfg.custom_proxy_url) else {
+                write_http_error(
+                    client,
+                    503,
+                    "Service Unavailable",
+                    "Custom upstream proxy URL is not configured (fail-closed)",
+                )
+                .await?;
+                return Ok(None);
+            };
+            if is_cloud_metadata_target(&upstream_cfg.host)
+                || (strict_no_lan && is_lan_or_local_host(&upstream_cfg.host))
+            {
+                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                write_http_error(
+                    client,
+                    403,
+                    "Forbidden",
+                    "Upstream proxy cannot target cloud metadata",
+                )
+                .await?;
+                return Ok(None);
+            }
+            let latest_local_ports = state.bound_proxy_ports_snapshot();
+            let upstream = match connect_via_upstream_ports(
+                &upstream_cfg,
+                host,
+                port,
+                &state.doh,
+                &latest_local_ports,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(_) => {
+                    write_http_error(
+                        client,
+                        502,
+                        "Bad Gateway",
+                        "Upstream proxy connection failed",
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            };
+            (
+                ModeUpstreamStream::Proxy(Box::new(upstream)),
+                None,
+                true,
+                false,
+            )
+        }
+    };
+
+    Ok(Some(ConnectedUpstream {
+        stream,
+        mode,
+        cfg,
+        mode_rx,
+        initial_mode_epoch,
+        circuit_watch,
+        flush_initial_write,
+        flush_upstream_per_chunk,
+    }))
+}
+
 async fn handle_connect(
     mut client: TcpStream,
     target: &str,
@@ -667,330 +951,75 @@ async fn handle_connect(
             return Ok(());
         }
     };
-    if is_cloud_metadata_target(&host) || (strict_no_lan && is_lan_or_local_host(&host)) {
-        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            "Cloud metadata target blocked",
-        )
-        .await?;
+    let Some(local_ports) =
+        validate_proxy_target_policy(&mut client, &state, &host, port, strict_no_lan).await?
+    else {
         return Ok(());
-    }
-    let local_ports = state.bound_proxy_ports_snapshot();
-    if is_self_loop_target_ports(&host, port, &local_ports) {
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            "Self-referential proxy loop blocked",
-        )
-        .await?;
+    };
+    let Some(mut conn) = connect_upstream_for_mode(
+        &mut client,
+        &state,
+        &host,
+        port,
+        &local_ports,
+        strict_no_lan,
+        first_party,
+    )
+    .await?
+    else {
         return Ok(());
+    };
+
+    write_with_handshake_timeout(
+        &mut client,
+        b"HTTP/1.1 200 Connection Established\r\n\r\n",
+        false,
+    )
+    .await?;
+
+    if conn.mode == TunnelMode::FastDpi && conn.cfg.dpi_split_sni {
+        // Capture the full initial TLS ClientHello record (up to 16 KiB + 5) so SNI record splitting applies.
+        // If idle preconnect times out with an empty buffer, fall through directly to relay.
+        let initial_buf = read_tls_client_hello(&mut client, leftover, HANDSHAKE_TIMEOUT).await?;
+        if !initial_buf.is_empty() {
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                write_initial_flight(
+                    &mut conn.stream,
+                    &initial_buf,
+                    conn.cfg.dpi_split_sni,
+                    conn.cfg.dpi_chunk_size,
+                ),
+            )
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "proxy handshake write timeout",
+                )
+            })??;
+            state
+                .bytes_proxied
+                .fetch_add(initial_buf.len() as u64, Ordering::Relaxed);
+        }
+    } else if !leftover.is_empty() {
+        write_with_handshake_timeout(&mut conn.stream, &leftover, conn.flush_initial_write).await?;
+        state
+            .bytes_proxied
+            .fetch_add(leftover.len() as u64, Ordering::Relaxed);
     }
 
-    let mut mode_rx = state.subscribe_mode_epoch();
-    let initial_mode_epoch = *mode_rx.borrow();
-    let mode = state.current_mode();
-    let cfg = state.current_config();
-
-    if mode != TunnelMode::Tor && is_onion_host(&host) {
-        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    match mode {
-        TunnelMode::Off => {
-            let mut upstream = match connect_direct(&host, port, &local_ports, strict_no_lan).await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(
-                &mut client,
-                b"HTTP/1.1 200 Connection Established\r\n\r\n",
-                false,
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
-            }
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::Doh => {
-            let mut upstream = match connect_doh_or_direct(
-                &host,
-                port,
-                &local_ports,
-                &state.doh,
-                true,
-                strict_no_lan,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_tunnel_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(
-                &mut client,
-                b"HTTP/1.1 200 Connection Established\r\n\r\n",
-                false,
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
-            }
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::FastDpi => {
-            let mut upstream = match connect_doh_or_direct(
-                &host,
-                port,
-                &local_ports,
-                &state.doh,
-                state.doh.is_enabled(),
-                strict_no_lan,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_tunnel_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            let _ = upstream.set_nodelay(true);
-
-            write_with_handshake_timeout(
-                &mut client,
-                b"HTTP/1.1 200 Connection Established\r\n\r\n",
-                false,
-            )
-            .await?;
-
-            if cfg.dpi_split_sni {
-                // Capture the full initial TLS ClientHello record (up to 16 KiB + 5) so SNI record splitting applies.
-                // If idle preconnect times out with an empty buffer, fall through directly to relay.
-                let initial_buf =
-                    read_tls_client_hello(&mut client, leftover, HANDSHAKE_TIMEOUT).await?;
-                if !initial_buf.is_empty() {
-                    tokio::time::timeout(
-                        HANDSHAKE_TIMEOUT,
-                        write_initial_flight(
-                            &mut upstream,
-                            &initial_buf,
-                            cfg.dpi_split_sni,
-                            cfg.dpi_chunk_size,
-                        ),
-                    )
-                    .await
-                    .map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "proxy handshake write timeout",
-                        )
-                    })??;
-                    state
-                        .bytes_proxied
-                        .fetch_add(initial_buf.len() as u64, Ordering::Relaxed);
-                }
-            } else if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
-            }
-
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::Tor => {
-            let mut circuit_rx = state.tor.subscribe_circuit_epoch();
-            let initial_circuit_epoch = *circuit_rx.borrow();
-            // Fail-closed: NEVER resolve locally or fall back to direct/DoH/FastDpi.
-            let mut tor_stream = match state
-                .tor
-                .connect_with_first_party(
-                    &host,
-                    port,
-                    cfg.block_lan_in_tor || strict_no_lan,
-                    first_party,
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(TorConnectError::BlockedTarget(msg)) => {
-                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                    let err_body = if msg.contains(".onion") {
-                        msg.as_str()
-                    } else {
-                        "Target blocked by Tor LAN/SSRF protection"
-                    };
-                    write_http_error(&mut client, 403, "Forbidden", err_body).await?;
-                    return Ok(());
-                }
-                Err(TorConnectError::NotReady(_)) => {
-                    write_http_error(
-                        &mut client,
-                        503,
-                        "Service Unavailable",
-                        "Tor is unavailable or still bootstrapping (fail-closed)",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                Err(TorConnectError::ConnectFailed(_)) => {
-                    write_http_error(
-                        &mut client,
-                        502,
-                        "Bad Gateway",
-                        "Tor exit stream connection failed",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-
-            write_with_handshake_timeout(
-                &mut client,
-                b"HTTP/1.1 200 Connection Established\r\n\r\n",
-                false,
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut tor_stream, &leftover, true).await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
-            }
-            relay_until_mode_change(
-                &mut client,
-                &mut tor_stream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                Some((&mut circuit_rx, initial_circuit_epoch)),
-                true,
-            )
-            .await
-        }
-        TunnelMode::Proxy => {
-            let Ok(upstream_cfg) = parse_upstream_proxy_url(&cfg.custom_proxy_url) else {
-                write_http_error(
-                    &mut client,
-                    503,
-                    "Service Unavailable",
-                    "Custom upstream proxy URL is not configured (fail-closed)",
-                )
-                .await?;
-                return Ok(());
-            };
-            if is_cloud_metadata_target(&upstream_cfg.host)
-                || (strict_no_lan && is_lan_or_local_host(&upstream_cfg.host))
-            {
-                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                write_http_error(
-                    &mut client,
-                    403,
-                    "Forbidden",
-                    "Upstream proxy cannot target cloud metadata",
-                )
-                .await?;
-                return Ok(());
-            }
-            let local_ports = state.bound_proxy_ports_snapshot();
-            let mut upstream = match connect_via_upstream_ports(
-                &upstream_cfg,
-                &host,
-                port,
-                &state.doh,
-                &local_ports,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(_) => {
-                    write_http_error(
-                        &mut client,
-                        502,
-                        "Bad Gateway",
-                        "Upstream proxy connection failed",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-
-            write_with_handshake_timeout(
-                &mut client,
-                b"HTTP/1.1 200 Connection Established\r\n\r\n",
-                false,
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, true).await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
-            }
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-    }
+    let circuit_watch = conn.circuit_watch.as_mut().map(|(rx, epoch)| (rx, *epoch));
+    relay_until_mode_change(
+        &mut client,
+        &mut conn.stream,
+        &state.bytes_proxied,
+        &mut conn.mode_rx,
+        conn.initial_mode_epoch,
+        circuit_watch,
+        conn.flush_upstream_per_chunk,
+    )
+    .await
 }
 
 async fn handle_plain_http(
@@ -1016,30 +1045,17 @@ async fn handle_plain_http(
             return Ok(());
         }
     };
-    if is_cloud_metadata_target(&parsed.host)
-        || (strict_no_lan && is_lan_or_local_host(&parsed.host))
-    {
-        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            "Cloud metadata target blocked",
-        )
-        .await?;
+    let Some(local_ports) = validate_proxy_target_policy(
+        &mut client,
+        &state,
+        &parsed.host,
+        parsed.port,
+        strict_no_lan,
+    )
+    .await?
+    else {
         return Ok(());
-    }
-    let local_ports = state.bound_proxy_ports_snapshot();
-    if is_self_loop_target_ports(&parsed.host, parsed.port, &local_ports) {
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            "Self-referential proxy loop blocked",
-        )
-        .await?;
-        return Ok(());
-    }
+    };
 
     if validate_forwarded_headers(version, header_lines).is_err() {
         write_http_error(
@@ -1061,330 +1077,108 @@ async fn handle_plain_http(
         header_lines,
     );
 
-    let mut mode_rx = state.subscribe_mode_epoch();
-    let initial_mode_epoch = *mode_rx.borrow();
-    let mode = state.current_mode();
-    let cfg = state.current_config();
+    let Some(mut conn) = connect_upstream_for_mode(
+        &mut client,
+        &state,
+        &parsed.host,
+        parsed.port,
+        &local_ports,
+        strict_no_lan,
+        first_party.as_deref(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
 
-    if mode != TunnelMode::Tor && is_onion_host(&parsed.host) {
-        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(
-            &mut client,
-            403,
-            "Forbidden",
-            ".onion hidden services are only permitted in Tor mode (clearnet DNS leak blocked)",
+    if conn.mode == TunnelMode::FastDpi {
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            write_initial_http_request(
+                &mut conn.stream,
+                outgoing_req.as_bytes(),
+                conn.cfg.dpi_split_sni,
+                conn.cfg.dpi_chunk_size,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "proxy handshake write timeout",
+            )
+        })??;
+    } else {
+        write_with_handshake_timeout(
+            &mut conn.stream,
+            outgoing_req.as_bytes(),
+            conn.flush_initial_write && leftover.is_empty(),
         )
         .await?;
-        return Ok(());
     }
+    if !leftover.is_empty() {
+        write_with_handshake_timeout(&mut conn.stream, &leftover, conn.flush_initial_write).await?;
+    }
+    state.bytes_proxied.fetch_add(
+        (outgoing_req.len() + leftover.len()) as u64,
+        Ordering::Relaxed,
+    );
 
-    match mode {
-        TunnelMode::Off => {
-            let mut upstream = match connect_direct(
-                &parsed.host,
-                parsed.port,
-                &local_ports,
-                strict_no_lan,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), false).await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-            }
-            state.bytes_proxied.fetch_add(
-                (outgoing_req.len() + leftover.len()) as u64,
-                Ordering::Relaxed,
-            );
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::Doh => {
-            let mut upstream = match connect_doh_or_direct(
-                &parsed.host,
-                parsed.port,
-                &local_ports,
-                &state.doh,
-                true,
-                strict_no_lan,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_tunnel_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), false).await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-            }
-            state.bytes_proxied.fetch_add(
-                (outgoing_req.len() + leftover.len()) as u64,
-                Ordering::Relaxed,
-            );
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::FastDpi => {
-            let mut upstream = match connect_doh_or_direct(
-                &parsed.host,
-                parsed.port,
-                &local_ports,
-                &state.doh,
-                state.doh.is_enabled(),
-                strict_no_lan,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    write_tunnel_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            tokio::time::timeout(
-                HANDSHAKE_TIMEOUT,
-                write_initial_http_request(
-                    &mut upstream,
-                    outgoing_req.as_bytes(),
-                    cfg.dpi_split_sni,
-                    cfg.dpi_chunk_size,
-                ),
-            )
-            .await
-            .map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "proxy handshake write timeout",
-                )
-            })??;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
-            }
-            state.bytes_proxied.fetch_add(
-                (outgoing_req.len() + leftover.len()) as u64,
-                Ordering::Relaxed,
-            );
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-        TunnelMode::Tor => {
-            let mut circuit_rx = state.tor.subscribe_circuit_epoch();
-            let initial_circuit_epoch = *circuit_rx.borrow();
-            let mut tor_stream = match state
-                .tor
-                .connect_with_first_party(
-                    &parsed.host,
-                    parsed.port,
-                    cfg.block_lan_in_tor || strict_no_lan,
-                    first_party.as_deref(),
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(TorConnectError::BlockedTarget(msg)) => {
-                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                    let err_body = if msg.contains(".onion") {
-                        msg.as_str()
-                    } else {
-                        "Target blocked by Tor LAN/SSRF protection"
-                    };
-                    write_http_error(&mut client, 403, "Forbidden", err_body).await?;
-                    return Ok(());
-                }
-                Err(TorConnectError::NotReady(_)) => {
-                    write_http_error(
-                        &mut client,
-                        503,
-                        "Service Unavailable",
-                        "Tor is unavailable or still bootstrapping (fail-closed)",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                Err(TorConnectError::ConnectFailed(_)) => {
-                    write_http_error(
-                        &mut client,
-                        502,
-                        "Bad Gateway",
-                        "Tor exit stream connection failed",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(
-                &mut tor_stream,
-                outgoing_req.as_bytes(),
-                leftover.is_empty(),
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut tor_stream, &leftover, true).await?;
-            }
-            state.bytes_proxied.fetch_add(
-                (outgoing_req.len() + leftover.len()) as u64,
-                Ordering::Relaxed,
-            );
-            relay_until_mode_change(
-                &mut client,
-                &mut tor_stream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                Some((&mut circuit_rx, initial_circuit_epoch)),
-                true,
-            )
-            .await
-        }
-        TunnelMode::Proxy => {
-            let Ok(upstream_cfg) = parse_upstream_proxy_url(&cfg.custom_proxy_url) else {
-                write_http_error(
-                    &mut client,
-                    503,
-                    "Service Unavailable",
-                    "Custom upstream proxy URL is not configured (fail-closed)",
-                )
-                .await?;
-                return Ok(());
-            };
-            if is_cloud_metadata_target(&upstream_cfg.host)
-                || (strict_no_lan && is_lan_or_local_host(&upstream_cfg.host))
-            {
-                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                write_http_error(
-                    &mut client,
-                    403,
-                    "Forbidden",
-                    "Upstream proxy cannot target cloud metadata",
-                )
-                .await?;
-                return Ok(());
-            }
-            let local_ports = state.bound_proxy_ports_snapshot();
-            let mut upstream = match connect_via_upstream_ports(
-                &upstream_cfg,
-                &parsed.host,
-                parsed.port,
-                &state.doh,
-                &local_ports,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(_) => {
-                    write_http_error(
-                        &mut client,
-                        502,
-                        "Bad Gateway",
-                        "Upstream proxy connection failed",
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            write_with_handshake_timeout(
-                &mut upstream,
-                outgoing_req.as_bytes(),
-                leftover.is_empty(),
-            )
-            .await?;
-            if !leftover.is_empty() {
-                write_with_handshake_timeout(&mut upstream, &leftover, true).await?;
-            }
-            state.bytes_proxied.fetch_add(
-                (outgoing_req.len() + leftover.len()) as u64,
-                Ordering::Relaxed,
-            );
-            relay_until_mode_change(
-                &mut client,
-                &mut upstream,
-                &state.bytes_proxied,
-                &mut mode_rx,
-                initial_mode_epoch,
-                None,
-                false,
-            )
-            .await
-        }
-    }
+    let circuit_watch = conn.circuit_watch.as_mut().map(|(rx, epoch)| (rx, *epoch));
+    relay_until_mode_change(
+        &mut client,
+        &mut conn.stream,
+        &state.bytes_proxied,
+        &mut conn.mode_rx,
+        conn.initial_mode_epoch,
+        circuit_watch,
+        conn.flush_upstream_per_chunk,
+    )
+    .await
 }
 
 #[cfg(target_os = "windows")]
 mod win_sock_exclusive {
-    use std::net::TcpListener;
+    use std::net::{Ipv4Addr, TcpListener};
     use std::os::windows::io::{FromRawSocket, RawSocket};
 
-    const AF_INET: i32 = 2;
-    const SOCK_STREAM: i32 = 1;
-    const IPPROTO_TCP: i32 = 6;
-    const SOL_SOCKET: i32 = 0xffff;
-    const SO_EXCLUSIVEADDRUSE: i32 = -5;
-    const SOMAXCONN: i32 = 128;
-    const INVALID_SOCKET: usize = usize::MAX;
-    const SOCKET_ERROR: i32 = -1;
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, listen, setsockopt, socket, WSAGetLastError, WSAStartup, AF_INET,
+        INVALID_SOCKET, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, SOCKADDR, SOCKADDR_IN, SOCKET,
+        SOCKET_ERROR, SOCK_STREAM, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSADATA,
+    };
 
-    #[repr(C)]
-    struct WsaData {
-        _buf: [u64; 64],
+    const LISTEN_BACKLOG: i32 = 128;
+
+    /// RAII guard ensuring a raw Winsock `SOCKET` is closed if setup fails before
+    /// ownership is transferred to `std::net::TcpListener`.
+    struct SocketGuard(SOCKET);
+
+    impl SocketGuard {
+        fn into_raw(self) -> SOCKET {
+            let sock = self.0;
+            std::mem::forget(self);
+            sock
+        }
     }
 
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_family: u16,
-        sin_port: u16,
-        sin_addr: [u8; 4],
-        sin_zero: [u8; 8],
+    impl Drop for SocketGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid, exclusively owned Winsock socket handle that was
+            // not transferred to `TcpListener::from_raw_socket`.
+            unsafe {
+                closesocket(self.0);
+            }
+        }
     }
 
-    #[link(name = "ws2_32")]
-    extern "system" {
-        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
-        fn socket(af: i32, kind: i32, protocol: i32) -> usize;
-        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
-        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
-        fn listen(s: usize, backlog: i32) -> i32;
-        fn closesocket(s: usize) -> i32;
-        fn WSAGetLastError() -> i32;
-    }
-
-    pub(super) fn ensure_winsock_init() -> std::io::Result<()> {
+    fn ensure_winsock_init() -> std::io::Result<()> {
         static INIT: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
-        let res = INIT.get_or_init(|| unsafe {
-            let mut data = WsaData { _buf: [0u64; 64] };
-            let rc = WSAStartup(0x0202, &mut data);
+        let res = INIT.get_or_init(|| {
+            let mut data = WSADATA::default();
+            // SAFETY: `WSAStartup` initializes Winsock 2.2 and writes version details into
+            // the valid stack-allocated `WSADATA` out-parameter.
+            let rc = unsafe { WSAStartup(0x0202, &mut data) };
             if rc == 0 {
                 Ok(())
             } else {
@@ -1401,157 +1195,75 @@ mod win_sock_exclusive {
     /// so no unprivileged local process can hijack or co-bind the loopback proxy port.
     pub(super) fn bind_exclusive_loopback(port: u16) -> std::io::Result<TcpListener> {
         ensure_winsock_init()?;
-        unsafe {
-            let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if sock == INVALID_SOCKET {
-                return Err(std::io::Error::from_raw_os_error(WSAGetLastError()));
-            }
-            let exclusive: i32 = 1;
-            if setsockopt(
-                sock,
+
+        // SAFETY: Winsock 2.2 has been initialized above and all arguments are valid Winsock
+        // constants; failures are checked immediately against `INVALID_SOCKET`.
+        let raw_sock = unsafe { socket(i32::from(AF_INET), SOCK_STREAM, IPPROTO_TCP) };
+        if raw_sock == INVALID_SOCKET {
+            // SAFETY: `WSAGetLastError` reads the thread-local error code after a failed Winsock call.
+            return Err(std::io::Error::from_raw_os_error(unsafe {
+                WSAGetLastError()
+            }));
+        }
+        let guard = SocketGuard(raw_sock);
+
+        let exclusive: i32 = 1;
+        // SAFETY: `guard.0` is a live Winsock socket and `&exclusive` points to a valid `i32`
+        // whose exact byte length is passed as `optlen` for `SO_EXCLUSIVEADDRUSE`.
+        if unsafe {
+            setsockopt(
+                guard.0,
                 SOL_SOCKET,
                 SO_EXCLUSIVEADDRUSE,
                 (&exclusive as *const i32).cast::<u8>(),
                 std::mem::size_of::<i32>() as i32,
-            ) == SOCKET_ERROR
-            {
-                let err = WSAGetLastError();
-                closesocket(sock);
-                return Err(std::io::Error::from_raw_os_error(err));
-            }
-            let addr = SockAddrIn {
-                sin_family: AF_INET as u16,
-                sin_port: port.to_be(),
-                sin_addr: [127, 0, 0, 1],
-                sin_zero: [0; 8],
-            };
-            if bind(
-                sock,
-                &addr as *const SockAddrIn,
-                std::mem::size_of::<SockAddrIn>() as i32,
-            ) == SOCKET_ERROR
-            {
-                let err = WSAGetLastError();
-                closesocket(sock);
-                return Err(std::io::Error::from_raw_os_error(err));
-            }
-            if listen(sock, SOMAXCONN) == SOCKET_ERROR {
-                let err = WSAGetLastError();
-                closesocket(sock);
-                return Err(std::io::Error::from_raw_os_error(err));
-            }
-            Ok(TcpListener::from_raw_socket(sock as RawSocket))
+            )
+        } == SOCKET_ERROR
+        {
+            // SAFETY: `WSAGetLastError` reads the thread-local error code from the failed `setsockopt`.
+            return Err(std::io::Error::from_raw_os_error(unsafe {
+                WSAGetLastError()
+            }));
         }
-    }
-}
 
-#[cfg(target_os = "windows")]
-mod win_dns {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-    const AF_UNSPEC: i32 = 0;
-    const AF_INET: i32 = 2;
-    const AF_INET6: i32 = 23;
-    const SOCK_STREAM: i32 = 1;
-    const IPPROTO_TCP: i32 = 6;
-
-    #[repr(C)]
-    struct SockAddrIn {
-        sin_family: u16,
-        sin_port: u16,
-        sin_addr: [u8; 4],
-        sin_zero: [u8; 8],
-    }
-
-    #[repr(C)]
-    struct SockAddrIn6 {
-        sin6_family: u16,
-        sin6_port: u16,
-        sin6_flowinfo: u32,
-        sin6_addr: [u8; 16],
-        sin6_scope_id: u32,
-    }
-
-    #[repr(C)]
-    struct AddrInfoW {
-        ai_flags: i32,
-        ai_family: i32,
-        ai_socktype: i32,
-        ai_protocol: i32,
-        ai_addrlen: usize,
-        ai_canonname: *mut u16,
-        ai_addr: *const u8,
-        ai_next: *mut AddrInfoW,
-    }
-
-    #[link(name = "ws2_32")]
-    extern "system" {
-        fn GetAddrInfoW(
-            p_node_name: *const u16,
-            p_service_name: *const u16,
-            p_hints: *const AddrInfoW,
-            pp_result: *mut *mut AddrInfoW,
-        ) -> i32;
-        fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
-    }
-
-    pub(super) fn resolve_ipv4_first_ips(host: &str) -> std::io::Result<Vec<IpAddr>> {
-        super::win_sock_exclusive::ensure_winsock_init()?;
-        let mut wide_host: Vec<u16> = host.encode_utf16().collect();
-        wide_host.push(0);
-
-        let hints = AddrInfoW {
-            ai_flags: 0,
-            ai_family: AF_UNSPEC,
-            ai_socktype: SOCK_STREAM,
-            ai_protocol: IPPROTO_TCP,
-            ai_addrlen: 0,
-            ai_canonname: std::ptr::null_mut(),
-            ai_addr: std::ptr::null(),
-            ai_next: std::ptr::null_mut(),
+        let addr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: port.to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets()),
+                },
+            },
+            sin_zero: [0; 8],
         };
-
-        let mut res: *mut AddrInfoW = std::ptr::null_mut();
-        let rc = unsafe { GetAddrInfoW(wide_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
-        if rc != 0 {
-            return Err(std::io::Error::other(format!(
-                "GetAddrInfoW(AF_UNSPEC) failed with Winsock error {rc}"
-            )));
+        // SAFETY: `SOCKADDR_IN` is ABI-compatible with `SOCKADDR` for `AF_INET`, valid for the
+        // duration of `bind`, and its exact byte length is passed as `namelen`.
+        if unsafe {
+            bind(
+                guard.0,
+                (&addr as *const SOCKADDR_IN).cast::<SOCKADDR>(),
+                std::mem::size_of::<SOCKADDR_IN>() as i32,
+            )
+        } == SOCKET_ERROR
+        {
+            // SAFETY: `WSAGetLastError` reads the thread-local error code from the failed `bind`.
+            return Err(std::io::Error::from_raw_os_error(unsafe {
+                WSAGetLastError()
+            }));
         }
 
-        let mut v4_ips = Vec::new();
-        let mut v6_ips = Vec::new();
-        unsafe {
-            let mut cur = res;
-            while !cur.is_null() {
-                let info = &*cur;
-                if info.ai_family == AF_INET
-                    && !info.ai_addr.is_null()
-                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn>()
-                {
-                    let sa = std::ptr::read_unaligned(info.ai_addr.cast::<SockAddrIn>());
-                    let ip = IpAddr::V4(Ipv4Addr::from(sa.sin_addr));
-                    if !v4_ips.contains(&ip) {
-                        v4_ips.push(ip);
-                    }
-                } else if info.ai_family == AF_INET6
-                    && !info.ai_addr.is_null()
-                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn6>()
-                {
-                    let sa6 = std::ptr::read_unaligned(info.ai_addr.cast::<SockAddrIn6>());
-                    let ip = IpAddr::V6(Ipv6Addr::from(sa6.sin6_addr));
-                    if !v6_ips.contains(&ip) {
-                        v6_ips.push(ip);
-                    }
-                }
-                cur = info.ai_next;
-            }
-            if !res.is_null() {
-                FreeAddrInfoW(res);
-            }
+        // SAFETY: `guard.0` is a valid, bound TCP socket.
+        if unsafe { listen(guard.0, LISTEN_BACKLOG) } == SOCKET_ERROR {
+            // SAFETY: `WSAGetLastError` reads the thread-local error code from the failed `listen`.
+            return Err(std::io::Error::from_raw_os_error(unsafe {
+                WSAGetLastError()
+            }));
         }
-        v4_ips.extend(v6_ips);
-        Ok(v4_ips)
+
+        let owned_sock = guard.into_raw();
+        // SAFETY: `owned_sock` is a valid, bound, listening Winsock TCP socket whose exclusive
+        // ownership is transferred to `std::net::TcpListener` (`guard` was forgotten via `into_raw`).
+        Ok(unsafe { TcpListener::from_raw_socket(owned_sock as RawSocket) })
     }
 }
 
@@ -1565,27 +1277,6 @@ pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::R
     }
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Ok(vec![ip]);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let host_owned = trimmed.to_string();
-        match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio::task::spawn_blocking(move || win_dns::resolve_ipv4_first_ips(&host_owned)),
-        )
-        .await
-        {
-            Ok(Ok(Ok(ips))) if !ips.is_empty() => return Ok(ips),
-            Err(_) => {
-                // Do not spawn a second blocking DNS thread after `win_dns` timed out.
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "DNS lookup timeout",
-                ));
-            }
-            Ok(_) => {}
-        }
     }
 
     let addrs = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((trimmed, port)))
@@ -1793,25 +1484,12 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 struct RelayCopyConfig<'a> {
     bytes_counter: &'a AtomicU64,
     epoch: std::time::Instant,
-    last_activity_ms: &'a Arc<AtomicU64>,
-    idle_timeout: Duration,
+    last_activity_us: &'a AtomicU64,
     shutdown_timeout: Duration,
     flush_per_chunk: bool,
 }
 
-async fn copy_half_with_idle<R, W>(
-    reader: &mut R,
-    writer: &mut W,
-    cfg: RelayCopyConfig<'_>,
-) -> std::io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    copy_half_with_idle_with_shutdown_timeout(reader, writer, cfg).await
-}
-
-async fn copy_half_with_idle_with_shutdown_timeout<R, W>(
+async fn copy_half_with_shutdown_timeout<R, W>(
     reader: &mut R,
     writer: &mut W,
     cfg: RelayCopyConfig<'_>,
@@ -1823,80 +1501,25 @@ where
     let RelayCopyConfig {
         bytes_counter,
         epoch,
-        last_activity_ms,
-        idle_timeout,
+        last_activity_us,
         shutdown_timeout,
         flush_per_chunk,
     } = cfg;
     let mut buf = Box::new([0u8; RELAY_BUF_SIZE]);
-    let watchdog_period = idle_timeout
-        .min(RELAY_WATCHDOG_INTERVAL)
-        .max(Duration::from_millis(10));
-    let start = tokio::time::Instant::now() + watchdog_period;
-    let mut watchdog = tokio::time::interval_at(start, watchdog_period);
-    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
-        let n = loop {
-            tokio::select! {
-                biased;
-                read_res = reader.read(&mut buf[..]) => {
-                    match read_res {
-                        Ok(0) => {
-                            let _ = tokio::time::timeout(shutdown_timeout, writer.shutdown()).await;
-                            return Ok(());
-                        }
-                        Ok(n) => {
-                            last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
-                            break n;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                _ = watchdog.tick() => {
-                    let now_ms = epoch.elapsed().as_millis() as u64;
-                    let last_ms = last_activity_ms.load(Ordering::Acquire);
-                    if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= idle_timeout {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "proxy relay idle timeout",
-                        ));
-                    }
-                }
-            }
-        };
-
-        let write_fut = async {
-            writer.write_all(&buf[..n]).await?;
-            if flush_per_chunk {
-                // Flushing ensures buffered streams like Arti Tor DataStream transmit cells immediately.
-                writer.flush().await?;
-            }
-            Ok::<(), std::io::Error>(())
-        };
-        tokio::pin!(write_fut);
-
-        loop {
-            tokio::select! {
-                biased;
-                write_res = &mut write_fut => {
-                    write_res?;
-                    break;
-                }
-                _ = watchdog.tick() => {
-                    let now_ms = epoch.elapsed().as_millis() as u64;
-                    let last_ms = last_activity_ms.load(Ordering::Acquire);
-                    if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= idle_timeout {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "proxy relay write timeout",
-                        ));
-                    }
-                }
-            }
+        let n = reader.read(&mut buf[..]).await?;
+        if n == 0 {
+            let _ = tokio::time::timeout(shutdown_timeout, writer.shutdown()).await;
+            return Ok(());
         }
-
-        last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
+        last_activity_us.store(epoch.elapsed().as_micros() as u64, Ordering::Release);
+        writer.write_all(&buf[..n]).await?;
+        if flush_per_chunk {
+            // Flushing ensures buffered streams like Arti Tor DataStream transmit cells immediately.
+            writer.flush().await?;
+        }
+        last_activity_us.store(epoch.elapsed().as_micros() as u64, Ordering::Release);
         bytes_counter.fetch_add(n as u64, Ordering::Relaxed);
     }
 }
@@ -1952,8 +1575,9 @@ where
     .await
 }
 
-/// Relays bytes bidirectionally using a single shared `Arc<AtomicU64>` last-activity
-/// timestamp across both halves so active asymmetric downloads/uploads never time out.
+/// Relays bytes bidirectionally using a single shared idle-deadline `tokio::time::timeout`
+/// across both halves so active asymmetric streams never time out and idle keep-alive sockets
+/// incur zero periodic wakeups.
 pub async fn relay_bidirectional_with_timeout<A, B>(
     client: &mut A,
     upstream: &mut B,
@@ -1980,35 +1604,55 @@ where
     B: AsyncRead + AsyncWrite + Unpin,
 {
     let epoch = std::time::Instant::now();
-    let last_activity_ms = Arc::new(AtomicU64::new(0));
+    let last_activity_us = AtomicU64::new(0);
     let (mut c_read, mut c_write) = tokio::io::split(client);
     let (mut u_read, mut u_write) = tokio::io::split(upstream);
-    let res = tokio::try_join!(
-        copy_half_with_idle(
-            &mut c_read,
-            &mut u_write,
-            RelayCopyConfig {
-                bytes_counter,
-                epoch,
-                last_activity_ms: &last_activity_ms,
-                idle_timeout,
-                shutdown_timeout: SHUTDOWN_TIMEOUT,
-                flush_per_chunk: flush_upstream_per_chunk,
-            },
-        ),
-        copy_half_with_idle(
-            &mut u_read,
-            &mut c_write,
-            RelayCopyConfig {
-                bytes_counter,
-                epoch,
-                last_activity_ms: &last_activity_ms,
-                idle_timeout,
-                shutdown_timeout: SHUTDOWN_TIMEOUT,
-                flush_per_chunk: flush_client_per_chunk,
-            },
-        ),
-    );
+
+    let relay_fut = async {
+        tokio::try_join!(
+            copy_half_with_shutdown_timeout(
+                &mut c_read,
+                &mut u_write,
+                RelayCopyConfig {
+                    bytes_counter,
+                    epoch,
+                    last_activity_us: &last_activity_us,
+                    shutdown_timeout: SHUTDOWN_TIMEOUT,
+                    flush_per_chunk: flush_upstream_per_chunk,
+                },
+            ),
+            copy_half_with_shutdown_timeout(
+                &mut u_read,
+                &mut c_write,
+                RelayCopyConfig {
+                    bytes_counter,
+                    epoch,
+                    last_activity_us: &last_activity_us,
+                    shutdown_timeout: SHUTDOWN_TIMEOUT,
+                    flush_per_chunk: flush_client_per_chunk,
+                },
+            ),
+        )
+    };
+    tokio::pin!(relay_fut);
+
+    let res = loop {
+        let now_us = epoch.elapsed().as_micros() as u64;
+        let last_us = last_activity_us.load(Ordering::Acquire);
+        let elapsed = Duration::from_micros(now_us.saturating_sub(last_us));
+        if elapsed >= idle_timeout {
+            break Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "proxy relay idle timeout",
+            ));
+        }
+        let remaining = idle_timeout - elapsed;
+        match tokio::time::timeout(remaining, &mut relay_fut).await {
+            Ok(join_res) => break join_res,
+            Err(_) => continue,
+        }
+    };
+
     match res {
         Ok(_) => Ok(()),
         Err(e) => {
@@ -2672,15 +2316,14 @@ mod tests {
         let mut writer = StalledShutdownWriter;
         let bytes_counter = AtomicU64::new(0);
         let epoch = std::time::Instant::now();
-        let last_activity_ms = Arc::new(AtomicU64::new(0));
-        let res = copy_half_with_idle_with_shutdown_timeout(
+        let last_activity_us = AtomicU64::new(0);
+        let res = copy_half_with_shutdown_timeout(
             &mut reader,
             &mut writer,
             RelayCopyConfig {
                 bytes_counter: &bytes_counter,
                 epoch,
-                last_activity_ms: &last_activity_ms,
-                idle_timeout: Duration::from_secs(30),
+                last_activity_us: &last_activity_us,
                 shutdown_timeout: Duration::from_millis(20),
                 flush_per_chunk: false,
             },
@@ -2711,7 +2354,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copy_half_with_idle_relays_bulk_64k_chunks_with_optional_flush() {
+    async fn copy_half_relays_bulk_16k_chunks_with_optional_flush() {
         use std::pin::Pin;
         use std::sync::atomic::AtomicUsize;
         use std::task::{Context, Poll};
@@ -2754,15 +2397,14 @@ mod tests {
             flush_count: Arc::clone(&flushes_no),
         };
         let bytes_no = AtomicU64::new(0);
-        let last_no = Arc::new(AtomicU64::new(0));
-        copy_half_with_idle(
+        let last_no = AtomicU64::new(0);
+        copy_half_with_shutdown_timeout(
             &mut reader_no,
             &mut writer_no,
             RelayCopyConfig {
                 bytes_counter: &bytes_no,
                 epoch: std::time::Instant::now(),
-                last_activity_ms: &last_no,
-                idle_timeout: Duration::from_secs(10),
+                last_activity_us: &last_no,
                 shutdown_timeout: SHUTDOWN_TIMEOUT,
                 flush_per_chunk: false,
             },
@@ -2773,7 +2415,7 @@ mod tests {
         assert_eq!(bytes_no.load(Ordering::Relaxed) as usize, payload.len());
         assert_eq!(flushes_no.load(Ordering::Relaxed), 0);
 
-        // 2. Arti DataStream mode (flush_per_chunk = true): flushes once per 64 KiB chunk (5 chunks)
+        // 2. Arti DataStream mode (flush_per_chunk = true): flushes once per 16 KiB chunk (17 chunks)
         let flushes_yes = Arc::new(AtomicUsize::new(0));
         let mut reader_yes = std::io::Cursor::new(payload.clone());
         let mut writer_yes = CountingWriter {
@@ -2781,15 +2423,14 @@ mod tests {
             flush_count: Arc::clone(&flushes_yes),
         };
         let bytes_yes = AtomicU64::new(0);
-        let last_yes = Arc::new(AtomicU64::new(0));
-        copy_half_with_idle(
+        let last_yes = AtomicU64::new(0);
+        copy_half_with_shutdown_timeout(
             &mut reader_yes,
             &mut writer_yes,
             RelayCopyConfig {
                 bytes_counter: &bytes_yes,
                 epoch: std::time::Instant::now(),
-                last_activity_ms: &last_yes,
-                idle_timeout: Duration::from_secs(10),
+                last_activity_us: &last_yes,
                 shutdown_timeout: SHUTDOWN_TIMEOUT,
                 flush_per_chunk: true,
             },
@@ -2797,6 +2438,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(writer_yes.written.len(), payload.len());
-        assert_eq!(flushes_yes.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            flushes_yes.load(Ordering::Relaxed),
+            payload.len().div_ceil(RELAY_BUF_SIZE)
+        );
+        assert_eq!(RELAY_BUF_SIZE, 16 * 1024);
     }
 }

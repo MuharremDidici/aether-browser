@@ -6,13 +6,15 @@ license.workspace = true
 
 [dependencies]
 aether-core = { path = "../aether-core" }
-aes-gcm = { version = "0.10", features = ["zeroize"] }
-base64 = { workspace = true }
-rand = "0.8"
-scrypt = "0.11"
-sha2 = { workspace = true }
+aes-gcm.workspace = true
+base64.workspace = true
+hmac.workspace = true
+rand.workspace = true
+scrypt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
