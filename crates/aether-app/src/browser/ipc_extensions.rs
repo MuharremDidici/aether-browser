@@ -671,15 +671,50 @@ impl BrowserEngine {
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "extensions:list" => {
-                let mut manifest = self.runtime.get_extensions();
-                let mut warmed_any = false;
-                for ext in &mut manifest.extensions {
-                    if ensure_extension_icon_warmed(ext) {
-                        warmed_any = true;
-                    }
-                }
-                if warmed_any {
-                    let _ = self.runtime.set_extensions(manifest.clone());
+                let manifest = self.runtime.get_extensions();
+                let to_warm: Vec<String> = {
+                    use std::collections::HashSet;
+                    use std::sync::{Mutex, OnceLock};
+                    static WARMED_EXT_IDS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+                    let cache = WARMED_EXT_IDS.get_or_init(|| Mutex::new(HashSet::new()));
+                    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    manifest
+                        .extensions
+                        .iter()
+                        .filter(|ext| !ext.install_path.trim().is_empty())
+                        .filter(|ext| guard.insert(ext.id.clone()))
+                        .map(|ext| ext.id.clone())
+                        .collect()
+                };
+                if !to_warm.is_empty() {
+                    let ext_store = self.runtime.extensions_store_handle();
+                    let proxy = self.proxy.clone();
+                    let window_id = self.window_id;
+                    webview2_hooks::capture::spawn_bg_task(move || {
+                        let mut updated = ext_store.get_extensions();
+                        let mut warmed_any = false;
+                        for ext in &mut updated.extensions {
+                            if to_warm.iter().any(|id| id == &ext.id)
+                                && ensure_extension_icon_warmed(ext)
+                            {
+                                warmed_any = true;
+                            }
+                        }
+                        if warmed_any {
+                            if let Err(err) = ext_store.set_extensions(updated.clone()) {
+                                eprintln!(
+                                    "[aether-extensions] Failed persisting warmed icons: {err}"
+                                );
+                            }
+                            if let Some(wid) = window_id {
+                                let _ = proxy.send_event(UserEvent::EmitEvent {
+                                    window_id: wid,
+                                    channel: "event:extensions-updated".to_string(),
+                                    payload: json!(updated),
+                                });
+                            }
+                        }
+                    });
                 }
                 Ok(json!(manifest))
             }

@@ -58,6 +58,8 @@ const SwitcherCardThumbnail: React.FC<{
       <img
         src={thumbnailUrl}
         alt={title}
+        loading="lazy"
+        decoding="async"
         className="w-full h-full object-cover object-top"
         onError={() => setFailed(true)}
       />
@@ -378,7 +380,7 @@ export const VisualTabSwitcher: React.FC = () => {
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/45"
+      className="fixed inset-0 z-modal flex items-center justify-center p-6 bg-black/45"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setVisualSwitcherOpen(false);
       }}
@@ -390,7 +392,7 @@ export const VisualTabSwitcher: React.FC = () => {
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-[18px] bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
+        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-r-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-b border-chrome shrink-0">

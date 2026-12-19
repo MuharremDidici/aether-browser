@@ -354,7 +354,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
         <form
           noValidate
           onSubmit={handleAddDial}
-          className="p-3.5 rounded-[12px] bg-chrome-surface border border-chrome-strong space-y-3"
+          className="p-3.5 rounded-r-lg bg-chrome-surface border border-chrome-strong space-y-3"
         >
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <input
@@ -371,7 +371,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             />
             <input
               required
-              aria-label="URL"
+              aria-label={t('common.urlLabel')}
               value={newUrl}
               onChange={(e) => {
                 setNewUrl(e.target.value);
@@ -431,7 +431,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
         <form
           noValidate
           onSubmit={handleSaveEditDial}
-          className="p-3.5 rounded-[12px] bg-chrome-surface border border-chrome-strong space-y-3"
+          className="p-3.5 rounded-r-lg bg-chrome-surface border border-chrome-strong space-y-3"
         >
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <span className="text-[11px] font-semibold text-accent px-1 shrink-0 whitespace-nowrap">
@@ -451,7 +451,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             />
             <input
               required
-              aria-label="URL"
+              aria-label={t('common.urlLabel')}
               value={editUrl}
               onChange={(e) => {
                 setEditUrl(e.target.value);
@@ -533,7 +533,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               key={dial.id}
               data-dial-id={dial.id}
               onPointerDown={(e) => startPointerDrag(e, dial)}
-              className={`group relative rounded-[14px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] select-none transition-[background-color,transform,opacity] duration-150 ${
+              className={`group relative rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] select-none transition-[background-color,transform,opacity] duration-150 ${
                 menuOpen ? 'z-40' : ''
               } ${
                 dragOverDialId === dial.id && draggedDialId !== dial.id
@@ -548,9 +548,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   setOpenMenuId(null);
                   onOpenUrl(dial.url);
                 }}
-                className="w-full flex items-center gap-3 p-3 rounded-[14px] cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                className="w-full flex items-center gap-3 p-3 rounded-r-lg cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
-                <div className="flex items-center justify-center w-10 h-10 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] shrink-0">
+                <div className="flex items-center justify-center w-10 h-10 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] shrink-0">
                   {showFavicon && faviconSrc ? (
                     <img
                       src={faviconSrc}
@@ -598,7 +598,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   e.stopPropagation();
                   setOpenMenuId((prev) => (prev === dial.id ? null : dial.id));
                 }}
-                className={`absolute top-2 right-2 w-6 h-6 rounded-[6px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-opacity hover:text-accent ${
+                className={`absolute top-2 right-2 w-6 h-6 rounded-[6px] bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-opacity hover:text-accent ${
                   menuOpen
                     ? 'opacity-100 text-accent'
                     : 'opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
@@ -612,7 +612,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   role="menu"
                   data-dial-menu="true"
                   onClick={(e) => e.stopPropagation()}
-                  className="surface-popover aether-pop-in absolute top-9 right-2 z-30 w-36 rounded-[10px] bg-chrome-elevated border border-chrome-strong py-1 text-[11.5px]"
+                  className="surface-popover aether-pop-in absolute top-9 right-2 z-30 w-36 rounded-r-md bg-chrome-elevated border border-chrome-strong py-1 text-[11.5px]"
                 >
                   <button
                     type="button"
@@ -671,9 +671,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#2563EB');
             setAddingDial((v) => !v);
           }}
-          className="group h-[64px] flex items-center gap-3 p-3 rounded-[14px] border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-left"
+          className="group h-[64px] flex items-center gap-3 p-3 rounded-r-lg border border-dashed border-[var(--aether-border-strong)] hover:border-accent text-chrome-muted hover:text-chrome transition-colors text-left"
         >
-          <div className="flex items-center justify-center w-10 h-10 rounded-[10px] bg-[var(--aether-tonal-surface-low)] group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
+          <div className="flex items-center justify-center w-10 h-10 rounded-r-md bg-[var(--aether-tonal-surface-low)] group-hover:bg-accent-soft group-hover:text-accent transition-colors shrink-0">
             <Plus className="w-4 h-4" />
           </div>
           <span className="text-[13px] font-medium truncate">

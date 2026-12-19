@@ -39,7 +39,7 @@ describe('Aether Spatial Studio Design Overhaul', () => {
     expect(typeof validateCustomWallpaperUrl).toBe('function');
   });
 
-  it('includes all spatial shell, zen 2.0, bento ntp, and switcher i18n keys across all 5 locales', () => {
+  it('includes all spatial shell, zen 2.0, bento ntp, and switcher i18n keys across all 8 locales', () => {
     const requiredKeys = [
       'shell.title',
       'shell.desc',
@@ -71,7 +71,7 @@ describe('Aether Spatial Studio Design Overhaul', () => {
       'switcher.filterPlaceholder',
       'switcher.noMatches',
     ];
-    const locales: LanguageCode[] = ['tr', 'en', 'de', 'fr', 'es'];
+    const locales: LanguageCode[] = ['tr', 'en', 'de', 'fr', 'es', 'ar', 'he', 'fa'];
     for (const loc of locales) {
       for (const key of requiredKeys) {
         expect(TRANSLATIONS[loc][key], `Missing ${loc}.${key}`).toBeTruthy();

@@ -293,7 +293,7 @@ export const ReadingListPanel: React.FC = () => {
       {/* Header */}
       <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-lowest)]/75 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+          <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
             <BookMarked className="w-3.5 h-3.5" />
           </div>
           <h2 className="text-[13px] font-bold truncate">{t('readingList.title')}</h2>
@@ -302,7 +302,7 @@ export const ReadingListPanel: React.FC = () => {
           type="button"
           disabled={!canSaveCurrent || saving}
           onClick={() => void handleSaveCurrent()}
-          className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11px] font-semibold transition-opacity shrink-0 disabled:opacity-45"
+          className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11px] font-semibold transition-opacity shrink-0 disabled:opacity-45"
         >
           <Plus className="w-3.5 h-3.5" />
           {t('readingList.saveCurrent')}
@@ -312,7 +312,7 @@ export const ReadingListPanel: React.FC = () => {
       <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5">
         {items.length > 0 && (
           <div className="space-y-2 shrink-0">
-            <div className="flex items-center gap-2 h-8 px-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]">
+            <div className="flex items-center gap-2 h-8 px-2.5 rounded-r-lg bg-tonal-tile border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]">
               <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
               <input
                 value={search}
@@ -333,7 +333,7 @@ export const ReadingListPanel: React.FC = () => {
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
               {(
                 [
                   { id: 'all', label: t('common.all'), count: counts.all },
@@ -361,7 +361,7 @@ export const ReadingListPanel: React.FC = () => {
 
         <div className="flex-1 overflow-y-auto space-y-2">
           {deletedUndo && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]">
               <span className="truncate text-chrome-secondary">{deletedUndo.title || deletedUndo.url}</span>
               <button
                 type="button"
@@ -378,7 +378,7 @@ export const ReadingListPanel: React.FC = () => {
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="p-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2"
+                  className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2"
                 >
                   <div className="h-3.5 w-3/4 rounded bg-[var(--aether-tonal-surface)]" />
                   <div className="h-3 w-1/2 rounded bg-[var(--aether-tonal-surface)]" />
@@ -387,7 +387,7 @@ export const ReadingListPanel: React.FC = () => {
             </div>
           ) : loadError && items.length === 0 ? (
             <div className="text-center py-10 px-4 space-y-3">
-              <div className="w-11 h-11 rounded-[16px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] flex items-center justify-center mx-auto text-[var(--aether-danger-fg)]">
+              <div className="w-11 h-11 rounded-r-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] flex items-center justify-center mx-auto text-[var(--aether-danger-fg)]">
                 <BookMarked className="w-5 h-5" />
               </div>
               <p className="text-[12px] text-[var(--aether-danger-fg)] leading-relaxed">
@@ -399,7 +399,7 @@ export const ReadingListPanel: React.FC = () => {
                   setLoading(true);
                   void load();
                 }}
-                className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome text-[11.5px] font-medium"
+                className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome text-[11.5px] font-medium"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 {t('common.retry')}
@@ -407,7 +407,7 @@ export const ReadingListPanel: React.FC = () => {
             </div>
           ) : items.length === 0 ? (
             <div className="text-center py-10 px-4 space-y-3">
-              <div className="w-11 h-11 rounded-[16px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
+              <div className="w-11 h-11 rounded-r-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
                 <BookMarked className="w-5 h-5" />
               </div>
               <p className="text-[12px] text-chrome-muted leading-relaxed">
@@ -418,7 +418,7 @@ export const ReadingListPanel: React.FC = () => {
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveCurrent()}
-                  className="inline-flex items-center gap-1.5 py-2 px-3.5 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold"
+                  className="inline-flex items-center gap-1.5 py-2 px-3.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   {t('readingList.saveCurrent')}
@@ -434,7 +434,7 @@ export const ReadingListPanel: React.FC = () => {
               {visibleItems.map((item) => (
                 <div
                   key={item.id}
-                  className={`group flex items-start gap-2.5 p-3 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:shadow-[var(--aether-shadow-bento)] transition-shadow ${
+                  className={`group flex items-start gap-2.5 p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:shadow-[var(--aether-shadow-bento)] transition-shadow ${
                     item.isRead ? 'opacity-65' : ''
                   }`}
                 >
@@ -535,7 +535,7 @@ export const ReadingListPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setVisibleCount((c) => c + READING_LIST_PAGE_SIZE)}
-                    className="py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[11.5px] font-medium"
+                    className="py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome text-[11.5px] font-medium"
                   >
                     {t('common.loadMore')} ({filteredItems.length - visibleItems.length})
                   </button>

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -12,22 +12,31 @@ import {
   Layers,
   Leaf,
   Music,
+  Pin,
+  PinOff,
+  Power,
+  Puzzle,
   Shield,
   Timer,
   User,
 } from 'lucide-react';
+import type { InstalledExtension } from '@shared/types';
 import {
+  ExtensionsContext,
+  useApi,
   useDownloads,
   useFocusTimer,
   useMetrics,
   useOverlayCore,
   useSettingsCore,
+  useTabsCore,
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { computeAggregateDownloadProgress } from '../../utils/downloads';
-import { formatCountdown } from '../../utils/format';
+import { formatCountdown, isSafeChromeImageSrc } from '../../utils/format';
 import { shouldReduceMotionForEco } from '../../utils/theme';
+import { AnchoredPopover } from '../AnchoredPopover';
 
 export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): React.ReactNode {
   if (icon === 'briefcase') return <Briefcase className={className} />;
@@ -161,8 +170,9 @@ export function renderProfileAvatar(
 
 export const TunnelStatusButton: React.FC<{
   className?: string;
+  size?: 'sm' | 'md';
   compactLabelBreakpoint?: 'lg' | '2xl' | 'never';
-}> = ({ className = '', compactLabelBreakpoint = 'lg' }) => {
+}> = ({ className = '', size = 'md', compactLabelBreakpoint = 'lg' }) => {
   const { tunnelStatus } = useTunnel();
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
@@ -220,7 +230,7 @@ export const TunnelStatusButton: React.FC<{
             ? 'border-[var(--aether-info-border)] bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] px-2.5'
             : isOpen
               ? 'border-transparent bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] px-2.5'
-              : 'border-transparent bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
+              : 'border-transparent bg-tonal-tile text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] px-2.5';
 
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
@@ -248,7 +258,7 @@ export const TunnelStatusButton: React.FC<{
       aria-expanded={isOpen}
       title={tooltip}
       onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
-      className={`app-no-drag inline-flex items-center gap-1.5 h-7 rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,opacity] duration-150 shrink-0 ${pillClasses} ${className}`}
+      className={`app-no-drag inline-flex items-center gap-1.5 ${size === 'sm' ? 'h-6' : 'h-7'} rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,opacity] duration-150 shrink-0 ${pillClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
       <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`} />
@@ -263,8 +273,9 @@ export const TunnelStatusButton: React.FC<{
 
 export const DownloadsBadgeButton: React.FC<{
   className?: string;
+  size?: 'sm' | 'md';
   hideWhenIdle?: boolean;
-}> = ({ className = '', hideWhenIdle = false }) => {
+}> = ({ className = '', size = 'md', hideWhenIdle = false }) => {
   const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
@@ -298,7 +309,7 @@ export const DownloadsBadgeButton: React.FC<{
         clearUnreadDownload();
         setActivePopover(isOpen ? 'none' : 'downloads');
       }}
-      className={`app-no-drag btn-ghost relative h-8 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${hasActive ? 'px-1.5 gap-1' : 'w-8'} ${
+      className={`app-no-drag btn-ghost relative ${size === 'sm' ? 'h-6' : 'h-8'} rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${hasActive ? 'px-1.5 gap-1' : size === 'sm' ? 'w-6' : 'w-8'} ${
         isOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'text-chrome-secondary hover:text-chrome'
       } ${className}`}
     >
@@ -460,3 +471,151 @@ export function getControlCenterDotClass(
   if (ecoMode === 'ultra-eco') return 'bg-[var(--aether-warning-fg)]';
   return 'bg-[var(--aether-tonal-teal)]';
 }
+
+export function formatTooltipWithShortcut(label: string, shortcut?: string | null): string {
+  const clean = shortcut?.trim();
+  return clean ? `${label} (${clean})` : label;
+}
+
+const PinnedExtensionActionButton: React.FC<{
+  ext: InstalledExtension;
+  isPrivateMode: boolean;
+  onToggle: (id: string, enabled: boolean) => Promise<boolean>;
+  onUnpin: (id: string) => Promise<void>;
+  onManage: () => void;
+}> = ({ ext, isPrivateMode, onToggle, onUnpin, onManage }) => {
+  const { t } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [ext.iconUrl]);
+
+  const showImg = isSafeChromeImageSrc(ext.iconUrl) && !imgFailed;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label={ext.name}
+        aria-expanded={menuOpen}
+        title={`${ext.name} · ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
+        onClick={() => setMenuOpen((v) => !v)}
+        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-r-md shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+          menuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
+        } ${!ext.enabled || isPrivateMode ? 'opacity-50' : ''}`}
+      >
+        {showImg ? (
+          <img
+            src={ext.iconUrl}
+            alt=""
+            className="w-4 h-4 rounded-sm object-contain"
+            onError={() => setImgFailed(true)}
+          />
+        ) : (
+          <Puzzle className="w-3.5 h-3.5" />
+        )}
+        <span
+          aria-hidden="true"
+          className={`absolute bottom-1 end-1 w-1.5 h-1.5 rounded-full ${
+            ext.enabled && !isPrivateMode
+              ? 'bg-[var(--aether-success-fg)]'
+              : 'bg-chrome-muted/60'
+          }`}
+        />
+      </button>
+      <AnchoredPopover
+        isOpen={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        anchorRef={btnRef}
+        align="end"
+        widthClassName="w-56 max-w-[calc(100vw-16px)]"
+        ariaLabel={ext.name}
+      >
+        <div className="p-2 space-y-1.5 text-[12px] text-chrome">
+          <div className="flex items-center justify-between gap-2 px-1.5 py-1 border-b border-chrome">
+            <span className="font-semibold truncate">{ext.name}</span>
+            <span className="text-[11px] font-mono text-chrome-muted shrink-0">
+              {t('extensions.version', { version: ext.version })}
+            </span>
+          </div>
+          {isPrivateMode && (
+            <p className="px-1.5 text-[11px] text-chrome-muted">{t('extensions.privateNotice')}</p>
+          )}
+          <OverflowItem
+            icon={
+              <Power
+                className={`w-3.5 h-3.5 ${
+                  ext.enabled ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
+                }`}
+              />
+            }
+            label={ext.enabled ? t('extensions.disabled') : t('extensions.enabled')}
+            onClick={() => {
+              setMenuOpen(false);
+              void onToggle(ext.id, !ext.enabled);
+            }}
+          />
+          <OverflowItem
+            icon={ext.pinnedToToolbar ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            label={ext.pinnedToToolbar ? t('tabs.unpin') : t('tabs.pin')}
+            onClick={() => {
+              setMenuOpen(false);
+              void onUnpin(ext.id);
+            }}
+          />
+          <OverflowItem
+            icon={<Puzzle className="w-3.5 h-3.5 text-accent" />}
+            label={t('extensions.title')}
+            onClick={() => {
+              setMenuOpen(false);
+              onManage();
+            }}
+          />
+        </div>
+      </AnchoredPopover>
+    </>
+  );
+};
+
+export const ToolbarExtensionStrip: React.FC<{ isPrivateMode: boolean }> = React.memo(
+  ({ isPrivateMode }) => {
+    const api = useApi();
+    const { settings } = useSettingsCore();
+    const { openInternalPage } = useTabsCore();
+    const extensionsCtx = useContext(ExtensionsContext);
+    const { t } = useI18n();
+
+    if (settings.extensionsEnabled === false || !extensionsCtx) return null;
+
+    const pinned = extensionsCtx.extensions.filter((ext) => Boolean(ext.pinnedToToolbar));
+    if (pinned.length === 0) return null;
+
+    return (
+      <div
+        role="group"
+        aria-label={t('extensions.toolbarGroup', { count: extensionsCtx.extensions.length })}
+        data-aether-extensions-strip="true"
+        className="app-no-drag flex items-center gap-0.5 px-1 border-e border-chrome/60 me-0.5 shrink-0"
+      >
+        {pinned.map((ext) => (
+          <PinnedExtensionActionButton
+            key={ext.id}
+            ext={ext}
+            isPrivateMode={isPrivateMode}
+            onToggle={extensionsCtx.toggleExtension}
+            onUnpin={async (id) => {
+              await api.extensions.pin?.(id, false);
+              await extensionsCtx.refreshExtensions();
+            }}
+            onManage={() => void openInternalPage('extensions')}
+          />
+        ))}
+      </div>
+    );
+  }
+);
+ToolbarExtensionStrip.displayName = 'ToolbarExtensionStrip';

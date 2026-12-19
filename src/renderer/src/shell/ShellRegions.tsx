@@ -1,8 +1,10 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { CheckpointChallenge } from '@shared/types';
 import {
   useApi,
   useAppUpdate,
   useAutofillOverlay,
+  useCapabilities,
   useOverlayCore,
   usePermissionPrompt,
   useStatusBar,
@@ -14,6 +16,7 @@ import {
 import { useI18n } from '../i18n';
 import { isInternalUrl } from '../utils/format';
 import {
+  CheckpointModal,
   InlineAutofillBanner,
   PermissionPromptBanner,
   ShellBanners,
@@ -123,6 +126,42 @@ export const PermissionPromptRegion: React.FC<{ isFullScreen: boolean }> = React
   }
 );
 PermissionPromptRegion.displayName = 'PermissionPromptRegion';
+
+/**
+ * Lightweight pilot checkpoint listener so CheckpointModal (and ModalShell) never load
+ * or call `api.pilot.getStatus()` on cold start unless a real checkpoint event arrives.
+ */
+export const CheckpointModalRegion: React.FC = React.memo(() => {
+  const api = useApi();
+  const capabilities = useCapabilities();
+  const [challenge, setChallenge] = useState<CheckpointChallenge | null>(null);
+  const aiEnabled = capabilities.aiPosture !== 'pure';
+
+  useEffect(() => {
+    if (!aiEnabled) {
+      setChallenge(null);
+      return;
+    }
+    const unsub = api.on.pilotCheckpoint?.((next) => {
+      setChallenge(next ?? null);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [api, aiEnabled]);
+
+  const handleResolved = useCallback(() => {
+    setChallenge(null);
+  }, []);
+
+  if (!aiEnabled || !challenge) return null;
+  return (
+    <Suspense fallback={null}>
+      <CheckpointModal challenge={challenge} onResolved={handleResolved} />
+    </Suspense>
+  );
+});
+CheckpointModalRegion.displayName = 'CheckpointModalRegion';
 
 /** Isolated inline autofill slot so lazy InlineAutofillBanner only loads when a prompt is active. */
 export const InlineAutofillRegion: React.FC<{ isFullScreen: boolean }> = React.memo(

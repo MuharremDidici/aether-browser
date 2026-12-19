@@ -538,6 +538,7 @@ impl BrowserEngine {
             self.telemetry.last_aggressive_gc_ms,
             now,
             !bg_gc_targets.is_empty(),
+            self.telemetry.latest_metrics.total_memory_mb,
         ) {
             for tid in bg_gc_targets {
                 if let Some(wv) = self.tab_state.tab_webviews.get(&tid) {
@@ -551,7 +552,6 @@ impl BrowserEngine {
         } else {
             self.warm_spare_tab_if_idle(window);
         }
-        let _ = self.runtime.block_heavy_media.load(Ordering::Relaxed);
     }
 }
 
@@ -601,13 +601,23 @@ pub(super) fn should_apply_low_memory_target(policy: &EcoPolicy) -> bool {
     policy.memory_usage_target_low || policy.aggressive_gc
 }
 
+const AGGRESSIVE_GC_COOLDOWN_MS: u64 = 120_000;
+const AGGRESSIVE_GC_RAM_THRESHOLD_MB: u64 = 768;
+
 pub(super) fn should_run_aggressive_gc(
     policy: &EcoPolicy,
     last_gc_ms: u64,
     now_ms: u64,
     has_background_tabs: bool,
+    total_memory_mb: u64,
 ) -> bool {
-    policy.aggressive_gc && has_background_tabs && now_ms.saturating_sub(last_gc_ms) >= 30_000
+    if !policy.aggressive_gc || !has_background_tabs {
+        return false;
+    }
+    if now_ms.saturating_sub(last_gc_ms) < AGGRESSIVE_GC_COOLDOWN_MS {
+        return false;
+    }
+    matches!(policy.mode, EcoMode::UltraEco) || total_memory_mb >= AGGRESSIVE_GC_RAM_THRESHOLD_MB
 }
 
 pub(crate) fn compute_low_memory_suspend_delay_ms(try_suspend_delay_secs: u64) -> u64 {
@@ -681,13 +691,15 @@ mod tests {
             ..Default::default()
         };
         assert!(!should_apply_low_memory_target(&pol));
-        assert!(!should_run_aggressive_gc(&pol, 0, 60_000, true));
+        assert!(!should_run_aggressive_gc(&pol, 0, 200_000, true, 1024));
 
         pol.aggressive_gc = true;
         assert!(should_apply_low_memory_target(&pol));
-        assert!(!should_run_aggressive_gc(&pol, 0, 60_000, false));
-        assert!(should_run_aggressive_gc(&pol, 0, 30_000, true));
-        assert!(!should_run_aggressive_gc(&pol, 10_000, 39_999, true));
+        assert!(!should_run_aggressive_gc(&pol, 0, 200_000, false, 1024));
+        // Low-RAM idle tabs do not trigger CDP GC in default Eco mode.
+        assert!(!should_run_aggressive_gc(&pol, 0, 120_000, true, 256));
+        assert!(should_run_aggressive_gc(&pol, 0, 120_000, true, 1024));
+        assert!(!should_run_aggressive_gc(&pol, 10_000, 129_999, true, 1024));
     }
 
     #[test]

@@ -1,7 +1,8 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Fingerprint, Lock, ShieldCheck } from 'lucide-react';
 import type { Workspace } from '@shared/types';
 import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useI18n } from '../i18n';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
@@ -20,11 +21,14 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
   const { showToast } = useToast();
   const { t } = useI18n();
   const [unlocking, setUnlocking] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const ws = workspaceProp !== undefined ? workspaceProp : activeWorkspace;
   const isLocked = Boolean(
     ws && (ws.lockedByBiometric || lockedWorkspaceIds?.includes(ws.id))
   );
+
+  useFocusTrap(Boolean(ws && isLocked), dialogRef);
 
   const handleUnlock = useCallback(async () => {
     if (!ws || unlocking) return;
@@ -56,20 +60,21 @@ export const LockedSpaceGate: React.FC<LockedSpaceGateProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('spaces.lockedTitle')}
       tabIndex={-1}
       data-aether-cutout="true"
       data-cutout-interactive="true"
-      className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-chrome-bg/95"
+      className="absolute inset-0 z-30 flex items-center justify-center p-6 bg-chrome-bg/95 focus-visible:outline-none"
     >
-      <div className="w-full max-w-sm rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-[var(--aether-shadow-modal)] p-6 text-center space-y-4">
-        <div className="mx-auto w-12 h-12 rounded-2xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
+      <div className="w-full max-w-sm rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-chrome shadow-[var(--aether-shadow-modal)] p-6 text-center space-y-4">
+        <div className="mx-auto w-12 h-12 rounded-r-xl flex items-center justify-center bg-[var(--aether-tonal-surface)] border border-chrome relative">
           <Lock className="w-5 h-5 text-accent" />
           <span
             aria-hidden="true"
-            className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-[var(--aether-tonal-surface-low)]"
+            className="absolute -bottom-1 -end-1 w-3.5 h-3.5 rounded-full border-2 border-[var(--aether-tonal-surface-low)]"
             style={{ backgroundColor: wsColor }}
           />
         </div>

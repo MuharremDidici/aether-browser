@@ -227,10 +227,10 @@ impl<T: AsWebViewRef + ?Sized> AsWebViewRef for std::sync::Arc<T> {
 pub use accelerators::{register_tab_window_id, set_shortcut_recording, ShortcutMap};
 pub use capture::capture_tab_preview_png;
 pub use cdp::{
-    apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
-    capture_region_screenshot_cdp, clear_origin_storage_cdp, clear_origin_storage_cdp_with_done,
-    extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
-    parse_png_dimensions, print_to_pdf_async, restore_translated_nodes, stop_find,
+    apply_network_throttle_cdp, apply_translated_nodes, clear_origin_storage_cdp,
+    clear_origin_storage_cdp_with_done, extract_reader_content_async,
+    extract_translatable_nodes_async, find_in_page, parse_png_dimensions, print_to_pdf_async,
+    restore_translated_nodes, stop_find,
 };
 pub use cutouts::{
     apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,

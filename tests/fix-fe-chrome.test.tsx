@@ -4,6 +4,7 @@ import path from 'node:path';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readSourceOrDir } from './sourceReadUtils';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
 import type { AetherAPI } from '@shared/ipc';
 import type {
@@ -777,7 +778,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     expect(setOmniboxDropdownOpen).toHaveBeenCalledWith(false);
   });
 
-  it('9. Narrow Omnibox preserves min-w-[120px], hover URL title on input, and compacts OmniboxActions', () => {
+  it('9. Narrow Omnibox preserves min-w-0, hover URL title on input, and compacts OmniboxActions', () => {
     const { container } = render(
       <TestProviders
         opts={{
@@ -796,7 +797,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     );
     const input = screen.getByRole('combobox') as HTMLInputElement;
     expect(input.title).toBe('https://very-long.example.com/path');
-    expect(input.parentElement?.className).toContain('min-w-[120px]');
+    expect(input.parentElement?.className).toContain('min-w-0');
     // In compact mode, zoom renders a single 125% button instead of - / + buttons
     expect(screen.queryByRole('button', { name: `${en['menu.zoom']} -` })).toBeNull();
     expect(screen.getByRole('button', { name: `${en['menu.zoom']} 100%` })).toBeTruthy();
@@ -1214,9 +1215,9 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     );
     expect(toolbarSrc).toContain('useWindowDragHandle');
     expect(toolbarSrc).not.toContain('startWindowDrag');
-    const stripSrc = fs.readFileSync(
+    const stripSrc = readSourceOrDir(
       path.join(ROOT, 'src/renderer/src/components/chrome/HorizontalTabStrip.tsx'),
-      'utf8'
+      [path.join(ROOT, 'src/renderer/src/components/chrome/horizontal-tabs')]
     );
     expect(stripSrc).not.toContain('--aether-tab-h,32px');
   });

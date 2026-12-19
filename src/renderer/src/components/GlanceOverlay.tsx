@@ -92,7 +92,7 @@ export const GlanceOverlay: React.FC = () => {
       maxWidthClassName="max-w-3xl"
       scrim={true}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Eye className="w-4 h-4" />
         </div>
       }

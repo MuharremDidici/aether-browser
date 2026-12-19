@@ -5,7 +5,6 @@ import { CapabilityGate } from '../store/CapabilityGate';
 import {
   BoostPopover,
   BrowserMenuPopover,
-  CheckpointModal,
   ClearDataModal,
   CommandPalette,
   ControlCenterPopover,
@@ -32,6 +31,7 @@ import {
   ZenCommandIsland,
 } from './lazyComponents';
 import {
+  CheckpointModalRegion,
   InlineAutofillRegion,
   PermissionPromptRegion,
   StatusBarPill,
@@ -60,6 +60,7 @@ export interface ShellOverlaysLayerProps {
   mouseGesturesEnabled: boolean;
   hasVisibleWebTab: boolean;
   hasBlockingOverlay: boolean;
+  glanceOpen?: boolean;
 }
 
 export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
@@ -84,6 +85,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
     mouseGesturesEnabled,
     hasVisibleWebTab,
     hasBlockingOverlay,
+    glanceOpen = false,
   }) => {
     return (
       <div ref={overlayRegionRef} className="contents">
@@ -114,12 +116,12 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
               {visualSwitcherOpen && <VisualTabSwitcher />}
               {clearDataModalOpen && <ClearDataModal />}
               {tabContextMenu && <TabContextMenu />}
-              <CapabilityGate feature="glanceEnabled">
-                <GlanceOverlay />
-              </CapabilityGate>
-              <CapabilityGate when={(caps) => caps.aiPosture !== 'pure'}>
-                <CheckpointModal />
-              </CapabilityGate>
+              {glanceOpen && (
+                <CapabilityGate feature="glanceEnabled">
+                  <GlanceOverlay />
+                </CapabilityGate>
+              )}
+              <CheckpointModalRegion />
               {showOnboarding && <OnboardingModal />}
               <PermissionPromptRegion isFullScreen={isFullScreen} />
               <UpdateBannerRegion isFullScreen={isFullScreen} />
@@ -141,7 +143,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
           <div
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className="fixed top-3 right-3 z-50 rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden"
+            className="fixed top-3 right-3 z-omnibox rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden"
           >
             <Suspense fallback={null}>
               <FindBar />

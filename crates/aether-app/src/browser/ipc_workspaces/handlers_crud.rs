@@ -1,0 +1,326 @@
+//! Workspace create, update, switch, delete, and tab move IPC handlers.
+
+use super::super::{arg_str, BrowserEngine};
+use super::helpers::{parse_workspace_switch_args, safely_delete_workspace_profile_dir};
+use crate::webview2_hooks;
+use aether_core::models::Workspace;
+use serde_json::{json, Value};
+use tao::window::Window;
+use uuid::Uuid;
+
+impl BrowserEngine {
+    pub(super) fn handle_ipc_workspaces_crud(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+        window: &Window,
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "tab:move-to-workspace" | "tab:reopen-in-workspace" => {
+                let (id, ws_id) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("workspaceId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (arg_str(args, 0), arg_str(args, 1))
+                };
+                self.move_tab_to_workspace_container(&id, &ws_id, window);
+                Ok(Value::Null)
+            }
+            "workspace:create" => {
+                let id = format!("ws-{}", &Uuid::new_v4().to_string()[..8]);
+                let is_private = args.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
+                let strict_isolation = if is_private {
+                    false
+                } else {
+                    args.get(4).and_then(|v| v.as_bool()).unwrap_or(false)
+                };
+                let theme_override = args
+                    .get(5)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let accent_override = args
+                    .get(6)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let ws = Workspace {
+                    id: id.clone(),
+                    name: arg_str(args, 0),
+                    icon: arg_str(args, 1),
+                    color: arg_str(args, 2),
+                    partition: if is_private {
+                        format!("private:{id}")
+                    } else {
+                        format!("persist:{id}")
+                    },
+                    is_private,
+                    strict_isolation,
+                    theme_override,
+                    accent_override,
+                    route_mode: "direct".into(),
+                    locked_by_biometric: false,
+                    biometric_auto_lock_minutes: 0,
+                    biometric_lock_on_blur: false,
+                    external_agent_policy: if is_private {
+                        "blocked".into()
+                    } else {
+                        "read-only".into()
+                    },
+                    routing_rules: Vec::new(),
+                };
+                self.tab_state.workspaces.push(ws.clone());
+                self.storage_lock()
+                    .save_workspaces(self.tab_state.workspaces.clone());
+                self.emit_and_broadcast_workspaces_updated(None);
+                Ok(json!(ws))
+            }
+            "workspace:update" => {
+                let (id, patch) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    let wid = obj
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (wid, Value::Object(obj.clone()))
+                } else {
+                    (arg_str(args, 0), args.get(1).cloned().unwrap_or(json!({})))
+                };
+                let updated = self
+                    .tab_state
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .map(|w| {
+                        if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
+                            if !n.trim().is_empty() {
+                                w.name = n.trim().to_string();
+                            }
+                        }
+                        if let Some(i) = patch.get("icon").and_then(|v| v.as_str()) {
+                            if !i.trim().is_empty() {
+                                w.icon = i.trim().to_string();
+                            }
+                        }
+                        if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
+                            if !c.trim().is_empty() {
+                                w.color = c.trim().to_string();
+                            }
+                        }
+                        if !w.is_private {
+                            if let Some(strict) =
+                                patch.get("strictIsolation").and_then(|v| v.as_bool())
+                            {
+                                w.strict_isolation = strict;
+                            }
+                        }
+                        if let Some(theme_val) = patch.get("themeOverride") {
+                            w.theme_override = theme_val
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                        }
+                        if let Some(accent_val) = patch.get("accentOverride") {
+                            w.accent_override = accent_val
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from);
+                        }
+                        w.clone()
+                    });
+                if updated.is_some() {
+                    self.storage_lock()
+                        .save_workspaces(self.tab_state.workspaces.clone());
+                    let effective = self.effective_theme_for_workspace(&id);
+                    for tab in &self.tabs {
+                        if tab.workspace_id == id {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                                webview2_hooks::set_preferred_color_scheme(wv, &effective);
+                            }
+                        }
+                    }
+                    if id == self.tab_state.active_workspace_id {
+                        self.sync_scheduled_themes_if_changed();
+                    }
+                    self.emit_and_broadcast_workspaces_updated(None);
+                    self.persist_session();
+                }
+                Ok(json!(updated))
+            }
+            "workspace:switch" => {
+                let (ws_id, target_tab_id) = parse_workspace_switch_args(args);
+                if self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
+                    self.validate_split_during_workspace_switch();
+
+                    self.tab_state.active_workspace_id = ws_id.clone();
+                    let effective = self.effective_theme_for_workspace(&ws_id);
+                    for tab in &self.tabs {
+                        if tab.workspace_id == ws_id {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                                webview2_hooks::set_preferred_color_scheme(wv, &effective);
+                            }
+                        }
+                    }
+                    self.sync_scheduled_themes_if_changed();
+
+                    let split_ids = self.split_pane_tab_ids();
+                    let chosen_tab = target_tab_id
+                        .filter(|tid| {
+                            self.tabs
+                                .iter()
+                                .any(|t| t.id == *tid && t.workspace_id == ws_id)
+                        })
+                        .or_else(|| {
+                            self.tabs
+                                .iter()
+                                .find(|t| t.workspace_id == ws_id && split_ids.contains(&t.id))
+                                .map(|t| t.id.clone())
+                        })
+                        .or_else(|| {
+                            self.tabs
+                                .iter()
+                                .find(|t| t.workspace_id == ws_id)
+                                .map(|t| t.id.clone())
+                        });
+
+                    if let Some(tab_id) = chosen_tab {
+                        self.activate_tab(&tab_id, window);
+                    } else {
+                        self.create_tab(None, Some(ws_id), None, true, false, None, None, window);
+                    }
+                    self.emit_workspaces_updated();
+                }
+                Ok(Value::Null)
+            }
+            "workspace:delete" => {
+                self.delete_workspace_by_id(&arg_str(args, 0), window);
+                Ok(Value::Null)
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    fn delete_workspace_by_id(&mut self, ws_id: &str, window: &Window) {
+        if self.tab_state.workspaces.len() <= 1 {
+            return;
+        }
+        let Some((part, is_private)) = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .map(|w| (w.partition.clone(), w.is_private))
+        else {
+            return;
+        };
+
+        let doomed_ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws_id)
+            .map(|t| t.id.clone())
+            .collect();
+        let active_doomed = self
+            .tab_state
+            .active_tab_id
+            .as_ref()
+            .map(|a| doomed_ids.contains(a))
+            .unwrap_or(false);
+
+        if active_doomed {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        if self
+            .vault_ui
+            .pending_password_prompt
+            .as_ref()
+            .is_some_and(|p| doomed_ids.contains(&p.tab_id))
+        {
+            self.clear_pending_password_prompt();
+        }
+        self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
+        for tid in &doomed_ids {
+            webview2_hooks::cancel_pending_permissions_for_tab(tid);
+            self.remove_tab_webview(tid);
+            self.vault_ui.password_form_tabs.remove(tid);
+            self.tab_state.tab_nav_history.remove(tid);
+            self.security.pending_allowed_local_files.remove(tid);
+            if let Ok(mut sh) = self.shield.lock() {
+                sh.prune_tab(tid);
+            }
+        }
+        let doomed_refs: Vec<&str> = doomed_ids.iter().map(String::as_str).collect();
+        self.handle_removed_tabs_in_split(&doomed_refs);
+
+        self.tab_state.workspaces.retain(|w| w.id != ws_id);
+        self.tabs.retain(|t| t.workspace_id != ws_id);
+        self.tab_state
+            .tab_groups
+            .retain(|g| g.workspace_id != ws_id);
+        self.tab_state
+            .closed_tabs
+            .retain(|c| c.workspace_id != ws_id);
+        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        self.security.pending_partition_wipes.remove(&part);
+        self.runtime.remove_pending_partition_wipe(&part);
+        if self.security.mounted_partitions.remove(&part) {
+            self.runtime.unmount_partition(&part);
+        }
+        if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {
+            safely_delete_workspace_profile_dir(&data_dir, &part);
+        }
+        self.wipe_private_context_if_empty();
+        self.purge_private_downloads_if_empty();
+        {
+            let mut storage = self.storage_lock();
+            storage.save_workspaces(self.tab_state.workspaces.clone());
+            storage.save_tab_groups(self.tab_state.tab_groups.clone());
+        }
+
+        if self.tab_state.active_workspace_id == ws_id {
+            self.tab_state.active_workspace_id = self.tab_state.workspaces[0].id.clone();
+            self.sync_scheduled_themes_if_changed();
+        }
+        if active_doomed {
+            if let Some(next_id) = super::super::tab_lifecycle::select_next_tab_in_workspace(
+                &self.tabs,
+                0,
+                &self.tab_state.active_workspace_id,
+            ) {
+                self.activate_tab(&next_id, window);
+            } else {
+                self.create_tab(
+                    None,
+                    Some(self.tab_state.active_workspace_id.clone()),
+                    None,
+                    true,
+                    false,
+                    None,
+                    None,
+                    window,
+                );
+            }
+        } else {
+            self.layout_webviews(window);
+            self.emit_tabs_now();
+            self.persist_session();
+        }
+
+        self.sync_telemetry_active();
+        self.emit("event:groups-updated", json!(self.tab_state.tab_groups));
+        self.emit_and_broadcast_workspaces_updated(Some(ws_id.to_string()));
+    }
+}

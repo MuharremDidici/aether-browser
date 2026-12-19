@@ -74,7 +74,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
   return (
     <form
       onSubmit={onSubmit}
-      className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
+      className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
     >
       <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{title}</div>
       <label className="block space-y-1">
@@ -160,7 +160,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="submit"
           disabled={busy || !name.trim()}
-          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-45"
+          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-45"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{submitLabel}</span>
@@ -168,7 +168,7 @@ const ProfileFormFields: React.FC<ProfileFormFieldsProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="aether-btn-secondary px-3 py-1.5 text-[11.5px] rounded-[10px]"
+          className="aether-btn-secondary px-3 py-1.5 text-[11.5px] rounded-r-md"
         >
           {t('common.cancel')}
         </button>
@@ -314,7 +314,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
               key={profile.id}
               data-profile-id={profile.id}
               data-profile-active={isActive ? 'true' : 'false'}
-              className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
+              className={`group flex items-center gap-2 px-2.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
                 isActive
                   ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -462,7 +462,7 @@ export const ProfileSwitcherPopover: React.FC<ProfileSwitcherPopoverProps> = ({
       widthClassName="w-[320px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Users className="w-3.5 h-3.5" />
         </div>
       }

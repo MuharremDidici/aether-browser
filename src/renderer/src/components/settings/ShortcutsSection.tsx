@@ -360,7 +360,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
           <button
             type="button"
             onClick={() => void handleResetAll()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-chrome shrink-0 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-chrome shrink-0 transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             {t('settings.shortcutResetAll')}
@@ -369,7 +369,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       </div>
 
       {/* Shortcut Filter Input */}
-      <div className="flex items-center gap-2 h-10 px-3.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
+      <div className="flex items-center gap-2 h-10 px-3.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
         <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
         <input
           type="text"
@@ -393,14 +393,14 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
       </div>
 
       {filteredGroups.length === 0 ? (
-        <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] py-10 text-center text-[12px] text-chrome-muted">
+        <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-10 text-center text-[12px] text-chrome-muted">
           {t('settings.noResults')}
         </div>
       ) : (
         filteredGroups.map((group) => (
           <div
             key={group.category}
-            className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3"
+            className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-3"
           >
             <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
               {group.category}
@@ -419,7 +419,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                 return (
                   <div
                     key={sc.id}
-                    className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] px-3.5 py-2.5 text-[12px] space-y-1.5"
+                    className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] px-3.5 py-2.5 text-[12px] space-y-1.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -449,7 +449,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             }
                           }}
                           onKeyDown={(e) => handleKeyDown(sc.id, e)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] text-[11px] transition-[background-color,color,box-shadow] ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md text-[11px] transition-[background-color,color,box-shadow] ${
                             isRecording
                               ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold ring-2 ring-[var(--aether-accent-soft)]'
                               : isUnbound
@@ -493,7 +493,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             aria-label={`${t('settings.scUnbind')}: ${sc.label}`}
                             title={t('settings.scUnbind')}
                             onClick={() => void handleUnbindAction(sc.id)}
-                            className="p-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                            className="p-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -504,7 +504,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             aria-label={`${t('settings.shortcutReset')}: ${sc.label}`}
                             title={`${t('settings.shortcutReset')} (${DEFAULT_SHORTCUT_BINDINGS[sc.id]})`}
                             onClick={() => void handleResetAction(sc.id)}
-                            className="p-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]"
+                            className="p-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]"
                           >
                             <RotateCcw className="w-3 h-3" />
                           </button>
@@ -513,7 +513,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     </div>
 
                     {disallowedHintId === sc.id && isRecording && (
-                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px]">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-surface)] text-chrome-muted text-[11px]">
                         <span>{t('settings.shortcutPressKeys')} (Ctrl / Alt / F1–F12)</span>
                       </div>
                     )}
@@ -521,7 +521,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                     {rowConflict && (
                       <div
                         role="alert"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px]"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px]"
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>

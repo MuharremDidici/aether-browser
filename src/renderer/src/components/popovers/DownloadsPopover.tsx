@@ -200,7 +200,7 @@ export const DownloadsPopover: React.FC = () => {
       widthClassName="w-[376px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Download className="w-3.5 h-3.5" />
         </div>
       }
@@ -244,7 +244,7 @@ export const DownloadsPopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-2">
         {hasClearable && confirmClearCompleted && (
-          <div className="p-2.5 rounded-[12px] bg-[var(--aether-danger-bg)] space-y-2 text-[11px] shadow-[var(--aether-shadow-rest)]">
+          <div className="p-2.5 rounded-r-lg bg-[var(--aether-danger-bg)] space-y-2 text-[11px] shadow-[var(--aether-shadow-rest)]">
             <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
               {t('downloads.confirmClearCompleted')}
             </div>
@@ -271,7 +271,7 @@ export const DownloadsPopover: React.FC = () => {
         )}
         {recentDownloads.length === 0 ? (
           <div className="text-center py-9 px-3 text-chrome-muted text-[12px] space-y-2">
-            <div className="w-10 h-10 rounded-2xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
+            <div className="w-10 h-10 rounded-2xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center mx-auto text-[var(--aether-tonal-teal)]">
               <Download className="w-5 h-5" />
             </div>
             <div className="font-semibold text-chrome">{t('downloads.empty')}</div>
@@ -289,7 +289,7 @@ export const DownloadsPopover: React.FC = () => {
             return (
               <div
                 key={dl.id}
-                className={`p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2 transition-colors duration-150 ${
+                className={`p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2 transition-colors duration-150 ${
                   dl.isDangerous
                     ? 'ring-1 ring-[var(--aether-warning-border)]'
                     : isFailed
@@ -299,7 +299,7 @@ export const DownloadsPopover: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <span className="w-8 h-8 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-r-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
                       {renderDownloadFileIcon(dl.filename, dl.mimeType, 'icon')}
                     </span>
                     <div className="min-w-0 flex-1">

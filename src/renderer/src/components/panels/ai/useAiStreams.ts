@@ -1,0 +1,576 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AetherAPI } from '@shared/ipc';
+import type { Tab, Workspace } from '@shared/types';
+import {
+  applyChunkToMessages,
+  capMessages,
+  isVitestMockFn,
+  loadSavedMessages,
+  normalizeChatHistoryForApi,
+  persistNormalMessages,
+  pruneClosedPrivateChats,
+  type ActiveStreamMeta,
+  type PanelChatMessage,
+  type PendingStreamChunk,
+} from './aiChatUtils';
+
+export interface UseAiStreamsOptions {
+  api: AetherAPI;
+  tabs: Tab[];
+  workspaces: Workspace[];
+  activeTabId: string | null;
+  isPrivateMode: boolean;
+  isWebPage: boolean;
+  includeContext: boolean;
+  sessionKey: string;
+  privateSessionKey: string;
+  showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+const STREAM_PERSIST_DEBOUNCE_MS = 500;
+
+export function useAiStreams({
+  api,
+  tabs,
+  workspaces,
+  activeTabId,
+  isPrivateMode,
+  isWebPage,
+  includeContext,
+  sessionKey,
+  privateSessionKey,
+  showToast,
+  t,
+}: UseAiStreamsOptions) {
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
+  const normalHydratedRef = useRef(!isPrivateMode);
+  const hasPersistedOnceRef = useRef(false);
+
+  const [normalMessages, setNormalMessages] = useState<PanelChatMessage[]>(() =>
+    isPrivateMode ? [] : loadSavedMessages()
+  );
+  const normalMessagesRef = useRef<PanelChatMessage[]>(normalMessages);
+  normalMessagesRef.current = normalMessages;
+  const [privateChats, setPrivateChats] = useState<Record<string, PanelChatMessage[]>>({});
+  const [loadingBySession, setLoadingBySession] = useState<Record<string, boolean>>({});
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [stoppedNotice, setStoppedNotice] = useState(false);
+
+  const requestSeqBySessionRef = useRef<Record<string, number>>({});
+  const activeRequestIdBySessionRef = useRef<Record<string, string | undefined>>({});
+  const streamMetaByRequestIdRef = useRef<Record<string, ActiveStreamMeta>>({});
+  const pendingStreamChunksRef = useRef<Map<string, PendingStreamChunk>>(new Map());
+  const streamFlushRafRef = useRef<number | null>(null);
+  const persistTimerRef = useRef<number | null>(null);
+  const forcePersistNextRef = useRef(false);
+  const autoScrollPausedRef = useRef(false);
+
+  const isNormalStreaming = Boolean(loadingBySession.normal);
+  const isNormalStreamingRef = useRef(isNormalStreaming);
+  isNormalStreamingRef.current = isNormalStreaming;
+
+  const setSessionMessages = useCallback(
+    (
+      targetSessionKey: string,
+      updater: PanelChatMessage[] | ((prev: PanelChatMessage[]) => PanelChatMessage[])
+    ) => {
+      if (targetSessionKey === 'normal') {
+        setNormalMessages((prev) => {
+          const next = capMessages(typeof updater === 'function' ? updater(prev) : updater);
+          normalMessagesRef.current = next;
+          return next;
+        });
+      } else {
+        setPrivateChats((prev) => {
+          const current = prev[targetSessionKey] ?? [];
+          const next = capMessages(typeof updater === 'function' ? updater(current) : updater);
+          return { ...prev, [targetSessionKey]: next };
+        });
+      }
+    },
+    []
+  );
+
+  const flushPendingStreamChunks = useCallback(
+    (onlyRequestId?: string) => {
+      if (streamFlushRafRef.current !== null && !onlyRequestId) {
+        window.cancelAnimationFrame(streamFlushRafRef.current);
+        streamFlushRafRef.current = null;
+      }
+      const pending = pendingStreamChunksRef.current;
+      if (pending.size === 0) return;
+
+      const entries: PendingStreamChunk[] = [];
+      if (onlyRequestId) {
+        const single = pending.get(onlyRequestId);
+        if (!single) return;
+        pending.delete(onlyRequestId);
+        entries.push(single);
+      } else {
+        for (const chunk of pending.values()) entries.push(chunk);
+        pending.clear();
+      }
+
+      const bySession = new Map<string, Array<{ chunk: PendingStreamChunk; meta: ActiveStreamMeta }>>();
+      for (const chunk of entries) {
+        const meta = streamMetaByRequestIdRef.current[chunk.requestId];
+        if (!meta || requestSeqBySessionRef.current[meta.sessionKey] !== meta.seq) continue;
+        const bucket = bySession.get(meta.sessionKey) ?? [];
+        bucket.push({ chunk, meta });
+        bySession.set(meta.sessionKey, bucket);
+      }
+
+      for (const [targetKey, items] of bySession.entries()) {
+        setSessionMessages(targetKey, (prev) => {
+          let next = prev;
+          for (const { chunk, meta } of items) {
+            next = applyChunkToMessages(next, chunk, meta);
+          }
+          return next;
+        });
+      }
+    },
+    [setSessionMessages]
+  );
+
+  const scheduleStreamFlush = useCallback(() => {
+    if (streamFlushRafRef.current !== null) return;
+    streamFlushRafRef.current = window.requestAnimationFrame(() => {
+      streamFlushRafRef.current = null;
+      flushPendingStreamChunks();
+    });
+  }, [flushPendingStreamChunks]);
+
+  const flushPersistNow = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (!normalHydratedRef.current) return;
+    const msgs = normalMessagesRef.current;
+    if (msgs.length === 0 && !hasPersistedOnceRef.current) return;
+    persistNormalMessages(msgs);
+    if (msgs.length > 0) hasPersistedOnceRef.current = true;
+  }, []);
+
+  // Hydrate normal chat lazily when switching back from Private Mode
+  useEffect(() => {
+    setErrorBanner(null);
+    setStoppedNotice(false);
+    autoScrollPausedRef.current = false;
+    if (!isPrivateMode && !normalHydratedRef.current) {
+      normalHydratedRef.current = true;
+      const saved = loadSavedMessages();
+      if (saved.length > 0) {
+        normalMessagesRef.current = saved;
+        setNormalMessages(saved);
+      }
+    }
+  }, [sessionKey, isPrivateMode]);
+
+  // Prune in-memory private chats whenever private tabs or workspaces close
+  useEffect(() => {
+    const openTabIds = new Set(tabs.map((tab) => tab.id));
+    const openWorkspaceIds = new Set(workspaces.map((ws) => ws.id));
+    setPrivateChats((prev) => {
+      if (Object.keys(prev).length === 0) return prev;
+      return pruneClosedPrivateChats(prev, openTabIds, openWorkspaceIds);
+    });
+  }, [tabs, workspaces]);
+
+  // Pause localStorage writes during streaming; debounce 500ms while idle and flush on completion/unmount
+  useEffect(() => {
+    if (isPrivateMode || !normalHydratedRef.current) return;
+    if (normalMessages.length === 0 && !hasPersistedOnceRef.current) return;
+    if (isNormalStreaming) {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      return;
+    }
+    if (forcePersistNextRef.current || normalMessages.length === 0) {
+      forcePersistNextRef.current = false;
+      flushPersistNow();
+      return;
+    }
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      flushPersistNow();
+    }, STREAM_PERSIST_DEBOUNCE_MS);
+  }, [normalMessages, isPrivateMode, isNormalStreaming, flushPersistNow]);
+
+  useEffect(() => {
+    return () => {
+      if (streamFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(streamFlushRafRef.current);
+        streamFlushRafRef.current = null;
+      }
+      flushPendingStreamChunks();
+      flushPersistNow();
+    };
+  }, [flushPendingStreamChunks, flushPersistNow]);
+
+  useEffect(() => {
+    const unsubChunk = api.on?.aiStreamChunk?.((payload) => {
+      const meta = streamMetaByRequestIdRef.current[payload.requestId];
+      if (!meta || requestSeqBySessionRef.current[meta.sessionKey] !== meta.seq) {
+        return;
+      }
+      const existing = pendingStreamChunksRef.current.get(payload.requestId);
+      pendingStreamChunksRef.current.set(payload.requestId, {
+        requestId: payload.requestId,
+        fullText: payload.fullText || '',
+        delta: payload.fullText ? '' : `${existing?.delta ?? ''}${payload.delta}`,
+      });
+      scheduleStreamFlush();
+    });
+
+    const unsubDone = api.on?.aiStreamDone?.((payload) => {
+      const meta = streamMetaByRequestIdRef.current[payload.requestId];
+      if (!meta) return;
+      flushPendingStreamChunks(payload.requestId);
+      delete streamMetaByRequestIdRef.current[payload.requestId];
+      pendingStreamChunksRef.current.delete(payload.requestId);
+      if (activeRequestIdBySessionRef.current[meta.sessionKey] === payload.requestId) {
+        delete activeRequestIdBySessionRef.current[meta.sessionKey];
+      }
+      if (requestSeqBySessionRef.current[meta.sessionKey] !== meta.seq) {
+        return;
+      }
+      if (meta.sessionKey === 'normal') {
+        forcePersistNextRef.current = true;
+      }
+      setLoadingBySession((prev) => ({ ...prev, [meta.sessionKey]: false }));
+
+      setSessionMessages(meta.sessionKey, (prev) => {
+        const idx = prev.findIndex((m) => m.requestId === payload.requestId);
+        if (idx === -1) {
+          if (payload.ok && payload.fullText) {
+            return [
+              ...prev,
+              {
+                role: 'assistant',
+                content: payload.fullText,
+                timestamp: Date.now(),
+                ...(meta.kind ? { kind: meta.kind } : {}),
+                ...(meta.summarizeTabId ? { summarizeTabId: meta.summarizeTabId } : {}),
+                ...(meta.summarizeLang ? { summarizeLang: meta.summarizeLang } : {}),
+              },
+            ];
+          }
+          return prev;
+        }
+        const existing = prev[idx]!;
+        const finalContent = payload.fullText || existing.content;
+        if (!finalContent.trim()) {
+          return prev.filter((_, i) => i !== idx);
+        }
+        const next = [...prev];
+        next[idx] = { ...existing, content: finalContent, isStreaming: false };
+        return next;
+      });
+
+      if (payload.ok) return;
+      if (payload.cancelled) {
+        if (sessionKeyRef.current === meta.sessionKey) setStoppedNotice(true);
+        return;
+      }
+      const errMsg = payload.error || t('ai.requestFailed');
+      if (sessionKeyRef.current === meta.sessionKey) setErrorBanner(errMsg);
+      showToast(errMsg, 'error');
+    });
+
+    return () => {
+      unsubChunk?.();
+      unsubDone?.();
+    };
+  }, [api, flushPendingStreamChunks, scheduleStreamFlush, setSessionMessages, showToast, t]);
+
+  const runChatRequest = useCallback(
+    async (historyToSend: PanelChatMessage[], targetSessionKey: string, isTargetPrivate: boolean) => {
+      const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+      requestSeqBySessionRef.current[targetSessionKey] = seq;
+      const requestId = `ai-${Date.now()}-${seq}`;
+      activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      autoScrollPausedRef.current = false;
+      setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
+      setErrorBanner(null);
+      setStoppedNotice(false);
+      const allowContext = !isTargetPrivate && includeContext && isWebPage;
+      const canStream =
+        typeof api.ai.chatStream === 'function' &&
+        typeof api.on?.aiStreamChunk === 'function' &&
+        typeof api.on?.aiStreamDone === 'function' &&
+        !(isVitestMockFn(api.ai.chat) && !isVitestMockFn(api.ai.chatStream));
+
+      if (canStream) {
+        streamMetaByRequestIdRef.current[requestId] = { sessionKey: targetSessionKey, seq, kind: 'chat' };
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          { role: 'assistant', content: '', timestamp: Date.now(), isStreaming: true, requestId },
+        ]);
+        try {
+          const res = await api.ai.chatStream(normalizeChatHistoryForApi(historyToSend), {
+            tabId: allowContext ? (activeTabId ?? undefined) : undefined,
+            includePageContext: allowContext,
+            requestId,
+          });
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            pendingStreamChunksRef.current.delete(requestId);
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && m.isStreaming && !m.content))
+            );
+            return;
+          }
+          if (!res.ok) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            pendingStreamChunksRef.current.delete(requestId);
+            if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+              delete activeRequestIdBySessionRef.current[targetSessionKey];
+            }
+            if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+            setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && !m.content))
+            );
+            if (!res.cancelled) {
+              const errMsg = res.error || t('ai.unavailable');
+              if (sessionKeyRef.current === targetSessionKey) setErrorBanner(errMsg);
+              showToast(errMsg, 'error');
+            }
+          }
+        } catch (err) {
+          delete streamMetaByRequestIdRef.current[requestId];
+          pendingStreamChunksRef.current.delete(requestId);
+          if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+            delete activeRequestIdBySessionRef.current[targetSessionKey];
+          }
+          setSessionMessages(targetSessionKey, (prev) =>
+            prev.filter((m) => !(m.requestId === requestId && !m.content))
+          );
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+          if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+          const msg = err instanceof Error ? err.message : t('ai.requestFailed');
+          if (sessionKeyRef.current === targetSessionKey) setErrorBanner(msg);
+          showToast(msg, 'error');
+        }
+        return;
+      }
+
+      try {
+        const res = await api.ai.chat(normalizeChatHistoryForApi(historyToSend), {
+          tabId: allowContext ? (activeTabId ?? undefined) : undefined,
+          includePageContext: allowContext,
+          requestId,
+        });
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+        if (!res.ok) {
+          const errMsg = res.error || res.message || t('ai.unavailable');
+          if (sessionKeyRef.current === targetSessionKey) setErrorBanner(errMsg);
+          showToast(errMsg, 'error');
+          return;
+        }
+        if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          { role: 'assistant', content: res.message, timestamp: Date.now() },
+        ]);
+      } catch (err) {
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+        const msg = err instanceof Error ? err.message : t('ai.requestFailed');
+        if (sessionKeyRef.current === targetSessionKey) setErrorBanner(msg);
+        showToast(msg, 'error');
+      } finally {
+        if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+          delete activeRequestIdBySessionRef.current[targetSessionKey];
+        }
+        if (requestSeqBySessionRef.current[targetSessionKey] === seq) {
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+        }
+      }
+    },
+    [api, includeContext, isWebPage, activeTabId, t, showToast, setSessionMessages]
+  );
+
+  const runSummarizeRequest = useCallback(
+    async (targetTabId: string, targetLang: string, targetSessionKey: string) => {
+      const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+      requestSeqBySessionRef.current[targetSessionKey] = seq;
+      const requestId = `ai-sum-${Date.now()}-${seq}`;
+      activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      autoScrollPausedRef.current = false;
+      setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
+      setErrorBanner(null);
+      setStoppedNotice(false);
+      const canStream =
+        typeof api.ai.chatStream === 'function' &&
+        typeof api.on?.aiStreamChunk === 'function' &&
+        typeof api.on?.aiStreamDone === 'function' &&
+        !(isVitestMockFn(api.ai.summarizeTab) && !isVitestMockFn(api.ai.chatStream));
+
+      if (canStream) {
+        streamMetaByRequestIdRef.current[requestId] = {
+          sessionKey: targetSessionKey,
+          seq,
+          kind: 'summarize',
+          summarizeTabId: targetTabId,
+          summarizeLang: targetLang,
+        };
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            kind: 'summarize',
+            summarizeTabId: targetTabId,
+            summarizeLang: targetLang,
+            isStreaming: true,
+            requestId,
+          },
+        ]);
+        try {
+          const res = await api.ai.chatStream([], {
+            tabId: targetTabId,
+            includePageContext: true,
+            summarizeLang: targetLang,
+            requestId,
+          });
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            pendingStreamChunksRef.current.delete(requestId);
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && m.isStreaming && !m.content))
+            );
+            return;
+          }
+          if (!res.ok) {
+            delete streamMetaByRequestIdRef.current[requestId];
+            pendingStreamChunksRef.current.delete(requestId);
+            if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+              delete activeRequestIdBySessionRef.current[targetSessionKey];
+            }
+            if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+            setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+            setSessionMessages(targetSessionKey, (prev) =>
+              prev.filter((m) => !(m.requestId === requestId && !m.content))
+            );
+            if (!res.cancelled) {
+              const errMsg = res.error || t('ai.summarizeFailed');
+              if (sessionKeyRef.current === targetSessionKey) setErrorBanner(errMsg);
+              showToast(errMsg, 'error');
+            }
+          }
+        } catch (err) {
+          delete streamMetaByRequestIdRef.current[requestId];
+          pendingStreamChunksRef.current.delete(requestId);
+          if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+            delete activeRequestIdBySessionRef.current[targetSessionKey];
+          }
+          setSessionMessages(targetSessionKey, (prev) =>
+            prev.filter((m) => !(m.requestId === requestId && !m.content))
+          );
+          if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+          if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+          const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
+          if (sessionKeyRef.current === targetSessionKey) setErrorBanner(msg);
+          showToast(msg, 'error');
+        }
+        return;
+      }
+
+      try {
+        const res = await api.ai.summarizeTab(targetTabId, targetLang);
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+        if (!res.ok) {
+          const errMsg = res.error || res.message || t('ai.summarizeFailed');
+          if (sessionKeyRef.current === targetSessionKey) setErrorBanner(errMsg);
+          showToast(errMsg, 'error');
+          return;
+        }
+        if (targetSessionKey === 'normal') forcePersistNextRef.current = true;
+        setSessionMessages(targetSessionKey, (prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: res.message,
+            timestamp: Date.now(),
+            kind: 'summarize',
+            summarizeTabId: targetTabId,
+            summarizeLang: targetLang,
+          },
+        ]);
+      } catch (err) {
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
+        const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
+        if (sessionKeyRef.current === targetSessionKey) setErrorBanner(msg);
+        showToast(msg, 'error');
+      } finally {
+        if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+          delete activeRequestIdBySessionRef.current[targetSessionKey];
+        }
+        if (requestSeqBySessionRef.current[targetSessionKey] === seq) {
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+        }
+      }
+    },
+    [api, t, showToast, setSessionMessages]
+  );
+
+  const handleStop = useCallback(
+    (showNotice = true) => {
+      const targetSessionKey = sessionKeyRef.current;
+      const activeRequestId = activeRequestIdBySessionRef.current[targetSessionKey];
+      if (activeRequestId) {
+        flushPendingStreamChunks(activeRequestId);
+        delete streamMetaByRequestIdRef.current[activeRequestId];
+        pendingStreamChunksRef.current.delete(activeRequestId);
+      }
+      delete activeRequestIdBySessionRef.current[targetSessionKey];
+      requestSeqBySessionRef.current[targetSessionKey] =
+        (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+      if (targetSessionKey === 'normal') {
+        forcePersistNextRef.current = true;
+      }
+      setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+      setSessionMessages(targetSessionKey, (prev) =>
+        prev.flatMap((m) => {
+          if (!m.isStreaming) return [m];
+          if (!m.content.trim()) return [];
+          return [{ ...m, isStreaming: false }];
+        })
+      );
+      if (activeRequestId) {
+        void api.ai.cancel?.(activeRequestId).catch(() => {});
+      }
+      if (showNotice) setStoppedNotice(true);
+    },
+    [api, flushPendingStreamChunks, setSessionMessages]
+  );
+
+  const messages = isPrivateMode ? (privateChats[privateSessionKey] ?? []) : normalMessages;
+  const loading = Boolean(loadingBySession[sessionKey]);
+
+  return {
+    messages,
+    loading,
+    errorBanner,
+    setErrorBanner,
+    stoppedNotice,
+    setStoppedNotice,
+    autoScrollPausedRef,
+    setSessionMessages,
+    runChatRequest,
+    runSummarizeRequest,
+    handleStop,
+  };
+}

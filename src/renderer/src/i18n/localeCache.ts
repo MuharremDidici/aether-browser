@@ -6,10 +6,20 @@ const inFlight: Partial<Record<LanguageCode, Promise<TranslationDictionary>>> = 
 
 export function normalizeLang(raw?: unknown): LanguageCode {
   if (typeof raw === 'string') {
-    const code = raw.toLowerCase().slice(0, 2);
-    if (code === 'tr' || code === 'en' || code === 'de' || code === 'fr' || code === 'es') {
+    const code = raw.trim().toLowerCase().slice(0, 2);
+    if (
+      code === 'tr' ||
+      code === 'en' ||
+      code === 'de' ||
+      code === 'fr' ||
+      code === 'es' ||
+      code === 'ar' ||
+      code === 'he' ||
+      code === 'fa'
+    ) {
       return code;
     }
+    if (code === 'iw') return 'he';
   }
   return 'en';
 }
@@ -24,11 +34,17 @@ export function resetLocaleCache(): void {
   delete localeCache.de;
   delete localeCache.fr;
   delete localeCache.es;
+  delete localeCache.ar;
+  delete localeCache.he;
+  delete localeCache.fa;
   delete inFlight.tr;
   delete inFlight.en;
   delete inFlight.de;
   delete inFlight.fr;
   delete inFlight.es;
+  delete inFlight.ar;
+  delete inFlight.he;
+  delete inFlight.fa;
 }
 
 async function importLocaleModule(code: LanguageCode): Promise<TranslationDictionary> {
@@ -51,6 +67,18 @@ async function importLocaleModule(code: LanguageCode): Promise<TranslationDictio
     }
     case 'es': {
       const mod = await import('./locales/es');
+      return mod.default;
+    }
+    case 'ar': {
+      const mod = await import('./locales/ar');
+      return mod.default;
+    }
+    case 'he': {
+      const mod = await import('./locales/he');
+      return mod.default;
+    }
+    case 'fa': {
+      const mod = await import('./locales/fa');
       return mod.default;
     }
   }

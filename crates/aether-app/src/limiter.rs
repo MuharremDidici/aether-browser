@@ -128,7 +128,12 @@ pub fn write_motw(path: &Path, source_url: &str) {
             "[ZoneTransfer]\r\nZoneId=3\r\n".to_string()
         };
 
-        let _ = std::fs::write(ads_path, body);
+        if let Err(err) = std::fs::write(&ads_path, body) {
+            eprintln!(
+                "[aether] failed to write Zone.Identifier ADS for {}: {err}",
+                path.display()
+            );
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -296,44 +301,21 @@ mod win {
     const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x0000_0001;
     const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x0000_0004;
 
+    #[cfg(test)]
+    pub(crate) use aether_platform_win::governor::{
+        ProcessPowerThrottlingState, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_INFORMATION_CLASS_POWER_THROTTLING, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_SET_INFORMATION,
+    };
+
     const PROCESS_TERMINATE: u32 = 0x0001;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
-    pub(crate) const PROCESS_SET_INFORMATION: u32 = 0x0200;
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const SW_SHOWNORMAL: i32 = 1;
-
-    pub(crate) const PROCESS_INFORMATION_CLASS_POWER_THROTTLING: u32 = 4;
-    pub(crate) const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
-    pub(crate) const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x0000_0001;
-    pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-    pub(crate) const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
-
-    #[repr(C)]
-    pub(crate) struct ProcessPowerThrottlingState {
-        pub version: u32,
-        pub control_mask: u32,
-        pub state_mask: u32,
-    }
 
     #[repr(C)]
     struct JobObjectCpuRateControlInformation {
         control_flags: u32,
         cpu_rate: u32,
-    }
-
-    #[repr(C)]
-    #[allow(non_snake_case)]
-    struct ProcessMemoryCounters {
-        cb: u32,
-        PageFaultCount: u32,
-        PeakWorkingSetSize: usize,
-        WorkingSetSize: usize,
-        QuotaPeakPagedPoolUsage: usize,
-        QuotaPagedPoolUsage: usize,
-        QuotaPeakNonPagedPoolUsage: usize,
-        QuotaNonPagedPoolUsage: usize,
-        PagefileUsage: usize,
-        PeakPagefileUsage: usize,
     }
 
     #[link(name = "kernel32")]
@@ -349,24 +331,6 @@ mod win {
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
             -> Handle;
         fn CloseHandle(h_object: Handle) -> i32;
-        fn SetProcessWorkingSetSizeEx(
-            h_process: Handle,
-            dw_minimum_working_set_size: usize,
-            dw_maximum_working_set_size: usize,
-            flags: u32,
-        ) -> i32;
-        fn K32GetProcessMemoryInfo(
-            process: Handle,
-            ppsmem_counters: *mut ProcessMemoryCounters,
-            cb: u32,
-        ) -> i32;
-        fn SetProcessInformation(
-            h_process: Handle,
-            process_information_class: u32,
-            process_information: *const c_void,
-            process_information_size: u32,
-        ) -> i32;
-        fn SetPriorityClass(h_process: Handle, dw_priority_class: u32) -> i32;
     }
 
     #[link(name = "ole32")]
@@ -535,62 +499,17 @@ mod win {
         }
     }
 
-    /// Reads the current working-set size in bytes for an open process handle.
-    ///
-    /// # Safety
-    /// `proc_h` must be a valid open process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
-    unsafe fn read_working_set_bytes(proc_h: Handle) -> Option<usize> {
-        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
-        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
-        if K32GetProcessMemoryInfo(proc_h, &mut pmc, pmc.cb) != 0 {
-            Some(pmc.WorkingSetSize)
-        } else {
-            None
-        }
-    }
-
     /// Enables or disables Windows EcoQoS (`ProcessPowerThrottling` ExecutionSpeed)
     /// and `BELOW_NORMAL_PRIORITY_CLASS` (vs `NORMAL_PRIORITY_CLASS`) on a process PID.
+    /// Delegates to `aether_platform_win::governor` to avoid duplicated Win32 FFI.
     #[allow(dead_code)]
     pub fn set_process_eco_qos(pid: u32, enable_eco: bool) -> bool {
-        if pid == 0 {
-            return false;
-        }
-        // SAFETY: Opens `pid` for `PROCESS_SET_INFORMATION`, applies `ProcessPowerThrottling`
-        // and priority class via properly sized `#[repr(C)]` structs, and closes the handle.
-        unsafe {
-            let proc_h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
-            if proc_h.is_null() {
-                return false;
-            }
-            let state = ProcessPowerThrottlingState {
-                version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                state_mask: if enable_eco {
-                    PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-                } else {
-                    0
-                },
-            };
-            let qos_ok = SetProcessInformation(
-                proc_h,
-                PROCESS_INFORMATION_CLASS_POWER_THROTTLING,
-                (&state as *const ProcessPowerThrottlingState).cast::<c_void>(),
-                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
-            ) != 0;
-            let prio_class = if enable_eco {
-                BELOW_NORMAL_PRIORITY_CLASS
-            } else {
-                NORMAL_PRIORITY_CLASS
-            };
-            let prio_ok = SetPriorityClass(proc_h, prio_class) != 0;
-            let _ = CloseHandle(proc_h);
-            qos_ok && prio_ok
-        }
+        aether_platform_win::governor::set_process_eco_qos(pid, enable_eco)
     }
 
     /// Trims unused working-set RAM pages for the given PIDs (excluding `std::process::id()`,
     /// `0`, and `skip_pids`) immediately and returns `(trimmed_process_count, measured_freed_kb)`.
+    /// Delegates per-PID Win32 trim + working-set delta queries to `aether_platform_win::governor`.
     pub fn trim_process_memory_filtered_with_delta(
         pids: &[u32],
         skip_pids: &[u32],
@@ -599,24 +518,11 @@ mod win {
         let mut trimmed = 0usize;
         let mut freed_bytes: u64 = 0;
         for pid in safe_pids {
-            // SAFETY: Opens each filtered child PID, trims its working set, reads before/after
-            // counters via `read_working_set_bytes`, and closes the temporary handle.
-            unsafe {
-                let proc_h = OpenProcess(
-                    PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
-                    0,
-                    pid,
-                );
-                if !proc_h.is_null() {
-                    let before = read_working_set_bytes(proc_h);
-                    if SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) != 0 {
-                        trimmed += 1;
-                        if let (Some(b), Some(a)) = (before, read_working_set_bytes(proc_h)) {
-                            freed_bytes = freed_bytes.saturating_add(b.saturating_sub(a) as u64);
-                        }
-                    }
-                    let _ = CloseHandle(proc_h);
-                }
+            if let Some(freed) =
+                aether_platform_win::governor::trim_process_working_set_with_delta(pid)
+            {
+                trimmed += 1;
+                freed_bytes = freed_bytes.saturating_add(freed);
             }
         }
         (trimmed, freed_bytes / 1024)

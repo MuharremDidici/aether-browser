@@ -363,17 +363,61 @@ fn apply_studio_oklch(tokens: &mut ShellThemeTokens, studio: &StudioPaletteConfi
 
     tokens.accent = accent;
     tokens.accent_hover = accent_hover;
-    tokens.accent_fg = pick_contrasting_fg(accent, min_ratio);
+    ensure_accent_contrast(tokens, min_ratio);
 }
 
-fn pick_contrasting_fg(bg: Rgba8, _min_ratio: f64) -> Rgba8 {
+fn pick_contrasting_fg(bg: Rgba8, min_ratio: f64) -> Rgba8 {
     let white = Rgba8::rgb(0xFF, 0xFF, 0xFF);
     let dark = Rgba8::rgb(0x0F, 0x17, 0x2A);
-    if wcag_contrast_ratio(white, bg) >= wcag_contrast_ratio(dark, bg) {
+    let black = Rgba8::rgb(0x00, 0x00, 0x00);
+
+    let white_ratio = wcag_contrast_ratio(white, bg);
+    let dark_ratio = wcag_contrast_ratio(dark, bg);
+
+    if white_ratio >= min_ratio && white_ratio >= dark_ratio {
+        return white;
+    }
+    if dark_ratio >= min_ratio {
+        return dark;
+    }
+
+    // Escalate to pure black when dark slate (#0F172A) falls short of requested AA/AAA ratio.
+    let black_ratio = wcag_contrast_ratio(black, bg);
+    if white_ratio >= black_ratio {
         white
     } else {
-        dark
+        black
     }
+}
+
+fn ensure_accent_contrast(tokens: &mut ShellThemeTokens, min_ratio: f64) {
+    let mut fg = pick_contrasting_fg(tokens.accent, min_ratio);
+    if wcag_contrast_ratio(fg, tokens.accent) >= min_ratio {
+        tokens.accent_fg = fg;
+        return;
+    }
+
+    // Adjust accent lightness minimally if neither pure white nor pure black meets `min_ratio` (e.g. AAA).
+    let darken = wcag_contrast_ratio(Rgba8::rgb(0xFF, 0xFF, 0xFF), tokens.accent)
+        >= wcag_contrast_ratio(Rgba8::rgb(0x00, 0x00, 0x00), tokens.accent);
+    let mut candidate = tokens.accent;
+    for _ in 0..24 {
+        let step = |ch: u8| -> u8 {
+            if darken {
+                ch.saturating_sub(10)
+            } else {
+                ch.saturating_add(10)
+            }
+        };
+        candidate = Rgba8::rgb(step(candidate.r), step(candidate.g), step(candidate.b));
+        fg = pick_contrasting_fg(candidate, min_ratio);
+        if wcag_contrast_ratio(fg, candidate) >= min_ratio {
+            tokens.accent = candidate;
+            tokens.accent_fg = fg;
+            return;
+        }
+    }
+    tokens.accent_fg = fg;
 }
 
 fn ensure_contrast_pair(fg: &mut Rgba8, bg: Rgba8, min_ratio: f64) {

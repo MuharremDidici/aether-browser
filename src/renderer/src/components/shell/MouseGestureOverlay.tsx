@@ -246,7 +246,7 @@ export const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.me
         {gestureHud && (
           <div
             data-aether-cutout="true"
-            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
+            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-modal px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
           >
             {gestureHud}
           </div>

@@ -1,0 +1,57 @@
+//! Domain dispatcher and re-exports for password vault, Windows Hello,
+//! breach check, and autofill IPC.
+
+mod handlers_autofill;
+mod handlers_core;
+mod handlers_deferred;
+mod hello_workers;
+mod helpers;
+mod hibp;
+
+#[cfg(test)]
+mod tests;
+
+use super::{BrowserEngine, IpcMessage, IpcReply};
+use serde_json::Value;
+
+#[cfg(test)]
+pub(crate) use hello_workers::rotate_master_password_off_lock;
+#[cfg(test)]
+pub use helpers::{classify_password_prompt, should_auto_show_autofill_picker};
+pub use helpers::{extract_origin_strict, wipe_vault_hello_state};
+#[cfg(test)]
+pub(crate) use hibp::{parse_hibp_range_suffixes, run_hibp_breach_check_with_fetcher};
+
+impl BrowserEngine {
+    pub(in crate::browser) fn handle_ipc_vault_deferred(
+        &mut self,
+        msg: &IpcMessage,
+    ) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "vault:setup" => Some(self.handle_vault_setup_deferred(msg)),
+            "vault:unlock" => Some(self.handle_vault_unlock_deferred(msg)),
+            "vault:change-master-password" => Some(self.handle_vault_change_password_deferred(msg)),
+            "vault:hello-status" => Some(self.handle_vault_hello_status_deferred(msg)),
+            "vault:hello-enable" => Some(self.handle_vault_hello_enable_deferred(msg)),
+            "vault:unlock-hello" | "vault:unlock-with-hello" => {
+                Some(self.handle_vault_unlock_hello_deferred(msg))
+            }
+            "vault:check-breaches" => Some(self.handle_vault_check_breaches_deferred(msg)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::browser) fn handle_ipc_vault(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        if let Some(res) = self.handle_vault_session_ipc(channel, args) {
+            return Some(res);
+        }
+        if let Some(res) = self.handle_vault_entries_ipc(channel, args) {
+            return Some(res);
+        }
+        self.handle_vault_tools_and_cards_ipc(channel, args)
+    }
+}

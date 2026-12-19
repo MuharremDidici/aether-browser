@@ -230,7 +230,7 @@ export const SiteInfoPopover: React.FC = () => {
           onChange={(e) =>
             void handlePermission(p.type, e.target.value as PermissionDecision)
           }
-          className={`px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] border text-[11px] font-medium outline-none shrink-0 focus:border-accent ${
+          className={`px-2 py-0.5 rounded-[8px] bg-[var(--aether-tonal-surface)] border text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shrink-0 focus:border-accent ${
             current === 'allow'
               ? 'border-[var(--aether-tonal-teal)]/50 text-[var(--aether-tonal-teal)]'
               : current === 'deny'
@@ -257,7 +257,7 @@ export const SiteInfoPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div
-          className={`w-8 h-8 rounded-[10px] flex items-center justify-center ${
+          className={`w-8 h-8 rounded-r-md flex items-center justify-center ${
             isInternal
               ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
               : info?.isHttps && certVerified
@@ -303,7 +303,7 @@ export const SiteInfoPopover: React.FC = () => {
       <div className="p-3.5 space-y-2.5">
         {/* Certificate / TLS Summary */}
         {!isInternal && (
-          <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 text-[11px] space-y-1.5">
+          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 text-[11px] space-y-1.5">
             {cert ? (
               <>
                 <div
@@ -354,7 +354,7 @@ export const SiteInfoPopover: React.FC = () => {
 
         {/* Trackers blocked on this page */}
         {!isInternal && (
-          <div className="flex items-center justify-between px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px]">
+          <div className="flex items-center justify-between px-3 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px]">
             <span className="flex items-center gap-2 text-chrome-secondary">
               <Shield className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
               {t('siteInfo.blockedOnPage')}
@@ -368,7 +368,7 @@ export const SiteInfoPopover: React.FC = () => {
         {/* Per-Domain Forgetful Browsing (Auto-Burn on Leave) */}
         {!isInternal && domain && (
           <div
-            className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3 space-y-1"
+            className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3 space-y-1"
             title={t('siteInfo.forgetfulDesc')}
           >
             <div className="flex items-center justify-between gap-2">
@@ -396,7 +396,7 @@ export const SiteInfoPopover: React.FC = () => {
 
         {/* Persistent Per-Site Permissions */}
         {!isInternal && (
-          <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
+          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--aether-border)]/60">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="aether-section-label">{t('siteInfo.permissions')}</span>

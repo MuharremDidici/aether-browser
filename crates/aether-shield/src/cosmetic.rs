@@ -170,17 +170,8 @@ impl ShieldEngine {
 
         if url.starts_with("http://") || url.starts_with("https://") {
             let mut raw_hide_selectors: Vec<String> = Vec::new();
-            if policy.block_ads {
-                let res = self.ad_engine.url_cosmetic_resources(url);
-                generichide |= res.generichide;
-                exceptions.extend(res.exceptions);
-                if !res.injected_script.trim().is_empty() {
-                    scriptlet_blocks.push(res.injected_script);
-                }
-                raw_hide_selectors.extend(res.hide_selectors);
-            }
-            if policy.block_annoyances || policy.block_cookie_banners {
-                let res = self.annoyance_engine.url_cosmetic_resources(url);
+            if policy.block_ads || policy.block_annoyances || policy.block_cookie_banners {
+                let res = self.content_engine.url_cosmetic_resources(url);
                 generichide |= res.generichide;
                 exceptions.extend(res.exceptions);
                 if !res.injected_script.trim().is_empty() {
@@ -658,7 +649,7 @@ mod tests {
                     is_trusted: true,
                 },
                 CategorizedRuleList {
-                    id: "ublock-annoyances".to_string(),
+                    id: "ublock-annoyances-cookies".to_string(),
                     category: FilterCategory::Annoyance,
                     content: "example.org#@#.ad-box\n@@||example.org^$generichide\n".to_string(),
                     is_trusted: true,
@@ -675,7 +666,7 @@ mod tests {
                     last_modified: None,
                 },
                 FilterListStatus {
-                    id: "ublock-annoyances".to_string(),
+                    id: "ublock-annoyances-cookies".to_string(),
                     name: "uBlock Annoyances".to_string(),
                     rule_count: 2,
                     last_updated: 0,

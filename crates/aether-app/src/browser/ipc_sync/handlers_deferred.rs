@@ -1,0 +1,612 @@
+//! Deferred `sync:*` IPC handlers executed on background threads (setup, bundles, BYOS, BYOC).
+
+use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
+use super::byoc::{
+    emit_sync_status_event_enriched, enrich_sync_status_json, load_sync_tier_config,
+    pick_sync_bundle_path, resolve_byoc_provider_hint, run_byoc_folder_sync_core,
+    save_sync_tier_config,
+};
+use super::byos::{
+    canceled_operation_result, derive_deterministic_pairing_material,
+    emit_applied_collection_events, emit_sync_status_event, error_operation_result,
+    queue_synced_open_tabs, reload_vault_after_sync, spawn_byos_sync_task, sync_err, ByosSyncJob,
+    SyncOperationResult, SyncSetupResult, SyncTaskErr,
+};
+use super::scheduler::{
+    update_auto_sync_cache_from_state, SyncInFlightGuard, AUTO_SYNC_SCHEDULER, SYNC_ENGINE_DIRTY,
+    SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
+};
+use crate::events::UserEvent;
+use aether_core::sync::{
+    count_active_records, filter_snapshot_by_collections, generate_recovery_secret,
+    load_sync_state, merge_snapshots, normalize_sync_secret, open_envelope_with_passphrase,
+    open_envelope_with_root_key, parse_and_normalize_recovery_secret, prune_expired_tombstones,
+    read_sync_bundle_file, reconcile_local_storage, save_sync_state, seal_root_key_dpapi,
+    seal_snapshot_with_passphrase, seal_snapshot_with_root_key, sync_now_millis,
+    unseal_root_key_dpapi, write_sync_bundle_atomic, zeroize_sync_string,
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+fn parse_setup_key_args(args: &[Value]) -> (String, bool) {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        let secret = obj
+            .get("passphraseOrSecret")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let is_rec = obj
+            .get("isRecoverySecret")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        (secret, is_rec)
+    } else {
+        let secret = arg_str(args, 0);
+        let is_rec = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+        (secret, is_rec)
+    }
+}
+
+fn parse_bundle_args(args: &[Value]) -> (String, Option<String>) {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        let path = obj
+            .get("filePath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let pass = obj
+            .get("passphrase")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+        (path, pass)
+    } else {
+        let path = arg_str(args, 0).trim().to_string();
+        let pass = args
+            .get(1)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+        (path, pass)
+    }
+}
+
+fn looks_like_recovery_secret(raw: &str) -> bool {
+    raw.trim().to_ascii_uppercase().starts_with("AETHER-")
+        || parse_and_normalize_recovery_secret(raw).is_ok()
+}
+
+impl BrowserEngine {
+    pub(in crate::browser) fn handle_ipc_sync_deferred(
+        &mut self,
+        msg: &IpcMessage,
+    ) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "sync:setup-key" => {
+                let (mut secret_input, is_recovery_flag) = parse_setup_key_args(&msg.args);
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let res = (|| -> Result<SyncSetupResult, SyncTaskErr> {
+                        let _io_guard =
+                            SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut state = load_sync_state(&data_dir);
+
+                        let (normalized_secret, generated_recovery) = if is_recovery_flag
+                            && secret_input.trim().is_empty()
+                        {
+                            zeroize_sync_string(&mut secret_input);
+                            let gen = generate_recovery_secret();
+                            let s = gen.to_string();
+                            (gen, Some(s))
+                        } else {
+                            let norm_res = normalize_sync_secret(&secret_input, is_recovery_flag);
+                            zeroize_sync_string(&mut secret_input);
+                            let norm = norm_res.map_err(|e| sync_err(state.to_status(false), e))?;
+                            (norm, None)
+                        };
+
+                        let (kdf, root_key, namespace_id) =
+                            derive_deterministic_pairing_material(&normalized_secret)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
+                        let sealed_root = seal_root_key_dpapi(&root_key)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+
+                        state.kdf = Some(kdf);
+                        state.namespace_id = Some(namespace_id);
+                        state.encrypted_root_key = Some(sealed_root);
+                        state.remote_etag = None;
+                        state.last_remote_revision = 0;
+                        state.last_error = None;
+                        save_sync_state(&data_dir, &state)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+                        update_auto_sync_cache_from_state(&state);
+
+                        let status = state.to_status(false);
+                        emit_sync_status_event(&proxy, window_id, &status);
+                        Ok(SyncSetupResult {
+                            ok: true,
+                            status,
+                            recovery_secret: generated_recovery,
+                            error: None,
+                        })
+                    })();
+
+                    let payload = match res {
+                        Ok(ok_res) => json!(ok_res),
+                        Err(boxed) => {
+                            let (status, err) = *boxed;
+                            json!(SyncSetupResult {
+                                ok: false,
+                                status,
+                                recovery_secret: None,
+                                error: Some(err),
+                            })
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:export-bundle" => {
+                if !self.is_private_window_context() {
+                    self.persist_session_now();
+                }
+                let (raw_path, mut passphrase) = parse_bundle_args(&msg.args);
+                let data_dir = self.runtime.data_dir.clone();
+                let storage_arc = self.runtime.storage.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let chosen_path = if raw_path.is_empty() {
+                        pick_sync_bundle_path(true, dirs::document_dir().as_deref())
+                    } else {
+                        Some(PathBuf::from(&raw_path))
+                    };
+
+                    let Some(target_path) = chosen_path else {
+                        let status = {
+                            let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                            load_sync_state(&data_dir).to_status(false)
+                        };
+                        if let Some(ref mut p) = passphrase {
+                            zeroize_sync_string(p);
+                        }
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(canceled_operation_result(status)),
+                        });
+                        return;
+                    };
+
+                    let res = (|| -> Result<SyncOperationResult, SyncTaskErr> {
+                        let _io_guard =
+                            SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut state = load_sync_state(&data_dir);
+                        let now_ms = sync_now_millis();
+                        {
+                            let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+                            reconcile_local_storage(&mut state, &storage, now_ms);
+                        }
+                        let filtered =
+                            filter_snapshot_by_collections(&state.records, &state.collections);
+                        let counts = count_active_records(&filtered);
+                        let next_rev = state.revision + 1;
+
+                        let env = if let Some(ref pass) = passphrase {
+                            let is_rec = looks_like_recovery_secret(pass);
+                            seal_snapshot_with_passphrase(
+                                &filtered,
+                                pass,
+                                is_rec,
+                                &state.device_id,
+                                next_rev,
+                                now_ms,
+                            )
+                            .map_err(|e| sync_err(state.to_status(false), e))?
+                        } else {
+                            let (Some(enc_root), Some(kdf)) =
+                                (&state.encrypted_root_key, &state.kdf)
+                            else {
+                                return Err(sync_err(
+                                    state.to_status(false),
+                                    "Sync key is not configured. Set a Sync Passphrase or provide an export passphrase.".to_string(),
+                                ));
+                            };
+                            let root_key = unseal_root_key_dpapi(enc_root)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
+                            seal_snapshot_with_root_key(
+                                &filtered,
+                                &root_key,
+                                kdf.clone(),
+                                &state.device_id,
+                                next_rev,
+                                now_ms,
+                            )
+                            .map_err(|e| sync_err(state.to_status(false), e))?
+                        };
+
+                        write_sync_bundle_atomic(&target_path, &env)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+
+                        state.revision = next_rev;
+                        state.last_sync_at = Some(now_ms);
+                        state.last_error = None;
+                        save_sync_state(&data_dir, &state)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+
+                        let status = state.to_status(false);
+                        emit_sync_status_event(&proxy, window_id, &status);
+                        Ok(SyncOperationResult {
+                            ok: true,
+                            canceled: false,
+                            revision: next_rev,
+                            merged_counts: counts,
+                            file_path: Some(target_path.to_string_lossy().into_owned()),
+                            error: None,
+                            status,
+                        })
+                    })();
+
+                    if let Some(ref mut p) = passphrase {
+                        zeroize_sync_string(p);
+                    }
+                    let payload = match res {
+                        Ok(ok_res) => json!(ok_res),
+                        Err(boxed) => {
+                            let (status, err) = *boxed;
+                            json!(error_operation_result(status, err))
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:import-bundle" => {
+                let (raw_path, mut passphrase) = parse_bundle_args(&msg.args);
+                let data_dir = self.runtime.data_dir.clone();
+                let storage_arc = self.runtime.storage.clone();
+                let vault_arc = self.runtime.vault.clone();
+                let vault_write_gen = self.runtime.vault_write_gen.clone();
+                let active_ws_id = self.tab_state.active_workspace_id.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let chosen_path = if raw_path.is_empty() {
+                        pick_sync_bundle_path(false, dirs::document_dir().as_deref())
+                    } else {
+                        Some(PathBuf::from(&raw_path))
+                    };
+
+                    let Some(target_path) = chosen_path else {
+                        let status = {
+                            let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                            load_sync_state(&data_dir).to_status(false)
+                        };
+                        if let Some(ref mut p) = passphrase {
+                            zeroize_sync_string(p);
+                        }
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(canceled_operation_result(status)),
+                        });
+                        return;
+                    };
+
+                    let res = (|| -> Result<SyncOperationResult, SyncTaskErr> {
+                        let _io_guard =
+                            SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut state = load_sync_state(&data_dir);
+                        let env = read_sync_bundle_file(&target_path)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+
+                        let remote_snap = if let Some(ref pass) = passphrase {
+                            let is_rec = looks_like_recovery_secret(pass);
+                            open_envelope_with_passphrase(&env, pass, is_rec)
+                                .map_err(|e| sync_err(state.to_status(false), e))?
+                        } else if let (Some(ref enc_root), Some(ref local_ns)) =
+                            (&state.encrypted_root_key, &state.namespace_id)
+                        {
+                            if local_ns != &env.namespace_id {
+                                return Err(sync_err(
+                                    state.to_status(false),
+                                    "Bundle uses a different sync salt/key; provide its passphrase or recovery secret.".to_string(),
+                                ));
+                            }
+                            let root_key = unseal_root_key_dpapi(enc_root)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
+                            let opened = open_envelope_with_root_key(&env, &root_key)
+                                .map_err(|e| sync_err(state.to_status(false), e))?;
+                            if state.kdf.as_ref() != Some(&env.kdf) {
+                                state.kdf = Some(env.kdf.clone());
+                            }
+                            opened
+                        } else {
+                            return Err(sync_err(
+                                state.to_status(false),
+                                "Sync key is not configured; provide the bundle's passphrase or recovery secret.".to_string(),
+                            ));
+                        };
+
+                        let now_ms = sync_now_millis();
+                        let collections = state.collections.clone();
+                        let counts = {
+                            let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+                            reconcile_local_storage(&mut state, &storage, now_ms);
+                            state.records = merge_snapshots(&state.records, &remote_snap);
+                            prune_expired_tombstones(&mut state.records, now_ms);
+                            let counts =
+                                storage.apply_synced_snapshot(&state.records, &collections);
+                            SYNC_ENGINE_DIRTY.store(true, Ordering::Release);
+                            emit_applied_collection_events(
+                                &proxy,
+                                window_id,
+                                &storage,
+                                &collections,
+                                &active_ws_id,
+                            );
+                            counts
+                        };
+                        if collections.open_tabs {
+                            if let Some(ref synced_tabs) = state.records.open_tabs {
+                                queue_synced_open_tabs(synced_tabs.clone());
+                            }
+                        }
+                        if collections.vault && counts.vault > 0 {
+                            let vault_status =
+                                reload_vault_after_sync(&data_dir, &vault_arc, &vault_write_gen);
+                            let _ = proxy.send_event(UserEvent::VaultStatusUpdated(vault_status));
+                        }
+
+                        state.revision = state.revision.max(env.revision) + 1;
+                        state.last_sync_at = Some(now_ms);
+                        state.last_error = None;
+                        save_sync_state(&data_dir, &state)
+                            .map_err(|e| sync_err(state.to_status(false), e))?;
+
+                        let status = state.to_status(false);
+                        emit_sync_status_event(&proxy, window_id, &status);
+                        Ok(SyncOperationResult {
+                            ok: true,
+                            canceled: false,
+                            revision: state.revision,
+                            merged_counts: counts,
+                            file_path: Some(target_path.to_string_lossy().into_owned()),
+                            error: None,
+                            status,
+                        })
+                    })();
+
+                    if let Some(ref mut p) = passphrase {
+                        zeroize_sync_string(p);
+                    }
+                    let payload = match res {
+                        Ok(ok_res) => json!(ok_res),
+                        Err(boxed) => {
+                            let (status, err) = *boxed;
+                            json!(error_operation_result(status, err))
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:run-now" => {
+                if !self.is_private_window_context() {
+                    self.persist_session_now();
+                }
+                if SYNC_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    let status = {
+                        let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        load_sync_state(&self.runtime.data_dir).to_status(true)
+                    };
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!(error_operation_result(
+                            status,
+                            "Sync is already in progress".to_string()
+                        )),
+                    ));
+                }
+
+                if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
+                    sched.note_manual_sync(Instant::now());
+                }
+
+                spawn_byos_sync_task(ByosSyncJob {
+                    data_dir: self.runtime.data_dir.clone(),
+                    storage_arc: self.runtime.storage.clone(),
+                    vault_arc: self.runtime.vault.clone(),
+                    vault_write_gen: self.runtime.vault_write_gen.clone(),
+                    active_ws_id: self.tab_state.active_workspace_id.clone(),
+                    proxy_url: self.runtime.active_http_proxy_url(),
+                    proxy_is_tor: crate::translator::active_proxy_is_tor(),
+                    proxy: self.proxy.clone(),
+                    window_id: self.window_id,
+                    ipc_id: Some(msg.id.clone()),
+                    require_auto_sync_ready: false,
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:byoc-pick-folder" => {
+                let initial_dir = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.get("initialDir")
+                            .and_then(|d| d.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        let cfg = load_sync_tier_config(&self.runtime.data_dir);
+                        cfg.byoc_path.or_else(|| {
+                            resolve_byoc_provider_hint(cfg.byoc_provider.as_deref())
+                                .map(|p| p.to_string_lossy().into_owned())
+                        })
+                    });
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let picked = crate::webview2_hooks::pick_folder_dialog_with_owner(
+                        initial_dir.as_deref(),
+                        None,
+                    );
+                    let payload = match picked {
+                        Some(path) if !path.trim().is_empty() => {
+                            let clean = path.trim().to_string();
+                            {
+                                let _io_guard =
+                                    SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut cfg = load_sync_tier_config(&data_dir);
+                                if cfg.tier.is_empty() {
+                                    cfg.tier = "tier2-byoc".to_string();
+                                }
+                                cfg.byoc_path = Some(clean.clone());
+                                let _ = save_sync_tier_config(&data_dir, &cfg);
+                                let status = load_sync_state(&data_dir)
+                                    .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                                emit_sync_status_event_enriched(
+                                    &proxy, window_id, &data_dir, &status,
+                                );
+                            }
+                            json!({ "canceled": false, "path": clean })
+                        }
+                        _ => json!({ "canceled": true }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:byoc-sync-now" => {
+                let folder_override = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.get("folderPath")
+                            .and_then(|s| s.as_str())
+                            .or_else(|| v.get("byocPath").and_then(|s| s.as_str()))
+                            .or_else(|| v.get("path").and_then(|s| s.as_str()))
+                            .or_else(|| v.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+
+                if SYNC_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    let status = {
+                        let _g = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        load_sync_state(&self.runtime.data_dir).to_status(true)
+                    };
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!(error_operation_result(
+                            status,
+                            "Sync is already in progress".to_string()
+                        )),
+                    ));
+                }
+
+                let data_dir = self.runtime.data_dir.clone();
+                let storage_arc = self.runtime.storage.clone();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let _in_flight = SyncInFlightGuard;
+                    let start_status = load_sync_state(&data_dir).to_status(true);
+                    emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
+
+                    let payload = match run_byoc_folder_sync_core(
+                        &data_dir,
+                        &storage_arc,
+                        folder_override.as_deref(),
+                    ) {
+                        Ok(outcome) => {
+                            emit_sync_status_event_enriched(
+                                &proxy,
+                                window_id,
+                                &data_dir,
+                                &outcome.status,
+                            );
+                            json!({
+                                "ok": true,
+                                "canceled": false,
+                                "revision": outcome.revision,
+                                "mergedCounts": outcome.merged_counts,
+                                "filePath": outcome.folder_path,
+                                "deltasPulled": outcome.report.deltas_pulled,
+                                "deltaPushed": outcome.report.delta_pushed,
+                                "checkpointApplied": outcome.report.checkpoint_applied,
+                                "error": Value::Null,
+                                "status": outcome.enriched_status,
+                            })
+                        }
+                        Err(boxed) => {
+                            let (status, err) = *boxed;
+                            emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &status);
+                            let mut err_val = json!(error_operation_result(status, err));
+                            if let Some(obj) = err_val.as_object_mut() {
+                                let enriched = enrich_sync_status_json(
+                                    &data_dir,
+                                    &load_sync_state(&data_dir).to_status(false),
+                                );
+                                obj.insert("status".to_string(), enriched);
+                            }
+                            err_val
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            _ => None,
+        }
+    }
+}

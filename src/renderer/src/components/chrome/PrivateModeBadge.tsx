@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
 
 export interface PrivateModeBadgeProps {
-  variant?: 'default' | 'compact';
+  variant?: 'default' | 'compact' | 'mini';
   align?: 'start' | 'end' | 'center';
   side?: 'bottom' | 'top';
   className?: string;
@@ -52,7 +52,8 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
     if (!isPrivateMode) return null;
 
     const badgeLabel = t('private.badge');
-    const isCompact = variant === 'compact';
+    const isCompact = variant === 'compact' || variant === 'mini';
+    const isMini = variant === 'mini';
 
     const handleNewPrivateTab = async () => {
       setOpen(false);
@@ -94,9 +95,11 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           }
           onClick={() => setOpen((prev) => !prev)}
           className={`app-no-drag inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] hover:bg-[var(--aether-private-bg-hover)] transition-colors shrink-0 ${
-            isCompact
-              ? 'w-7 h-7 p-0'
-              : 'gap-1.5 h-6 px-2.5 text-[11px] font-semibold'
+            isMini
+              ? 'w-5 h-5 p-0'
+              : isCompact
+                ? 'w-7 h-7 p-0'
+                : 'gap-1.5 h-6 px-2.5 text-[11px] font-semibold'
           } ${className}`}
         >
           <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" />
@@ -123,7 +126,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           side={side}
           ariaLabel={t('newtab.privateBannerTitle')}
           widthClassName="w-80 max-w-[calc(100vw-16px)]"
-          className="!border-[var(--aether-private-border)]"
+          className="border border-[var(--aether-private-border)]"
         >
           <div className="p-4 space-y-3.5 text-[12px]">
             <div className="flex items-start gap-3">

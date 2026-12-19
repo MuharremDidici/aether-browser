@@ -1,0 +1,529 @@
+//! Unit tests for Sync v1 crypto, sanitization, CRDT merge, and persistence.
+
+use std::fs;
+
+use proptest::prelude::*;
+use uuid::Uuid;
+
+use crate::models::{HistoryEntry, SavedTab, Workspace};
+use crate::storage::StorageManager;
+
+use super::sanitize::sanitize_snapshot_on_import;
+use super::*;
+use byos_tests::make_test_sync_state;
+
+mod byos_tests;
+mod delta_v2_tests;
+
+#[test]
+fn rfc5869_hkdf_sha256_test_vector_1() {
+    // RFC 5869 Appendix A.1
+    let ikm = [0x0bu8; 22];
+    let salt: [u8; 13] = [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+    ];
+    let info: [u8; 10] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+    let expected_prk: [u8; 32] = [
+        0x07, 0x77, 0x09, 0x36, 0x2c, 0x2e, 0x32, 0xdf, 0x0d, 0xdc, 0x3f, 0x0d, 0xc4, 0x7b, 0xba,
+        0x63, 0x90, 0xb6, 0xc7, 0x3b, 0xb5, 0x0f, 0x9c, 0x31, 0x22, 0xec, 0x84, 0x4a, 0xd7, 0xc2,
+        0xb3, 0xe5,
+    ];
+    let expected_okm: [u8; 42] = [
+        0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36, 0x2f,
+        0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d, 0xb0, 0x2d, 0x56, 0xec, 0xc4,
+        0xc5, 0xbf, 0x34, 0x00, 0x72, 0x08, 0xd5, 0xb8, 0x87, 0x18, 0x58, 0x65,
+    ];
+    let prk = hkdf_sha256_extract(&salt, &ikm);
+    assert_eq!(*prk, expected_prk);
+    let mut okm = [0u8; 42];
+    hkdf_sha256_expand(&prk, &info, &mut okm).unwrap();
+    assert_eq!(okm, expected_okm);
+}
+
+#[test]
+fn recovery_secret_checksum_and_short_passphrase_enforced() {
+    let sec = generate_recovery_secret();
+    assert!(parse_and_normalize_recovery_secret(&sec).is_ok());
+
+    let mut tampered = sec.to_string();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    assert!(parse_and_normalize_recovery_secret(&tampered).is_err());
+
+    assert!(normalize_sync_secret("short-pw", false).is_err());
+    assert!(normalize_sync_secret("correct-horse-battery", false).is_ok());
+}
+
+#[test]
+fn envelope_roundtrip_and_tamper_aad_kdf_bounds_rejected() {
+    let mut snap = SyncSnapshot::default();
+    snap.bookmarks.insert(
+        "bm-1".into(),
+        SyncRecord {
+            id: "bm-1".into(),
+            updated_at: 1000,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-a".into(),
+            payload: Some(SyncedBookmark {
+                id: "bm-1".into(),
+                title: "Example".into(),
+                url: "https://example.com".into(),
+                favicon: None,
+                folder: "Bookmarks Bar".into(),
+                created_at: 1000,
+            }),
+        },
+    );
+
+    let pass = "ultra-secure-sync-passphrase";
+    let env = seal_snapshot_with_passphrase(&snap, pass, false, "dev-a", 1, 5000).unwrap();
+    let opened = open_envelope_with_passphrase(&env, pass, false).unwrap();
+    assert_eq!(opened, snap);
+
+    // Wrong passphrase rejected
+    assert!(open_envelope_with_passphrase(&env, "wrong-passphrase-1234", false).is_err());
+
+    // Tamper revision (AAD mismatch + MAC mismatch)
+    let mut bad_rev = env.clone();
+    bad_rev.revision += 1;
+    assert!(open_envelope_with_passphrase(&bad_rev, pass, false).is_err());
+
+    // KDF DoS attack (log_n = 28 -> rejected before allocation)
+    let mut kdf_bomb = env.clone();
+    kdf_bomb.kdf.log_n = 28;
+    assert!(validate_envelope_structure(&kdf_bomb).is_err());
+    assert!(open_envelope_with_passphrase(&kdf_bomb, pass, false).is_err());
+
+    // Size DoS attack (> 32 MiB rejected)
+    let huge = vec![b' '; MAX_SYNC_BUNDLE_BYTES + 1];
+    assert!(parse_and_validate_envelope_bytes(&huge).is_err());
+}
+
+#[test]
+fn snapshot_strips_secrets_local_paths_private_workspaces_and_unsafe_urls() {
+    let dir = std::env::temp_dir().join(format!("aether-sync-strip-{}", Uuid::new_v4()));
+    let mut storage = StorageManager::new(dir.clone());
+
+    let mut settings = storage.settings();
+    settings.theme = "nord".into();
+    settings.ai_api_key = "sk-super-secret-api-key".into();
+    settings.ai_api_key_configured = true;
+    settings.download_directory = "C:\\Users\\Alice\\Downloads".into();
+    settings.tunnel.custom_proxy_url = "http://user:pass@proxy.example:8080".into();
+    settings.ntp_widgets.custom_wallpaper_url = "file:///C:/secret.png".into();
+    storage.update_settings(settings);
+
+    let mut ws = storage.workspaces();
+    ws.push(Workspace {
+        id: "ws-priv".into(),
+        name: "Ephemeral".into(),
+        icon: "eye-off".into(),
+        color: "rose".into(),
+        partition: "private:ephemeral".into(),
+        is_private: true,
+        strict_isolation: true,
+        theme_override: None,
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "blocked".into(),
+        routing_rules: Vec::new(),
+    });
+    ws.push(Workspace {
+        id: "ws-custom".into(),
+        name: "Design".into(),
+        icon: "palette".into(),
+        color: "cyan".into(),
+        partition: "persist:ws-custom".into(),
+        is_private: false,
+        strict_isolation: true,
+        theme_override: Some("dark".into()),
+        accent_override: None,
+        route_mode: "direct".into(),
+        locked_by_biometric: false,
+        biometric_auto_lock_minutes: 0,
+        biometric_lock_on_blur: false,
+        external_agent_policy: "read-only".into(),
+        routing_rules: Vec::new(),
+    });
+    storage.save_workspaces(ws);
+    storage.add_bookmark(
+        "Safe".into(),
+        "https://example.org".into(),
+        "Bar".into(),
+        Some("https://example.org/icon.png".into()),
+    );
+    storage.flush();
+
+    let mut state = SyncLocalState::default();
+    reconcile_local_storage(&mut state, &storage, 10_000);
+    let json = serde_json::to_string(&state.records).unwrap();
+    assert!(!json.contains("sk-super-secret-api-key"));
+    assert!(!json.contains("C:\\\\Users\\\\Alice"));
+    assert!(!json.contains("user:pass@proxy"));
+    assert!(!json.contains("file:///C:/secret.png"));
+    assert!(!json.contains("ws-priv"));
+    assert!(json.contains("ws-custom"));
+    assert!(json.contains("nord"));
+
+    // Inject malicious remote bookmark & private workspace on import -> must be stripped
+    let mut malicious = state.records.clone();
+    malicious.bookmarks.insert(
+        "bm-xss".into(),
+        SyncRecord {
+            id: "bm-xss".into(),
+            updated_at: 99_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "evil".into(),
+            payload: Some(SyncedBookmark {
+                id: "bm-xss".into(),
+                title: "XSS".into(),
+                url: "javascript:alert(1)".into(),
+                favicon: Some("data:image/svg+xml,<svg/>".into()),
+                folder: "Bar".into(),
+                created_at: 99_999,
+            }),
+        },
+    );
+    let sanitized = sanitize_snapshot_on_import(&malicious);
+    assert!(!sanitized.bookmarks.contains_key("bm-xss"));
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_per_field_lww_preserves_concurrent_edits_and_tombstone_gc() {
+    let mut snap_a = SyncSnapshot::default();
+    snap_a.settings.insert(
+        "theme".into(),
+        SyncRecord {
+            id: "theme".into(),
+            updated_at: 2000,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-a".into(),
+            payload: Some(serde_json::json!("nord")),
+        },
+    );
+    snap_a.settings.insert(
+        "language".into(),
+        SyncRecord {
+            id: "language".into(),
+            updated_at: 0,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-a".into(),
+            payload: Some(serde_json::json!("tr")),
+        },
+    );
+
+    let mut snap_b = SyncSnapshot::default();
+    snap_b.settings.insert(
+        "theme".into(),
+        SyncRecord {
+            id: "theme".into(),
+            updated_at: 0,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-b".into(),
+            payload: Some(serde_json::json!("dark")),
+        },
+    );
+    snap_b.settings.insert(
+        "language".into(),
+        SyncRecord {
+            id: "language".into(),
+            updated_at: 1500,
+            deleted: false,
+            deleted_at: None,
+            device_id: "dev-b".into(),
+            payload: Some(serde_json::json!("en")),
+        },
+    );
+
+    let ab = merge_snapshots(&snap_a, &snap_b);
+    let ba = merge_snapshots(&snap_b, &snap_a);
+    assert_eq!(ab, ba);
+    assert_eq!(
+        ab.settings["theme"].payload,
+        Some(serde_json::json!("nord"))
+    );
+    assert_eq!(
+        ab.settings["language"].payload,
+        Some(serde_json::json!("en"))
+    );
+
+    // Tombstone GC after 30 days
+    let mut gc_snap = SyncSnapshot::default();
+    gc_snap.bookmarks.insert(
+        "old-del".into(),
+        SyncRecord {
+            id: "old-del".into(),
+            updated_at: 1000,
+            deleted: true,
+            deleted_at: Some(1000),
+            device_id: "dev-a".into(),
+            payload: None,
+        },
+    );
+    prune_expired_tombstones(&mut gc_snap, 1000 + TOMBSTONE_TTL_MS + 1);
+    assert!(gc_snap.bookmarks.is_empty());
+}
+
+#[test]
+fn sync_state_dpapi_roundtrip_and_legacy_plaintext_migration() {
+    let dir = std::env::temp_dir().join(format!("aether-sync-dpapi-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (mut state, _, _) = make_test_sync_state("dpapi-roundtrip-passphrase");
+    state.revision = 7;
+    state.last_remote_revision = 7;
+    state.endpoint_url = Some("https://vault-sync.private-domain.example/sync".into());
+    state.remote_etag = Some("\"etag-7\"".into());
+    state.records.bookmarks.insert(
+        "bm-secret".into(),
+        SyncRecord {
+            id: "bm-secret".into(),
+            updated_at: 9000,
+            deleted: false,
+            deleted_at: None,
+            device_id: state.device_id.clone(),
+            payload: Some(SyncedBookmark {
+                id: "bm-secret".into(),
+                title: "SecretBookmarkTitle".into(),
+                url: "https://secret-bookmark.example".into(),
+                favicon: None,
+                folder: "Bar".into(),
+                created_at: 9000,
+            }),
+        },
+    );
+
+    save_sync_state(&dir, &state).unwrap();
+    let state_path = dir.join("sync.state.json");
+    let disk_raw = fs::read_to_string(&state_path).unwrap();
+    assert!(disk_raw.starts_with(SYNC_STATE_MAGIC_PREFIX));
+    assert!(!disk_raw.contains("vault-sync.private-domain.example"));
+    assert!(!disk_raw.contains("SecretBookmarkTitle"));
+    assert!(!disk_raw.contains("secret-bookmark.example"));
+
+    let loaded = load_sync_state(&dir);
+    assert_eq!(loaded.device_id, state.device_id);
+    assert_eq!(loaded.revision, 7);
+    assert_eq!(loaded.last_remote_revision, 7);
+    assert_eq!(loaded.endpoint_url, state.endpoint_url);
+    assert_eq!(loaded.remote_etag, state.remote_etag);
+    assert!(loaded.records.bookmarks.contains_key("bm-secret"));
+
+    // Write legacy plaintext JSON and verify load_sync_state migrates it to encrypted on disk
+    let legacy_json = serde_json::to_string_pretty(&state).unwrap();
+    assert!(legacy_json.starts_with('{'));
+    fs::write(&state_path, &legacy_json).unwrap();
+
+    let migrated = load_sync_state(&dir);
+    assert_eq!(migrated.revision, 7);
+    assert!(migrated.records.bookmarks.contains_key("bm-secret"));
+    let after_migration = fs::read_to_string(&state_path).unwrap();
+    assert!(after_migration.starts_with(SYNC_STATE_MAGIC_PREFIX));
+    assert!(!after_migration.contains("SecretBookmarkTitle"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strict_update_signature_excluded_and_unauthenticated_endpoint_exposed() {
+    assert!(!SYNCED_SETTINGS_KEYS.contains(&"strictUpdateSignature"));
+
+    let dir = std::env::temp_dir().join(format!("aether-sync-sig-{}", Uuid::new_v4()));
+    let mut storage = StorageManager::new(dir.clone());
+    let mut settings = storage.settings();
+    settings.strict_update_signature = false;
+    settings.theme = "nord".into();
+    storage.update_settings(settings);
+
+    let mut state = SyncLocalState::default();
+    reconcile_local_storage(&mut state, &storage, 1000);
+    assert!(!state.records.settings.contains_key("strictUpdateSignature"));
+    assert!(state.records.settings.contains_key("theme"));
+
+    // Reset local strict_update_signature = true and import malicious remote snapshot trying to disable it
+    let mut reset_settings = storage.settings();
+    reset_settings.strict_update_signature = true;
+    storage.update_settings(reset_settings);
+
+    let mut remote_snap = SyncSnapshot::default();
+    remote_snap.settings.insert(
+        "strictUpdateSignature".into(),
+        SyncRecord {
+            id: "strictUpdateSignature".into(),
+            updated_at: 99_999,
+            deleted: false,
+            deleted_at: None,
+            device_id: "evil-device".into(),
+            payload: Some(serde_json::json!(false)),
+        },
+    );
+    let sanitized = sanitize_snapshot_on_import(&remote_snap);
+    assert!(!sanitized.settings.contains_key("strictUpdateSignature"));
+    storage.apply_synced_snapshot(&remote_snap, &SyncCollectionsConfig::default());
+    assert!(storage.settings_ref().strict_update_signature);
+
+    // SyncStatus unauthenticated_endpoint & auto_sync_enabled checks
+    let mut s = SyncLocalState::default();
+    assert!(!s.to_status(false).unauthenticated_endpoint);
+    assert!(!s.to_status(false).auto_sync_enabled);
+
+    s.endpoint_url = Some("https://sync.example.com".into());
+    assert!(s.to_status(false).unauthenticated_endpoint);
+    assert!(!s.to_status(false).auto_sync_enabled);
+
+    s.kdf = Some(SyncKdfMeta::new_scrypt(&[1u8; SYNC_SALT_LEN]));
+    s.namespace_id = Some("0123456789abcdef0123456789abcdef".into());
+    s.encrypted_root_key = Some("dpapi:v1:dummy".into());
+    assert!(s.to_status(false).auto_sync_enabled);
+    assert!(s.to_status(false).unauthenticated_endpoint);
+
+    s.encrypted_bearer_token = Some("dpapi:v1:token".into());
+    assert!(!s.to_status(false).unauthenticated_endpoint);
+    assert!(s.to_status(false).auto_sync_enabled);
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn arb_bookmark_record() -> impl Strategy<Value = SyncRecord<SyncedBookmark>> {
+    (
+        prop_oneof![Just("id-1"), Just("id-2"), Just("id-3")],
+        0u64..10_000,
+        any::<bool>(),
+        prop::option::of(0u64..10_000),
+        prop_oneof![Just("dev-a"), Just("dev-b"), Just("dev-c")],
+        prop_oneof![Just("Title A"), Just("Title B")],
+    )
+        .prop_map(|(id, updated_at, deleted, deleted_at, dev, title)| {
+            let payload = if deleted {
+                None
+            } else {
+                Some(SyncedBookmark {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    url: "https://example.com".to_string(),
+                    favicon: None,
+                    folder: "Bar".to_string(),
+                    created_at: updated_at,
+                })
+            };
+            SyncRecord {
+                id: id.to_string(),
+                updated_at,
+                deleted,
+                deleted_at,
+                device_id: dev.to_string(),
+                payload,
+            }
+        })
+}
+
+proptest! {
+    #[test]
+    fn proptest_lww_merge_commutative_associative_idempotent(
+        a in arb_bookmark_record(),
+        b in arb_bookmark_record(),
+        c in arb_bookmark_record(),
+    ) {
+        // Idempotency
+        prop_assert_eq!(merge_record(&a, &a), a.clone());
+        // Commutativity
+        prop_assert_eq!(merge_record(&a, &b), merge_record(&b, &a));
+        // Associativity
+        let ab_c = merge_record(&merge_record(&a, &b), &c);
+        let a_bc = merge_record(&a, &merge_record(&b, &c));
+        prop_assert_eq!(ab_c, a_bc);
+    }
+}
+
+#[test]
+fn sync_payload_and_entity_selection_backward_compat_and_sanitization() {
+    // Legacy JSON missing history/openTabs/vault deserializes cleanly with defaults
+    let sel: SyncEntitySelection = serde_json::from_str(
+        r#"{"bookmarks":true,"settings":false,"workspaces":true,"readingList":true}"#,
+    )
+    .unwrap();
+    assert!(!sel.history);
+    assert!(!sel.open_tabs);
+    assert!(!sel.vault);
+
+    let mut payload = SyncPayload {
+        history: Some(vec![
+            HistoryEntry {
+                id: "h1".into(),
+                url: "https://rust-lang.org".into(),
+                title: "Rust".into(),
+                favicon: None,
+                visit_count: 3,
+                last_visited_at: 5000,
+                workspace_id: None,
+            },
+            HistoryEntry {
+                id: "h-xss".into(),
+                url: "javascript:alert(1)".into(),
+                title: "Bad".into(),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: 5000,
+                workspace_id: None,
+            },
+        ]),
+        open_tabs: Some(vec![
+            SavedTab {
+                id: "t1".into(),
+                url: "https://docs.rs".into(),
+                title: "Docs".into(),
+                favicon: String::new(),
+                is_pinned: false,
+                is_muted: false,
+                group_id: None,
+                workspace_id: "ws-default".into(),
+                zoom_factor: 1.0,
+                scroll_y: None,
+                island_id: None,
+            },
+            SavedTab {
+                id: "t-priv".into(),
+                url: "https://secret.example".into(),
+                title: "Private".into(),
+                favicon: String::new(),
+                is_pinned: false,
+                is_muted: false,
+                group_id: None,
+                workspace_id: "private:ephemeral".into(),
+                zoom_factor: 1.0,
+                scroll_y: None,
+                island_id: None,
+            },
+        ]),
+        // Plaintext password inside vault_envelope_json must be stripped!
+        vault_envelope_json: Some(
+            r#"{"version":2,"kdf":{"salt":"abc"},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","password":"LEAK"}]}"#
+                .into(),
+        ),
+        ..Default::default()
+    };
+    let sanitized_bad = sanitize_snapshot_on_import(&payload);
+    assert_eq!(sanitized_bad.history.as_ref().unwrap().len(), 1);
+    assert_eq!(sanitized_bad.open_tabs.as_ref().unwrap().len(), 1);
+    assert!(sanitized_bad.vault_envelope_json.is_none());
+
+    // Valid encrypted vault envelope is preserved
+    payload.vault_envelope_json = Some(
+        r#"{"version":2,"kdf":{"salt":"abc"},"verifier":{"iv":"iv","ciphertext":"ct"},"entries":[{"id":"1","encrypted":{"iv":"eiv","ciphertext":"ect"}}]}"#
+            .into(),
+    );
+    let sanitized_ok = sanitize_snapshot_on_import(&payload);
+    assert!(sanitized_ok.vault_envelope_json.is_some());
+}

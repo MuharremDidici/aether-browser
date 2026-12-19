@@ -279,6 +279,7 @@ mod win_dpapi {
             )
         };
         if ok == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `CryptProtectData` failed.
             let code = unsafe { GetLastError() };
             return Err(PlatformError::SealingFailed(format!(
                 "CryptProtectData failed with Win32 error {code}"
@@ -343,6 +344,7 @@ mod win_dpapi {
             )
         };
         if ok == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `CryptUnprotectData` failed.
             let code = unsafe { GetLastError() };
             return Err(PlatformError::SealingFailed(format!(
                 "CryptUnprotectData failed with Win32 error {code}"
@@ -446,8 +448,10 @@ mod win_acl {
         let _token_guard = WinHandleGuard(token);
 
         let mut needed: u32 = 0;
+        // SAFETY: Queries required buffer size for `TokenUser` using a valid open token handle and null output buffer.
         let first_ok = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
         if first_ok.is_ok() || needed == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `GetTokenInformation` failed.
             let code = unsafe { GetLastError() };
             if code != ERROR_INSUFFICIENT_BUFFER {
                 return Err(PlatformError::Internal(format!(
@@ -474,10 +478,12 @@ mod win_acl {
                 "truncated TOKEN_USER buffer".to_string(),
             ));
         }
+        // SAFETY: `needed >= size_of::<TOKEN_USER>()` was verified above and `token_user_buf` was populated by `GetTokenInformation`.
         let user_sid: PSID = unsafe { (*token_user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
 
         let mut system_sid_buf = [0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut system_sid_len = system_sid_buf.len() as u32;
+        // SAFETY: `system_sid_buf` is sized to `SECURITY_MAX_SID_SIZE` and matches `system_sid_len`.
         unsafe {
             CreateWellKnownSid(
                 WinLocalSystemSid,
@@ -523,6 +529,7 @@ mod win_acl {
         ];
 
         let mut new_dacl: *mut ACL = ptr::null_mut();
+        // SAFETY: `entries` references live stack SIDs for the call; any returned `ACL` is freed by `AclGuard`.
         let acl_err = unsafe { SetEntriesInAclW(Some(&entries), None, &mut new_dacl) };
         if acl_err != ERROR_SUCCESS {
             return Err(PlatformError::Internal(format!(
@@ -537,6 +544,7 @@ mod win_acl {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: `wide_path` is null-terminated UTF-16 and `new_dacl` is a valid ACL owned by `_acl_guard`.
         let set_err = unsafe {
             SetNamedSecurityInfoW(
                 PCWSTR(wide_path.as_ptr()),

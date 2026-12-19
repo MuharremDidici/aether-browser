@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readProdSourceOrDir, readSourceOrDir } from './sourceReadUtils';
 import {
   buildOmniboxSuggestions,
   shouldExecuteOmniboxSuggestion,
@@ -163,7 +164,7 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
     expect(getGroupColorHex('unknown-group-color')).toBe('#6366f1');
 
     const locales = SUPPORTED_LANGUAGES.map((l) => l.code);
-    expect(locales).toEqual(['tr', 'en', 'de', 'fr', 'es']);
+    expect(locales).toEqual(['tr', 'en', 'de', 'fr', 'es', 'ar', 'he', 'fa']);
     const enCount = Object.keys(TRANSLATIONS.en).length;
     for (const loc of locales) {
       expect(Object.keys(TRANSLATIONS[loc]).length).toBe(enCount);
@@ -195,9 +196,8 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
   });
 
   it('enforces Vault zero-gesture autofill block, sorted PUBLIC_SUFFIXES, and origins_match_exact', () => {
-    const ipcVaultSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-app/src/browser/ipc_vault.rs'),
-      'utf8'
+    const ipcVaultSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/browser/ipc_vault.rs')
     );
     const detectedIdx = ipcVaultSrc.indexOf('pub fn on_password_form_detected');
     const submittedIdx = ipcVaultSrc.indexOf('pub fn on_password_form_submitted');
@@ -230,46 +230,38 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
     expect(cspLine).toContain("img-src 'self' data: blob:;");
     expect(cspLine).not.toContain('https:');
 
-    const themeEcoRaw = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs'),
-      'utf8'
+    const themeEcoProd = readProdSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs')
     );
-    const themeEcoTestIdx = themeEcoRaw.search(/#\[cfg\(test\)\]/);
-    const themeEcoProd = themeEcoTestIdx >= 0 ? themeEcoRaw.slice(0, themeEcoTestIdx) : themeEcoRaw;
     expect(themeEcoProd).toContain(
       '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'
     );
 
-    const proxySrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-tunnel/src/proxy.rs'),
-      'utf8'
+    const proxySrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-tunnel/src/proxy.rs')
     );
     expect(proxySrc).toContain('Connection: close\\r\\n');
 
-    const tunnelSecSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-tunnel/src/security.rs'),
-      'utf8'
+    const tunnelSecSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-tunnel/src/security.rs')
     );
     expect(tunnelSecSrc).toContain('pub fn validate_custom_doh_url');
     expect(tunnelSecSrc).toContain('is_blocked_ip');
 
-    const translatorSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-app/src/translator.rs'),
-      'utf8'
+    const translatorSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/translator.rs')
     );
     expect(translatorSrc).toContain('.redirects(0)');
     expect(translatorSrc).toContain('is_loopback_url_host');
 
-    const threatSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-shield/src/threat.rs'),
-      'utf8'
+    const threatSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-shield/src/threat.rs')
     );
     expect(threatSrc).toContain('pub fn is_valid_view_source_url');
     expect(threatSrc).toContain('pub fn is_safe_local_file_url');
 
-    const navGateSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/navigation_gate.rs'),
-      'utf8'
+    const navGateSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/navigation_gate.rs')
     );
     expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedWindow');
     expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedTab');
@@ -279,17 +271,26 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
     expect(updaterSrc).toContain('.redirects(0)');
     expect(updaterSrc).not.toContain('cmd.exe');
 
-    const permsSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/permissions.rs'),
-      'utf8'
+    const permsSrc = readSourceOrDir(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/permissions.rs')
     );
     expect(permsSrc).toContain('resolve_permission_decision');
     expect(permsSrc).toContain('let decision = if is_private');
     expect(permsSrc).toContain('private_tabs_never_inherit_persistent_allow_permissions');
 
-    // Never bind 0.0.0.0 in production Rust crates or tests
+    // Never bind 0.0.0.0 in production Rust crates
     const rustProdFiles = listFiles(path.join(REPO_ROOT, 'crates'), ['.rs']);
     for (const file of rustProdFiles) {
+      const norm = file.replace(/\\/g, '/');
+      const base = path.basename(norm);
+      if (
+        base === 'tests.rs' ||
+        /^tests_.+\.rs$/.test(base) ||
+        base === 'lib_tests.rs' ||
+        norm.includes('/tests/')
+      ) {
+        continue;
+      }
       const raw = fs.readFileSync(file, 'utf8');
       const testIdx = raw.search(/#\[cfg\(test\)\]/);
       const prod = testIdx >= 0 ? raw.slice(0, testIdx) : raw;

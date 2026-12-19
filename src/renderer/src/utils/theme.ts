@@ -716,6 +716,44 @@ export function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false):
   return EFFECTIVE_ELEVATED_HEX[effective] ?? (darkPolarity ? '#272a2d' : '#edeef2');
 }
 
+let cachedMatchMediaRef: typeof window.matchMedia | null = null;
+let cachedReducedMotionMql: MediaQueryList | null = null;
+let cachedReducedMotionMatches = false;
+let cachedReducedMotionCleanup: (() => void) | null = null;
+
+function readCachedPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  if (window.matchMedia !== cachedMatchMediaRef || !cachedReducedMotionMql) {
+    if (cachedReducedMotionCleanup) {
+      cachedReducedMotionCleanup();
+      cachedReducedMotionCleanup = null;
+    }
+    cachedMatchMediaRef = window.matchMedia;
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    cachedReducedMotionMql = mql;
+    cachedReducedMotionMatches = Boolean(mql?.matches);
+    if (mql) {
+      const onChange = (ev: MediaQueryListEvent) => {
+        cachedReducedMotionMatches = Boolean(ev.matches);
+      };
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', onChange);
+        cachedReducedMotionCleanup = () => {
+          mql.removeEventListener('change', onChange);
+        };
+      } else if (typeof mql.addListener === 'function') {
+        mql.addListener(onChange);
+        cachedReducedMotionCleanup = () => {
+          mql.removeListener?.(onChange);
+        };
+      }
+    }
+  }
+  return cachedReducedMotionMatches;
+}
+
 export function shouldReduceMotionForEco(
   ecoMode?: EcoMode | string | null,
   prefersReducedMotion?: boolean
@@ -723,9 +761,7 @@ export function shouldReduceMotionForEco(
   const systemReduced =
     prefersReducedMotion !== undefined
       ? prefersReducedMotion
-      : typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+      : readCachedPrefersReducedMotion();
   return ecoMode === 'ultra-eco' || systemReduced;
 }
 

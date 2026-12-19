@@ -292,7 +292,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-50"
+      className="fixed inset-0 z-popover"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -323,7 +323,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-r-xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
       >
         {hasHeader && (
           <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-[var(--aether-border)]/70 shrink-0">
@@ -348,7 +348,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 type="button"
                 aria-label={resolvedCloseLabel}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7 rounded-[10px]"
+                className="btn-ghost w-7 h-7 rounded-r-md"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

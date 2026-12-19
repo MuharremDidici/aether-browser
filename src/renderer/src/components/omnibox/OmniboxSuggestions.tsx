@@ -115,7 +115,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
         // Keep focus on the Omnibox input when interacting with the suggestions scrollbar
         if (e.button === 0) e.preventDefault();
       }}
-      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-50 min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)]`}
+      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-omnibox min-w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-tonal-surface-high)]`}
     >
       <div className="max-h-[50vh] overflow-y-auto p-1.5 space-y-0.5">
         {suggestions.map((item, idx) => {
@@ -146,7 +146,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
               onMouseEnter={() => onHover(idx)}
               className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors ${
                 idx === selectedIndex
-                  ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/20 text-chrome'
+                  ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/20 text-chrome'
                   : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
               }`}
             >

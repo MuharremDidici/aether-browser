@@ -119,12 +119,24 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
 
-    let mut candidate = dir.join(&safe_name);
+    let candidate = dir.join(&safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let existing_lower: std::collections::HashSet<String> = std::fs::read_dir(dir)
+        .ok()
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
     for counter in 1u32..=1000 {
-        if !candidate.exists() {
-            return candidate;
+        let name = format!("{stem} ({counter}){ext}");
+        if !existing_lower.contains(&name.to_ascii_lowercase()) {
+            return dir.join(name);
         }
-        candidate = dir.join(format!("{stem} ({counter}){ext}"));
     }
     dir.join(format!(
         "{stem}-{}{ext}",
@@ -449,7 +461,21 @@ mod imp {
                             )
                         });
 
-                    let _ = std::fs::create_dir_all(&live_dir);
+                    {
+                        static ENSURED_DIRS: std::sync::OnceLock<
+                            std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+                        > = std::sync::OnceLock::new();
+                        let cache = ENSURED_DIRS.get_or_init(|| {
+                            std::sync::Mutex::new(std::collections::HashSet::new())
+                        });
+                        let need_create = cache
+                            .lock()
+                            .map(|mut g| g.insert(live_dir.clone()))
+                            .unwrap_or(true);
+                        if need_create {
+                            let _ = std::fs::create_dir_all(&live_dir);
+                        }
+                    }
                     if ask_where_to_save {
                         let deferral = args.GetDeferral().ok();
                         let request_id = uuid::Uuid::new_v4().to_string();
@@ -696,16 +722,16 @@ mod imp {
                         DOWNLOAD_OPS.with(|m| {
                             m.borrow_mut().remove(&id_state);
                         });
-                        // Write Zone.Identifier MOTW synchronously BEFORE emitting "completed" so
-                        // Windows SmartScreen marks the file even if opened immediately.
-                        limiter::write_motw(&path_for_hash, &url_for_motw);
-                        // Emit completion immediately so large downloads do not appear stuck at 99% while hashing.
-                        let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
-                            item: snapshot.clone(),
-                            tab_id: tab_id_state.clone(),
-                            is_private,
-                        });
-                        std::thread::spawn(move || {
+                        // Write Zone.Identifier MOTW off the UI STA thread BEFORE emitting "completed"
+                        // so Windows SmartScreen marks the file even if opened immediately, then hash
+                        // SHA-256 on the same bounded worker thread.
+                        crate::webview2_hooks::capture::spawn_bg_task(move || {
+                            limiter::write_motw(&path_for_hash, &url_for_motw);
+                            let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
+                                item: snapshot.clone(),
+                                tab_id: tab_id_hash.clone(),
+                                is_private,
+                            });
                             let mut done_item = snapshot;
                             done_item.sha256 = compute_file_sha256(&path_for_hash);
                             let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {

@@ -90,7 +90,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
       scrim={true}
       icon={
         <div
-          className={`w-7 h-7 rounded-[10px] flex items-center justify-center ${
+          className={`w-7 h-7 rounded-r-md flex items-center justify-center ${
             isTier3
               ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
               : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
@@ -105,7 +105,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleReject()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md border border-[var(--aether-danger-border)] bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-45"
           >
             <X className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointReject')}</span>
@@ -114,7 +114,7 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void handleApprove()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
           >
             <Check className="w-3.5 h-3.5" />
             <span>{t('pilot.checkpointApprove')}</span>

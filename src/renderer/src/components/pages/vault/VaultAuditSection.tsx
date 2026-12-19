@@ -56,7 +56,7 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
           onEditEntry={onEditEntry}
         />
         {neverSaveOrigins.length > 0 && (
-          <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5">
+          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-[12.5px] font-semibold text-chrome">
@@ -79,7 +79,7 @@ export const VaultAuditSection: React.FC<VaultAuditSectionProps> = ({
               {neverSaveOrigins.map((item) => (
                 <span
                   key={item}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
                 >
                   <span className="truncate max-w-[240px]" title={item}>
                     {item}

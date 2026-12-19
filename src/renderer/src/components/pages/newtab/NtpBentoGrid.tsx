@@ -111,7 +111,7 @@ const BentoHideOverlayButton: React.FC<{
       onClick={onHide}
       aria-label={label}
       title={label}
-      className="absolute top-3 right-3 w-6 h-6 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors z-10"
+      className="absolute top-3 right-3 w-6 h-6 rounded-full bg-tonal-tile hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors z-10"
     >
       <X className="w-3.5 h-3.5" />
     </button>
@@ -124,7 +124,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
     const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
 
     return (
-      <article className="relative rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-4">
+      <article className="relative rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-4">
         <BentoHideOverlayButton
           editing={editing}
           label={t('bento.hideWidget')}
@@ -145,7 +145,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
                 onClick={() => setFocusTimerPreset(mins)}
                 className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
                   focusTimer.presetMinutes === mins
-                    ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
+                    ? 'bg-tonal-tile text-[var(--aether-tonal-indigo)] font-semibold shadow-[var(--aether-shadow-rest)]'
                     : 'text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -155,7 +155,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
           </div>
         </div>
 
-        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] py-6 px-4 text-center space-y-1 shadow-[var(--aether-shadow-rest)]">
+        <div className="rounded-r-lg bg-tonal-tile py-6 px-4 text-center space-y-1 shadow-[var(--aether-shadow-rest)]">
           <div className="font-mono text-[38px] font-bold tracking-tight tabular-nums text-[var(--aether-tonal-indigo)] leading-none">
             {formatCountdown(focusTimer.secondsLeft)}
           </div>
@@ -168,7 +168,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
           <button
             type="button"
             onClick={toggleFocusTimer}
-            className="flex-1 h-10 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-opacity"
+            className="flex-1 h-10 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-opacity"
           >
             {focusTimer.running ? (
               <>
@@ -187,7 +187,7 @@ const FocusTimerCard: React.FC<{ editing: boolean; onHide: () => void }> = React
             onClick={resetFocusTimer}
             aria-label={t('bento.focusReset')}
             title={t('bento.focusReset')}
-            className="w-10 h-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors shrink-0"
+            className="w-10 h-10 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -228,7 +228,7 @@ const DailyBriefCard: React.FC<{
   const wsName = getLocalizedWorkspaceName(activeWorkspace, t);
 
   return (
-    <article className="relative rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3">
+    <article className="relative rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3">
       <BentoHideOverlayButton
         editing={editing}
         label={t('bento.hideWidget')}
@@ -244,7 +244,7 @@ const DailyBriefCard: React.FC<{
       </div>
 
       <div className="space-y-2">
-        <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
+        <div className="rounded-r-lg bg-tonal-tile px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
           <div className="font-mono text-[11px] font-semibold tracking-wider text-[var(--aether-tonal-teal)] uppercase">
             {t('bento.briefWorkspaceEyebrow')}
           </div>
@@ -256,7 +256,7 @@ const DailyBriefCard: React.FC<{
           </p>
         </div>
 
-        <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
+        <div className="rounded-r-lg bg-tonal-tile px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)]">
           <div className="font-mono text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
             {t('bento.briefReadingEyebrow')}
           </div>
@@ -268,7 +268,7 @@ const DailyBriefCard: React.FC<{
         <button
           type="button"
           onClick={() => onOpenAi(t('palette.aiSynthesizeTabs'))}
-          className="w-full text-left rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)] transition-colors"
+          className="w-full text-left rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] px-3.5 py-2.5 space-y-0.5 shadow-[var(--aether-shadow-rest)] transition-colors"
         >
           <div className="font-mono text-[11px] font-semibold tracking-wider text-[var(--aether-tonal-indigo)] uppercase">
             {t('bento.briefAiEyebrow')}
@@ -325,7 +325,7 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
     }, []);
 
     return (
-      <article className="relative rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3">
+      <article className="relative rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3">
         <BentoHideOverlayButton
           editing={editing}
           label={t('bento.hideWidget')}
@@ -338,7 +338,7 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
               {t('bento.tasksTitle')}
             </h3>
           </div>
-          <span className="font-mono text-[11px] tabular-nums px-2 py-0.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted shadow-[var(--aether-shadow-rest)] shrink-0">
+          <span className="font-mono text-[11px] tabular-nums px-2 py-0.5 rounded-full bg-tonal-tile text-chrome-muted shadow-[var(--aether-shadow-rest)] shrink-0">
             {t('bento.tasksDoneCount', {
               done: String(doneCount),
               total: String(tasks.length),
@@ -348,14 +348,14 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
 
         <div className="flex-1 min-h-[104px] max-h-[144px] overflow-y-auto space-y-2 pr-0.5">
           {tasks.length === 0 ? (
-            <div className="h-full min-h-[96px] rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]/70 flex items-center justify-center px-3 text-[12px] text-chrome-muted text-center">
+            <div className="h-full min-h-[96px] rounded-r-lg bg-tonal-tile/70 flex items-center justify-center px-3 text-[12px] text-chrome-muted text-center">
               {t('bento.tasksEmpty')}
             </div>
           ) : (
             tasks.slice(0, 5).map((item) => (
               <div
                 key={item.id}
-                className="group flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]"
+                className="group flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]"
               >
                 <button
                   type="button"
@@ -400,12 +400,12 @@ const QuickTasksCard: React.FC<{ editing: boolean; onHide: () => void }> = React
             onChange={(e) => setDraft(e.target.value)}
             placeholder={t('bento.tasksPlaceholder')}
             aria-label={t('bento.tasksPlaceholder')}
-            className="flex-1 min-w-0 h-9 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent text-[12px] text-chrome placeholder:text-chrome-muted outline-none shadow-[var(--aether-shadow-rest)] transition-colors"
+            className="flex-1 min-w-0 h-9 px-3 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent text-[12px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-[var(--aether-shadow-rest)] transition-colors"
           />
           <button
             type="submit"
             aria-label={t('bento.tasksAdd')}
-            className="w-9 h-9 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors shrink-0"
+            className="w-9 h-9 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)] flex items-center justify-center transition-colors shrink-0"
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -449,7 +449,7 @@ const ContinueBrowsingCard: React.FC<{
     }, [recentHistory, workspaceTabs]);
 
     return (
-      <article className="relative rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3.5 md:col-span-2">
+      <article className="relative rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3.5 md:col-span-2">
         <BentoHideOverlayButton
           editing={editing}
           label={t('bento.hideWidget')}
@@ -474,7 +474,7 @@ const ContinueBrowsingCard: React.FC<{
         </div>
 
         {previewItems.length === 0 ? (
-          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-4 py-6 text-[12.5px] text-chrome-muted text-center shadow-[var(--aether-shadow-rest)]">
+          <div className="rounded-r-lg bg-tonal-tile px-4 py-6 text-[12.5px] text-chrome-muted text-center shadow-[var(--aether-shadow-rest)]">
             {t('bento.continueEmpty')}
           </div>
         ) : (
@@ -486,9 +486,9 @@ const ContinueBrowsingCard: React.FC<{
                   key={item.id}
                   type="button"
                   onClick={() => onOpenUrl(item.url)}
-                  className="flex items-center gap-3.5 rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] p-3 text-left shadow-[var(--aether-shadow-rest)] hover:shadow-[var(--aether-shadow-bento)] transition-shadow"
+                  className="flex items-center gap-3.5 rounded-r-lg bg-tonal-tile p-3 text-left shadow-[var(--aether-shadow-rest)] hover:shadow-[var(--aether-shadow-bento)] transition-shadow"
                 >
-                  <div className="w-14 h-12 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
+                  <div className="w-14 h-12 rounded-r-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
                     {isSafeChromeImageSrc(item.favicon) ? (
                       <img
                         src={item.favicon}
@@ -535,7 +535,7 @@ const PrivacyPerfCard: React.FC<{
   const tunnelConnected = tunnelStatus?.state === 'connected';
 
   return (
-    <article className="relative rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3.5">
+    <article className="relative rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 flex flex-col justify-between gap-3.5">
       <BentoHideOverlayButton
         editing={editing}
         label={t('bento.hideWidget')}
@@ -554,7 +554,7 @@ const PrivacyPerfCard: React.FC<{
           className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 transition-colors ${
             tunnelConnected
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'
+              : 'bg-tonal-tile text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'
           }`}
         >
           {t('bento.tunnelBadge')}
@@ -562,7 +562,7 @@ const PrivacyPerfCard: React.FC<{
       </div>
 
       <div className="grid grid-cols-2 gap-3">
-        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] p-3.5 flex flex-col justify-between gap-1.5 shadow-[var(--aether-shadow-rest)]">
+        <div className="rounded-r-lg bg-tonal-tile p-3.5 flex flex-col justify-between gap-1.5 shadow-[var(--aether-shadow-rest)]">
           <div className="font-display text-[26px] font-bold tabular-nums text-[var(--aether-tonal-teal)] leading-none">
             {totalBlocked}
           </div>
@@ -570,7 +570,7 @@ const PrivacyPerfCard: React.FC<{
             {t('bento.trackersBlocked')}
           </div>
         </div>
-        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] p-3.5 flex flex-col justify-between gap-1.5 shadow-[var(--aether-shadow-rest)]">
+        <div className="rounded-r-lg bg-tonal-tile p-3.5 flex flex-col justify-between gap-1.5 shadow-[var(--aether-shadow-rest)]">
           <div className="font-display text-[26px] font-bold tabular-nums text-[var(--aether-tonal-indigo)] leading-none">
             {formattedRam}
           </div>
@@ -640,14 +640,14 @@ export const NtpBentoGrid: React.FC<NtpBentoGridProps> = React.memo(
     const isVisible = (id: BentoWidgetId) => !prefs.hiddenIds.includes(id);
 
     return (
-      <section aria-label="Bento Dashboard" className="w-full space-y-3.5">
+      <section aria-label={t('bento.dashboardLabel')} className="w-full space-y-3.5">
         {(!hideToolbar || prefs.hiddenIds.length > 0) && (
           <div className="flex items-center justify-end gap-2">
             {prefs.hiddenIds.length > 0 && (
               <button
                 type="button"
                 onClick={restoreAll}
-                className="h-8 px-3 rounded-[10px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-[var(--aether-tonal-teal)] inline-flex items-center gap-1.5 transition-colors"
+                className="h-8 px-3 rounded-r-md bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium text-[var(--aether-tonal-teal)] inline-flex items-center gap-1.5 transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>{t('bento.restoreAll')}</span>
@@ -657,7 +657,7 @@ export const NtpBentoGrid: React.FC<NtpBentoGridProps> = React.memo(
               <button
                 type="button"
                 onClick={toggleEditing}
-                className={`h-8 px-3 rounded-[10px] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                className={`h-8 px-3 rounded-r-md text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
                   editing
                     ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                     : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary'

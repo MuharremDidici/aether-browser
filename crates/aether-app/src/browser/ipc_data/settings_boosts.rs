@@ -1,0 +1,601 @@
+//! Settings patch/apply, Site Boosts, Element Zapper, reading list, notes, and clipboard IPC.
+
+use super::super::ipc_router::{
+    arg_str, merge_json_object_patch, opt_str, require_obj, require_str,
+};
+use super::super::{BrowserEngine, IpcMessage, IpcReply};
+use super::bookmarks_history::validate_http_https_url;
+use super::boost_css::{
+    append_zapper_selector_to_boost, compile_boost_css, parse_site_boost_payload,
+    sanitize_boost_css,
+};
+use crate::events::UserEvent;
+use crate::webview2_hooks;
+use aether_core::models::{BrowserSettings, EcoMode};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use tao::window::Window;
+
+/// Returns `true` when `theme` or any `theme_schedule_*` field changed between `prev` and `next`.
+pub(crate) fn theme_or_schedule_changed(prev: &BrowserSettings, next: &BrowserSettings) -> bool {
+    prev.theme != next.theme
+        || prev.theme_schedule_enabled != next.theme_schedule_enabled
+        || prev.theme_schedule_light_start != next.theme_schedule_light_start
+        || prev.theme_schedule_dark_start != next.theme_schedule_dark_start
+        || prev.theme_schedule_light_theme != next.theme_schedule_light_theme
+        || prev.theme_schedule_dark_theme != next.theme_schedule_dark_theme
+}
+
+impl BrowserEngine {
+    pub(super) fn handle_ipc_settings_get(&self, channel: &str) -> Option<Result<Value, String>> {
+        match channel {
+            "settings:get" => {
+                let storage = self.storage_lock();
+                let mut safe = storage.settings().redacted_for_ipc();
+                safe.ai_api_key_configured = storage.has_ai_api_key();
+                Some(Ok(json!(safe)))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn handle_ipc_settings_deferred(
+        &mut self,
+        msg: &IpcMessage,
+        window: &Window,
+    ) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "settings:update" => Some(self.handle_settings_update_deferred(msg, window)),
+            _ => None,
+        }
+    }
+
+    fn handle_settings_update_deferred(&mut self, msg: &IpcMessage, window: &Window) -> IpcReply {
+        let (prev, next, explicit_key_patch) =
+            match self.parse_and_validate_settings_patch(msg.args.first()) {
+                Ok(parsed) => parsed,
+                Err(err) => return IpcReply::Immediate(msg.id.clone(), false, json!(err)),
+            };
+        let shield_changed = prev.shield != next.shield;
+        let blocklist_changed =
+            shield_changed && Self::shield_blocklist_changed(&prev.shield, &next.shield);
+        let disabled_changed =
+            prev.shield.disabled_filter_lists != next.shield.disabled_filter_lists;
+        let next_shield_for_rebuild = blocklist_changed.then(|| next.shield.clone());
+
+        let (ipc_safe, tunnel_changed) = self.apply_settings_subsystems(
+            &prev,
+            next,
+            explicit_key_patch.as_deref(),
+            shield_changed,
+            blocklist_changed,
+        );
+        self.apply_settings_post_save(&prev, &ipc_safe, tunnel_changed, window);
+
+        if let Some(rebuild_cfg) = next_shield_for_rebuild {
+            self.spawn_shield_rebuild_off_thread(
+                rebuild_cfg,
+                disabled_changed,
+                Some((msg.id.clone(), Some(json!(ipc_safe)))),
+            );
+            return IpcReply::Deferred;
+        }
+        IpcReply::Immediate(msg.id.clone(), true, json!(ipc_safe))
+    }
+
+    fn parse_and_validate_settings_patch(
+        &self,
+        patch: Option<&Value>,
+    ) -> Result<(BrowserSettings, BrowserSettings, Option<String>), String> {
+        let explicit_key_patch = patch
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("aiApiKey"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let prev = self.storage_lock().settings();
+        let mut current = serde_json::to_value(&prev).unwrap_or(json!({}));
+        merge_json_object_patch(&mut current, patch, "BrowserSettings")?;
+        let mut next = serde_json::from_value::<BrowserSettings>(current)
+            .map_err(|e| format!("Invalid BrowserSettings payload: {e}"))?;
+        if explicit_key_patch.is_none() {
+            next.ai_api_key = prev.ai_api_key.clone();
+        }
+        next.resource_limiter = next.resource_limiter.clone().clamped();
+        next.tunnel = next.tunnel.clone().sanitized();
+
+        // Validate and apply DoH changes atomically before mutating other subsystems.
+        if prev.shield != next.shield
+            && (prev.shield.doh_provider != next.shield.doh_provider
+                || prev.shield.doh_custom_url != next.shield.doh_custom_url
+                || prev.shield.doh_enabled != next.shield.doh_enabled)
+        {
+            if let Some(ref tunnel) = self.tunnel {
+                let is_empty_custom = next
+                    .shield
+                    .doh_provider
+                    .trim()
+                    .eq_ignore_ascii_case("custom")
+                    && next.shield.doh_custom_url.trim().is_empty();
+                if !is_empty_custom {
+                    tunnel.update_doh(
+                        next.shield.doh_provider.clone(),
+                        next.shield.doh_custom_url.clone(),
+                    )?;
+                }
+                tunnel.set_doh_enabled(next.shield.doh_enabled);
+            }
+        }
+        Ok((prev, next, explicit_key_patch))
+    }
+
+    fn apply_settings_subsystems(
+        &mut self,
+        prev: &BrowserSettings,
+        next: BrowserSettings,
+        explicit_key_patch: Option<&str>,
+        shield_changed: bool,
+        blocklist_changed: bool,
+    ) -> (BrowserSettings, bool) {
+        if prev.eco != next.eco {
+            self.hibernation_lock().update_policy(next.eco.clone());
+            self.security
+                .block_heavy_media
+                .store(next.eco.block_heavy_media, Ordering::Relaxed);
+            self.apply_memory_target_all();
+            self.apply_eco_throttle_all();
+        }
+        if shield_changed {
+            webview2_hooks::resource_filter::set_shield_enabled_hint(next.shield.enabled);
+            if !blocklist_changed {
+                if let Ok(mut sh) = self.shield.write() {
+                    sh.update_config(next.shield.clone());
+                }
+                self.refresh_all_tab_shields();
+            }
+            if prev.shield.strict_tracking_prevention != next.shield.strict_tracking_prevention {
+                self.apply_tracking_prevention_to_tabs(&next.shield);
+            }
+        }
+        let tunnel_changed = prev.tunnel != next.tunnel;
+        if tunnel_changed {
+            if let Some(ref tunnel) = self.tunnel {
+                let runtime_cfg = super::super::ipc_tunnel::to_runtime_config(&next.tunnel);
+                tunnel.update_config(runtime_cfg);
+                if prev.tunnel.mode != next.tunnel.mode {
+                    if let Ok(mode) =
+                        super::super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)
+                    {
+                        if let Ok(st) = tunnel.set_mode(mode) {
+                            self.set_effective_proxy_port(st.proxy_port);
+                        }
+                    }
+                }
+            }
+        }
+        if prev.resource_limiter != next.resource_limiter {
+            self.cpu_limiter_lock().set_limit(
+                next.resource_limiter.cpu_limit_enabled,
+                next.resource_limiter.cpu_limit_percent,
+            );
+            self.apply_network_limiter_all(&next.resource_limiter);
+        }
+        if prev.vault_auto_lock_minutes != next.vault_auto_lock_minutes {
+            self.vault_lock()
+                .set_auto_lock_minutes(next.vault_auto_lock_minutes);
+        }
+        if explicit_key_patch == Some("") {
+            self.storage_lock().clear_unreadable_ai_api_key();
+        }
+        let ipc_safe = self.save_and_emit_settings(next);
+        (ipc_safe, tunnel_changed)
+    }
+
+    fn apply_settings_post_save(
+        &mut self,
+        prev: &BrowserSettings,
+        ipc_safe: &BrowserSettings,
+        tunnel_changed: bool,
+        window: &Window,
+    ) {
+        let shield_or_hw_changed = prev.shield != ipc_safe.shield
+            || prev.eco.hardware_acceleration != ipc_safe.eco.hardware_acceleration;
+        if shield_or_hw_changed {
+            self.sync_tab_env_config_from_settings(ipc_safe);
+        }
+        if tunnel_changed {
+            let (mode, port) = self.current_tunnel_mode_and_port();
+            self.reconcile_tunnel_tab_migration(mode, port, window);
+        }
+        if prev.shortcut_overrides != ipc_safe.shortcut_overrides
+            || prev.language != ipc_safe.language
+        {
+            self.runtime
+                .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
+        }
+
+        let theme_changed = theme_or_schedule_changed(prev, ipc_safe);
+        let mica_or_modifier_changed = prev.mica_backdrop != ipc_safe.mica_backdrop
+            || prev.high_contrast != ipc_safe.high_contrast
+            || (matches!(prev.eco.mode, EcoMode::UltraEco)
+                != matches!(ipc_safe.eco.mode, EcoMode::UltraEco));
+        if theme_changed || mica_or_modifier_changed {
+            for (tid, wv) in &self.tab_state.tab_webviews {
+                let ws_id = self
+                    .tabs
+                    .iter()
+                    .find(|t| &t.id == tid)
+                    .map(|t| t.workspace_id.as_str())
+                    .unwrap_or(self.tab_state.active_workspace_id.as_str());
+                let effective = self.effective_theme_for_workspace(ws_id);
+                webview2_hooks::set_preferred_color_scheme(wv, &effective);
+            }
+            let active_effective =
+                self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);
+            if let Some(ref swv) = self.sidebar.webview {
+                webview2_hooks::set_preferred_color_scheme(swv, &active_effective);
+            }
+            let will_emit_theme_event = theme_changed && self.window_id.is_some();
+            if !will_emit_theme_event {
+                if let Some(ref chrome_wv) = self.chrome.chrome_webview {
+                    crate::compositor::apply_window_mica_policy(
+                        window,
+                        &**chrome_wv,
+                        &active_effective,
+                        ipc_safe.mica_backdrop,
+                    );
+                } else {
+                    crate::compositor::apply_dwm_window_theme(window, &active_effective);
+                }
+            }
+            if theme_changed {
+                self.chrome.last_applied_chrome_theme = active_effective.clone();
+                if let Some(window_id) = self.window_id {
+                    let _ = self.proxy.send_event(UserEvent::ThemeChanged {
+                        window_id,
+                        theme: active_effective,
+                    });
+                }
+            }
+        }
+        if ipc_safe.user_agent_preset != prev.user_agent_preset {
+            for wv in self.tab_state.tab_webviews.values() {
+                webview2_hooks::apply_user_agent_preset(wv, &ipc_safe.user_agent_preset);
+            }
+        }
+        if prev.global_launcher_enabled != ipc_safe.global_launcher_enabled {
+            crate::window_subclass::sync_global_launcher_hotkey(
+                window,
+                ipc_safe.global_launcher_enabled,
+            );
+        }
+        self.sync_download_settings();
+    }
+
+    pub(super) fn handle_ipc_reading_notes_and_clipboard(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
+        let res = match channel {
+            "reading-list:list" => Ok(json!(self.storage_lock().list_reading_list())),
+            "reading-list:add" => {
+                let obj = match require_obj(args, 0, "item") {
+                    Ok(o) => o,
+                    Err(e) => return Some(Err(e)),
+                };
+                let raw_url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let url = match validate_http_https_url(raw_url) {
+                    Ok(u) => u,
+                    Err(e) => return Some(Err(e)),
+                };
+                let title = obj
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let favicon = obj
+                    .get("favicon")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                Ok(json!(self
+                    .storage_lock()
+                    .add_reading_list_item(url, title, favicon)))
+            }
+            "reading-list:toggle-read" => Ok(json!(self
+                .storage_lock()
+                .toggle_reading_list_item(&arg_str(args, 0)))),
+            "reading-list:delete" => Ok(json!(self
+                .storage_lock()
+                .delete_reading_list_item(&arg_str(args, 0)))),
+            "notes:get" => Ok(json!(self.storage_lock().get_notes())),
+            "notes:save" => {
+                let text = match require_str(args, 0, "text") {
+                    Ok(t) => t.to_string(),
+                    Err(e) => return Some(Err(e)),
+                };
+                self.storage_lock().save_notes(text);
+                Ok(json!(true))
+            }
+            "tab:copy-clean-url" => Ok(self.handle_copy_clean_url(args)),
+            "clipboard:write-sensitive" => {
+                let text = match require_str(args, 0, "text") {
+                    Ok(t) => t,
+                    Err(_) => {
+                        return Some(Err("Sensitive clipboard text must be a string".into()));
+                    }
+                };
+                if text.is_empty() || text.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
+                    return Some(Err(
+                        "Sensitive clipboard text must be non-empty and at most 64KB".into(),
+                    ));
+                }
+                Ok(json!({ "ok": webview2_hooks::ipc_bridge::write_text_to_clipboard(text) }))
+            }
+            "clipboard:clear-if-matches" => {
+                let expected = opt_str(args, 0).unwrap_or("");
+                let cleared = !expected.is_empty()
+                    && expected.len() <= MAX_SENSITIVE_CLIPBOARD_BYTES
+                    && webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected);
+                Ok(json!({ "cleared": cleared }))
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    fn handle_copy_clean_url(&mut self, args: &[Value]) -> Value {
+        let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            obj.get("tabId")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| self.tab_state.active_tab_id.clone())
+        } else {
+            opt_str(args, 0)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| self.tab_state.active_tab_id.clone())
+        };
+        let raw_url = id
+            .as_deref()
+            .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let mut stripped_any = false;
+        let clean = self
+            .shield
+            .lock()
+            .map(|mut s| {
+                let (url, stripped) = s.sanitize_url_with_count(&raw_url);
+                if stripped > 0 {
+                    stripped_any = true;
+                }
+                url
+            })
+            .unwrap_or(raw_url);
+        if stripped_any {
+            self.session.coalesce.shield_stats_dirty = true;
+            self.mark_coalesced_dirty();
+        }
+        let ok = !clean.is_empty() && webview2_hooks::write_text_to_clipboard(&clean);
+        json!({ "ok": ok, "url": clean })
+    }
+
+    fn apply_boost_css_to_origin_tabs(&self, origin: &str, css: &str) {
+        for tab in &self.tabs {
+            if let Ok(parsed) = url::Url::parse(&tab.url) {
+                if parsed.origin().ascii_serialization() == origin {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                        webview2_hooks::apply_site_boost_css(wv, css);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_ipc_boosts(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "tab:apply-boost" => {
+                let (id, raw_css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .or_else(|| self.tab_state.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        obj.get("css")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (arg_str(args, 0), arg_str(args, 1))
+                };
+                let css = sanitize_boost_css(&raw_css);
+                if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
+                    webview2_hooks::apply_site_boost_css(wv, &css);
+                }
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                    if let Ok(parsed) = url::Url::parse(&tab.url) {
+                        let origin = parsed.origin().ascii_serialization();
+                        if let Ok(mut map) = self.security.boost_css_map.lock() {
+                            if css.trim().is_empty() {
+                                map.remove(&origin);
+                            } else {
+                                map.insert(origin, css);
+                            }
+                        }
+                    }
+                }
+                Ok(json!(true))
+            }
+            "boosts:list" => Ok(json!(self.storage_lock().list_boost_configs())),
+            "boosts:save" => {
+                let (origin, config_val) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("origin")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("config").cloned().unwrap_or(json!({})),
+                        )
+                    } else {
+                        (arg_str(args, 0), args.get(1).cloned().unwrap_or(json!({})))
+                    };
+                if origin.is_empty() {
+                    return Some(Ok(json!(self.storage_lock().list_boost_configs())));
+                }
+                let cfg = match parse_site_boost_payload(&origin, &config_val) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let effective_css = compile_boost_css(&cfg, Some(&config_val));
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
+                    if effective_css.trim().is_empty() {
+                        map.remove(&origin);
+                    } else {
+                        map.insert(origin.clone(), effective_css.clone());
+                    }
+                }
+                self.apply_boost_css_to_origin_tabs(&origin, &effective_css);
+                Ok(json!(self.storage_lock().save_boost_config(origin, cfg)))
+            }
+            "boosts:delete" => {
+                let origin = arg_str(args, 0);
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
+                    map.remove(&origin);
+                }
+                self.apply_boost_css_to_origin_tabs(&origin, "");
+                Ok(json!(self.storage_lock().delete_boost(&origin)))
+            }
+            "boost:start-zapper" => {
+                let target_tab_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("tabId")
+                            .and_then(|t| t.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| self.tab_state.active_tab_id.clone());
+                let Some(tid) = target_tab_id else {
+                    return Some(Ok(
+                        json!({ "ok": false, "active": false, "error": "No active tab" }),
+                    ));
+                };
+                let is_web =
+                    self.tabs.iter().find(|t| t.id == tid).is_some_and(|t| {
+                        t.url.starts_with("http://") || t.url.starts_with("https://")
+                    });
+                if !is_web {
+                    return Some(Ok(json!({
+                        "ok": false,
+                        "active": false,
+                        "error": "Element Zapper is only available on web pages"
+                    })));
+                }
+                let ok = self
+                    .tab_state
+                    .tab_webviews
+                    .get(&tid)
+                    .is_some_and(|wv| webview2_hooks::start_element_zapper(wv, &tid));
+                Ok(json!({ "ok": ok, "active": ok }))
+            }
+            "boost:stop-zapper" => {
+                let target_tab_id = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("tabId")
+                            .and_then(|t| t.as_str())
+                            .or_else(|| v.as_str())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| self.tab_state.active_tab_id.clone());
+                if let Some(tid) = target_tab_id {
+                    if let Some(wv) = self.tab_state.tab_webviews.get(&tid) {
+                        webview2_hooks::stop_element_zapper(wv, &tid);
+                    }
+                } else {
+                    for (tid, wv) in &self.tab_state.tab_webviews {
+                        webview2_hooks::stop_element_zapper(wv, tid);
+                    }
+                }
+                Ok(json!({ "ok": true, "active": false }))
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
+
+    pub(crate) fn on_zapper_element_selected(
+        &mut self,
+        tab_id: &str,
+        selector: String,
+        stopped: bool,
+    ) {
+        let origin = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| url::Url::parse(&t.url).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default();
+
+        if !selector.is_empty() && !origin.is_empty() {
+            let existing = self.storage_lock().list_boost_configs().remove(&origin);
+            if let Some((cfg, clean_sel, effective_css)) =
+                append_zapper_selector_to_boost(&origin, existing, &selector)
+            {
+                if let Ok(mut map) = self.security.boost_css_map.lock() {
+                    if effective_css.trim().is_empty() {
+                        map.remove(&origin);
+                    } else {
+                        map.insert(origin.clone(), effective_css.clone());
+                    }
+                }
+                for tab in &self.tabs {
+                    if let Ok(parsed) = url::Url::parse(&tab.url) {
+                        if parsed.origin().ascii_serialization() == origin {
+                            if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
+                                webview2_hooks::apply_site_boost_css(wv, &effective_css);
+                            }
+                        }
+                    }
+                }
+                let _ = self
+                    .storage_lock()
+                    .save_boost_config(origin.clone(), cfg.clone());
+                self.emit(
+                    "event:zapper-selected",
+                    json!({
+                        "tabId": tab_id,
+                        "origin": origin,
+                        "selector": clean_sel,
+                        "stopped": stopped,
+                        "config": cfg,
+                    }),
+                );
+                return;
+            }
+        }
+        if stopped {
+            self.emit(
+                "event:zapper-selected",
+                json!({
+                    "tabId": tab_id,
+                    "origin": origin,
+                    "selector": "",
+                    "stopped": true,
+                }),
+            );
+        }
+    }
+}

@@ -1,0 +1,447 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Tab, TabGroup } from '@shared/types';
+import {
+  useApi,
+  useOmniboxOverlay,
+  useOverlayCore,
+  useSettingsCore,
+  useTabsCore,
+} from '../../../store/useBrowserStore';
+import {
+  getTabIslandKey,
+  getVisibleTabStripTabs,
+  useTabIslands,
+} from '../../../store/tabIslands';
+import { startWindowDrag } from '../../../services/aetherClient';
+import { useTabDrag } from '../../../hooks/useTabDrag';
+import {
+  getGroupColorHex,
+  normalizeHexColor,
+  shouldReduceMotionForEco,
+} from '../../../utils/theme';
+import {
+  clearTabSelection,
+  pruneTabSelection,
+  selectTabRange,
+  toggleTabSelection,
+  useSelectedTabIds,
+} from '../../TabItem';
+import type { GroupContextMenuState } from '../../TabGroupContextMenu';
+
+export function useHorizontalTabStrip() {
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const {
+    tabs,
+    workspaceTabs,
+    tabStripScope,
+    lockedWorkspaceIds,
+    activeTabId,
+    tabGroups,
+    workspaces,
+    activeWorkspace,
+    activeWorkspaceId,
+    splitView,
+  } = useTabsCore();
+  const {
+    activePopover,
+    setActivePopover,
+    tabContextMenu,
+    setTabContextMenu,
+    focusOmnibox,
+    closeAllOverlays,
+  } = useOverlayCore();
+  const { omniboxDropdownOpen } = useOmniboxOverlay();
+  const selectedTabIds = useSelectedTabIds();
+
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
+
+  const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
+  const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
+  const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
+  const [externalDropPreview, setExternalDropPreview] = useState<{
+    active: boolean;
+    ratio?: number;
+  }>({ active: false });
+  const hoverTimerRef = useRef<number | null>(null);
+  const lastHoverClosedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    return api.on.tabDropPreview((payload) => {
+      setExternalDropPreview(payload);
+    });
+  }, [api]);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  const effectiveScope =
+    settings.tabStripScope === 'unified' || tabStripScope === 'unified'
+      ? 'unified'
+      : 'workspace';
+  const lockedIdSet = useMemo(() => new Set(lockedWorkspaceIds ?? []), [lockedWorkspaceIds]);
+  const isUnifiedStrip = Boolean(
+    effectiveScope === 'unified' &&
+      activeWorkspace &&
+      !activeWorkspace.isPrivate &&
+      !activeWorkspace.strictIsolation &&
+      !activeWorkspace.lockedByBiometric &&
+      !lockedIdSet.has(activeWorkspace.id)
+  );
+  const stripTabs = useMemo(
+    () =>
+      isUnifiedStrip
+        ? getVisibleTabStripTabs(tabs, workspaces, activeWorkspaceId, 'unified', lockedIdSet)
+        : workspaceTabs,
+    [isUnifiedStrip, tabs, workspaces, activeWorkspaceId, lockedIdSet, workspaceTabs]
+  );
+
+  useEffect(() => {
+    const validIds = new Set(stripTabs.map((tab) => tab.id));
+    pruneTabSelection(validIds);
+  }, [stripTabs]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      clearHoverTimer();
+      setHoverInfo(null);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [clearHoverTimer]);
+
+  const {
+    ungroupedDomains,
+    collapsedDomains: collapsedIslands,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+  } = useTabIslands();
+
+  const workspaceColorHex = activeWorkspace
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    : '#2563eb';
+  const workspaceColorById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ws of workspaces) {
+      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+    }
+    return map;
+  }, [workspaces]);
+
+  const handleReorder = useCallback(
+    async (fromId: string, toId: string, placeAfter: boolean) => {
+      await api.tabs.reorder(fromId, toId, placeAfter);
+    },
+    [api]
+  );
+
+  const handleDetachToWindow = useCallback(
+    async (tabId: string, pos: { screenX: number; screenY: number }) => {
+      await api.tabs.detachToWindow(tabId, pos);
+    },
+    [api]
+  );
+
+  const handleDragHoverChange = useCallback(
+    (active: boolean) => {
+      void api.tabs.dragHover(active);
+    },
+    [api]
+  );
+
+  const { dragState, handleTabPointerDown, lastDragEndedAtRef } = useTabDrag({
+    orientation: 'horizontal',
+    stripRef: tabStripRef,
+    totalWindowTabCount: tabs.length,
+    onReorder: handleReorder,
+    onDetachToWindow: handleDetachToWindow,
+    onStartWindowDrag: startWindowDrag,
+    onDragHoverChange: handleDragHoverChange,
+  });
+
+  const dragStateRef = useRef(dragState);
+  dragStateRef.current = dragState;
+  const hoverSuppressedRef = useRef(false);
+  hoverSuppressedRef.current = Boolean(
+    dragState ||
+      activePopover !== 'none' ||
+      tabContextMenu !== null ||
+      groupContextMenu !== null ||
+      omniboxDropdownOpen
+  );
+
+  useEffect(() => {
+    if (
+      dragState ||
+      activePopover !== 'none' ||
+      tabContextMenu !== null ||
+      groupContextMenu !== null ||
+      omniboxDropdownOpen
+    ) {
+      clearHoverTimer();
+      setHoverInfo(null);
+    }
+  }, [
+    dragState,
+    activePopover,
+    tabContextMenu,
+    groupContextMenu,
+    omniboxDropdownOpen,
+    clearHoverTimer,
+  ]);
+
+  const handleHoverStart = useCallback(
+    (tab: Tab, rect: DOMRect) => {
+      if (
+        dragStateRef.current ||
+        hoverSuppressedRef.current ||
+        Date.now() - (lastDragEndedAtRef?.current ?? 0) < 250
+      ) {
+        return;
+      }
+      clearHoverTimer();
+      const recentSwitch = Date.now() - lastHoverClosedAtRef.current < 160;
+      if (recentSwitch) {
+        setHoverInfo({ tabId: tab.id, rect });
+        return;
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        setHoverInfo({ tabId: tab.id, rect });
+      }, 300);
+    },
+    [clearHoverTimer, lastDragEndedAtRef]
+  );
+
+  const handleHoverEnd = useCallback(
+    (tabId: string) => {
+      clearHoverTimer();
+      setHoverInfo((prev) => {
+        if (prev && prev.tabId === tabId) {
+          lastHoverClosedAtRef.current = Date.now();
+          return null;
+        }
+        return prev;
+      });
+    },
+    [clearHoverTimer]
+  );
+
+  const syncScrollButtons = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) {
+      setScrollState((prev) =>
+        prev.canLeft || prev.canRight ? { canLeft: false, canRight: false } : prev
+      );
+      return;
+    }
+    const canLeft = el.scrollLeft > 4;
+    const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState((prev) =>
+      prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }
+    );
+  }, []);
+
+  const groupMap = useMemo(() => {
+    const map = new Map<string, TabGroup>();
+    for (const g of tabGroups) {
+      if (g.workspaceId === activeWorkspaceId) map.set(g.id, g);
+    }
+    return map;
+  }, [tabGroups, activeWorkspaceId]);
+
+  const pinnedTabs = useMemo(() => stripTabs.filter((tab) => tab.isPinned), [stripTabs]);
+  const unpinnedTabs = useMemo(() => stripTabs.filter((tab) => !tab.isPinned), [stripTabs]);
+  const pinnedIds = useMemo(() => pinnedTabs.map((tab) => tab.id), [pinnedTabs]);
+
+  const visibleUnpinnedIds = useMemo(() => {
+    const ids: string[] = [];
+    const ungroupedSet = new Set(ungroupedDomains);
+    let i = 0;
+    while (i < unpinnedTabs.length) {
+      const tab = unpinnedTabs[i];
+      if (!tab) break;
+      if (tab.groupId && groupMap.has(tab.groupId)) {
+        const grp = groupMap.get(tab.groupId)!;
+        if (!grp.collapsed) ids.push(tab.id);
+        i++;
+        continue;
+      }
+      const islandKey = getTabIslandKey(tab, settings.autoTabIslands, ungroupedSet);
+      if (islandKey) {
+        let j = i + 1;
+        while (j < unpinnedTabs.length) {
+          const next = unpinnedTabs[j];
+          if (!next) break;
+          if (next.groupId && groupMap.has(next.groupId)) break;
+          if (getTabIslandKey(next, settings.autoTabIslands, ungroupedSet) !== islandKey) break;
+          j++;
+        }
+        if (j - i >= 2) {
+          const islandTabs = unpinnedTabs.slice(i, j);
+          const hasActive = islandTabs.some((x) => x.id === activeTabId);
+          const isCollapsed = Boolean(collapsedIslands[islandKey]) && !hasActive;
+          if (!isCollapsed) {
+            for (const it of islandTabs) ids.push(it.id);
+          }
+          i = j;
+          continue;
+        }
+      }
+      ids.push(tab.id);
+      i++;
+    }
+    return ids;
+  }, [
+    unpinnedTabs,
+    groupMap,
+    settings.autoTabIslands,
+    ungroupedDomains,
+    collapsedIslands,
+    activeTabId,
+  ]);
+
+  const allVisibleTabIds = useMemo(
+    () => [...pinnedIds, ...visibleUnpinnedIds],
+    [pinnedIds, visibleUnpinnedIds]
+  );
+
+  const focusableTabId = useMemo(() => {
+    if (activeTabId && allVisibleTabIds.includes(activeTabId)) return activeTabId;
+    return allVisibleTabIds[0] ?? null;
+  }, [activeTabId, allVisibleTabIds]);
+
+  // Keep scroll chevrons synced whenever strip resizes OR groups/islands expand/collapse
+  useEffect(() => {
+    syncScrollButtons();
+    const raf =
+      typeof window !== 'undefined'
+        ? window.requestAnimationFrame(() => syncScrollButtons())
+        : null;
+    const el = tabStripRef.current;
+    if (!el) {
+      return () => {
+        if (raf !== null) window.cancelAnimationFrame(raf);
+      };
+    }
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScrollButtons) : null;
+    ro?.observe(el);
+    const onScroll = () => {
+      syncScrollButtons();
+      clearHoverTimer();
+      setHoverInfo(null);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      if (raf !== null) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, [
+    syncScrollButtons,
+    clearHoverTimer,
+    stripTabs.length,
+    visibleUnpinnedIds.length,
+    pinnedIds.length,
+    collapsedIslands,
+  ]);
+
+  useEffect(() => {
+    const strip = tabStripRef.current;
+    if (!strip || !activeTabId) return;
+    const activeEl = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView({
+      behavior: ecoReducedMotion ? 'auto' : 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [activeTabId, stripTabs.length, ecoReducedMotion]);
+
+  const handleActivate = useCallback(
+    (id: string) => {
+      clearTabSelection();
+      closeAllOverlays(activeTabIdRef.current);
+      api.tabs.activate(id);
+    },
+    [api, closeAllOverlays]
+  );
+
+  const handleMultiSelect = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => {
+      if (e.shiftKey) {
+        selectTabRange(allVisibleTabIds, tab.id, activeTabIdRef.current);
+      } else if (e.ctrlKey || e.metaKey) {
+        toggleTabSelection(tab.id, activeTabIdRef.current);
+      }
+    },
+    [allVisibleTabIds]
+  );
+
+  const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
+  const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, tabId: string) => {
+      e.preventDefault();
+      setGroupContextMenu(null);
+      setTabContextMenu({ tabId, x: e.clientX, y: e.clientY });
+    },
+    [setTabContextMenu]
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedTabIds), [selectedTabIds]);
+  const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
+
+  return {
+    api,
+    settings,
+    workspaces,
+    activeTabId,
+    splitView,
+    activePopover,
+    setActivePopover,
+    setTabContextMenu,
+    focusOmnibox,
+    tabStripRef,
+    ecoReducedMotion,
+    scrollState,
+    hoverInfo,
+    hoveredTab,
+    groupContextMenu,
+    setGroupContextMenu,
+    externalDropPreview,
+    isUnifiedStrip,
+    ungroupedDomains,
+    collapsedIslands,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+    workspaceColorHex,
+    workspaceColorById,
+    dragState,
+    handleTabPointerDown,
+    handleHoverStart,
+    handleHoverEnd,
+    groupMap,
+    pinnedTabs,
+    unpinnedTabs,
+    pinnedIds,
+    visibleUnpinnedIds,
+    focusableTabId,
+    selectedSet,
+    handleActivate,
+    handleMultiSelect,
+    handleClose,
+    handleToggleMute,
+    handleContextMenu,
+  };
+}

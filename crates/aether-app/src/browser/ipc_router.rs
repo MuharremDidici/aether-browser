@@ -30,6 +30,42 @@ pub(super) fn arg_str(args: &[Value], idx: usize) -> String {
         .to_string()
 }
 
+pub(super) fn require_str<'a>(
+    args: &'a [Value],
+    idx: usize,
+    name: &str,
+) -> Result<&'a str, String> {
+    args.get(idx)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("Expected string argument '{name}' at index {idx}"))
+}
+
+pub(super) fn opt_str(args: &[Value], idx: usize) -> Option<&str> {
+    args.get(idx).and_then(|v| v.as_str())
+}
+
+pub(super) fn require_bool(args: &[Value], idx: usize, name: &str) -> Result<bool, String> {
+    args.get(idx)
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| format!("Expected boolean argument '{name}' at index {idx}"))
+}
+
+pub(super) fn require_u64(args: &[Value], idx: usize, name: &str) -> Result<u64, String> {
+    args.get(idx)
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| format!("Expected unsigned integer argument '{name}' at index {idx}"))
+}
+
+pub(super) fn require_obj<'a>(
+    args: &'a [Value],
+    idx: usize,
+    name: &str,
+) -> Result<&'a serde_json::Map<String, Value>, String> {
+    args.get(idx)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| format!("Expected object argument '{name}' at index {idx}"))
+}
+
 fn merge_json_values_recursive(cur: &mut Value, patch: &Value) {
     match (cur, patch) {
         (Value::Object(cur_map), Value::Object(patch_map)) => {
@@ -80,29 +116,25 @@ impl BrowserEngine {
     ) -> Option<IpcReply> {
         self.refresh_from_sync_if_dirty();
 
-        if let Some(reply) = self.handle_ipc_tabs_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_media_ai_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_security_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_tunnel_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_vault_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_sync_deferred(msg) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_data_deferred(msg, window) {
-            return Some(reply);
-        }
-        if let Some(reply) = self.handle_ipc_extensions_deferred(msg, window) {
-            return Some(reply);
+        if let Some((domain, _)) = msg.channel.split_once(':') {
+            let deferred = match domain {
+                "tab" | "screenshot" => self
+                    .handle_ipc_tabs_deferred(msg)
+                    .or_else(|| self.handle_ipc_media_ai_deferred(msg)),
+                "translate" | "ai" | "media" => self.handle_ipc_media_ai_deferred(msg),
+                "security" | "shield" | "privacy" => self.handle_ipc_security_deferred(msg),
+                "tunnel" => self.handle_ipc_tunnel_deferred(msg),
+                "vault" => self.handle_ipc_vault_deferred(msg),
+                "sync" => self.handle_ipc_sync_deferred(msg),
+                "importer" | "dialog" | "perf" | "settings" => {
+                    self.handle_ipc_data_deferred(msg, window)
+                }
+                "extensions" => self.handle_ipc_extensions_deferred(msg, window),
+                _ => None,
+            };
+            if let Some(reply) = deferred {
+                return Some(reply);
+            }
         }
 
         let result = self.dispatch_channel(&msg.channel, &msg.args, window);
@@ -118,55 +150,63 @@ impl BrowserEngine {
         args: &[Value],
         window: &Window,
     ) -> Result<Value, String> {
-        if let Some(res) = self.handle_ipc_layout_chrome(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_tab_groups(channel, args) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_workspaces(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_tabs(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_security(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_tunnel(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_vault(channel, args) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_sync(channel, args) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_data(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_media_ai(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_sidebar(channel, args, window) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_extensions(channel, args) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_profiles(channel, args) {
-            return res;
-        }
-        if let Some(res) = self.handle_ipc_v4(channel, args, window) {
-            return res;
-        }
-        Err(format!("Unknown IPC channel: {channel}"))
+        let Some((domain, action)) = channel.split_once(':') else {
+            return Err(format!("Unknown IPC channel: {channel}"));
+        };
+
+        let routed = match domain {
+            "chrome" | "window" | "shortcuts" | "split" => {
+                self.handle_ipc_layout_chrome(channel, args, window)
+            }
+            "group" => self.handle_ipc_tab_groups(channel, args),
+            "workspace" => self.handle_ipc_workspaces(channel, args, window),
+            "tab" => match action {
+                "set-group" => self.handle_ipc_tab_groups(channel, args),
+                "move-to-workspace" | "reopen-in-workspace" => {
+                    self.handle_ipc_workspaces(channel, args, window)
+                }
+                "apply-boost" | "copy-clean-url" => self.handle_ipc_data(channel, args, window),
+                "translate" | "translate-restore" => {
+                    self.handle_ipc_media_ai(channel, args, window)
+                }
+                _ => self.handle_ipc_tabs(channel, args, window),
+            },
+            "tabs" => match action {
+                "archive-today" => self.handle_ipc_v4(channel, args, window),
+                _ => self.handle_ipc_tabs(channel, args, window),
+            },
+            "app" => match action {
+                "get-snapshot" => self.handle_ipc_tabs(channel, args, window),
+                _ => self.handle_ipc_data(channel, args, window),
+            },
+            "zoom" => self.handle_ipc_tabs(channel, args, window),
+            "security" | "shield" | "privacy" => self.handle_ipc_security(channel, args, window),
+            "tunnel" => self.handle_ipc_tunnel(channel, args, window),
+            "vault" => self.handle_ipc_vault(channel, args),
+            "sync" => self.handle_ipc_sync(channel, args),
+            "omnibox" | "bookmarks" | "history" | "downloads" | "shell" | "updater"
+            | "settings" | "perf" | "reading-list" | "notes" | "clipboard" | "boosts" | "boost"
+            | "sessions" | "session" => self.handle_ipc_data(channel, args, window),
+            "media" => self.handle_ipc_media_ai(channel, args, window),
+            "sidebar" => self.handle_ipc_sidebar(channel, args, window),
+            "extensions" => self.handle_ipc_extensions(channel, args),
+            "profiles" => self.handle_ipc_profiles(channel, args),
+            "glance" | "pilot" | "pwa" | "mods" | "folders" => {
+                self.handle_ipc_v4(channel, args, window)
+            }
+            _ => None,
+        };
+
+        routed.unwrap_or_else(|| Err(format!("Unknown IPC channel: {channel}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{arg_str, merge_json_object_patch, IpcMessage};
+    use super::{
+        arg_str, merge_json_object_patch, opt_str, require_bool, require_obj, require_str,
+        require_u64, IpcMessage,
+    };
     use serde_json::json;
 
     #[test]
@@ -180,6 +220,38 @@ mod tests {
         assert_eq!(arg_str(&args, 0), "hello");
         assert_eq!(arg_str(&args, 1), "");
         assert_eq!(arg_str(&args, 9), "");
+    }
+
+    #[test]
+    fn typed_arg_extractors_validate_types_strictly() {
+        let args = vec![
+            json!("ok"),
+            json!(true),
+            json!(42),
+            json!({ "k": "v" }),
+            json!(-1),
+            serde_json::Value::Null,
+        ];
+        assert_eq!(require_str(&args, 0, "s").unwrap(), "ok");
+        assert!(require_str(&args, 1, "s").is_err());
+        assert!(require_str(&args, 9, "s").is_err());
+
+        assert_eq!(opt_str(&args, 0), Some("ok"));
+        assert_eq!(opt_str(&args, 5), None);
+        assert_eq!(opt_str(&args, 9), None);
+
+        assert!(require_bool(&args, 1, "b").unwrap());
+        assert!(require_bool(&args, 0, "b").is_err());
+
+        assert_eq!(require_u64(&args, 2, "n").unwrap(), 42);
+        assert!(require_u64(&args, 4, "n").is_err());
+        assert!(require_u64(&args, 0, "n").is_err());
+
+        assert_eq!(
+            require_obj(&args, 3, "o").unwrap().get("k"),
+            Some(&json!("v"))
+        );
+        assert!(require_obj(&args, 0, "o").is_err());
     }
 
     #[test]

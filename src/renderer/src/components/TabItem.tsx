@@ -397,12 +397,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           } ${
             capsule
               ? isActive
-                ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] rounded-[10px] text-chrome ${
+                ? `aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] rounded-r-md text-chrome ${
                     tab.isPrivate
                       ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]'
-                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]'
+                      : 'bg-tonal-tile shadow-[var(--aether-shadow-rest)]'
                   }`
-                : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-[10px] ${
+                : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-r-md ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
@@ -413,9 +413,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 ? `tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[10px] text-chrome ${
                     tab.isPrivate
                       ? 'border border-[var(--aether-private-border)] bg-[var(--aether-private-bg-active)]'
-                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))]'
+                      : 'bg-tonal-tile'
                   }`
-                : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-[10px] ${
+                : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-r-md ${
                     isSelected
                       ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
                       : tab.isPrivate
@@ -424,7 +424,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   }`
           } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
             isDragging && !isDetaching
-              ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome opacity-100'
+              ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-tonal-tile text-chrome opacity-100'
               : ''
           }`}
           style={dragStyle}
@@ -584,7 +584,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   ? 'border bg-accent-soft/40 border-accent/70'
                   : 'border bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
               : isActive
-                ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/25 surface-specular'
+                ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/25 surface-specular'
                 : isSelected
                   ? 'bg-accent-soft/40 ring-1 ring-accent/70'
                   : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface-high)]'
@@ -644,7 +644,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`group relative flex items-center gap-1.5 h-9 rounded-[10px] cursor-pointer transition-colors overflow-hidden ${
+        className={`group relative flex items-center gap-1.5 h-9 rounded-r-md cursor-pointer transition-colors overflow-hidden ${
           collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full pl-3 pr-2'
         } ${
           tab.isPrivate
@@ -654,12 +654,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
                 : 'bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
             : isActive
-              ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome surface-specular shadow-[var(--aether-shadow-rest)]'
+              ? 'bg-tonal-tile text-chrome surface-specular shadow-[var(--aether-shadow-rest)]'
               : isSelected
                 ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
                 : 'text-chrome-muted hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome'
         } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
-          isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome opacity-100' : ''
+          isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-tonal-tile text-chrome opacity-100' : ''
         }`}
         style={dragStyle}
       >

@@ -178,7 +178,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       {!isExpanded ? (
         <div className="flex items-center gap-1.5">
           {isPrivateMode && (
-            <PrivateModeBadge variant="compact" align="center" className="!w-5 !h-5" />
+            <PrivateModeBadge variant="mini" align="center" />
           )}
           <button
             type="button"
@@ -268,7 +268,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[11.5px] text-chrome max-w-[220px] min-w-[72px] sm:min-w-[110px] transition-colors"
+            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[11.5px] text-chrome max-w-[220px] min-w-[72px] sm:min-w-[110px] transition-colors"
           >
             <span
               className="w-2 h-2 rounded-full shrink-0"
@@ -279,7 +279,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           </button>
 
           {workspaceTabs.length > 1 && (
-            <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] h-7 shrink-0">
+            <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] h-7 shrink-0">
               <button
                 type="button"
                 aria-label={t('tabs.previousTab')}

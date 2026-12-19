@@ -68,8 +68,8 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
         {showForm && entryFormSlot}
 
         {entriesCount === 0 ? (
-          <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] py-16 px-6 text-center space-y-3">
-            <div className="w-12 h-12 mx-auto rounded-[16px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+          <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] py-16 px-6 text-center space-y-3">
+            <div className="w-12 h-12 mx-auto rounded-r-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
               <KeyRound className="w-6 h-6" />
             </div>
             <div className="text-[14px] font-semibold text-chrome">{t('vault.empty')}</div>
@@ -77,7 +77,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
             <button
               type="button"
               onClick={onOpenNewForm}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12.5px] font-semibold hover:opacity-95"
             >
               <Plus className="w-4 h-4" />
               {t('vault.newEntry')}
@@ -90,7 +90,7 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
             <button
               type="button"
               onClick={onClearSearch}
-              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
+              className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
             >
               {t('common.clear')}
             </button>
@@ -146,16 +146,16 @@ export const VaultEntriesList: React.FC<VaultEntriesListProps> = ({
       <div
         ref={masterVirtual.containerRef}
         onScroll={masterVirtual.onScroll}
-        className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-2.5"
+        className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-2.5"
       >
         {filtered.length === 0 ? (
-          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
+          <div className="rounded-r-lg bg-tonal-tile text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
             <Search className="w-7 h-7 mx-auto opacity-45" />
             <div>{t('vault.noSearchMatches')}</div>
             <button
               type="button"
               onClick={onClearSearch}
-              className="px-3.5 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
+              className="px-3.5 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] text-chrome"
             >
               {t('common.clear')}
             </button>

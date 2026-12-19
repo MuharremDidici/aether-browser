@@ -39,7 +39,7 @@ const TotpCodeDisplay: React.FC<{
   const { t } = useI18n();
   const period = totp.period || 30;
   return (
-    <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
+    <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <TotpCountdownRing remainingSecs={totp.remainingSecs} expiresAtMs={expiresAtMs} period={period} size={36} />
         <div className="min-w-0">
@@ -54,7 +54,7 @@ const TotpCodeDisplay: React.FC<{
       <button
         type="button"
         onClick={() => onCopy(totp.code)}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11.5px] font-semibold shrink-0"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11.5px] font-semibold shrink-0"
       >
         {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
         {t('vault.totpCopy')}

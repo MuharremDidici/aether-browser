@@ -94,7 +94,13 @@
   --r-sm: 6px;
   --r-md: 8px;
   --r-lg: 12px;
+  --r-xl: 16px;
+  --r-2xl: 18px;
   --r-pill: 9999px;
+  --z-popover: 40;
+  --z-modal: 50;
+  --z-omnibox: 55;
+  --z-toast: 60;
   --aether-ease-out: cubic-bezier(0, 0, 0, 1);
   --aether-ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   --aether-dur-instant: 80ms;
@@ -554,7 +560,7 @@
   --aether-danger-fg: #7f1d1d;
   --aether-danger-bg: rgba(185, 28, 28, 0.14);
   --aether-danger-border: #991b1b;
-  --aether-warning-fg: #713f12;
+  --aether-warning-fg: #5c2d08;
   --aether-warning-bg: rgba(180, 83, 9, 0.16);
   --aether-warning-border: #92400e;
   --aether-success-fg: #064e3b;
@@ -846,7 +852,7 @@ body,
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
+  text-rendering: auto;
 }
 
 h1,
@@ -942,12 +948,14 @@ h1,
   background-color: rgb(var(--aether-accent-rgb) / 0.11);
 }
 
-.surface-specular {
-  box-shadow: var(--aether-specular), var(--aether-shadow-card);
-}
+@layer components {
+  .surface-specular {
+    box-shadow: var(--aether-specular), var(--aether-shadow-card);
+  }
 
-.surface-popover {
-  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
+  .surface-popover {
+    box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
+  }
 }
 
 /* Curated pure-CSS centered ambient backdrops for New Tab (0% GPU animation cost, static radial gradients) */
@@ -1132,24 +1140,26 @@ html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion
   background-color: rgb(var(--aether-elevated-rgb) / 0.94);
 }
 
-/* Spatial Studio & Fluent Surface Primitives */
-.aether-glass {
-  background-color: var(--aether-glass-bg, var(--aether-surface));
-  background-clip: padding-box;
-  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
-}
+/* Spatial Studio & Fluent Surface Primitives (layered so Tailwind utilities can override cleanly) */
+@layer components {
+  .aether-glass {
+    background-color: var(--aether-glass-bg, var(--aether-surface));
+    background-clip: padding-box;
+    box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+  }
 
-/* Zero-blur surface primitives (no active backdrop-filter: blur() GPU passes) */
-.aether-glass-popover {
-  background-color: var(--aether-glass-popover, var(--aether-surface));
-  background-clip: padding-box;
-  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
-}
+  /* Zero-blur surface primitives (no active backdrop-filter: blur() GPU passes) */
+  .aether-glass-popover {
+    background-color: var(--aether-glass-popover, var(--aether-surface));
+    background-clip: padding-box;
+    box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
+  }
 
-.aether-glass-capsule {
-  background-color: var(--aether-glass-elevated, var(--aether-elevated));
-  background-clip: padding-box;
-  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-raised);
+  .aether-glass-capsule {
+    background-color: var(--aether-glass-elevated, var(--aether-elevated));
+    background-clip: padding-box;
+    box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-raised);
+  }
 }
 
 /* Mica-compatible translucent top chrome header (zero-blur, disabled in Eco & High-Contrast) */
@@ -1192,7 +1202,7 @@ html.aether-private-mode .aether-ntp-glass-bg {
 }
 
 .aether-ntp-stage .aether-glass-capsule:focus-within {
-  background-color: var(--aether-tonal-tile, var(--aether-tonal-surface-lowest));
+  background-color: var(--aether-tonal-tile);
 }
 
 html.aether-private-mode .aether-ntp-stage .aether-glass-capsule {
@@ -1750,7 +1760,7 @@ html.aether-eco .aether-grain-surface::before {
   background-image: linear-gradient(180deg, var(--mod-surface-tint, transparent), transparent);
 }
 
-/* Full RTL Logical Layout Mirroring (ar, he, fa) */
+/* RTL Logical Layout Mirroring Hooks (full 8-locale LTR+RTL support: tr, en, de, fr, es, ar, he, fa) */
 html[dir="rtl"] {
   direction: rtl;
 }

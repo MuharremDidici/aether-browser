@@ -250,7 +250,7 @@ export const TabContextMenu: React.FC = () => {
   return (
     <FloatingLayerPortal>
     <div
-      className="fixed inset-0 z-50"
+      className="fixed inset-0 z-popover"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
       }}
@@ -579,7 +579,7 @@ export const TabContextMenu: React.FC = () => {
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-2.5 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
               {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {

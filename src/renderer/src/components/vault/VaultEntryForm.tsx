@@ -133,7 +133,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         setFormError('');
         onSubmit(e);
       }}
-      className="p-4 rounded-[16px] bg-[var(--aether-tonal-surface-low)] space-y-3.5"
+      className="p-4 rounded-r-xl bg-[var(--aether-tonal-surface-low)] space-y-3.5"
     >
       <div className="flex items-center justify-between">
         <div className="text-[13.5px] font-semibold text-chrome">
@@ -143,7 +143,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           type="button"
           aria-label={t('common.close')}
           onClick={onCancel}
-          className="p-1 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+          className="p-1 rounded-r-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
         >
           <X className="w-4 h-4" />
         </button>
@@ -160,7 +160,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder={t('vault.siteTitle')}
-            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+            className="w-full px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
         <label className="block space-y-1">
@@ -172,7 +172,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder="https://github.com"
-            className={`w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
+            className={`w-full px-3 py-2 rounded-r-lg bg-tonal-tile border text-[12px] text-chrome font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
               originValid ? 'border-transparent' : 'border-[var(--aether-danger-border)]'
             }`}
           />
@@ -192,7 +192,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
               if (formError) setFormError('');
             }}
             placeholder={t('vault.username')}
-            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+            className="w-full px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
         <div className="space-y-1.5">
@@ -209,7 +209,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                     if (formError) setFormError('');
                   }}
                   placeholder={t('vault.password')}
-                  className="w-full px-3 py-2 pr-8 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+                  className="w-full px-3 py-2 pr-8 rounded-r-lg bg-tonal-tile border border-transparent text-[12px] text-chrome font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
                 />
                 <button
                   type="button"
@@ -229,7 +229,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 type="button"
                 onClick={onGeneratePassword}
                 title={t('vault.generate')}
-                className="flex items-center gap-1 px-2.5 py-2 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
+                className="flex items-center gap-1 px-2.5 py-2 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 {t('vault.generate')}
@@ -260,7 +260,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                 if (formError) setFormError('');
               }}
               placeholder="JBSWY3DPEHPK3PXP / otpauth://totp/..."
-              className={`w-full px-3 py-2 pr-8 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[12px] text-chrome font-mono outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
+              className={`w-full px-3 py-2 pr-8 rounded-r-lg bg-tonal-tile border text-[12px] text-chrome font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
                 totpValid ? 'border-transparent' : 'border-[var(--aether-danger-border)]'
               }`}
             />
@@ -290,7 +290,7 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
             value={notes}
             onChange={(e) => onChangeNotes(e.target.value)}
             placeholder={t('notes.title')}
-            className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[12px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+            className="w-full px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
         </label>
       </div>
@@ -303,14 +303,14 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
+          className="px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
         >
           {t('common.cancel')}
         </button>
         <button
           type="submit"
           disabled={!totpValid}
-          className="px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+          className="px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
         >
           {t('vault.saveEncrypted')}
         </button>

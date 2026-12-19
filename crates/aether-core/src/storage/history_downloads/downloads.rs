@@ -1,0 +1,82 @@
+use super::super::StorageManager;
+use super::MAX_DOWNLOAD_ENTRIES;
+use crate::models::DownloadItem;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+impl StorageManager {
+    // --- Downloads Persistence ---
+    pub fn list_downloads(&self) -> Vec<DownloadItem> {
+        (*self.downloads).clone()
+    }
+
+    pub fn upsert_download(&mut self, item: DownloadItem) {
+        let mut state_changed = true;
+        let is_terminal_or_paused = item.state != "progressing";
+        let downloads = Arc::make_mut(&mut self.downloads);
+        if let Some(existing) = downloads.iter_mut().find(|d| d.id == item.id) {
+            state_changed = existing.state != item.state;
+            *existing = item;
+        } else {
+            downloads.insert(0, item);
+            if downloads.len() > MAX_DOWNLOAD_ENTRIES {
+                downloads.truncate(MAX_DOWNLOAD_ENTRIES);
+            }
+        }
+
+        let interval_elapsed = self
+            .last_download_persist_at
+            .map(|t| t.elapsed() >= Duration::from_millis(500))
+            .unwrap_or(true);
+        if state_changed || is_terminal_or_paused || interval_elapsed {
+            self.last_download_persist_at = Some(Instant::now());
+            self.downloads_dirty = false;
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
+        } else {
+            self.downloads_dirty = true;
+        }
+    }
+
+    pub fn save_downloads(&mut self, mut items: Vec<DownloadItem>) {
+        if items.len() > MAX_DOWNLOAD_ENTRIES {
+            items.truncate(MAX_DOWNLOAD_ENTRIES);
+        }
+        self.downloads = Arc::new(items);
+        self.writer.schedule_arc(
+            self.data_dir.join("downloads.json"),
+            Arc::clone(&self.downloads),
+            false,
+        );
+    }
+
+    pub fn clear_completed_downloads(&mut self) {
+        Arc::make_mut(&mut self.downloads)
+            .retain(|d| d.state == "progressing" || d.state == "paused");
+        self.writer.schedule_arc(
+            self.data_dir.join("downloads.json"),
+            Arc::clone(&self.downloads),
+            false,
+        );
+    }
+
+    /// Removes a download item by ID and persists the updated list.
+    pub fn delete_download(&mut self, id: &str) -> bool {
+        let downloads = Arc::make_mut(&mut self.downloads);
+        let before = downloads.len();
+        downloads.retain(|d| d.id != id);
+        if downloads.len() != before {
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
+            true
+        } else {
+            false
+        }
+    }
+}

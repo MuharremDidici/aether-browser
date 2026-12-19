@@ -333,10 +333,13 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
   it('1. App.tsx routes shortcuts cleanly through shortcuts.ts and enforces 0px opacity-only auto-hide + N-pane split', () => {
     const readShell = (rel: string) => fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
     const appSrc = readShell('src/renderer/src/App.tsx');
+    const regionsSrc = readShell('src/renderer/src/shell/ShellRegions.tsx');
+    const overlaysSrc = readShell('src/renderer/src/shell/ShellOverlaysLayer.tsx');
     const shellSrc = [
       appSrc,
       readShell('src/renderer/src/shell/ShellShortcutController.tsx'),
-      readShell('src/renderer/src/shell/ShellOverlaysLayer.tsx'),
+      overlaysSrc,
+      regionsSrc,
       readShell('src/renderer/src/shell/SplitViewStage.tsx'),
     ].join('\n');
 
@@ -368,9 +371,15 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     expect(appSrc).toMatch(/opacity-100 pointer-events-auto[\s\S]*opacity-0 pointer-events-none/);
     expect(appSrc).not.toMatch(/translateX\(|translate3d\(|scale\(/);
 
-    // CapabilityGate wraps GlanceOverlay, CheckpointModal, and LockedSpaceGate across modular shell
+    // CapabilityGate wraps GlanceOverlay (gated on glanceOpen), CheckpointModalRegion (lazy — no cold-start getStatus), and LockedSpaceGate
+    expect(overlaysSrc).toContain('{glanceOpen && (');
     expect(shellSrc).toContain('<CapabilityGate feature="glanceEnabled">');
-    expect(shellSrc).toContain('<CheckpointModal />');
+    expect(overlaysSrc).toContain('<CheckpointModalRegion />');
+    expect(regionsSrc).toContain('<CheckpointModal');
+    const regionsCodeOnly = regionsSrc
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(regionsCodeOnly).not.toMatch(/\.getStatus\s*\(/);
     expect(shellSrc).toContain('<LockedSpaceGate />');
     // Multi-pane split layout builders for 2/3/4 panes
     expect(shellSrc).toContain('gutter-cols-3-a');
@@ -816,11 +825,15 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     expect(testRouteSpy).toHaveBeenCalledWith('https://arxiv.org/abs/1', 'ws-1');
   });
 
-  it('6. CommandPalette supports v2 prefixes, hides AI chip/actions in Pure mode, and provides Split & Glance quick actions', () => {
+  it('6. CommandPalette supports v2 prefixes, hides AI chip/actions in Pure mode, and provides Split & Glance quick actions', async () => {
     // Pure mode: hides AI filter chip and AI commands
-    const hPure = renderWithContexts(<CommandPalette />, {
-      settings: makeSettings({ personaPreset: 'minimal', aiPosture: 'pure' }),
-      overlay: makeOverlayValue({ commandPaletteOpen: true }),
+    let hPure!: MountedHarness;
+    await act(async () => {
+      hPure = renderWithContexts(<CommandPalette />, {
+        settings: makeSettings({ personaPreset: 'minimal', aiPosture: 'pure' }),
+        overlay: makeOverlayValue({ commandPaletteOpen: true }),
+      });
+      await Promise.resolve();
     });
     cleanups.push(hPure.unmount);
 
@@ -843,24 +856,28 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
     api.splitView.setLayout = setLayoutSpy;
     const openGlanceSpy = vi.fn(async () => {});
 
-    const hSpatial = renderWithContexts(<CommandPalette />, {
-      api,
-      settings: makeSettings({ personaPreset: 'spatial', aiPosture: 'assist' }),
-      overlay: makeOverlayValue({ commandPaletteOpen: true, openGlance: openGlanceSpy }),
-      tabsCore: makeTabsCore({
-        splitView: {
-          enabled: true,
-          leftTabId: 'tab-1',
-          rightTabId: 'tab-2',
-          activePane: 'left',
-          ratio: 0.5,
-          layout: 'cols-2',
-        },
-        tabs: [
-          makeTab({ id: 'tab-1', url: 'https://news.test' }),
-          makeTab({ id: 'tab-2', url: 'https://docs.test' }),
-        ],
-      }),
+    let hSpatial!: MountedHarness;
+    await act(async () => {
+      hSpatial = renderWithContexts(<CommandPalette />, {
+        api,
+        settings: makeSettings({ personaPreset: 'spatial', aiPosture: 'assist' }),
+        overlay: makeOverlayValue({ commandPaletteOpen: true, openGlance: openGlanceSpy }),
+        tabsCore: makeTabsCore({
+          splitView: {
+            enabled: true,
+            leftTabId: 'tab-1',
+            rightTabId: 'tab-2',
+            activePane: 'left',
+            ratio: 0.5,
+            layout: 'cols-2',
+          },
+          tabs: [
+            makeTab({ id: 'tab-1', url: 'https://news.test' }),
+            makeTab({ id: 'tab-2', url: 'https://docs.test' }),
+          ],
+        }),
+      });
+      await Promise.resolve();
     });
     cleanups.push(hSpatial.unmount);
 
@@ -870,7 +887,7 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
 
     // Filter with `>` prefix reveals action commands including Split Layout & Glance
     const input = floatingSpatial.querySelector('input') as HTMLInputElement;
-    act(() => {
+    await act(async () => {
       setControlValue(input, `>${tr('split.cycleLayout')}`);
     });
 
@@ -878,8 +895,9 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
       el.textContent?.includes(tr('split.cycleLayout'))
     ) as HTMLElement | undefined;
     expect(splitOpt).toBeDefined();
-    act(() => {
+    await act(async () => {
       splitOpt?.click();
+      await Promise.resolve();
     });
     expect(setLayoutSpy).toHaveBeenCalledWith('rows-2');
   });

@@ -39,8 +39,11 @@ import { ShellOverlaysLayer } from './shell/ShellOverlaysLayer';
 
 export { ShellShortcutController };
 
+const EMPTY_SPLIT_PANE_SLOTS: Array<{ tabId: string | null; paneIndex: number; tab: null }> = [];
+
 const BrowserShell: React.FC = () => {
   const api = useApi();
+  const { t } = useI18n();
   const { settings, hydrated } = useSettingsCore();
   const { windowState } = useWindowState();
   const { sidebarAppState } = useSidebarApp();
@@ -91,6 +94,8 @@ const BrowserShell: React.FC = () => {
   const verticalRegionRef = useRef<HTMLDivElement>(null);
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
+  const maxButtonElRef = useRef<HTMLElement | null>(null);
+  const sidebarStageElRef = useRef<HTMLElement | null>(null);
   const [viewportLeft, setViewportLeft] = useState(0);
   const viewportLeftRef = useRef(0);
   const lastInsetsSigRef = useRef<string>('');
@@ -179,9 +184,13 @@ const BrowserShell: React.FC = () => {
     const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
     const cornerRadius = useFramedCanvasRef.current ? 12 : 0;
     let maxButtonRect: { x: number; y: number; width: number; height: number } | null = null;
-    const maxButtons = document.querySelectorAll<HTMLElement>('[data-aether-max-button="true"]');
-    for (const btn of Array.from(maxButtons)) {
-      const r = btn.getBoundingClientRect();
+    let cachedMaxBtn = maxButtonElRef.current;
+    if (!cachedMaxBtn || !cachedMaxBtn.isConnected) {
+      cachedMaxBtn = document.querySelector<HTMLElement>('[data-aether-max-button="true"]');
+      maxButtonElRef.current = cachedMaxBtn;
+    }
+    if (cachedMaxBtn) {
+      const r = cachedMaxBtn.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         maxButtonRect = {
           x: Math.round(r.left),
@@ -189,13 +198,16 @@ const BrowserShell: React.FC = () => {
           width: Math.round(r.width),
           height: Math.round(r.height),
         };
-        break;
       }
     }
     let sidebarStageRect: { x: number; y: number; width: number; height: number } | null = null;
-    const sidebarStageEl = document.querySelector<HTMLElement>(
-      '[data-aether-sidebar-app-stage="true"]'
-    );
+    let sidebarStageEl = sidebarStageElRef.current;
+    if (!sidebarStageEl || !sidebarStageEl.isConnected) {
+      sidebarStageEl = document.querySelector<HTMLElement>(
+        '[data-aether-sidebar-app-stage="true"]'
+      );
+      sidebarStageElRef.current = sidebarStageEl;
+    }
     if (sidebarStageEl) {
       const sr = sidebarStageEl.getBoundingClientRect();
       if (sr.width > 0 && sr.height > 0) {
@@ -344,6 +356,7 @@ const BrowserShell: React.FC = () => {
   }, [isPrivateMode]);
 
   const splitPaneSlots = useMemo(() => {
+    if (!isSplitActive) return EMPTY_SPLIT_PANE_SLOTS;
     const rawPanes: SplitPaneSlot[] =
       splitView.panes && splitView.panes.length >= 2
         ? splitView.panes
@@ -356,7 +369,7 @@ const BrowserShell: React.FC = () => {
       paneIndex,
       tab: slot.tabId ? tabs.find((t) => t.id === slot.tabId) ?? null : null,
     }));
-  }, [splitView.panes, splitView.leftTabId, splitView.rightTabId, tabs]);
+  }, [isSplitActive, splitView.panes, splitView.leftTabId, splitView.rightTabId, tabs]);
 
   const leftSplitTab = useMemo(
     () =>
@@ -460,14 +473,16 @@ const BrowserShell: React.FC = () => {
           (autoHideActive ? (
             <>
               {!autoHideRevealed && (
-                <div
+                <button
+                  type="button"
                   data-compact-autohide-trigger="true"
                   data-aether-cutout="true"
                   data-cutout-interactive="true"
+                  aria-label={t('tabs.expandVertical')}
                   onMouseEnter={() => setAutoHideRevealed(true)}
                   onFocus={() => setAutoHideRevealed(true)}
-                  aria-hidden="true"
-                  className="fixed top-2 bottom-2 left-0 w-[6px] z-30"
+                  onClick={() => setAutoHideRevealed(true)}
+                  className="fixed top-2 bottom-2 start-0 w-[6px] z-30 bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
                 />
               )}
               <div
@@ -476,7 +491,7 @@ const BrowserShell: React.FC = () => {
                 data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
                 data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
                 onMouseLeave={() => setAutoHideRevealed(false)}
-                className={`fixed top-2 bottom-2 left-2 z-40 flex transition-opacity duration-150 ${
+                className={`fixed top-2 bottom-2 start-2 z-40 flex transition-opacity duration-150 ${
                   autoHideRevealed
                     ? 'opacity-100 pointer-events-auto'
                     : 'opacity-0 pointer-events-none'
@@ -552,46 +567,13 @@ const BrowserShell: React.FC = () => {
                 <GlassDrawer />
               </Suspense>
             )}
-            {!edgeToEdge &&
-              !useVerticalAura &&
-              settings.tabLayout === 'vertical' &&
-              (autoHideActive ? (
-                <>
-                  {!autoHideRevealed && (
-                    <div
-                      data-compact-autohide-trigger="true"
-                      data-aether-cutout="true"
-                      data-cutout-interactive="true"
-                      onMouseEnter={() => setAutoHideRevealed(true)}
-                      onFocus={() => setAutoHideRevealed(true)}
-                      aria-hidden="true"
-                      className="fixed top-12 bottom-2 left-0 w-[6px] z-30"
-                    />
-                  )}
-                  <div
-                    ref={verticalRegionRef}
-                    data-compact-autohide="true"
-                    data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
-                    data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
-                    onMouseLeave={() => setAutoHideRevealed(false)}
-                    className={`fixed top-12 bottom-2 left-0 z-40 flex transition-opacity duration-150 ${
-                      autoHideRevealed
-                        ? 'opacity-100 pointer-events-auto'
-                        : 'opacity-0 pointer-events-none'
-                    }`}
-                  >
-                    <Suspense fallback={null}>
-                      <VerticalTabBar />
-                    </Suspense>
-                  </div>
-                </>
-              ) : (
-                <div ref={verticalRegionRef} className="contents">
-                  <Suspense fallback={null}>
-                    <VerticalTabBar />
-                  </Suspense>
-                </div>
-              ))}
+            {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
+              <div ref={verticalRegionRef} className="contents">
+                <Suspense fallback={null}>
+                  <VerticalTabBar />
+                </Suspense>
+              </div>
+            )}
             <SplitViewStage
               edgeToEdge={edgeToEdge}
               useFramedCanvas={useFramedCanvas}
@@ -635,6 +617,7 @@ const BrowserShell: React.FC = () => {
         mouseGesturesEnabled={settings.mouseGesturesEnabled}
         hasVisibleWebTab={hasVisibleWebTab}
         hasBlockingOverlay={hasOverlay}
+        glanceOpen={Boolean(glance?.open)}
       />
     </div>
   );

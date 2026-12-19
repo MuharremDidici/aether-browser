@@ -73,7 +73,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
       )
     );
     expect(fallbackHtml).toContain('data-lang="en"');
-    expect(fallbackHtml).toContain('data-locales="5"');
+    expect(fallbackHtml).toContain('data-locales="8"');
     expect(fallbackHtml).toContain('data-repeated="Restored 4 tabs"');
     expect(fallbackHtml).toContain('data-unknown="missing.key.7"');
 
@@ -82,12 +82,15 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     expect(translateCached('de', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
   });
 
-  it('lazily imports all 5 locales (en, tr, de, fr, es) on demand and caches them', async () => {
+  it('lazily imports all 8 locales (en, tr, de, fr, es, ar, he, fa) on demand and caches them', async () => {
     expect(getCachedLocale('en')).toBeUndefined();
     expect(getCachedLocale('tr')).toBeUndefined();
     expect(getCachedLocale('de')).toBeUndefined();
     expect(getCachedLocale('fr')).toBeUndefined();
     expect(getCachedLocale('es')).toBeUndefined();
+    expect(getCachedLocale('ar')).toBeUndefined();
+    expect(getCachedLocale('he')).toBeUndefined();
+    expect(getCachedLocale('fa')).toBeUndefined();
 
     const enDict = await loadLocale('en');
     expect(enDict['fullscreen.exitHint']).toBeTruthy();
@@ -103,8 +106,14 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
 
     await loadLocale('fr');
     await loadLocale('es');
+    await loadLocale('ar');
+    await loadLocale('he');
+    await loadLocale('fa');
     expect(getCachedLocale('fr')).toBeDefined();
     expect(getCachedLocale('es')).toBeDefined();
+    expect(getCachedLocale('ar')).toBeDefined();
+    expect(getCachedLocale('he')).toBeDefined();
+    expect(getCachedLocale('fa')).toBeDefined();
 
     Object.defineProperty(globalThis, 'localStorage', {
       value: {

@@ -279,7 +279,7 @@ describe('v2.7 AI Token-by-Token Streaming', () => {
 
     await waitFor(() => expect(activeReqId).not.toBe(''));
 
-    // Emit incremental tokens
+    // Emit incremental tokens (coalesced via requestAnimationFrame)
     act(() => {
       chunkCb?.({
         requestId: activeReqId,
@@ -288,7 +288,7 @@ describe('v2.7 AI Token-by-Token Streaming', () => {
         seq: 1,
       });
     });
-    expect(screen.getByText('Hello')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('Hello')).toBeTruthy());
     // Action buttons hidden while streaming
     expect(screen.queryByRole('button', { name: translateCached('en', 'ai.copy') })).toBeNull();
     expect(
@@ -303,7 +303,7 @@ describe('v2.7 AI Token-by-Token Streaming', () => {
         seq: 2,
       });
     });
-    expect(screen.getByText('Hello world!')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('Hello world!')).toBeTruthy());
 
     // Stop mid-stream -> calls ai.cancel, preserves partial text, shows stoppedNotice, no error toast
     const stopBtn = screen.getAllByRole('button', { name: translateCached('en', 'ai.stop') })[0]!;

@@ -1,0 +1,249 @@
+import React, { useEffect, useRef } from 'react';
+import { ArrowRight, ChevronDown, Search, X } from 'lucide-react';
+import type { OmniboxSuggestion, SearchEngine, Workspace } from '@shared/types';
+import { OmniboxSuggestions } from '../../omnibox/OmniboxSuggestions';
+
+interface NtpSearchBarProps {
+  isPrivateMode: boolean;
+  query: string;
+  searchFocused: boolean;
+  activeEngine: SearchEngine;
+  allSearchEngines: SearchEngine[];
+  engineMenuOpen: boolean;
+  ntpSuggestions: OmniboxSuggestion[];
+  safeSelectedIndex: number;
+  activeWorkspaceId: string;
+  workspaceMap: Map<string, Workspace>;
+  searchPlaceholder: string;
+  commandPaletteShortcut: string;
+  onQueryChange: (value: string) => void;
+  onSearchFocusedChange: (focused: boolean) => void;
+  onEngineMenuOpenChange: (open: boolean | ((prev: boolean) => boolean)) => void;
+  onSelectEngine: (engineId: string) => void;
+  onSelectedIndexChange: (index: number | ((prev: number) => number)) => void;
+  onManualSelection: () => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onExecuteSuggestion: (item: OmniboxSuggestion) => void;
+  onOpenCommandPalette: () => void;
+  t: (key: string, params?: Record<string, string | number>) => string;
+}
+
+export const NtpSearchBar: React.FC<NtpSearchBarProps> = ({
+  isPrivateMode,
+  query,
+  searchFocused,
+  activeEngine,
+  allSearchEngines,
+  engineMenuOpen,
+  ntpSuggestions,
+  safeSelectedIndex,
+  activeWorkspaceId,
+  workspaceMap,
+  searchPlaceholder,
+  commandPaletteShortcut,
+  onQueryChange,
+  onSearchFocusedChange,
+  onEngineMenuOpenChange,
+  onSelectEngine,
+  onSelectedIndexChange,
+  onManualSelection,
+  onSubmit,
+  onExecuteSuggestion,
+  onOpenCommandPalette,
+  t,
+}) => {
+  const searchBlurTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const enginePickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!engineMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (enginePickerRef.current && !enginePickerRef.current.contains(e.target as Node)) {
+        onEngineMenuOpenChange(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onEngineMenuOpenChange(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [engineMenuOpen, onEngineMenuOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      if (searchBlurTimerRef.current !== null) {
+        window.clearTimeout(searchBlurTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showSuggestions = searchFocused && query.trim().length > 0 && ntpSuggestions.length > 0;
+  const activeDescendantId =
+    showSuggestions && ntpSuggestions[safeSelectedIndex]
+      ? `aether-omnibox-opt-${safeSelectedIndex}`
+      : undefined;
+
+  return (
+    <div className={isPrivateMode ? 'max-w-xl mx-auto' : 'w-full'}>
+      <form onSubmit={onSubmit} className="relative">
+        <div
+          className={`aether-glass-capsule flex items-center gap-2.5 h-[46px] px-4 rounded-full border transition-[border-color,box-shadow,background-color] ${
+            isPrivateMode
+              ? 'border-[var(--aether-private-border)] focus-within:border-[var(--aether-private-accent,var(--aether-accent))] focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]'
+              : 'border-transparent focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
+          }`}
+        >
+          <div ref={enginePickerRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-label={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
+              aria-expanded={engineMenuOpen}
+              title={`${t('settings.defaultSearch')}: ${activeEngine.name}`}
+              onClick={() => onEngineMenuOpenChange((v) => !v)}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-r-md text-[11.5px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+            </button>
+
+            {engineMenuOpen && (
+              <div
+                role="menu"
+                aria-label={t('settings.defaultSearch')}
+                className="surface-popover aether-pop-in absolute start-0 top-9 z-popover w-44 rounded-r-md bg-chrome-elevated border border-chrome-strong py-1 text-[12px]"
+              >
+                {allSearchEngines.map((eng) => {
+                  const selected = eng.id === activeEngine.id;
+                  return (
+                    <button
+                      key={eng.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        onSelectEngine(eng.id);
+                        onEngineMenuOpenChange(false);
+                        searchInputRef.current?.focus();
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-1.5 text-start transition-colors ${
+                        selected
+                          ? 'bg-accent-soft text-accent font-semibold'
+                          : 'text-chrome hover:bg-chrome-hover'
+                      }`}
+                    >
+                      <span className="truncate">{eng.name}</span>
+                      <span className="text-[11px] font-mono text-chrome-muted">
+                        !{eng.keyword}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={showSuggestions}
+            aria-controls="aether-omnibox-listbox"
+            aria-activedescendant={activeDescendantId}
+            value={query}
+            aria-label={searchPlaceholder}
+            onChange={(e) => {
+              onQueryChange(e.target.value);
+              onSearchFocusedChange(true);
+            }}
+            onFocus={() => {
+              if (searchBlurTimerRef.current !== null) {
+                window.clearTimeout(searchBlurTimerRef.current);
+                searchBlurTimerRef.current = null;
+              }
+              onSearchFocusedChange(true);
+            }}
+            onBlur={() => {
+              if (searchBlurTimerRef.current !== null) {
+                window.clearTimeout(searchBlurTimerRef.current);
+              }
+              searchBlurTimerRef.current = window.setTimeout(() => {
+                searchBlurTimerRef.current = null;
+                onSearchFocusedChange(false);
+              }, 140);
+            }}
+            onKeyDown={(e) => {
+              const count = ntpSuggestions.length;
+              if (e.key === 'ArrowDown' && count > 0) {
+                e.preventDefault();
+                onManualSelection();
+                onSelectedIndexChange((i) => Math.min(i + 1, count - 1));
+              } else if (e.key === 'ArrowUp' && count > 0) {
+                e.preventDefault();
+                onManualSelection();
+                onSelectedIndexChange((i) => Math.max(i - 1, 0));
+              } else if (e.key === 'Escape') {
+                onSearchFocusedChange(false);
+              }
+            }}
+            placeholder={searchPlaceholder}
+            className="flex-1 min-w-0 bg-transparent text-[13.5px] text-chrome outline-none placeholder:text-chrome-muted"
+          />
+
+          {query.length > 0 && (
+            <button
+              type="button"
+              aria-label={t('common.clear')}
+              title={t('common.clear')}
+              onClick={() => onQueryChange('')}
+              className="btn-ghost w-7 h-7 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {query.trim().length > 0 ? (
+            <button
+              type="submit"
+              aria-label={t('common.go')}
+              title={t('common.go')}
+              className="inline-flex items-center justify-center w-7 h-7 rounded-r-md bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
+              className="hidden sm:inline-flex items-center aether-kbd hover:text-chrome hover:border-chrome-strong transition-colors shrink-0"
+            >
+              {commandPaletteShortcut}
+            </button>
+          )}
+        </div>
+
+        {showSuggestions && (
+          <OmniboxSuggestions
+            topClassName="top-[52px]"
+            suggestions={ntpSuggestions}
+            selectedIndex={safeSelectedIndex}
+            inputValue={query}
+            activeWorkspaceId={activeWorkspaceId}
+            workspaceMap={workspaceMap}
+            onSelect={onExecuteSuggestion}
+            onHover={(idx) => {
+              onManualSelection();
+              onSelectedIndexChange(idx);
+            }}
+          />
+        )}
+      </form>
+    </div>
+  );
+};

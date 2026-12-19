@@ -1,0 +1,612 @@
+//! Pure CSS sanitization, selector/font filtering, and Site Boost compilation helpers.
+
+use aether_core::models::SiteBoostConfig;
+use serde_json::Value;
+
+/// Decodes CSS backslash escapes (`\XXXXXX[ \t\r\n]?` and `\<char>`) inside unquoted CSS
+/// or `url(...)` payloads, stripping line-continuation `\<newline>` sequences.
+fn decode_css_escapes_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(&(_, next_ch)) = chars.peek() else {
+            break;
+        };
+        if next_ch == '\n' || next_ch == '\r' {
+            chars.next();
+            if next_ch == '\r' && matches!(chars.peek(), Some(&(_, '\n'))) {
+                chars.next();
+            }
+            continue;
+        }
+        if next_ch.is_ascii_hexdigit() {
+            let mut hex = String::with_capacity(6);
+            for _ in 0..6 {
+                if let Some(&(_, hc)) = chars.peek() {
+                    if hc.is_ascii_hexdigit() {
+                        hex.push(hc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, ws)) = chars.peek() {
+                if ws == ' ' || ws == '\t' || ws == '\n' || ws == '\r' {
+                    chars.next();
+                    if ws == '\r' && matches!(chars.peek(), Some(&(_, '\n'))) {
+                        chars.next();
+                    }
+                }
+            }
+            let code = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
+            let decoded = match code {
+                0 | 0xD800..=0xDFFF | 0x11_0000.. => '\u{FFFD}',
+                c => char::from_u32(c).unwrap_or('\u{FFFD}'),
+            };
+            out.push(decoded);
+        } else {
+            chars.next();
+            out.push(next_ch);
+        }
+    }
+    out
+}
+
+/// Advances `i` past a quoted CSS string starting at `bytes[i]` (`"` or `'`), respecting `\` escapes.
+fn find_quoted_string_end(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Strips `/* ... */` comments (including unclosed comments) and decodes CSS escapes
+/// outside quoted strings (`"..."` / `'...'`), preserving quoted `content: "..."` literals.
+fn strip_comments_and_decode_unquoted(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0usize;
+    let mut unquoted_start = 0usize;
+
+    let flush_unquoted = |slice: &str, out: &mut String, changed: &mut bool| {
+        if slice.is_empty() {
+            return;
+        }
+        if slice.contains('\\') {
+            let decoded = decode_css_escapes_str(slice);
+            if decoded != slice {
+                *changed = true;
+            }
+            out.push_str(&decoded);
+        } else {
+            out.push_str(slice);
+        }
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            flush_unquoted(&input[unquoted_start..i], &mut out, &mut changed);
+            let end = find_quoted_string_end(bytes, i);
+            out.push_str(&input[i..end]);
+            i = end;
+            unquoted_start = i;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            flush_unquoted(&input[unquoted_start..i], &mut out, &mut changed);
+            changed = true;
+            let mut j = i + 2;
+            let mut closed = false;
+            while j + 1 < bytes.len() {
+                if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                    j += 2;
+                    closed = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !closed {
+                j = bytes.len();
+            }
+            i = j;
+            unquoted_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    flush_unquoted(&input[unquoted_start..], &mut out, &mut changed);
+    (out, changed)
+}
+
+/// Strips dangerous constructs (`</style`, `<style`, multiline `@import`, external/script
+/// `url(...)`, `expression(`, `javascript:`, `vbscript:`, `behavior:`, `-moz-binding`)
+/// in a multi-pass convergence loop, stripping `/*...*/` comments and decoding `\xx` escapes
+/// while preserving quoted `content: "..."` strings.
+pub(super) fn sanitize_boost_css(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\r' || c == '\t')
+        .collect();
+
+    fn strip_style_tags_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            let rest_lower = &lower[pos..];
+            if rest_lower.starts_with("</style") || rest_lower.starts_with("<style") {
+                let tag_len = if rest_lower.starts_with("</style") {
+                    7
+                } else {
+                    6
+                };
+                let after = pos + tag_len;
+                let mut end = after;
+                if let Some(&nb) = bytes.get(after) {
+                    if nb == b'>' {
+                        end = after + 1;
+                    } else if nb.is_ascii_whitespace() || nb == b'/' {
+                        let mut cursor = after;
+                        while cursor < bytes.len() {
+                            if bytes[cursor] == b'>' {
+                                end = cursor + 1;
+                                break;
+                            }
+                            if bytes[cursor] == b'<' {
+                                break;
+                            }
+                            cursor += 1;
+                        }
+                    }
+                }
+                pos = end;
+                changed = true;
+                continue;
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
+        (out, changed)
+    }
+
+    fn strip_multiline_at_import_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            if lower[pos..].starts_with("@import") {
+                let boundary = bytes
+                    .get(pos + 7)
+                    .map(|nb| !nb.is_ascii_alphanumeric() && *nb != b'-' && *nb != b'_')
+                    .unwrap_or(true);
+                if !boundary {
+                    // Nested obfuscation like `@im@importport`: strip inner `@import` so the next pass catches the outer rule.
+                    pos += 7;
+                    changed = true;
+                    continue;
+                }
+                let mut cursor = pos + 7;
+                let mut paren_depth = 0usize;
+                while cursor < bytes.len() {
+                    let cb = bytes[cursor];
+                    if cb == b'"' || cb == b'\'' {
+                        cursor = find_quoted_string_end(bytes, cursor);
+                        continue;
+                    }
+                    if cb == b'(' {
+                        paren_depth += 1;
+                    } else if cb == b')' {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    } else if cb == b';' && paren_depth == 0 {
+                        cursor += 1;
+                        break;
+                    } else if cb == b'}' && paren_depth == 0 {
+                        break;
+                    }
+                    cursor += 1;
+                }
+                pos = cursor;
+                changed = true;
+                continue;
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
+        (out, changed)
+    }
+
+    fn is_dangerous_css_url(inner: &str) -> bool {
+        let trimmed = inner.trim();
+        let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        let decoded = decode_css_escapes_str(unquoted);
+        let compact: String = decoded
+            .trim()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        compact.starts_with("http://")
+            || compact.starts_with("https://")
+            || compact.starts_with("//")
+            || compact.starts_with("javascript:")
+            || compact.starts_with("vbscript:")
+            || compact.starts_with("file:")
+            || compact.starts_with("data:text/html")
+            || compact.starts_with("data:image/svg")
+    }
+
+    fn strip_external_urls_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            let is_ident_start = pos == 0
+                || (!bytes[pos - 1].is_ascii_alphanumeric()
+                    && bytes[pos - 1] != b'-'
+                    && bytes[pos - 1] != b'_');
+            if is_ident_start && lower[pos..].starts_with("url") {
+                let mut open = pos + 3;
+                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                    open += 1;
+                }
+                if bytes.get(open) == Some(&b'(') {
+                    let mut cursor = open + 1;
+                    while cursor < bytes.len() {
+                        let cb = bytes[cursor];
+                        if cb == b'"' || cb == b'\'' {
+                            cursor = find_quoted_string_end(bytes, cursor);
+                            continue;
+                        }
+                        if cb == b')' {
+                            break;
+                        }
+                        cursor += 1;
+                    }
+                    let inner = &input[open + 1..cursor];
+                    let end = if bytes.get(cursor) == Some(&b')') {
+                        cursor + 1
+                    } else {
+                        cursor
+                    };
+                    if is_dangerous_css_url(inner) {
+                        pos = end;
+                        changed = true;
+                        continue;
+                    }
+                    out.push_str(&input[pos..end]);
+                    pos = end;
+                    continue;
+                }
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
+        (out, changed)
+    }
+
+    fn strip_ci_with_ws_delim_once(
+        input: &str,
+        keyword_lower: &str,
+        delim: u8,
+        delim_optional: bool,
+    ) -> (String, bool) {
+        let lower = input.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            if lower[pos..].starts_with(keyword_lower) {
+                let mut end = pos + keyword_lower.len();
+                while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&delim) {
+                    pos = end + 1;
+                    changed = true;
+                    continue;
+                } else if delim_optional {
+                    pos += keyword_lower.len();
+                    changed = true;
+                    continue;
+                }
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
+        (out, changed)
+    }
+
+    for _ in 0..32 {
+        let mut any_changed = false;
+        let (next, c0) = strip_comments_and_decode_unquoted(&s);
+        any_changed |= c0;
+        let (next, c1) = strip_style_tags_once(&next);
+        any_changed |= c1;
+        let (next, c2) = strip_multiline_at_import_once(&next);
+        any_changed |= c2;
+        let (next, c_url) = strip_external_urls_once(&next);
+        any_changed |= c_url;
+        let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
+        any_changed |= c3;
+        let (next, c4) = strip_ci_with_ws_delim_once(&next, "javascript", b':', false);
+        any_changed |= c4;
+        let (next, c5) = strip_ci_with_ws_delim_once(&next, "vbscript", b':', false);
+        any_changed |= c5;
+        let (next, c6) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
+        any_changed |= c6;
+        let (next, c7) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
+        any_changed |= c7;
+        s = next;
+        if !any_changed {
+            break;
+        }
+    }
+
+    s.trim().to_string()
+}
+
+/// Sanitizes a single Element Zapper CSS selector against injection tokens.
+pub fn sanitize_boost_selector(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            cp >= 0x20 && cp != 0x7F
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return String::new();
+    }
+    if trimmed.contains(['{', '}', ';', '<', '>'])
+        || trimmed.contains("/*")
+        || trimmed.contains("*/")
+    {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("@import") || lower.contains("url(") {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+/// Sanitizes an optional Boost font-family override string.
+pub fn sanitize_boost_font_family(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            cp >= 0x20 && cp != 0x7F
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("url(")
+        || lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ,'\"".contains(c) || c == '-')
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+/// Appends a zapped CSS selector to `SiteBoostConfig::hidden_selectors` and compiles updated live CSS.
+pub fn append_zapper_selector_to_boost(
+    origin: &str,
+    existing: Option<SiteBoostConfig>,
+    raw_selector: &str,
+) -> Option<(SiteBoostConfig, String, String)> {
+    let clean_sel = sanitize_boost_selector(raw_selector);
+    if clean_sel.is_empty() {
+        return None;
+    }
+    let mut cfg = existing.unwrap_or_else(|| SiteBoostConfig {
+        host: origin.to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+    if cfg.host.is_empty() {
+        cfg.host = origin.to_string();
+    }
+    cfg.enabled = true;
+    if !cfg.hidden_selectors.iter().any(|s| s == &clean_sel) {
+        cfg.hidden_selectors.push(clean_sel.clone());
+    }
+    let effective_css = compile_boost_css(&cfg, None);
+    Some((cfg, clean_sel, effective_css))
+}
+
+/// Compiles a typed `SiteBoostConfig` into live CSS matching `aetherClient.ts::compileBoostCss`.
+pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> String {
+    if !cfg.enabled {
+        return String::new();
+    }
+    let mut rules: Vec<String> = Vec::new();
+    let mut filters: Vec<&str> = Vec::new();
+
+    let sepia_extra = cfg.sepia_tint
+        || raw_extra
+            .and_then(|v| v.get("sepiaTint"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let grayscale_extra = cfg.grayscale
+        || raw_extra
+            .and_then(|v| v.get("grayscale"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let hide_images = cfg.hide_images
+        || raw_extra
+            .and_then(|v| v.get("hideImages"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+    if cfg.force_dark {
+        filters.push("invert(0.92) hue-rotate(180deg)");
+    }
+    if sepia_extra || cfg.reader_tint.eq_ignore_ascii_case("sepia") {
+        filters.push("sepia(0.28) contrast(0.96)");
+    }
+    if grayscale_extra || cfg.reader_tint.eq_ignore_ascii_case("grayscale") {
+        filters.push("grayscale(1)");
+    }
+    if !filters.is_empty() {
+        rules.push(format!(
+            "html {{ filter: {} !important; }}",
+            filters.join(" ")
+        ));
+    }
+    if cfg.force_dark {
+        rules.push(
+            "img, video, picture, canvas, svg, [style*=\"background-image\"] { filter: invert(1) hue-rotate(180deg) !important; }"
+                .to_string(),
+        );
+    }
+    if cfg.font_scale > 0.0 {
+        let pct = if cfg.font_scale <= 4.0 {
+            (cfg.font_scale * 100.0).round() as i32
+        } else {
+            cfg.font_scale.round() as i32
+        };
+        if pct != 100 && (50..=300).contains(&pct) {
+            rules.push(format!("html {{ font-size: {pct}% !important; }}"));
+        }
+    }
+    let safe_font = sanitize_boost_font_family(cfg.font_family.as_deref());
+    if !safe_font.is_empty() {
+        rules.push(format!(
+            "html, body {{ font-family: {safe_font} !important; }}"
+        ));
+    }
+    if hide_images {
+        rules.push("img, picture, svg, video { opacity: 0.04 !important; }".into());
+    }
+    let safe_selectors: Vec<String> = cfg
+        .hidden_selectors
+        .iter()
+        .map(|s| sanitize_boost_selector(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !safe_selectors.is_empty() {
+        rules.push(format!(
+            "{} {{ display: none !important; }}",
+            safe_selectors.join(", ")
+        ));
+    }
+    if !cfg.custom_css.trim().is_empty() {
+        let clean = sanitize_boost_css(&cfg.custom_css);
+        if !clean.is_empty() {
+            rules.push(clean);
+        }
+    } else if let Some(ref legacy_css) = cfg.css {
+        let clean = sanitize_boost_css(legacy_css);
+        if !clean.is_empty() {
+            rules.push(clean);
+        }
+    }
+    rules.join("\n")
+}
+
+pub fn parse_site_boost_payload(
+    origin: &str,
+    config_val: &Value,
+) -> Result<SiteBoostConfig, String> {
+    if !config_val.is_object() {
+        return Err("Invalid SiteBoostConfig payload: expected JSON object".to_string());
+    }
+    let mut cfg = serde_json::from_value::<SiteBoostConfig>(config_val.clone())
+        .map_err(|e| format!("Invalid SiteBoostConfig payload: {e}"))?;
+    if cfg.host.is_empty() {
+        cfg.host = origin.to_string();
+    }
+    cfg.normalize_legacy_css(config_val.get("customCss").is_some());
+    cfg.custom_css = sanitize_boost_css(&cfg.custom_css);
+    if let Some(ref mut raw_css) = cfg.css {
+        *raw_css = sanitize_boost_css(raw_css);
+    }
+    cfg.hidden_selectors = cfg
+        .hidden_selectors
+        .iter()
+        .map(|s| sanitize_boost_selector(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let safe_font = sanitize_boost_font_family(cfg.font_family.as_deref());
+    cfg.font_family = if safe_font.is_empty() {
+        None
+    } else {
+        Some(safe_font)
+    };
+    Ok(cfg)
+}

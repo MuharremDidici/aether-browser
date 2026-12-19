@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readSourceOrDir } from './sourceReadUtils';
 import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
@@ -379,9 +380,8 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
   });
 
   it('bypasses tao WM_NCCALCSIZE rcWork clamping during fullscreen and syncs monitor bounds', () => {
-    const subclassSrc = fs.readFileSync(
-      path.resolve(__dirname, '../crates/aether-app/src/window_subclass.rs'),
-      'utf8'
+    const subclassSrc = readSourceOrDir(
+      path.resolve(__dirname, '../crates/aether-app/src/window_subclass.rs')
     );
     expect(subclassSrc).toContain('should_bypass_nccalcsize_for_fullscreen');
     expect(subclassSrc).toContain('WM_NCCALCSIZE');
@@ -390,9 +390,8 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(subclassSrc).toContain('sync_borderless_fullscreen_bounds');
     expect(subclassSrc).toContain('refresh_window_frame_after_fullscreen_exit');
 
-    const fullscreenSrc = fs.readFileSync(
-      path.resolve(__dirname, '../crates/aether-app/src/browser/fullscreen_split.rs'),
-      'utf8'
+    const fullscreenSrc = readSourceOrDir(
+      path.resolve(__dirname, '../crates/aether-app/src/browser/fullscreen_split.rs')
     );
     expect(fullscreenSrc).toContain('prepare_borderless_fullscreen(window)');
     expect(fullscreenSrc).toContain('sync_borderless_fullscreen_bounds(window)');

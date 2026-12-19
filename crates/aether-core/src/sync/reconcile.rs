@@ -1,0 +1,470 @@
+//! Reconciliation between `SyncLocalState` and live `StorageManager` collections.
+
+use std::collections::HashMap;
+use std::fs;
+
+use crate::models::{
+    Bookmark, BrowserSettings, HistoryEntry, ReadingListItem, SavedTab, Workspace,
+};
+use crate::storage::{write_bytes_atomic, StorageManager};
+
+use super::merge::{extract_synced_settings_map, json_values_equal, vault_envelope_updated_at};
+use super::sanitize::{
+    is_safe_synced_url, is_valid_encrypted_vault_envelope_json, sanitize_settings_value_for_key,
+    sanitize_synced_favicon,
+};
+use super::types::{
+    SyncCollectionsConfig, SyncCounts, SyncLocalState, SyncRecord, SyncSnapshot, SyncedBookmark,
+    SyncedReadingListItem, SyncedWorkspace,
+};
+use super::SYNCED_SETTINGS_KEYS;
+
+/// Reconciles `SyncLocalState.records` with the live `StorageManager` collections,
+/// creating new records for additions/edits and tombstones for deletions.
+pub fn reconcile_local_storage(state: &mut SyncLocalState, storage: &StorageManager, now_ms: u64) {
+    let device_id = state.device_id.clone();
+
+    // 1. Bookmarks
+    let live_bookmarks: HashMap<String, SyncedBookmark> = storage
+        .bookmarks_ref()
+        .iter()
+        .filter(|b| !b.id.is_empty() && is_safe_synced_url(&b.url, true))
+        .map(|b| {
+            (
+                b.id.clone(),
+                SyncedBookmark {
+                    id: b.id.clone(),
+                    title: b.title.clone(),
+                    url: b.url.clone(),
+                    favicon: sanitize_synced_favicon(&b.favicon),
+                    folder: b.folder.clone(),
+                    created_at: b.created_at,
+                },
+            )
+        })
+        .collect();
+    for (id, bm) in &live_bookmarks {
+        let changed = match state.records.bookmarks.get(id) {
+            Some(prev) => prev.deleted || prev.payload.as_ref() != Some(bm),
+            None => true,
+        };
+        if changed {
+            state.records.bookmarks.insert(
+                id.clone(),
+                SyncRecord {
+                    id: id.clone(),
+                    updated_at: now_ms,
+                    deleted: false,
+                    deleted_at: None,
+                    device_id: device_id.clone(),
+                    payload: Some(bm.clone()),
+                },
+            );
+        }
+    }
+    for (id, rec) in state.records.bookmarks.iter_mut() {
+        if !rec.deleted && !live_bookmarks.contains_key(id) {
+            rec.deleted = true;
+            rec.deleted_at = Some(now_ms);
+            rec.updated_at = now_ms;
+            rec.device_id = device_id.clone();
+            rec.payload = None;
+        }
+    }
+
+    // 2. Reading List
+    let live_rl: HashMap<String, SyncedReadingListItem> = storage
+        .list_reading_list()
+        .into_iter()
+        .filter(|r| !r.id.is_empty() && is_safe_synced_url(&r.url, false))
+        .map(|r| {
+            (
+                r.id.clone(),
+                SyncedReadingListItem {
+                    id: r.id,
+                    url: r.url,
+                    title: r.title,
+                    favicon: sanitize_synced_favicon(&r.favicon),
+                    added_at: r.added_at,
+                    is_read: r.is_read,
+                },
+            )
+        })
+        .collect();
+    for (id, item) in &live_rl {
+        let changed = match state.records.reading_list.get(id) {
+            Some(prev) => prev.deleted || prev.payload.as_ref() != Some(item),
+            None => true,
+        };
+        if changed {
+            state.records.reading_list.insert(
+                id.clone(),
+                SyncRecord {
+                    id: id.clone(),
+                    updated_at: now_ms,
+                    deleted: false,
+                    deleted_at: None,
+                    device_id: device_id.clone(),
+                    payload: Some(item.clone()),
+                },
+            );
+        }
+    }
+    for (id, rec) in state.records.reading_list.iter_mut() {
+        if !rec.deleted && !live_rl.contains_key(id) {
+            rec.deleted = true;
+            rec.deleted_at = Some(now_ms);
+            rec.updated_at = now_ms;
+            rec.device_id = device_id.clone();
+            rec.payload = None;
+        }
+    }
+
+    // 3. Workspaces (strictly non-private)
+    let default_ws_map: HashMap<String, SyncedWorkspace> = crate::models::default_workspaces()
+        .into_iter()
+        .filter(|w| !w.is_private)
+        .map(|w| {
+            (
+                w.id.clone(),
+                SyncedWorkspace {
+                    id: w.id,
+                    name: w.name,
+                    icon: w.icon,
+                    color: w.color,
+                    partition: w.partition,
+                    strict_isolation: w.strict_isolation,
+                    theme_override: w.theme_override,
+                    accent_override: w.accent_override,
+                },
+            )
+        })
+        .collect();
+    let live_ws: HashMap<String, SyncedWorkspace> = storage
+        .workspaces()
+        .into_iter()
+        .filter(|w| !w.is_private && !w.partition.trim().starts_with("private:"))
+        .map(|w| {
+            (
+                w.id.clone(),
+                SyncedWorkspace {
+                    id: w.id,
+                    name: w.name,
+                    icon: w.icon,
+                    color: w.color,
+                    partition: w.partition,
+                    strict_isolation: w.strict_isolation,
+                    theme_override: w.theme_override,
+                    accent_override: w.accent_override,
+                },
+            )
+        })
+        .collect();
+    for (id, ws) in &live_ws {
+        match state.records.workspaces.get(id) {
+            Some(prev) => {
+                if prev.deleted || prev.payload.as_ref() != Some(ws) {
+                    state.records.workspaces.insert(
+                        id.clone(),
+                        SyncRecord {
+                            id: id.clone(),
+                            updated_at: now_ms,
+                            deleted: false,
+                            deleted_at: None,
+                            device_id: device_id.clone(),
+                            payload: Some(ws.clone()),
+                        },
+                    );
+                }
+            }
+            None => {
+                // Untouched built-in default workspaces receive ts=0 so customized remote workspaces win.
+                let ts = if default_ws_map.get(id) == Some(ws) {
+                    0
+                } else {
+                    now_ms
+                };
+                state.records.workspaces.insert(
+                    id.clone(),
+                    SyncRecord {
+                        id: id.clone(),
+                        updated_at: ts,
+                        deleted: false,
+                        deleted_at: None,
+                        device_id: device_id.clone(),
+                        payload: Some(ws.clone()),
+                    },
+                );
+            }
+        }
+    }
+    for (id, rec) in state.records.workspaces.iter_mut() {
+        if !rec.deleted && !live_ws.contains_key(id) {
+            rec.deleted = true;
+            rec.deleted_at = Some(now_ms);
+            rec.updated_at = now_ms;
+            rec.device_id = device_id.clone();
+            rec.payload = None;
+        }
+    }
+
+    // 4. Settings (per-field LWW clocks; untouched defaults get ts=0)
+    let default_settings_map = extract_synced_settings_map(&BrowserSettings::default());
+    let live_settings_map = extract_synced_settings_map(storage.settings_ref());
+    for (key, val) in live_settings_map {
+        match state.records.settings.get(&key) {
+            Some(prev) => {
+                let same = !prev.deleted
+                    && prev
+                        .payload
+                        .as_ref()
+                        .is_some_and(|p| json_values_equal(p, &val));
+                if !same {
+                    state.records.settings.insert(
+                        key.clone(),
+                        SyncRecord {
+                            id: key,
+                            updated_at: now_ms,
+                            deleted: false,
+                            deleted_at: None,
+                            device_id: device_id.clone(),
+                            payload: Some(val),
+                        },
+                    );
+                }
+            }
+            None => {
+                let is_default = default_settings_map
+                    .get(&key)
+                    .is_some_and(|d| json_values_equal(d, &val));
+                let ts = if is_default { 0 } else { now_ms };
+                state.records.settings.insert(
+                    key.clone(),
+                    SyncRecord {
+                        id: key,
+                        updated_at: ts,
+                        deleted: false,
+                        deleted_at: None,
+                        device_id: device_id.clone(),
+                        payload: Some(val),
+                    },
+                );
+            }
+        }
+    }
+
+    // 5. Optional History, Open Tabs, and Encrypted Vault Envelope
+    if state.collections.history {
+        let safe_hist: Vec<HistoryEntry> = storage
+            .all_history()
+            .iter()
+            .filter(|h| !h.id.is_empty() && is_safe_synced_url(&h.url, false))
+            .take(5000)
+            .cloned()
+            .collect();
+        state.records.history = Some(safe_hist);
+    }
+    if state.collections.open_tabs {
+        if let Some(sess) = storage.session() {
+            let safe_tabs: Vec<SavedTab> = sess
+                .tabs
+                .into_iter()
+                .filter(|t| {
+                    !t.id.is_empty()
+                        && !t.workspace_id.trim().starts_with("private:")
+                        && is_safe_synced_url(&t.url, true)
+                })
+                .take(500)
+                .collect();
+            state.records.open_tabs = Some(safe_tabs);
+        }
+    }
+    if state.collections.vault {
+        let vault_path = storage.data_dir().join("vault.enc.json");
+        if let Ok(raw_vault) = fs::read_to_string(&vault_path) {
+            if is_valid_encrypted_vault_envelope_json(&raw_vault) {
+                state.records.vault_envelope_json = Some(raw_vault);
+            }
+        }
+    }
+}
+
+impl StorageManager {
+    /// Applies a merged `SyncSnapshot` to the persistent profile stores, honoring enabled
+    /// collection flags while preserving local-only secrets (`ai_api_key`, `download_directory`,
+    /// `tunnel.custom_proxy_url`) and ephemeral private workspaces.
+    pub fn apply_synced_snapshot(
+        &mut self,
+        snapshot: &SyncSnapshot,
+        collections: &SyncCollectionsConfig,
+    ) -> SyncCounts {
+        let mut counts = SyncCounts::default();
+
+        if collections.bookmarks {
+            let mut next_bookmarks: Vec<Bookmark> = snapshot
+                .bookmarks
+                .values()
+                .filter(|r| !r.deleted)
+                .filter_map(|r| r.payload.as_ref())
+                .filter(|bm| is_safe_synced_url(&bm.url, true))
+                .map(|bm| Bookmark {
+                    id: bm.id.clone(),
+                    title: bm.title.clone(),
+                    url: bm.url.clone(),
+                    favicon: sanitize_synced_favicon(&bm.favicon),
+                    folder: bm.folder.clone(),
+                    created_at: bm.created_at,
+                })
+                .collect();
+            next_bookmarks.sort_by(|a, b| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            counts.bookmarks = next_bookmarks.len();
+            self.bookmarks = std::sync::Arc::new(next_bookmarks);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                std::sync::Arc::clone(&self.bookmarks),
+                true,
+            );
+        }
+
+        if collections.reading_list {
+            let mut next_rl: Vec<ReadingListItem> = snapshot
+                .reading_list
+                .values()
+                .filter(|r| !r.deleted)
+                .filter_map(|r| r.payload.as_ref())
+                .filter(|item| is_safe_synced_url(&item.url, false))
+                .map(|item| ReadingListItem {
+                    id: item.id.clone(),
+                    url: item.url.clone(),
+                    title: item.title.clone(),
+                    favicon: sanitize_synced_favicon(&item.favicon),
+                    added_at: item.added_at,
+                    is_read: item.is_read,
+                })
+                .collect();
+            next_rl.sort_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.id.cmp(&b.id)));
+            counts.reading_list = next_rl.len();
+            self.reading_list = std::sync::Arc::new(next_rl);
+            self.writer.schedule_arc(
+                self.data_dir.join("reading-list.json"),
+                std::sync::Arc::clone(&self.reading_list),
+                true,
+            );
+        }
+
+        if collections.workspaces {
+            let mut next_ws: Vec<Workspace> = snapshot
+                .workspaces
+                .values()
+                .filter(|r| !r.deleted)
+                .filter_map(|r| r.payload.as_ref())
+                .filter(|w| !w.partition.trim().starts_with("private:"))
+                .map(|w| Workspace {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
+                    icon: w.icon.clone(),
+                    color: w.color.clone(),
+                    partition: w.partition.clone(),
+                    is_private: false,
+                    strict_isolation: w.strict_isolation,
+                    theme_override: w.theme_override.clone(),
+                    accent_override: w.accent_override.clone(),
+                    route_mode: "direct".into(),
+                    locked_by_biometric: false,
+                    biometric_auto_lock_minutes: 0,
+                    biometric_lock_on_blur: false,
+                    external_agent_policy: "read-only".into(),
+                    routing_rules: Vec::new(),
+                })
+                .collect();
+            next_ws.sort_by(|a, b| a.id.cmp(&b.id));
+            if next_ws.is_empty() {
+                next_ws = crate::models::default_workspaces();
+            }
+            counts.workspaces = next_ws.len();
+            self.save_workspaces(next_ws);
+        }
+
+        if collections.settings {
+            let local_prev = self.settings();
+            let mut merged_json = serde_json::to_value(&local_prev).unwrap_or_default();
+            if let Some(obj) = merged_json.as_object_mut() {
+                for (key, rec) in &snapshot.settings {
+                    if rec.deleted || !SYNCED_SETTINGS_KEYS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    if let Some(ref val) = rec.payload {
+                        if let Some(mut clean_val) = sanitize_settings_value_for_key(key, val) {
+                            if key == "tunnel" {
+                                if let Some(t_obj) = clean_val.as_object_mut() {
+                                    t_obj.insert(
+                                        "customProxyUrl".to_string(),
+                                        serde_json::json!(local_prev.tunnel.custom_proxy_url),
+                                    );
+                                }
+                            }
+                            obj.insert(key.clone(), clean_val);
+                            counts.settings += 1;
+                        }
+                    }
+                }
+            }
+            if let Ok(mut next_settings) = serde_json::from_value::<BrowserSettings>(merged_json) {
+                // Strictly preserve local-only secrets and OS paths.
+                next_settings.ai_api_key = local_prev.ai_api_key;
+                next_settings.ai_api_key_configured = local_prev.ai_api_key_configured;
+                next_settings.download_directory = local_prev.download_directory;
+                next_settings.tunnel.custom_proxy_url = local_prev.tunnel.custom_proxy_url;
+                next_settings.resource_limiter = next_settings.resource_limiter.clamped();
+                next_settings.tunnel = next_settings.tunnel.sanitized();
+                self.update_settings(next_settings);
+            }
+        }
+
+        if collections.history {
+            if let Some(ref hist) = snapshot.history {
+                let imported = self.import_history_batch(hist.clone());
+                counts.history = imported.max(hist.len());
+            }
+        }
+
+        if collections.open_tabs {
+            if let Some(ref tabs) = snapshot.open_tabs {
+                counts.open_tabs = tabs
+                    .iter()
+                    .filter(|t| {
+                        !t.workspace_id.trim().starts_with("private:")
+                            && is_safe_synced_url(&t.url, true)
+                    })
+                    .count();
+            }
+        }
+
+        if collections.vault {
+            if let Some(ref vault_json) = snapshot.vault_envelope_json {
+                if is_valid_encrypted_vault_envelope_json(vault_json) {
+                    let vault_path = self.data_dir.join("vault.enc.json");
+                    let should_write = match fs::read_to_string(&vault_path) {
+                        Ok(existing) => {
+                            vault_envelope_updated_at(vault_json)
+                                > vault_envelope_updated_at(&existing)
+                        }
+                        Err(_) => true,
+                    };
+                    if should_write
+                        && write_bytes_atomic(&vault_path, vault_json.as_bytes()).is_ok()
+                    {
+                        counts.vault = 1;
+                    }
+                }
+            }
+        }
+
+        self.flush();
+        counts
+    }
+}

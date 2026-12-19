@@ -624,7 +624,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
           </label>
 
@@ -654,7 +654,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -682,7 +682,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     }
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
                 />
                 <button
                   type="button"

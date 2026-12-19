@@ -88,6 +88,14 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
         name: 'transition-[width] (banned layout-thrashing width transition)',
         pattern: /\btransition-\[(?:max-)?width\]/,
       },
+      {
+        name: 'sub-11px text-[10px]/text-[10.5px] font size',
+        pattern: /\btext-\[10(?:\.5)?px\]/,
+      },
+      {
+        name: 'raw var(--aether-tonal-tile,var(--aether-tonal-surface-lowest)) fallback',
+        pattern: /var\(--aether-tonal-tile,\s*var\(--aether-tonal-surface-lowest\)\)/,
+      },
     ];
 
     const files = listFiles(RENDERER_SRC_DIR, ['.ts', '.tsx', '.css']);
@@ -173,6 +181,17 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     expect(prmBlock).toContain('.animate-spin');
     expect(prmBlock).toContain('.animate-pulse');
     expect(prmBlock).toMatch(/\.aether-glass,[\s\S]*?\.aether-glass-popover,[\s\S]*?\.aether-glass-capsule[\s\S]*?backdrop-filter:\s*none\s*!important/);
+
+    // Wave 2 design-system layer & semantic z-index token guarantees
+    const indexCss = fs.readFileSync(path.join(RENDERER_SRC_DIR, 'index.css'), 'utf8');
+    const layerStart = indexCss.indexOf('@layer components');
+    expect(layerStart).toBeGreaterThanOrEqual(0);
+    const layerSlice = indexCss.slice(layerStart);
+    expect(layerSlice).toContain('.aether-glass');
+    expect(layerSlice).toContain('.surface-popover');
+    for (const zToken of ['--z-popover', '--z-modal', '--z-omnibox', '--z-toast']) {
+      expect(css, `compiled CSS missing ${zToken}`).toContain(zToken);
+    }
   });
 
   it('verifies production JS bundle excludes previewFallback mock completely', () => {

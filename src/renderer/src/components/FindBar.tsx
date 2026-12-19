@@ -18,13 +18,27 @@ interface CssHighlightRegistryLike {
   delete: (name: string) => void;
 }
 
+function isCssHighlightRegistry(value: unknown): value is CssHighlightRegistryLike {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'set' in value &&
+    typeof value.set === 'function' &&
+    'delete' in value &&
+    typeof value.delete === 'function'
+  );
+}
+
+function hasCssHighlights(css: object): css is { highlights: unknown } {
+  return 'highlights' in css;
+}
+
 function getCssHighlightsRegistry(): CssHighlightRegistryLike | null {
-  if (
-    typeof CSS !== 'undefined' &&
-    'highlights' in CSS &&
-    typeof Highlight !== 'undefined'
-  ) {
-    return (CSS as unknown as { highlights?: CssHighlightRegistryLike }).highlights ?? null;
+  if (typeof CSS === 'undefined' || typeof Highlight === 'undefined') {
+    return null;
+  }
+  if (hasCssHighlights(CSS) && isCssHighlightRegistry(CSS.highlights)) {
+    return CSS.highlights;
   }
   return null;
 }
@@ -549,7 +563,7 @@ export const FindBar: React.FC = () => {
       className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-[var(--aether-tonal-surface-low)] border-t border-[var(--aether-tonal-surface-high)] shrink-0 select-none"
     >
       <div
-        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-[box-shadow] ${
+        className={`flex items-center gap-1.5 h-7 px-2.5 min-w-0 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] transition-[box-shadow] ${
           hasNoMatches
             ? 'ring-1 ring-[var(--aether-danger-border)] focus-within:ring-2 focus-within:ring-[var(--aether-danger-fg)]'
             : 'focus-within:ring-2 focus-within:ring-[var(--aether-tonal-indigo)]'

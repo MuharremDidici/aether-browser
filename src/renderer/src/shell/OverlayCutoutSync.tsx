@@ -102,6 +102,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     useEffect(() => {
       let rafId = 0;
       const observedCutouts = new Set<HTMLElement>();
+      const observedCutoutAttrs = new Set<HTMLElement>();
       const observedMoRoots = new WeakSet<HTMLElement>();
       const observedViewports = new WeakSet<HTMLElement>();
 
@@ -114,18 +115,23 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       const ro =
         typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
       const mo = new MutationObserver(scheduleSync);
+      const cutoutAttrMo = new MutationObserver(scheduleSync);
 
-      const attributeObserveOptions: MutationObserverInit = {
+      const overlayRootObserveOptions: MutationObserverInit = {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: [
-          'style',
-          'class',
           'data-aether-cutout',
           'data-cutout-interactive',
           'data-aether-cutout-persistent',
+          'data-aether-cutout-suppress',
         ],
+      };
+
+      const cutoutGeometryObserveOptions: MutationObserverInit = {
+        attributes: true,
+        attributeFilter: ['style', 'class'],
       };
 
       const ensureObservers = () => {
@@ -137,7 +143,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         }
         if (overlayRegionRef.current && !observedMoRoots.has(overlayRegionRef.current)) {
           observedMoRoots.add(overlayRegionRef.current);
-          mo.observe(overlayRegionRef.current, attributeObserveOptions);
+          mo.observe(overlayRegionRef.current, overlayRootObserveOptions);
         }
         if (
           s.showBookmarksBar &&
@@ -178,11 +184,16 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       };
 
       const clearObservedCutouts = () => {
-        if (!ro || observedCutouts.size === 0) return;
-        for (const prevEl of observedCutouts) {
-          ro.unobserve(prevEl);
+        if (ro && observedCutouts.size > 0) {
+          for (const prevEl of observedCutouts) {
+            ro.unobserve(prevEl);
+          }
+          observedCutouts.clear();
         }
-        observedCutouts.clear();
+        if (observedCutoutAttrs.size > 0) {
+          cutoutAttrMo.disconnect();
+          observedCutoutAttrs.clear();
+        }
       };
 
       const emitEmptyCutouts = (prefix: string) => {
@@ -230,6 +241,24 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
               ro.observe(el);
               observedCutouts.add(el);
             }
+          }
+        }
+
+        let needAttrRebuild = false;
+        for (const prevEl of observedCutoutAttrs) {
+          if (!activeSet.has(prevEl)) {
+            needAttrRebuild = true;
+            break;
+          }
+        }
+        if (needAttrRebuild) {
+          cutoutAttrMo.disconnect();
+          observedCutoutAttrs.clear();
+        }
+        for (const el of nodes) {
+          if (!observedCutoutAttrs.has(el)) {
+            cutoutAttrMo.observe(el, cutoutGeometryObserveOptions);
+            observedCutoutAttrs.add(el);
           }
         }
 
@@ -310,8 +339,10 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         ensureObserversRef.current = () => {};
         unsubDismiss();
         mo.disconnect();
+        cutoutAttrMo.disconnect();
         ro?.disconnect();
         observedCutouts.clear();
+        observedCutoutAttrs.clear();
         window.removeEventListener('resize', scheduleSync);
         window.removeEventListener('aether:sync-cutouts', scheduleSync);
         document.removeEventListener('visibilitychange', scheduleSync);

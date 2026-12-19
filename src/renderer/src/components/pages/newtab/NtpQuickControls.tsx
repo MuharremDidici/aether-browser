@@ -11,7 +11,7 @@ export const NtpQuickControls: React.FC = React.memo(() => {
   const { t } = useI18n();
 
   return (
-    <section className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <section className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3 text-[11.5px]">
         <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
           <Cpu className="w-3.5 h-3.5" />
@@ -33,7 +33,7 @@ export const NtpQuickControls: React.FC = React.memo(() => {
               showToast(t('common.actionFailed'), 'error');
             }
           }}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
         >
           <Moon className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
           <span>{t('eco.hibernateNow')}</span>
@@ -51,7 +51,7 @@ export const NtpQuickControls: React.FC = React.memo(() => {
               showToast(t('common.actionFailed'), 'error');
             }
           }}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
         >
           <Eraser className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
           <span>{t('limiter.trimMemory')}</span>
@@ -59,7 +59,7 @@ export const NtpQuickControls: React.FC = React.memo(() => {
         <button
           type="button"
           onClick={() => setActivePopover('tunnel')}
-          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
+          className="inline-flex items-center gap-1.5 text-[11.5px] font-medium py-1.5 px-3 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-chrome transition-colors"
         >
           <GlobeLock className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
           <span>

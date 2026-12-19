@@ -1,0 +1,282 @@
+import { IPC_INVOKE, type AetherAPI, type AiDraftConfig } from '@shared/ipc';
+import { asOptionalNumber, asOptionalString, isBoolean, isRecord } from '@shared/ipcValidation';
+import type {
+  AetherModManifest,
+  AiChatMessage,
+  AiChatResponse,
+  AiModelsResponse,
+  AiPosture,
+  AiStreamStartResponse,
+  AppInstallStatus,
+  AppUpdateState,
+  BrowserProfile,
+  BrowserSettings,
+  BrowserSnapshot,
+  ChromeLayoutInsets,
+  EcoMode,
+  EcoPolicy,
+  ExtensionInstallResult,
+  ExtensionsManifest,
+  MemoryFact,
+  OverlayCutoutRect,
+  PilotBoostResult,
+  PilotStatus,
+  PilotTidyResult,
+  ProfileSwitchResult,
+  ProfilesManifest,
+  PwaManifestSummary,
+  ResourceLimiterConfig,
+  SidebarAppState,
+  SystemMetrics,
+  WindowState,
+} from '@shared/types';
+import type { FolderPickResult } from '@shared/security-types';
+import { logTransportDebug, normalizeOkResult, type NativeInvokeFn } from './core';
+
+export type NativeSystemDomain = Required<
+  Pick<
+    AetherAPI,
+    | 'app'
+    | 'window'
+    | 'shell'
+    | 'dialog'
+    | 'settings'
+    | 'performance'
+    | 'extensions'
+    | 'profiles'
+    | 'sidebar'
+    | 'ai'
+    | 'updater'
+    | 'shortcuts'
+    | 'pilot'
+    | 'pwa'
+    | 'mods'
+  >
+>;
+
+export function createNativeSystemDomain(
+  invoke: NativeInvokeFn,
+  postMessage: (message: string) => void
+): NativeSystemDomain {
+  return {
+    app: {
+      getSnapshot: () => invoke<BrowserSnapshot>(IPC_INVOKE.APP_GET_SNAPSHOT),
+      getInstallStatus: () => invoke<AppInstallStatus>(IPC_INVOKE.APP_INSTALL_STATUS),
+      installToWindows: (desktopShortcut = true) =>
+        invoke<AppInstallStatus>(IPC_INVOKE.APP_INSTALL_WINDOWS, { desktopShortcut }),
+      openDefaultApps: () => invoke<boolean>(IPC_INVOKE.APP_OPEN_DEFAULT_APPS),
+    },
+    window: {
+      chromeReady: () => invoke<boolean>(IPC_INVOKE.CHROME_READY),
+      newWindow: async (options?: { url?: string; isPrivate?: boolean; workspaceId?: string }) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.WINDOW_NEW, options ?? {})),
+      startDrag: (tabId?: string) => {
+        try {
+          postMessage(
+            JSON.stringify({
+              id: `drag_${Date.now()}`,
+              channel: IPC_INVOKE.WINDOW_START_DRAG,
+              args: tabId ? [tabId] : [],
+            })
+          );
+        } catch (err) {
+          logTransportDebug('window.startDrag', err);
+        }
+      },
+      minimize: () => invoke<void>(IPC_INVOKE.WINDOW_MINIMIZE),
+      toggleMaximize: () => invoke<WindowState>(IPC_INVOKE.WINDOW_MAXIMIZE_TOGGLE),
+      close: () => invoke<void>(IPC_INVOKE.WINDOW_CLOSE),
+      toggleFullScreen: () => invoke<WindowState>(IPC_INVOKE.WINDOW_FULLSCREEN_TOGGLE),
+      setInsets: (insets: ChromeLayoutInsets) => invoke<void>(IPC_INVOKE.WINDOW_SET_INSETS, insets),
+      setOverlayVisible: (visible: boolean) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_VISIBLE, visible),
+      setOverlayCutouts: (
+        rects: OverlayCutoutRect[],
+        interactive: boolean,
+        preserveChromeFocus?: boolean
+      ) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, {
+          rects,
+          interactive,
+          preserveChromeFocus,
+        }),
+    },
+    shell: {
+      showFileInFolder: (filePath: string) =>
+        invoke<boolean>(IPC_INVOKE.SHELL_SHOW_FILE_IN_FOLDER, filePath),
+    },
+    dialog: {
+      pickFolder: async (initialDir?: string): Promise<FolderPickResult> => {
+        const raw = await invoke<{ canceled?: boolean; path?: string | null } | null>(
+          IPC_INVOKE.DIALOG_PICK_FOLDER,
+          { initialDir }
+        );
+        const rawPath = isRecord(raw) ? asOptionalString(raw.path) : undefined;
+        const path = rawPath && rawPath.length > 0 ? rawPath : undefined;
+        return {
+          canceled: isRecord(raw) && isBoolean(raw.canceled) ? raw.canceled : !path,
+          path,
+        };
+      },
+    },
+    settings: {
+      get: () => invoke<BrowserSettings>(IPC_INVOKE.SETTINGS_GET),
+      update: (patch: Partial<BrowserSettings>) =>
+        invoke<BrowserSettings>(IPC_INVOKE.SETTINGS_UPDATE, patch),
+    },
+    performance: {
+      getMetrics: () => invoke<SystemMetrics>(IPC_INVOKE.PERF_GET_METRICS),
+      setEcoMode: (mode: EcoMode) => invoke<EcoPolicy>(IPC_INVOKE.PERF_SET_ECO_MODE, mode),
+      updateEcoPolicy: (patch: Partial<EcoPolicy>) =>
+        invoke<EcoPolicy>(IPC_INVOKE.PERF_UPDATE_ECO_POLICY, patch),
+      updateLimiter: (patch: Partial<ResourceLimiterConfig>) =>
+        invoke<ResourceLimiterConfig>(IPC_INVOKE.PERF_UPDATE_LIMITER, patch),
+      trimMemory: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_TRIM_MEMORY);
+        if (isRecord(raw)) {
+          return {
+            ok: Boolean(raw.ok ?? true),
+            freedMB: asOptionalNumber(raw.freedMB),
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      killTab: (tabId: string) => invoke<boolean>(IPC_INVOKE.PERF_KILL_TAB, tabId),
+      setTelemetryActive: async (active: boolean) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_SET_TELEMETRY_ACTIVE, active);
+        return Boolean(raw);
+      },
+    },
+    extensions: {
+      list: () => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_LIST),
+      installUnpacked: (path?: string) =>
+        path
+          ? invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED, { path })
+          : invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_UNPACKED),
+      installArchive: (path?: string) =>
+        path
+          ? invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE, { path })
+          : invoke<ExtensionInstallResult>(IPC_INVOKE.EXTENSIONS_INSTALL_ARCHIVE),
+      toggle: (id: string, enabled: boolean) =>
+        invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_TOGGLE, { id, enabled }),
+      remove: (id: string) => invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_REMOVE, id),
+      pin: (id: string, pinned: boolean) =>
+        invoke<ExtensionsManifest>(IPC_INVOKE.EXTENSIONS_PIN, { id, pinned }),
+    },
+    profiles: {
+      list: () => invoke<ProfilesManifest>(IPC_INVOKE.PROFILES_LIST),
+      create: (payload: string | { name: string; avatarColor?: string; avatarEmoji?: string }) =>
+        invoke<BrowserProfile>(IPC_INVOKE.PROFILES_CREATE, payload),
+      update: (patch: { id: string; name?: string; avatarColor?: string; avatarEmoji?: string }) =>
+        invoke<BrowserProfile>(IPC_INVOKE.PROFILES_UPDATE, patch),
+      delete: (id: string) => invoke<ProfilesManifest>(IPC_INVOKE.PROFILES_DELETE, id),
+      switch: (id: string) => invoke<ProfileSwitchResult>(IPC_INVOKE.PROFILES_SWITCH, id),
+    },
+    sidebar: {
+      getState: () => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_GET_STATE),
+      openApp: (payload: { appId: string; url: string; width?: number }) =>
+        invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_OPEN_APP, payload),
+      closeApp: () => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_CLOSE_APP),
+      resize: (width: number) => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_RESIZE, width),
+      navigate: (url: string) => invoke<SidebarAppState>(IPC_INVOKE.SIDEBAR_NAVIGATE, url),
+    },
+    ai: {
+      chat: (
+        messages: AiChatMessage[],
+        options?: {
+          tabId?: string;
+          includePageContext?: boolean;
+          draftConfig?: AiDraftConfig;
+          requestId?: string;
+        },
+        draftConfig?: AiDraftConfig
+      ) => {
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
+        return invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, {
+          messages,
+          ...(options ?? {}),
+          ...(resolvedDraft ? { draftConfig: resolvedDraft } : {}),
+        });
+      },
+      chatStream: (
+        messages: AiChatMessage[],
+        options?: {
+          tabId?: string;
+          includePageContext?: boolean;
+          summarizeLang?: string;
+          draftConfig?: AiDraftConfig;
+          requestId?: string;
+        },
+        draftConfig?: AiDraftConfig
+      ) => {
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
+        return invoke<AiStreamStartResponse>(IPC_INVOKE.AI_CHAT_STREAM, {
+          messages,
+          ...(options ?? {}),
+          ...(resolvedDraft ? { draftConfig: resolvedDraft } : {}),
+        });
+      },
+      summarizeTab: (tabId: string, language?: string) =>
+        invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
+      listModels: (endpoint?: string) =>
+        invoke<AiModelsResponse>(IPC_INVOKE.AI_LIST_MODELS, { endpoint }),
+      cancel: async (requestId?: string) => {
+        const raw = await invoke<unknown>(
+          IPC_INVOKE.AI_CANCEL,
+          requestId !== undefined ? { requestId } : {}
+        );
+        if (isBoolean(raw)) return raw;
+        return normalizeOkResult(raw).ok;
+      },
+    },
+    updater: {
+      getState: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_GET_STATE),
+      check: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_CHECK),
+      download: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_DOWNLOAD),
+      installAndRestart: () =>
+        invoke<{ ok: boolean }>(IPC_INVOKE.UPDATER_INSTALL_AND_RESTART),
+    },
+    shortcuts: {
+      setRecording: async (recording: boolean) => {
+        await invoke<void>(IPC_INVOKE.SHORTCUTS_SET_RECORDING, recording);
+      },
+    },
+    pilot: {
+      setPosture: (posture: AiPosture) =>
+        invoke<PilotStatus>(IPC_INVOKE.PILOT_SET_POSTURE, posture),
+      getStatus: () => invoke<PilotStatus>(IPC_INVOKE.PILOT_GET_STATUS),
+      checkpointApprove: async (challengeId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_APPROVE, challengeId)),
+      checkpointReject: async (challengeId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_REJECT, challengeId)),
+      tidyTabs: (workspaceId?: string) =>
+        invoke<PilotTidyResult>(
+          IPC_INVOKE.PILOT_TIDY_TABS,
+          workspaceId ? { workspaceId } : {}
+        ),
+      generateBoost: (origin: string, prompt: string) =>
+        invoke<PilotBoostResult>(IPC_INVOKE.PILOT_GENERATE_BOOST, { origin, prompt }),
+      memoryList: (query?: string) =>
+        invoke<MemoryFact[]>(IPC_INVOKE.PILOT_MEMORY_LIST, query ? { query } : {}),
+      memoryUpsert: (fact: Partial<MemoryFact> & { key: string; value: string }) =>
+        invoke<MemoryFact>(IPC_INVOKE.PILOT_MEMORY_UPSERT, fact),
+      memoryDelete: (id: string) => invoke<boolean>(IPC_INVOKE.PILOT_MEMORY_DELETE, id),
+    },
+    pwa: {
+      inspectManifest: (url: string) =>
+        invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, url),
+      installApp: (manifestUrlOrSummary: string | PwaManifestSummary, workspaceId?: string) =>
+        invoke<PwaManifestSummary>(IPC_INVOKE.PWA_INSTALL_APP, {
+          manifest: manifestUrlOrSummary,
+          workspaceId,
+        }),
+    },
+    mods: {
+      list: () => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_LIST),
+      save: (mod: AetherModManifest) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_SAVE, mod),
+      toggle: (id: string, enabled: boolean) =>
+        invoke<AetherModManifest[]>(IPC_INVOKE.MODS_TOGGLE, { id, enabled }),
+      remove: (id: string) => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_REMOVE, id),
+    },
+  };
+}

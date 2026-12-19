@@ -284,9 +284,9 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   const handleActivatePane = async (index: number, tab?: Tab) => {
     try {
-      await api.splitView.setActivePane(
-        index === 0 ? 'left' : index === 1 ? 'right' : (index as unknown as 'left')
-      );
+      if (index === 0 || index === 1) {
+        await api.splitView.setActivePane(index === 0 ? 'left' : 'right');
+      }
       if (tab) {
         await api.tabs.activate(tab.id);
       }
@@ -443,7 +443,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
           {isCrossWorkspace && (
             <span
               data-split-cross-workspace="true"
-              className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold shrink-0"
+              className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold shrink-0"
             >
               {t('split.crossWorkspaceBadge')}
             </span>
@@ -655,7 +655,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
         }
         icon={<Columns2 className="w-4 h-4 text-accent" />}
         headerExtra={
-          <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-[10.5px] font-mono tabular-nums text-chrome-muted">
+          <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-high)] text-[11px] font-mono tabular-nums text-chrome-muted">
             {filteredTabs.length}
           </span>
         }
@@ -665,7 +665,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
             <button
               type="button"
               onClick={() => void handleCreateTabInPane(pickerPaneIndex)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-accent-soft text-accent text-[11.5px] font-semibold hover:opacity-90"
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-r-md bg-accent-soft text-accent text-[11.5px] font-semibold hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t('split.newTabInPane')}</span>
@@ -674,7 +674,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
         }
       >
         <div className="p-2 border-b border-[var(--aether-border)]/60 shrink-0">
-          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
+          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-tonal-tile border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-ring)]">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" aria-hidden="true" />
             <input
               ref={searchInputRef}
@@ -760,24 +760,24 @@ export const SplitViewBar: React.FC = React.memo(() => {
                     <div className="min-w-0 flex-1">
                       <div className="text-[12px] font-medium text-chrome truncate">{title}</div>
                       {subtitle && (
-                        <div className="text-[10.5px] text-chrome-muted truncate font-mono">
+                        <div className="text-[11px] text-chrome-muted truncate font-mono">
                           {subtitle}
                         </div>
                       )}
                     </div>
                   </div>
                   {isCurrentPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[10.5px] font-semibold shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
                       <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('split.currentPaneBadge')}</span>
                     </span>
                   ) : isOtherPaneTab ? (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-[10.5px] font-medium shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-chrome-secondary text-[11px] font-medium shrink-0">
                       <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                       <span>{t('split.swapWithOtherPane')}</span>
                     </span>
                   ) : candidate.isHibernated ? (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[10.5px] font-medium shrink-0">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[11px] font-medium shrink-0">
                       {t('tabsBoard.sleepingLabel')}
                     </span>
                   ) : null}

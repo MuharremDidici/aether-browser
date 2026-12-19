@@ -100,7 +100,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
 
     return (
       <div
-        className={`p-4 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-2.5 transition-colors ${
+        className={`p-4 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-2.5 transition-colors ${
           dl.isDangerous
             ? 'ring-1 ring-[var(--aether-warning-border)]'
             : isFailed
@@ -205,7 +205,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 type="button"
                 title={t('downloads.retry')}
                 onClick={() => onRetry(dl.id, dl.url)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 active:scale-95 transition-[opacity,transform] duration-150 text-[11px] font-semibold"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 active:scale-95 transition-[opacity,transform] duration-150 text-[11px] font-semibold"
               >
                 <RotateCw className="w-3 h-3" />
                 {t('downloads.retry')}
@@ -347,7 +347,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(
                 type="button"
                 onClick={() => onCopySha(dl.id, dl.sha256!)}
                 title={`${t('common.copy')} SHA-256: ${dl.sha256}`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 font-mono text-[11px]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 font-mono text-[11px]"
               >
                 <ShieldCheck className="w-3 h-3 shrink-0" />
                 <span>SHA-256: {dl.sha256.slice(0, 14)}…</span>
@@ -634,7 +634,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
       >
         <div className="flex items-center justify-between gap-2.5 flex-wrap shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
               <Download className="w-4 h-4" />
             </div>
             <h1 className="font-display text-[22px] font-bold tracking-[-0.025em] truncate">
@@ -648,7 +648,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
           </div>
           {hasClearable &&
             (confirmClearCompleted ? (
-              <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px]">
+              <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px]">
                 <span className="text-[var(--aether-danger-fg)] font-medium">
                   {t('downloads.confirmClearCompleted')}
                 </span>
@@ -659,14 +659,14 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                       setConfirmClearCompleted(false);
                       runAction(() => api.downloads.clearCompleted());
                     }}
-                    className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
+                    className="px-2.5 py-1 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
                   >
                     {t('common.confirm')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClearCompleted(false)}
-                    className="px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[11px]"
+                    className="px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[11px]"
                   >
                     {t('common.cancel')}
                   </button>
@@ -676,7 +676,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
               <button
                 type="button"
                 onClick={() => setConfirmClearCompleted(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-[12px] font-medium"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {t('downloads.clearCompleted')}
@@ -685,7 +685,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
         </div>
 
         <div className="space-y-2.5 shrink-0">
-          <div className="flex items-center gap-2 h-10 px-3.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
+          <div className="flex items-center gap-2 h-10 px-3.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
             <Search className="w-4 h-4 text-chrome-muted shrink-0" />
             <input
               value={search}
@@ -732,8 +732,8 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
           className="flex-1 overflow-y-auto min-h-0"
         >
           {downloads.length === 0 ? (
-            <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 text-chrome-muted text-[13px] space-y-2.5">
-              <div className="w-11 h-11 mx-auto rounded-[14px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+            <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 text-chrome-muted text-[13px] space-y-2.5">
+              <div className="w-11 h-11 mx-auto rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
                 <Download className="w-5 h-5" />
               </div>
               <div className="text-[14px] font-semibold text-chrome">{t('downloads.empty')}</div>
@@ -742,7 +742,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
               </div>
             </div>
           ) : groupedDownloads.length === 0 ? (
-            <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 text-chrome-muted text-[13px] space-y-2.5">
+            <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center py-14 px-6 text-chrome-muted text-[13px] space-y-2.5">
               <Search className="w-7 h-7 mx-auto opacity-45" />
               <div>{t('downloads.noMatches')}</div>
             </div>

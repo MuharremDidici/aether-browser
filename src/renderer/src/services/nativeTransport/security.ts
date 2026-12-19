@@ -1,0 +1,298 @@
+import { IPC_INVOKE, type AetherAPI } from '@shared/ipc';
+import { isBoolean, isRecord } from '@shared/ipcValidation';
+import type {
+  ByocProvider,
+  FilterListInfo,
+  FilterListsStatus,
+  SyncPairingResult,
+  SyncTier,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
+} from '@shared/types';
+import type {
+  ClearBrowsingDataOptions,
+  FolderPickResult,
+  ForgetfulDomainToggleResult,
+  InlineAutofillKind,
+  InlineAutofillResult,
+  PasswordGenOptions,
+  PermissionDecision,
+  PermissionPromptResponsePayload,
+  PermissionType,
+  SecurityAuditSummary,
+  ShieldConfig,
+  ShieldStats,
+  SitePermissionRecord,
+  SiteSecurityInfo,
+  SiteShieldOverride,
+  SyncConfigPatch,
+  SyncOperationResult,
+  SyncSetupResult,
+  SyncStatus,
+  TotpCode,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
+  VaultAddress,
+  VaultAddressInput,
+  VaultAutofillStatePayload,
+  VaultBreachReport,
+  VaultCard,
+  VaultCardInput,
+  VaultCardSummary,
+  VaultCommitPromptResult,
+  VaultEntry,
+  VaultEntrySummary,
+  VaultHealthReport,
+  VaultHelloStatus,
+  VaultStatus,
+} from '@shared/security-types';
+import {
+  logTransportDebug,
+  normalizeOkResult,
+  preserveAetherChromeLocalStorage,
+  rangeToMs,
+  type NativeInvokeFn,
+} from './core';
+
+export type NativeSecurityDomain = Required<
+  Pick<AetherAPI, 'security' | 'vault' | 'tunnel' | 'sync' | 'clipboard'>
+>;
+
+export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecurityDomain {
+  const clipboardApi: NonNullable<AetherAPI['clipboard']> = {
+    writeSensitive: async (text: string): Promise<boolean> => {
+      if (!text) return false;
+      try {
+        const raw = await invoke<{ ok?: unknown } | boolean>(
+          IPC_INVOKE.CLIPBOARD_WRITE_SENSITIVE,
+          text
+        );
+        if (isBoolean(raw)) return raw;
+        return isRecord(raw) ? Boolean(raw.ok) : false;
+      } catch (err) {
+        logTransportDebug('clipboard.writeSensitive', err);
+        return false;
+      }
+    },
+    clearIfMatches: async (expected: string): Promise<boolean> => {
+      if (!expected) return false;
+      try {
+        const raw = await invoke<{ cleared?: unknown } | boolean>(
+          IPC_INVOKE.CLIPBOARD_CLEAR_IF_MATCHES,
+          expected
+        );
+        if (isBoolean(raw)) return raw;
+        return isRecord(raw) ? Boolean(raw.cleared) : false;
+      } catch (err) {
+        logTransportDebug('clipboard.clearIfMatches', err);
+        return false;
+      }
+    },
+  };
+
+  return {
+    clipboard: clipboardApi,
+    security: {
+      getShieldConfig: () => invoke<ShieldConfig>(IPC_INVOKE.SECURITY_GET_SHIELD_CONFIG),
+      updateShieldConfig: (patch: Partial<ShieldConfig>) =>
+        invoke<ShieldConfig>(IPC_INVOKE.SECURITY_UPDATE_SHIELD_CONFIG, patch),
+      setSiteOverride: (host: string, override: Partial<SiteShieldOverride> | null) =>
+        invoke<ShieldConfig>(IPC_INVOKE.SECURITY_SET_SITE_OVERRIDE, host, override),
+      toggleWhitelist: (origin: string) =>
+        invoke<boolean>(IPC_INVOKE.SECURITY_TOGGLE_WHITELIST, origin),
+      toggleForgetfulDomain: (domain: string) =>
+        invoke<ForgetfulDomainToggleResult>(IPC_INVOKE.SECURITY_TOGGLE_FORGETFUL_DOMAIN, domain),
+      getShieldStats: () => invoke<ShieldStats>(IPC_INVOKE.SECURITY_GET_SHIELD_STATS),
+      resetShieldStats: () => invoke<void>(IPC_INVOKE.SECURITY_RESET_SHIELD_STATS),
+      getSiteInfo: (url: string, tabId?: string) =>
+        invoke<SiteSecurityInfo>(IPC_INVOKE.SECURITY_GET_SITE_INFO, url, tabId),
+      getPermissions: (origin?: string) =>
+        invoke<SitePermissionRecord[]>(IPC_INVOKE.SECURITY_GET_PERMISSIONS, origin),
+      setPermission: (
+        origin: string,
+        permission: PermissionType,
+        decision: PermissionDecision
+      ) => invoke<void>(IPC_INVOKE.SECURITY_SET_PERMISSION, origin, permission, decision),
+      respondPermissionPrompt: async (payload: PermissionPromptResponsePayload) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_RESPOND_PERMISSION_PROMPT, payload);
+        return normalizeOkResult(raw);
+      },
+      clearPermissions: (origin?: string) =>
+        invoke<void>(IPC_INVOKE.SECURITY_CLEAR_PERMISSIONS, origin),
+      allowCertBypass: async (originUrl: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.SECURITY_ALLOW_CERT_BYPASS, originUrl)),
+      clearBrowsingData: async (options: ClearBrowsingDataOptions) => {
+        const normalized: ClearBrowsingDataOptions = {
+          ...options,
+          localStorage: options.localStorage ?? options.storage ?? false,
+          rangeMs: options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range),
+        };
+        const clearsLocalStorage = Boolean(normalized.localStorage || normalized.storage);
+        if (clearsLocalStorage) {
+          await preserveAetherChromeLocalStorage(() =>
+            invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized)
+          );
+          return;
+        }
+        await invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized);
+      },
+      clearSiteData: async (origin: string, partition?: string) => {
+        await invoke<unknown>(IPC_INVOKE.SECURITY_CLEAR_SITE_DATA, origin, partition);
+      },
+      panicBurn: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_PANIC_BURN);
+        return normalizeOkResult(raw);
+      },
+      getAudit: () => invoke<SecurityAuditSummary>(IPC_INVOKE.SECURITY_GET_AUDIT),
+      getFilterLists: async () => {
+        try {
+          const res = await invoke<FilterListsStatus>(IPC_INVOKE.SHIELD_GET_FILTER_LISTS);
+          if (isRecord(res) && Array.isArray(res.lists)) return res;
+        } catch (err) {
+          logTransportDebug('security.getFilterLists', err);
+        }
+        return { totalRules: 0, lists: [] };
+      },
+      updateFilterLists: () =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS
+        ),
+      setFilterListEnabled: (id: string, enabled: boolean) =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_SET_FILTER_LIST_ENABLED,
+          id,
+          enabled
+        ),
+      addCustomFilterUrl: (url: string) =>
+        invoke<{ ok?: boolean; id?: string; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_ADD_CUSTOM_FILTER_URL,
+          url
+        ),
+      removeCustomFilterUrl: (url: string) =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_REMOVE_CUSTOM_FILTER_URL,
+          url
+        ),
+    },
+    vault: {
+      getStatus: () => invoke<VaultStatus>(IPC_INVOKE.VAULT_GET_STATUS),
+      setup: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_SETUP, masterPassword),
+      unlock: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK, masterPassword),
+      lock: () => invoke<void>(IPC_INVOKE.VAULT_LOCK),
+      setAutoLock: (minutes: number) =>
+        invoke<VaultStatus>(IPC_INVOKE.VAULT_SET_AUTO_LOCK, minutes),
+      changeMasterPassword: (currentPassword: string, newPassword: string) =>
+        invoke<{ ok: boolean; error?: string }>(
+          IPC_INVOKE.VAULT_CHANGE_MASTER_PASSWORD,
+          currentPassword,
+          newPassword
+        ),
+      list: (origin?: string) => invoke<VaultEntrySummary[]>(IPC_INVOKE.VAULT_LIST, origin),
+      get: (id: string) => invoke<VaultEntry | null>(IPC_INVOKE.VAULT_GET, id),
+      save: (entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) =>
+        invoke<VaultEntrySummary>(IPC_INVOKE.VAULT_SAVE, entry),
+      delete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE, id),
+      generatePassword: (length?: number, options?: PasswordGenOptions) =>
+        invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
+      getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
+      getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
+      checkBreaches: () => invoke<VaultBreachReport>(IPC_INVOKE.VAULT_CHECK_BREACHES),
+      commitPrompt: (promptId: string, username?: string, title?: string) =>
+        invoke<VaultCommitPromptResult>(
+          IPC_INVOKE.VAULT_COMMIT_PROMPT,
+          promptId,
+          username,
+          title
+        ),
+      dismissPrompt: () => invoke<void>(IPC_INVOKE.VAULT_DISMISS_PROMPT),
+      fillTab: (tabId: string, entryId: string) =>
+        invoke<{ ok: boolean }>(IPC_INVOKE.VAULT_FILL_TAB, tabId, entryId),
+      getAutofillState: (tabId?: string) =>
+        invoke<VaultAutofillStatePayload>(IPC_INVOKE.VAULT_AUTOFILL_STATE, tabId),
+      helloStatus: () => invoke<VaultHelloStatus>(IPC_INVOKE.VAULT_HELLO_STATUS),
+      helloEnable: (masterPassword?: string, clearOnLock?: boolean) =>
+        invoke<VaultHelloStatus>(
+          IPC_INVOKE.VAULT_HELLO_ENABLE,
+          ...(clearOnLock !== undefined
+            ? [masterPassword ?? '', clearOnLock]
+            : masterPassword !== undefined
+              ? [masterPassword]
+              : [])
+        ),
+      helloDisable: () => invoke<VaultHelloStatus>(IPC_INVOKE.VAULT_HELLO_DISABLE),
+      unlockHello: () => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK_HELLO),
+      getCards: () => invoke<VaultCardSummary[]>(IPC_INVOKE.VAULT_GET_CARDS),
+      getCard: (id: string) => invoke<VaultCard | null>(IPC_INVOKE.VAULT_GET_CARD, id),
+      saveCard: (card: VaultCardInput) => invoke<VaultCardSummary>(IPC_INVOKE.VAULT_SAVE_CARD, card),
+      deleteCard: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_CARD, id),
+      getAddresses: () => invoke<VaultAddress[]>(IPC_INVOKE.VAULT_GET_ADDRESSES),
+      saveAddress: (address: VaultAddressInput) =>
+        invoke<VaultAddress>(IPC_INVOKE.VAULT_SAVE_ADDRESS, address),
+      deleteAddress: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE_ADDRESS, id),
+      autofillInline: (payload: { tabId?: string; kind: InlineAutofillKind; itemId?: string }) =>
+        invoke<InlineAutofillResult>(IPC_INVOKE.VAULT_AUTOFILL_INLINE, payload),
+      passkeysList: (rpId?: string) =>
+        invoke<VaultPasskeySummary[]>(
+          IPC_INVOKE.VAULT_PASSKEYS_LIST,
+          ...(rpId !== undefined ? [{ rpId }] : [])
+        ),
+      sshList: (workspaceId?: string) =>
+        invoke<VaultSshKeySummary[]>(
+          IPC_INVOKE.VAULT_SSH_LIST,
+          ...(workspaceId !== undefined ? [{ workspaceId }] : [])
+        ),
+    },
+    tunnel: {
+      getStatus: () => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_GET_STATUS),
+      getConfig: () => invoke<TunnelConfig>(IPC_INVOKE.TUNNEL_GET_CONFIG),
+      setMode: (mode: TunnelMode) => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_SET_MODE, mode),
+      updateConfig: (patch: Partial<TunnelConfig>) =>
+        invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_UPDATE_CONFIG, patch),
+      newTorCircuit: async () =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT)),
+      testConnection: () => invoke<TunnelTestResult>(IPC_INVOKE.TUNNEL_TEST_CONNECTION),
+    },
+    sync: {
+      getStatus: () => invoke<SyncStatus>(IPC_INVOKE.SYNC_GET_STATUS),
+      setupKey: (passphraseOrSecret: string, isRecoverySecret = false) =>
+        invoke<SyncSetupResult>(IPC_INVOKE.SYNC_SETUP_KEY, passphraseOrSecret, isRecoverySecret),
+      configure: (config: SyncConfigPatch) => invoke<SyncStatus>(IPC_INVOKE.SYNC_CONFIGURE, config),
+      exportBundle: (filePath: string, passphrase?: string) =>
+        invoke<SyncOperationResult>(
+          IPC_INVOKE.SYNC_EXPORT_BUNDLE,
+          filePath,
+          ...(passphrase !== undefined ? [passphrase] : [])
+        ),
+      importBundle: (filePath: string, passphrase?: string) =>
+        invoke<SyncOperationResult>(
+          IPC_INVOKE.SYNC_IMPORT_BUNDLE,
+          filePath,
+          ...(passphrase !== undefined ? [passphrase] : [])
+        ),
+      runNow: () => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_RUN_NOW),
+      disconnect: (wipeLocalState = false) =>
+        invoke<SyncStatus>(IPC_INVOKE.SYNC_DISCONNECT, wipeLocalState),
+      createPairing: () => invoke<SyncPairingResult>(IPC_INVOKE.SYNC_CREATE_PAIRING),
+      joinPairing: (code: string) => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_JOIN_PAIRING, code),
+      setTier: (
+        tier: SyncTier,
+        config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+      ) => invoke<SyncStatus>(IPC_INVOKE.SYNC_SET_TIER, { tier, ...(config ?? {}) }),
+      byocPickFolder: (initialDir?: string) =>
+        invoke<FolderPickResult>(
+          IPC_INVOKE.SYNC_BYOC_PICK_FOLDER,
+          initialDir ? { initialDir } : {}
+        ),
+      byocSyncNow: (folderPath?: string) =>
+        invoke<
+          SyncOperationResult & {
+            deltasPulled?: number;
+            deltaPushed?: string | null;
+            checkpointApplied?: string | null;
+          }
+        >(IPC_INVOKE.SYNC_BYOC_SYNC_NOW, folderPath ? { folderPath } : {}),
+    },
+  };
+}

@@ -79,21 +79,14 @@ export const UpdateBanner: React.FC = () => {
     const ro =
       typeof ResizeObserver !== 'undefined' && permEl ? new ResizeObserver(syncOverlap) : null;
     if (ro && permEl) ro.observe(permEl);
-    const mo =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(syncOverlap)
-        : null;
-    mo?.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['style'],
-    });
     window.addEventListener('resize', syncOverlap);
     window.addEventListener('aether:sync-insets', syncOverlap);
+    window.addEventListener('aether:sidebar-offset-changed', syncOverlap);
     return () => {
       ro?.disconnect();
-      mo?.disconnect();
       window.removeEventListener('resize', syncOverlap);
       window.removeEventListener('aether:sync-insets', syncOverlap);
+      window.removeEventListener('aether:sidebar-offset-changed', syncOverlap);
     };
   }, [visible, hasPermissionBanner]);
 
@@ -237,7 +230,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -259,7 +252,7 @@ export const UpdateBanner: React.FC = () => {
             type="button"
             disabled={busy}
             onClick={dismissBanner}
-            className="px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
+            className="px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome disabled:opacity-45 transition-colors"
           >
             {t('updater.later')}
           </button>
@@ -287,7 +280,7 @@ export const UpdateBanner: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenReleases}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {tl('updater.openReleasesFallback', 'Open GitHub Releases')}

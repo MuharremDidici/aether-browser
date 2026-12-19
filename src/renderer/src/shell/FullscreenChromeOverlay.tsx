@@ -140,7 +140,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-exit-hint="true"
             data-aether-cutout="true"
             data-aether-cutout-persistent="true"
-            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-[var(--aether-shadow-modal)] text-[12px] text-chrome select-none"
+            className="aether-pop-in fixed top-3 left-1/2 -translate-x-1/2 z-toast flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full bg-chrome-surface border border-chrome-strong shadow-[var(--aether-shadow-modal)] text-[12px] text-chrome select-none"
           >
             <button
               type="button"
@@ -205,7 +205,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-findbar="true"
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className={`fixed right-3 z-50 rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden ${
+            className={`fixed right-3 z-omnibox rounded-xl border border-chrome-strong shadow-[var(--aether-shadow-modal)] overflow-hidden ${
               chromeRevealed ? 'top-[86px]' : 'top-3'
             }`}
           >

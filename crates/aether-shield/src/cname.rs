@@ -1,7 +1,7 @@
 //! Lock-free pure-Rust CNAME uncloaking evaluator for Aether Shield.
 //!
 //! Evaluates pre-resolved canonical DNS CNAME chains against the compiled
-//! `malware_engine` and `tracker_engine` without performing any blocking DNS I/O
+//! `malware_engine` and `content_engine` (tracker rules) without performing any blocking DNS I/O
 //! on the network hot path.
 
 use adblock::request::Request;
@@ -29,7 +29,7 @@ pub struct CnameUncloakDecision {
 
 impl ShieldEngine {
     /// Evaluates a resolved CNAME chain for `request_url` against `malware_engine` and
-    /// `tracker_engine` without blocking DNS lookups or acquiring any mutexes.
+    /// `content_engine` (tracker rules) without blocking DNS lookups or acquiring any mutexes.
     ///
     /// Returns a [`CnameUncloakDecision`] indicating whether the request should be blocked
     /// and whether first-party `Set-Cookie` headers should be stripped due to CNAME cloaking.
@@ -166,9 +166,13 @@ impl ShieldEngine {
                 ) {
                     continue;
                 }
-                let res = self.tracker_engine.check_network_request(adblock_req);
+                let res = self.content_engine.check_network_request(adblock_req);
                 if res.should_block() {
-                    let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                    let matched_rule_ref = res.filter.as_ref().and_then(|f| f.raw_line.as_deref());
+                    if !self.is_tracker_rule(matched_rule_ref) {
+                        continue;
+                    }
+                    let matched_rule = matched_rule_ref.map(str::to_string);
                     if !is_main_frame {
                         self.atomic_stats
                             .total_blocked

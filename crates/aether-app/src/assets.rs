@@ -2,8 +2,8 @@ use base64::Engine as _;
 use http::{header, Response, StatusCode};
 use rust_embed::RustEmbed;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(RustEmbed)]
 #[folder = "../../out/renderer"]
@@ -16,138 +16,96 @@ const MAX_FAVICON_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 24;
 const MAX_THUMBNAIL_CACHE_BYTES: usize = 6 * 1024 * 1024;
 
-#[derive(Clone)]
-struct CachedFavicon {
-    mime: String,
-    bytes: Vec<u8>,
+struct LruSlot<M> {
+    meta: M,
+    bytes: Arc<[u8]>,
+    gen: u64,
 }
 
-struct FaviconLruCache {
+/// Generic bounded byte+entry LRU cache storing shared `Arc<[u8]>` payloads so cache hits
+/// never clone raw image buffers under the mutex, with O(log N) eviction and touch operations.
+struct ByteLruCache<M> {
     capacity: usize,
     max_bytes: usize,
     total_bytes: usize,
-    entries: HashMap<String, CachedFavicon>,
-    order: VecDeque<String>,
+    next_gen: u64,
+    entries: HashMap<String, LruSlot<M>>,
+    lru: BTreeMap<u64, String>,
 }
 
-impl FaviconLruCache {
+impl<M> ByteLruCache<M> {
     fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         Self {
             capacity: capacity.max(1),
             max_bytes: max_bytes.max(1),
             total_bytes: 0,
+            next_gen: 1,
             entries: HashMap::new(),
-            order: VecDeque::new(),
+            lru: BTreeMap::new(),
         }
     }
 
-    fn touch(&mut self, key: &str) {
-        self.order.retain(|existing| existing != key);
-        self.order.push_back(key.to_string());
+    fn alloc_gen(&mut self) -> u64 {
+        let g = self.next_gen;
+        self.next_gen = self.next_gen.wrapping_add(1);
+        g
     }
 
-    fn insert(&mut self, key: String, mime: String, bytes: Vec<u8>) -> bool {
+    fn insert(&mut self, key: String, meta: M, bytes: Vec<u8>) -> bool {
         if bytes.is_empty() || bytes.len() > self.max_bytes {
             return false;
         }
+        let byte_len = bytes.len();
+        let shared: Arc<[u8]> = Arc::from(bytes);
         if let Some(prev) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
-            self.order.retain(|existing| existing != &key);
+            self.lru.remove(&prev.gen);
         }
         while self.entries.len() >= self.capacity
-            || self.total_bytes.saturating_add(bytes.len()) > self.max_bytes
+            || self.total_bytes.saturating_add(byte_len) > self.max_bytes
         {
-            if let Some(oldest) = self.order.pop_front() {
-                if let Some(evicted) = self.entries.remove(&oldest) {
+            if let Some((_, oldest_key)) = self.lru.pop_first() {
+                if let Some(evicted) = self.entries.remove(&oldest_key) {
                     self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
                 }
             } else {
                 break;
             }
         }
-        self.total_bytes += bytes.len();
-        self.order.push_back(key.clone());
-        self.entries.insert(key, CachedFavicon { mime, bytes });
+        let gen = self.alloc_gen();
+        self.total_bytes += byte_len;
+        self.lru.insert(gen, key.clone());
+        self.entries.insert(
+            key,
+            LruSlot {
+                meta,
+                bytes: shared,
+                gen,
+            },
+        );
         true
     }
 
-    fn get(&mut self, key: &str) -> Option<CachedFavicon> {
-        let found = self.entries.get(key).cloned()?;
-        self.touch(key);
-        Some(found)
-    }
-}
-
-static FAVICON_CACHE: OnceLock<Mutex<FaviconLruCache>> = OnceLock::new();
-
-fn favicon_cache() -> &'static Mutex<FaviconLruCache> {
-    FAVICON_CACHE.get_or_init(|| {
-        Mutex::new(FaviconLruCache::with_limits(
-            MAX_FAVICON_CACHE_ENTRIES,
-            MAX_FAVICON_CACHE_BYTES,
-        ))
-    })
-}
-
-struct ThumbnailLruCache {
-    max_entries: usize,
-    max_bytes: usize,
-    total_bytes: usize,
-    entries: HashMap<String, Vec<u8>>,
-    order: VecDeque<String>,
-}
-
-impl ThumbnailLruCache {
-    fn new(max_entries: usize, max_bytes: usize) -> Self {
-        Self {
-            max_entries: max_entries.max(1),
-            max_bytes: max_bytes.max(1),
-            total_bytes: 0,
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn touch(&mut self, key: &str) {
-        self.order.retain(|existing| existing != key);
-        self.order.push_back(key.to_string());
-    }
-
-    fn insert(&mut self, key: String, bytes: Vec<u8>) -> bool {
-        if bytes.is_empty() || bytes.len() > self.max_bytes {
-            return false;
-        }
-        if let Some(prev) = self.entries.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
-            self.order.retain(|existing| existing != &key);
-        }
-        while self.entries.len() >= self.max_entries
-            || self.total_bytes.saturating_add(bytes.len()) > self.max_bytes
-        {
-            if let Some(oldest) = self.order.pop_front() {
-                if let Some(evicted) = self.entries.remove(&oldest) {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
-                }
-            } else {
-                break;
-            }
-        }
-        self.total_bytes += bytes.len();
-        self.order.push_back(key.clone());
-        self.entries.insert(key, bytes);
-        true
-    }
-
-    fn get(&mut self, key: &str) -> Option<Vec<u8>> {
-        let found = self.entries.get(key).cloned()?;
-        self.touch(key);
-        Some(found)
+    fn get(&mut self, key: &str) -> Option<(M, Arc<[u8]>)>
+    where
+        M: Clone,
+    {
+        let next_gen = self.alloc_gen();
+        let (old_gen, meta, bytes) = {
+            let slot = self.entries.get_mut(key)?;
+            let old = slot.gen;
+            slot.gen = next_gen;
+            (old, slot.meta.clone(), Arc::clone(&slot.bytes))
+        };
+        self.lru.remove(&old_gen);
+        self.lru.insert(next_gen, key.to_string());
+        Some((meta, bytes))
     }
 
     fn remove(&mut self, key: &str) -> bool {
-        self.order.retain(|existing| existing != key);
         if let Some(removed) = self.entries.remove(key) {
-            self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            self.lru.remove(&removed.gen);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
             true
         } else {
             false
@@ -156,16 +114,27 @@ impl ThumbnailLruCache {
 
     fn clear(&mut self) {
         self.entries.clear();
-        self.order.clear();
+        self.lru.clear();
         self.total_bytes = 0;
     }
 }
 
-static THUMBNAIL_CACHE: OnceLock<Mutex<ThumbnailLruCache>> = OnceLock::new();
+static FAVICON_CACHE: OnceLock<Mutex<ByteLruCache<String>>> = OnceLock::new();
 
-fn thumbnail_cache() -> &'static Mutex<ThumbnailLruCache> {
+fn favicon_cache() -> &'static Mutex<ByteLruCache<String>> {
+    FAVICON_CACHE.get_or_init(|| {
+        Mutex::new(ByteLruCache::with_limits(
+            MAX_FAVICON_CACHE_ENTRIES,
+            MAX_FAVICON_CACHE_BYTES,
+        ))
+    })
+}
+
+static THUMBNAIL_CACHE: OnceLock<Mutex<ByteLruCache<()>>> = OnceLock::new();
+
+fn thumbnail_cache() -> &'static Mutex<ByteLruCache<()>> {
     THUMBNAIL_CACHE.get_or_init(|| {
-        Mutex::new(ThumbnailLruCache::new(
+        Mutex::new(ByteLruCache::with_limits(
             MAX_THUMBNAIL_CACHE_ENTRIES,
             MAX_THUMBNAIL_CACHE_BYTES,
         ))
@@ -192,7 +161,7 @@ pub fn register_tab_thumbnail_png(tab_id: &str, png_bytes: Vec<u8>) -> Option<St
     }
     let inserted = thumbnail_cache()
         .lock()
-        .map(|mut cache| cache.insert(tab_id.to_string(), png_bytes))
+        .map(|mut cache| cache.insert(tab_id.to_string(), (), png_bytes))
         .unwrap_or(false);
     inserted.then(|| format!("aether-chrome://localhost/thumb/{tab_id}"))
 }
@@ -217,14 +186,17 @@ pub fn clear_tab_thumbnails() {
 
 const MAX_EXTENSION_ICON_BYTES: usize = 512 * 1024;
 const MAX_EXTENSION_ICON_ENTRIES: usize = 256;
+const MAX_EXTENSION_ICON_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
-type ExtensionIconEntry = (Vec<u8>, &'static str);
-type ExtensionIconMap = HashMap<String, ExtensionIconEntry>;
+static EXTENSION_ICON_CACHE: OnceLock<Mutex<ByteLruCache<&'static str>>> = OnceLock::new();
 
-static EXTENSION_ICON_CACHE: OnceLock<Mutex<ExtensionIconMap>> = OnceLock::new();
-
-fn extension_icon_cache() -> &'static Mutex<ExtensionIconMap> {
-    EXTENSION_ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn extension_icon_cache() -> &'static Mutex<ByteLruCache<&'static str>> {
+    EXTENSION_ICON_CACHE.get_or_init(|| {
+        Mutex::new(ByteLruCache::with_limits(
+            MAX_EXTENSION_ICON_ENTRIES,
+            MAX_EXTENSION_ICON_CACHE_BYTES,
+        ))
+    })
 }
 
 fn is_valid_extension_asset_id(id: &str) -> bool {
@@ -282,12 +254,7 @@ pub fn register_extension_icon_from_install_dir(
         return None;
     }
     if let Ok(mut cache) = extension_icon_cache().lock() {
-        if cache.len() >= MAX_EXTENSION_ICON_ENTRIES && !cache.contains_key(ext_id) {
-            if let Some(evict_key) = cache.keys().next().cloned() {
-                cache.remove(&evict_key);
-            }
-        }
-        cache.insert(ext_id.to_string(), (bytes, mime));
+        cache.insert(ext_id.to_string(), mime, bytes);
     }
     Some(format!("aether-chrome://localhost/ext-icon/{ext_id}"))
 }
@@ -302,18 +269,18 @@ pub fn remove_extension_icon(ext_id: &str) {
     }
 }
 
-fn get_cached_extension_icon(ext_id: &str) -> Option<(Vec<u8>, &'static str)> {
+fn get_cached_extension_icon(ext_id: &str) -> Option<(&'static str, Arc<[u8]>)> {
     extension_icon_cache()
         .lock()
         .ok()
-        .and_then(|cache| cache.get(ext_id).cloned())
+        .and_then(|mut cache| cache.get(ext_id))
 }
 
-fn get_cached_tab_thumbnail(tab_id: &str) -> Option<Vec<u8>> {
+fn get_cached_tab_thumbnail(tab_id: &str) -> Option<Arc<[u8]>> {
     thumbnail_cache()
         .lock()
         .ok()
-        .and_then(|mut cache| cache.get(tab_id))
+        .and_then(|mut cache| cache.get(tab_id).map(|(_, bytes)| bytes))
 }
 
 fn is_valid_image_mime(mime: &str) -> bool {
@@ -393,7 +360,7 @@ pub fn register_favicon_data_uri(data_uri: &str) -> String {
     register_favicon_bytes(&mime, bytes).unwrap_or_else(|| data_uri.to_string())
 }
 
-fn get_cached_favicon(hash: &str) -> Option<CachedFavicon> {
+fn get_cached_favicon(hash: &str) -> Option<(String, Arc<[u8]>)> {
     favicon_cache()
         .lock()
         .ok()
@@ -508,14 +475,14 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
 
     if let Some(hash) = lookup.strip_prefix("favicon/") {
         if !hash.is_empty() && !hash.contains('/') && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let Some(entry) = get_cached_favicon(hash) {
+            if let Some((mime, bytes)) = get_cached_favicon(hash) {
                 return Response::builder()
                     .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, entry.mime)
+                    .header(header::CONTENT_TYPE, mime)
                     .header(header::CACHE_CONTROL, "public, max-age=86400, immutable")
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Content-Security-Policy", CHROME_CSP)
-                    .body(std::borrow::Cow::Owned(entry.bytes))
+                    .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
         }
@@ -538,7 +505,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Content-Security-Policy", CHROME_CSP)
-                    .body(std::borrow::Cow::Owned(bytes))
+                    .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
         }
@@ -554,14 +521,14 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
 
     if let Some(ext_id) = lookup.strip_prefix("ext-icon/") {
         if is_valid_extension_asset_id(ext_id) {
-            if let Some((bytes, mime)) = get_cached_extension_icon(ext_id) {
+            if let Some((mime, bytes)) = get_cached_extension_icon(ext_id) {
                 return Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, mime)
                     .header(header::CACHE_CONTROL, "no-store")
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Content-Security-Policy", CHROME_CSP)
-                    .body(std::borrow::Cow::Owned(bytes))
+                    .body(std::borrow::Cow::Owned(bytes.to_vec()))
                     .unwrap_or_else(|_| internal_error_response());
             }
         }
@@ -868,7 +835,8 @@ mod tests {
 
     #[test]
     fn favicon_lru_cache_evicts_least_recently_used_entry() {
-        let mut cache = super::FaviconLruCache::with_limits(2, super::MAX_FAVICON_CACHE_BYTES);
+        let mut cache =
+            super::ByteLruCache::<String>::with_limits(2, super::MAX_FAVICON_CACHE_BYTES);
         cache.insert("k1".into(), "image/png".into(), vec![1]);
         cache.insert("k2".into(), "image/png".into(), vec![2]);
         // Touch k1 so k2 becomes LRU
@@ -878,8 +846,10 @@ mod tests {
         assert!(cache.get("k1").is_some());
         assert!(cache.get("k2").is_none());
         assert_eq!(
-            cache.get("k3").map(|v| (v.mime, v.bytes)),
-            Some(("image/webp".into(), vec![3]))
+            cache
+                .get("k3")
+                .map(|(mime, bytes)| (mime, bytes.as_ref().to_vec())),
+            Some(("image/webp".to_string(), vec![3]))
         );
     }
 
@@ -898,7 +868,7 @@ mod tests {
         assert!(super::register_favicon_bytes("text/html", vec![1, 2, 3]).is_none());
 
         // Byte-budget LRU eviction enforces strict total byte cap.
-        let mut cache = super::FaviconLruCache::with_limits(16, 10);
+        let mut cache = super::ByteLruCache::<String>::with_limits(16, 10);
         assert!(cache.insert("a".into(), "image/png".into(), vec![1; 4]));
         assert!(cache.insert("b".into(), "image/png".into(), vec![2; 4]));
         assert!(cache.get("a").is_some()); // b is now LRU
@@ -951,25 +921,25 @@ mod tests {
 
     #[test]
     fn thumbnail_lru_cache_enforces_entry_and_byte_caps() {
-        let mut cache = super::ThumbnailLruCache::new(3, 10);
-        assert!(cache.insert("t1".into(), vec![1, 2, 3, 4]));
-        assert!(cache.insert("t2".into(), vec![5, 6, 7, 8]));
+        let mut cache = super::ByteLruCache::with_limits(3, 10);
+        assert!(cache.insert("t1".into(), (), vec![1, 2, 3, 4]));
+        assert!(cache.insert("t2".into(), (), vec![5, 6, 7, 8]));
         // Touch t1 so t2 is LRU
         assert!(cache.get("t1").is_some());
         // Adding 4 bytes exceeds 10-byte cap -> evicts t2 (LRU)
-        assert!(cache.insert("t3".into(), vec![9, 10, 11, 12]));
+        assert!(cache.insert("t3".into(), (), vec![9, 10, 11, 12]));
         assert!(cache.get("t1").is_some());
         assert!(cache.get("t2").is_none());
         assert!(cache.get("t3").is_some());
         assert!(cache.total_bytes <= 10);
 
         // Entry cap test (24 entries max via constants)
-        let mut cap_cache = super::ThumbnailLruCache::new(
+        let mut cap_cache = super::ByteLruCache::with_limits(
             super::MAX_THUMBNAIL_CACHE_ENTRIES,
             super::MAX_THUMBNAIL_CACHE_BYTES,
         );
         for i in 0..30 {
-            assert!(cap_cache.insert(format!("tab-{i}"), vec![i as u8; 16]));
+            assert!(cap_cache.insert(format!("tab-{i}"), (), vec![i as u8; 16]));
         }
         assert_eq!(cap_cache.entries.len(), super::MAX_THUMBNAIL_CACHE_ENTRIES);
         assert!(cap_cache.get("tab-0").is_none());
@@ -978,6 +948,7 @@ mod tests {
         // Oversized single payload is rejected
         assert!(!cap_cache.insert(
             "too-big".into(),
+            (),
             vec![0u8; super::MAX_THUMBNAIL_CACHE_BYTES + 1]
         ));
 

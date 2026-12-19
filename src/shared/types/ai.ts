@@ -1,0 +1,120 @@
+import type { AiPosture } from './settings';
+import type { TabGroupColor } from './tabs';
+
+export type PilotRiskTier = 0 | 1 | 2 | 3;
+
+export type PilotActionKind =
+  | 'ReadDom'
+  | 'Scroll'
+  | 'NavigateSameOrigin'
+  | 'NavigateCrossOrigin'
+  | 'ClickSafe'
+  | 'FormInput'
+  | 'FormSubmit'
+  | 'PaymentCheckout'
+  | 'LoginOAuth'
+  | 'DeleteResource'
+  | 'FileUpload'
+  | 'FileDownload'
+  | 'VaultAccess'
+  | 'ExternalNetworkPost';
+
+export interface CheckpointChallenge {
+  id: string;
+  tabId: string;
+  origin: string;
+  actionKind: PilotActionKind | string;
+  riskTier: PilotRiskTier;
+  summary: string;
+  targetLabel?: string;
+  domNodeHash?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface MemoryFact {
+  id: string;
+  key: string;
+  value: string;
+  sourceOrigin?: string | null;
+  tags: string[];
+  userVerified: boolean;
+  createdAtUnix: number;
+  updatedAtUnix: number;
+}
+
+export interface PilotStatus {
+  posture: AiPosture;
+  dormant: boolean;
+  activeSubprocessCount: number;
+  activeExpeditions: number;
+  pendingCheckpoint: CheckpointChallenge | null;
+}
+
+export interface PilotTidyGroup {
+  name: string;
+  color: TabGroupColor;
+  tabIds: string[];
+}
+
+export interface PilotTidyResult {
+  ok: boolean;
+  groups: PilotTidyGroup[];
+  error?: string;
+}
+
+export interface PilotBoostResult {
+  ok: boolean;
+  css: string;
+  origin?: string;
+  error?: string;
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  timestamp?: number;
+}
+
+export interface AiChatResponse {
+  ok: boolean;
+  message: string;
+  model?: string;
+  provider?: string;
+  error?: string;
+}
+
+export interface AiModelsResponse {
+  ok: boolean;
+  models: string[];
+  error?: string;
+}
+
+export interface AiStreamStartResponse {
+  ok: boolean;
+  requestId: string;
+  streaming: boolean;
+  provider?: string;
+  model?: string;
+  error?: string;
+  cancelled?: boolean;
+}
+
+export interface AiStreamChunkPayload {
+  requestId: string;
+  delta: string;
+  fullText: string;
+  seq: number;
+  provider?: string;
+  model?: string;
+}
+
+export interface AiStreamDonePayload {
+  requestId: string;
+  ok: boolean;
+  fullText: string;
+  cancelled?: boolean;
+  provider?: string;
+  model?: string;
+  error?: string;
+}

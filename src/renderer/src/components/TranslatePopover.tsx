@@ -141,7 +141,7 @@ export const TranslatePopover: React.FC = () => {
       widthClassName="w-[336px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Languages className="w-3.5 h-3.5" />
         </div>
       }
@@ -149,7 +149,7 @@ export const TranslatePopover: React.FC = () => {
     >
       <div className="p-3.5 space-y-3">
         {!isWebPage && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-muted">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-muted">
             <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
             <span>{t('siteInfo.internal')}</span>
           </div>
@@ -157,7 +157,7 @@ export const TranslatePopover: React.FC = () => {
 
         {/* Status badge when translated */}
         {isTranslated && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-semibold">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)] text-[11.5px] font-semibold">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>
               {t('translate.translatedStatus', {
@@ -169,7 +169,7 @@ export const TranslatePopover: React.FC = () => {
         )}
 
         {/* Target Language Selector (12 languages) */}
-        <div className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-1.5">
+        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-1.5">
           <label htmlFor="aether-translate-lang" className="aether-section-label block">
             {t('translate.targetLang')}
           </label>
@@ -193,7 +193,7 @@ export const TranslatePopover: React.FC = () => {
             type="button"
             disabled={!isWebPage || busy}
             onClick={() => void handleTranslatePage()}
-            className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
+            className="inline-flex items-center justify-center gap-1.5 flex-1 py-2 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
           >
             {busy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -208,7 +208,7 @@ export const TranslatePopover: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => void handleRestore()}
-              className="aether-btn-secondary px-3 py-2 text-[12px] rounded-[10px]"
+              className="aether-btn-secondary px-3 py-2 text-[12px] rounded-r-md"
             >
               <RotateCcw className="w-3.5 h-3.5 text-chrome-muted" />
               {t('translate.showOriginal')}
@@ -219,7 +219,7 @@ export const TranslatePopover: React.FC = () => {
         {/* Quick Single-Text Translation Box */}
         <form
           onSubmit={(e) => void handleQuickTranslate(e)}
-          className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2"
+          className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2"
         >
           <div className="aether-section-label">{t('translate.quickBoxTitle')}</div>
           <div className="flex gap-1.5">
@@ -233,14 +233,14 @@ export const TranslatePopover: React.FC = () => {
             <button
               type="submit"
               disabled={quickBusy || !quickInput.trim()}
-              className="aether-btn-secondary shrink-0 px-3 py-1.5 text-[11.5px] rounded-[10px]"
+              className="aether-btn-secondary shrink-0 px-3 py-1.5 text-[11.5px] rounded-r-md"
             >
               {quickBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{t('translate.translateBtn')}</span>
             </button>
           </div>
           {quickResult && (
-            <div className="rounded-[10px] bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+            <div className="rounded-r-md bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
               <div className="flex items-center justify-end gap-1 px-2 py-1 border-b border-[var(--aether-border)]/60">
                 <button
                   type="button"
@@ -277,7 +277,7 @@ export const TranslatePopover: React.FC = () => {
           )}
         </form>
 
-        <div className="flex items-start gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted leading-snug">
+        <div className="flex items-start gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted leading-snug">
           <Info className="w-3.5 h-3.5 text-chrome-muted shrink-0 mt-0.5" />
           <span>{t('translate.externalDisclosure')}</span>
         </div>

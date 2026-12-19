@@ -263,7 +263,7 @@ export const ShieldPopover: React.FC = () => {
       closeLabel={t('common.close')}
       icon={
         <div
-          className={`w-8 h-8 rounded-[10px] flex items-center justify-center ${
+          className={`w-8 h-8 rounded-r-md flex items-center justify-center ${
             shield.enabled
               ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
               : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
@@ -293,7 +293,7 @@ export const ShieldPopover: React.FC = () => {
         {/* Brave Shields-Grade Current Site Section */}
         {!isInternal && host && (
           <div
-            className={`rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden transition-opacity ${
+            className={`rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden transition-opacity ${
               siteActive ? '' : 'opacity-80'
             } ${!shield.enabled ? 'opacity-50' : ''}`}
           >
@@ -465,7 +465,7 @@ export const ShieldPopover: React.FC = () => {
               value={formatNumber(shieldStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted">
+          <div className="flex items-center justify-between px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-chrome-muted">
             <span className="truncate">
               {t('shield.paramsStrippedLabel')}{' '}
               <strong className="text-chrome font-mono font-semibold tabular-nums">
@@ -482,7 +482,7 @@ export const ShieldPopover: React.FC = () => {
         </div>
 
         {/* Collapsible Global Protections, Blocked Log & Filter Lists */}
-        <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
+        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden">
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
@@ -575,7 +575,7 @@ export const ShieldPopover: React.FC = () => {
                       <div
                         key={`${ev.timestamp}-${i}`}
                         title={ev.url}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]"
                       >
                         <span className="truncate text-chrome font-mono">
                           {getHostname(ev.url)}
@@ -598,7 +598,7 @@ export const ShieldPopover: React.FC = () => {
               </div>
 
               {/* Filter Lists Summary + Refresh */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]">
                 <span className="text-chrome-secondary truncate font-mono tabular-nums">
                   {filterStatus
                     ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
@@ -627,7 +627,7 @@ const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string |
   label,
   value,
 }) => (
-  <div className="px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center gap-2.5 min-w-0">
+  <div className="px-3 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center gap-2.5 min-w-0">
     <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
       {icon}
     </span>

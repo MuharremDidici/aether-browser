@@ -23,13 +23,14 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/');
-          if (normalized.includes('node_modules/react') || normalized.includes('node_modules/react-dom')) {
+          if (
+            normalized.includes('node_modules/react') ||
+            normalized.includes('node_modules/react-dom') ||
+            normalized.includes('node_modules/scheduler/')
+          ) {
             return 'react-vendor';
           }
-          if (normalized.includes('/lucide-react/')) {
-            return 'icons';
-          }
-          const localeMatch = normalized.match(/i18n\/locales\/(en|tr|de|fr|es)(?:\.ts)?$/);
+          const localeMatch = normalized.match(/i18n\/locales\/(en|tr|de|fr|es|ar|he|fa)(?:\.ts)?$/);
           if (localeMatch) {
             return `i18n-${localeMatch[1]}`;
           }

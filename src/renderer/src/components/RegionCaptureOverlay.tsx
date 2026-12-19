@@ -3,11 +3,11 @@ import { Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ScreenshotClip } from '@shared/types';
 import {
   useApi,
-  useAutofillOverlay,
   useOverlayCore,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
+import { useScreenshotState } from '../store/providers/OverlayProviders';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isInternalUrl } from '../utils/format';
@@ -77,7 +77,7 @@ export const RegionCaptureOverlay: React.FC<{
   const api = useApi();
   const { activeTab, activeTabId } = useTabsCore();
   const { regionCaptureOpen, setRegionCaptureOpen, setActivePopover } = useOverlayCore();
-  const { setLastScreenshot } = useAutofillOverlay();
+  const { setLastScreenshot } = useScreenshotState();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -395,7 +395,7 @@ export const RegionCaptureOverlay: React.FC<{
       data-aether-cutout="true"
       data-cutout-interactive="true"
       onPointerDown={handlePointerDown}
-      className={`fixed inset-0 z-50 cursor-crosshair select-none overflow-hidden outline-none ${
+      className={`fixed inset-0 z-modal cursor-crosshair select-none overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
         hidingForCapture ? 'opacity-0 pointer-events-none' : ''
       }`}
     >

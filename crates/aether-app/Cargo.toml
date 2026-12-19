@@ -7,6 +7,7 @@ license.workspace = true
 [features]
 default = []
 require-release-signing = []
+cef = ["dep:aether-engine-cef"]
 
 [[bin]]
 name = "aether-browser"
@@ -15,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 aether-core = { path = "../aether-core" }
 aether-engine-api = { path = "../aether-engine-api" }
+aether-engine-cef = { path = "../aether-engine-cef", optional = true }
 aether-pilot = { path = "../aether-pilot" }
 aether-platform = { path = "../aether-platform" }
 aether-shell-native = { path = "../aether-shell-native" }
@@ -37,7 +39,11 @@ ed25519-dalek = { version = "3", default-features = false, features = ["fast", "
 ureq = { workspace = true, features = ["tls", "json"] }
 flate2 = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+aether-platform-linux = { path = "../aether-platform-linux" }
+
 [target.'cfg(windows)'.dependencies]
+aether-platform-win = { path = "../aether-platform-win" }
 webview2-com = "0.36"
 windows = { version = "0.60", features = [
   "Foundation",

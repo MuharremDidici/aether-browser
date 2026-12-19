@@ -7,6 +7,7 @@ import {
   resetNativeTransportRefs,
 } from '../src/renderer/src/services/nativeTransport';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
+import { readSourceOrDir } from './sourceReadUtils';
 
 const BROWSER_RUST_DIR = path.resolve(__dirname, '../crates/aether-app/src/browser');
 
@@ -143,7 +144,14 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
     const invokeSet = new Set<string>(Object.values(IPC_INVOKE));
     const rustFiles = listRustFiles(BROWSER_RUST_DIR).filter((f) => {
       const base = path.basename(f);
-      return base.startsWith('ipc_') || base === 'layout_chrome.rs';
+      const rel = path.relative(BROWSER_RUST_DIR, f).replace(/\\/g, '/');
+      if (base === 'tests.rs' || rel.includes('/tests/')) return false;
+      return (
+        base.startsWith('ipc_') ||
+        rel.startsWith('ipc_') ||
+        base === 'layout_chrome.rs' ||
+        rel.startsWith('layout_chrome/')
+      );
     });
 
     const unmapped: Array<{ file: string; channel: string }> = [];
@@ -193,8 +201,8 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
     expect(eventValues).not.toContain('event:overlay-backdrop');
     expect(eventValues).not.toContain('event:page-context-menu');
 
-    // Every IPC_EVENTS constant must be subscribed in nativeTransport.ts
-    const nativeTransportSrc = fs.readFileSync(NATIVE_TRANSPORT_PATH, 'utf8');
+    // Every IPC_EVENTS constant must be subscribed in nativeTransport.ts (or split nativeTransport/*)
+    const nativeTransportSrc = readSourceOrDir(NATIVE_TRANSPORT_PATH);
     const missingTransportSubs = eventKeys.filter(
       (k) => !nativeTransportSrc.includes(`IPC_EVENTS.${k}`)
     );
@@ -245,7 +253,7 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
   });
 
   it('ensures every IPC_INVOKE key is wired in nativeTransport and previewFallback exposes full AetherAPI method parity', () => {
-    const nativeTransportSrc = fs.readFileSync(NATIVE_TRANSPORT_PATH, 'utf8');
+    const nativeTransportSrc = readSourceOrDir(NATIVE_TRANSPORT_PATH);
     const invokeKeys = Object.keys(IPC_INVOKE) as Array<keyof typeof IPC_INVOKE>;
     const unwiredKeys = invokeKeys.filter(
       (key) =>

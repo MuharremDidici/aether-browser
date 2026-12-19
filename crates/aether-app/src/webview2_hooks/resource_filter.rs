@@ -551,13 +551,11 @@ mod imp {
                 if !shield_enabled && !heavy_media_enabled {
                     return Ok(());
                 }
-                if is_fast_bypass_uri(&uri) {
+                let is_http = uri.starts_with("http://");
+                if !is_http && !uri.starts_with("https://") {
                     return Ok(());
                 }
-
-                let is_http = uri.starts_with("http://");
-                let is_http_or_https = is_http || uri.starts_with("https://");
-                if !is_http_or_https {
+                if is_fast_bypass_uri(&uri) {
                     return Ok(());
                 }
 
@@ -668,10 +666,10 @@ mod imp {
                     false
                 };
 
-                let source_url = if is_main_frame {
-                    uri.clone()
+                let source_url: std::borrow::Cow<'_, str> = if is_main_frame {
+                    std::borrow::Cow::Borrowed(uri.as_str())
                 } else if !nav_top.is_empty() {
-                    nav_top
+                    std::borrow::Cow::Owned(nav_top)
                 } else {
                     if !source_loaded {
                         source_cache = sender
@@ -683,7 +681,7 @@ mod imp {
                             .unwrap_or_default();
                     }
                     if !source_cache.is_empty() && source_cache != "about:blank" {
-                        source_cache
+                        std::borrow::Cow::Owned(source_cache)
                     } else {
                         if !referer_loaded {
                             let hdrs = req_headers_cache
@@ -698,7 +696,7 @@ mod imp {
                                 })
                                 .filter(|s| !s.is_empty());
                         }
-                        referer_cache.unwrap_or_default()
+                        std::borrow::Cow::Owned(referer_cache.unwrap_or_default())
                     }
                 };
 

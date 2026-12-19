@@ -478,6 +478,14 @@ impl BrowserEngine {
 
     pub fn set_chrome_webview(&mut self, wv: Rc<webview2_hooks::AetherWebView>) {
         self.chrome.chrome_webview = Some(wv);
+        layout_chrome::reset_chrome_layout_cache(self.window_id);
+    }
+
+    #[cfg(feature = "cef")]
+    #[allow(dead_code)]
+    pub fn is_cef_backend_available(&self) -> bool {
+        aether_engine_cef::DEFAULT_UPDATE_CHECK_INTERVAL_SECS > 0
+            && !aether_engine_cef::is_valid_chromium_id("")
     }
 
     pub fn is_coalesced_dirty(&self) -> bool {

@@ -108,10 +108,10 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   if (onSelect && !compact) {
     return (
       <div
-        className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-[12px] transition-[background-color,box-shadow] shadow-[var(--aether-shadow-rest)] ${
+        className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg transition-[background-color,box-shadow] shadow-[var(--aether-shadow-rest)] ${
           selected
-            ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-2 ring-[var(--aether-tonal-indigo)]'
-            : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+            ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
+            : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
         }`}
       >
         <button
@@ -122,7 +122,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
         >
           <div
             aria-hidden="true"
-            className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[11px] font-semibold tracking-tight shrink-0"
+            className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold tracking-tight shrink-0"
             style={{
               backgroundColor: `${avatarColor}18`,
               color: avatarColor,
@@ -178,7 +178,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
     <>
       <div
         aria-hidden="true"
-        className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[11px] font-semibold shrink-0 mt-0.5"
+        className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold shrink-0 mt-0.5"
         style={{
           backgroundColor: `${avatarColor}18`,
           color: avatarColor,
@@ -213,7 +213,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
 
   return (
     <div
-      className={`p-3.5 rounded-[16px] bg-[var(--aether-tonal-surface-low)] space-y-2.5 transition-[background-color,box-shadow] ${
+      className={`p-3.5 rounded-r-xl bg-[var(--aether-tonal-surface-low)] space-y-2.5 transition-[background-color,box-shadow] ${
         selected ? 'ring-2 ring-[var(--aether-tonal-indigo)]' : ''
       }`}
     >
@@ -224,7 +224,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               type="button"
               tabIndex={0}
               onClick={() => onSelect(entry.id)}
-              className="w-full min-w-0 flex items-start gap-3 text-left cursor-pointer rounded-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full min-w-0 flex items-start gap-3 text-left cursor-pointer rounded-r-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {entrySummary}
             </button>
@@ -232,7 +232,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             <div className="min-w-0 flex-1 flex items-start gap-3">{entrySummary}</div>
           )}
           {revealedPassword && (
-            <div className="mt-2 ml-11 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-[var(--aether-tonal-teal)] select-text break-all max-w-full">
+            <div className="mt-2 ml-11 px-3 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-[var(--aether-tonal-teal)] select-text break-all max-w-full">
               {revealedPassword}
             </div>
           )}
@@ -247,10 +247,10 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('user');
               });
             }}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] text-[11px] font-medium transition-colors shadow-[var(--aether-shadow-rest)] ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md text-[11px] font-medium transition-colors shadow-[var(--aether-shadow-rest)] ${
               copiedField === 'user'
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
+                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
             }`}
           >
             {copiedField === 'user' && <Check className="w-3 h-3" />}
@@ -264,7 +264,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('pass');
               });
             }}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] text-[11px] font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md text-[11px] font-semibold transition-colors ${
               copiedField === 'pass'
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                 : 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95'
@@ -282,7 +282,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             aria-label={`${t('common.edit')} ${entry.title}`}
             title={t('common.edit')}
             onClick={() => onEdit(entry.id)}
-            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+            className="p-1.5 rounded-r-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
           >
             <Edit2 className="w-3.5 h-3.5" />
           </button>
@@ -292,7 +292,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             aria-pressed={Boolean(revealedPassword)}
             title={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
             onClick={() => onToggleReveal(entry.id)}
-            className="p-1.5 rounded-[10px] hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
+            className="p-1.5 rounded-r-md hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome"
           >
             {revealedPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           </button>
@@ -301,14 +301,14 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => void onConfirmDelete(entry.id)}
-                className="px-2 py-1 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
+                className="px-2 py-1 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
               >
                 {t('vault.confirmDelete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="px-2 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px]"
+                className="px-2 py-1 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px]"
               >
                 {t('common.cancel')}
               </button>
@@ -319,7 +319,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={() => onRequestDelete(entry.id)}
-              className="p-1.5 rounded-[10px] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+              className="p-1.5 rounded-r-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -329,7 +329,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
 
       {/* Live 6-digit TOTP 2FA bar with circular countdown ring */}
       {entry.hasTotp && totp && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <TotpCountdownRing
               remainingSecs={effectiveTotpRemaining}
@@ -353,7 +353,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
                 if (ok !== false) flashCopied('totp');
               });
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold shrink-0"
           >
             {copiedField === 'totp' ? (
               <Check className="w-3 h-3" />

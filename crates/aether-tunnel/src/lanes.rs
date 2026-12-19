@@ -3,6 +3,9 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
+#[cfg(not(feature = "tor"))]
+use crate::tor::IsolationToken;
+#[cfg(feature = "tor")]
 use arti_client::IsolationToken;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;

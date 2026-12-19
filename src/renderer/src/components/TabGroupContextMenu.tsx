@@ -107,7 +107,7 @@ export const TabGroupContextMenu: React.FC<{
   return (
     <FloatingLayerPortal>
       <div
-        className="fixed inset-0 z-50"
+        className="fixed inset-0 z-popover"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -144,7 +144,7 @@ export const TabGroupContextMenu: React.FC<{
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] text-chrome focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             />
             <button
               type="submit"

@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { GlanceState, ReaderModeContent, ScreenshotResult } from '@shared/types';
 import type {
@@ -27,6 +27,27 @@ import type {
   OverlayInternalDispatch,
   TabContextMenuState,
 } from '../types';
+
+export interface ScreenshotStateContextValue {
+  lastScreenshot: ScreenshotResult | null;
+  setLastScreenshot: (result: ScreenshotResult | null) => void;
+}
+
+export const ScreenshotStateContext = createContext<ScreenshotStateContextValue | null>(null);
+
+/** Reads isolated screenshot state, falling back to AutofillOverlayContext for legacy unit-test wrappers. */
+export function useScreenshotState(): ScreenshotStateContextValue {
+  const screenshotCtx = useContext(ScreenshotStateContext);
+  const autofillCtx = useContext(AutofillOverlayContext);
+  if (screenshotCtx) return screenshotCtx;
+  if (autofillCtx) {
+    return {
+      lastScreenshot: autofillCtx.lastScreenshot,
+      setLastScreenshot: autofillCtx.setLastScreenshot,
+    };
+  }
+  throw new Error('useScreenshotState must be used inside BrowserProvider');
+}
 
 export const OmniboxOverlayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [omniboxDropdownOpen, setOmniboxDropdownOpen] = useState(false);
@@ -368,24 +389,35 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     [cutoutCacheVersion, invalidateCutouts]
   );
 
+  const screenshotValue = useMemo<ScreenshotStateContextValue>(
+    () => ({
+      lastScreenshot,
+      setLastScreenshot,
+    }),
+    [lastScreenshot]
+  );
+
+  // Keep screenshot state isolated so captures never re-render AutofillToastWatcher or password consumers.
   const autofillValue = useMemo<AutofillOverlayContextValue>(
     () => ({
       autofillState,
       setAutofillState,
       passwordPrompt,
       setPasswordPrompt,
-      lastScreenshot,
+      lastScreenshot: null,
       setLastScreenshot,
     }),
-    [autofillState, passwordPrompt, lastScreenshot]
+    [autofillState, passwordPrompt]
   );
 
   return (
     <OverlayDispatchContext.Provider value={dispatch}>
       <CutoutVersionContext.Provider value={cutoutValue}>
-        <AutofillOverlayContext.Provider value={autofillValue}>
-          <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
-        </AutofillOverlayContext.Provider>
+        <ScreenshotStateContext.Provider value={screenshotValue}>
+          <AutofillOverlayContext.Provider value={autofillValue}>
+            <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
+          </AutofillOverlayContext.Provider>
+        </ScreenshotStateContext.Provider>
       </CutoutVersionContext.Provider>
     </OverlayDispatchContext.Provider>
   );

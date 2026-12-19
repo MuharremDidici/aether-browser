@@ -80,6 +80,14 @@ impl PlatformResourceGovernor for WinResourceGovernor {
 }
 
 #[cfg(windows)]
+pub use win_gov::{
+    set_process_eco_qos, trim_process_working_set_with_delta, ProcessPowerThrottlingState,
+    BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_INFORMATION_CLASS_POWER_THROTTLING,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_SET_INFORMATION,
+};
+
+#[cfg(windows)]
 mod win_gov {
     use super::classify_win_memory_pressure;
     use aether_platform::{MemoryPressure, PlatformError, ProcessQosTier};
@@ -88,26 +96,41 @@ mod win_gov {
 
     const PROCESS_TERMINATE: u32 = 0x0001;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
-    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
-    const PROCESS_INFORMATION_CLASS_POWER_THROTTLING: u32 = 4;
-    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
-    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x0000_0001;
+    pub const PROCESS_INFORMATION_CLASS_POWER_THROTTLING: u32 = 4;
+    pub const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    pub const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x0000_0001;
 
     const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
-    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-    const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+    pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    pub const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
     const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
 
     #[repr(C)]
-    struct ProcessPowerThrottlingState {
-        version: u32,
-        control_mask: u32,
-        state_mask: u32,
+    pub struct ProcessPowerThrottlingState {
+        pub version: u32,
+        pub control_mask: u32,
+        pub state_mask: u32,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        PageFaultCount: u32,
+        PeakWorkingSetSize: usize,
+        WorkingSetSize: usize,
+        QuotaPeakPagedPoolUsage: usize,
+        QuotaPagedPoolUsage: usize,
+        QuotaPeakNonPagedPoolUsage: usize,
+        QuotaNonPagedPoolUsage: usize,
+        PagefileUsage: usize,
+        PeakPagefileUsage: usize,
     }
 
     #[repr(C)]
@@ -175,6 +198,7 @@ mod win_gov {
             max_working_set: usize,
             flags: u32,
         ) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut c_void, cb: u32) -> i32;
         fn CreateJobObjectW(job_attributes: *const c_void, name: *const u16) -> *mut c_void;
         fn SetInformationJobObject(
             job: *mut c_void,
@@ -190,6 +214,7 @@ mod win_gov {
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null Win32 handle closed exactly once on drop.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -206,6 +231,7 @@ mod win_gov {
     impl Drop for SendJobHandle {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null Win32 Job Object handle closed once on drop.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -214,9 +240,76 @@ mod win_gov {
         }
     }
 
+    /// Reads `WorkingSetSize` in bytes for an open process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+    ///
+    /// # Safety
+    /// `proc_h` must be a valid open process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
+    unsafe fn read_working_set_bytes(proc_h: *mut c_void) -> Option<usize> {
+        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        if K32GetProcessMemoryInfo(
+            proc_h,
+            std::ptr::from_mut(&mut pmc).cast::<c_void>(),
+            pmc.cb,
+        ) != 0
+        {
+            Some(pmc.WorkingSetSize)
+        } else {
+            None
+        }
+    }
+
+    /// Enables or disables Windows EcoQoS (`ProcessPowerThrottling` ExecutionSpeed)
+    /// and `BELOW_NORMAL_PRIORITY_CLASS` (vs `NORMAL_PRIORITY_CLASS`) on a process PID.
+    pub fn set_process_eco_qos(pid: u32, enable_eco: bool) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        let tier = if enable_eco {
+            ProcessQosTier::Eco
+        } else {
+            ProcessQosTier::Normal
+        };
+        set_process_qos(pid, tier).is_ok()
+    }
+
+    /// Trims unused working-set RAM pages for `pid` and returns `Some(freed_bytes)` on success.
+    pub fn trim_process_working_set_with_delta(pid: u32) -> Option<u64> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: Requests bounded quota + query rights for `pid`; non-null handles are owned by `HandleGuard`.
+        let proc_h = unsafe {
+            OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if proc_h.is_null() {
+            return None;
+        }
+        let _guard = HandleGuard(proc_h);
+        // SAFETY: `proc_h` is a live process handle opened with `PROCESS_QUERY_LIMITED_INFORMATION`.
+        let before = unsafe { read_working_set_bytes(proc_h) };
+        // SAFETY: `proc_h` is a live process handle opened with `PROCESS_SET_QUOTA`; `usize::MAX` requests trim.
+        if unsafe { SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) } == 0 {
+            return None;
+        }
+        // SAFETY: `proc_h` remains open and valid for reading the post-trim working set.
+        let after = unsafe { read_working_set_bytes(proc_h) };
+        let freed = match (before, after) {
+            (Some(b), Some(a)) => b.saturating_sub(a) as u64,
+            _ => 0,
+        };
+        Some(freed)
+    }
+
     pub fn set_process_qos(pid: u32, tier: ProcessQosTier) -> Result<(), PlatformError> {
+        // SAFETY: Requests `PROCESS_SET_INFORMATION` for `pid`; non-null handle is closed by `HandleGuard`.
         let proc_h = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
         if proc_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `OpenProcess` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::PermissionDenied(format!(
                 "OpenProcess({pid}) failed with Win32 error {err}"
@@ -234,6 +327,7 @@ mod win_gov {
                 0
             },
         };
+        // SAFETY: `proc_h` is valid and `state` is a live `#[repr(C)]` struct matching the passed byte size.
         let qos_ok = unsafe {
             SetProcessInformation(
                 proc_h,
@@ -243,6 +337,7 @@ mod win_gov {
             ) != 0
         };
         if !qos_ok {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `SetProcessInformation` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "SetProcessInformation(ProcessPowerThrottling) failed with error {err}"
@@ -255,7 +350,9 @@ mod win_gov {
             ProcessQosTier::Eco => BELOW_NORMAL_PRIORITY_CLASS,
             ProcessQosTier::Suspended => IDLE_PRIORITY_CLASS,
         };
+        // SAFETY: `proc_h` is valid and `prio_class` is a documented Win32 priority class constant.
         if unsafe { SetPriorityClass(proc_h, prio_class) } == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `SetPriorityClass` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "SetPriorityClass failed with error {err}"
@@ -265,6 +362,7 @@ mod win_gov {
     }
 
     pub fn trim_working_set(pid: u32) -> Result<(), PlatformError> {
+        // SAFETY: Requests quota + query rights for `pid`; non-null handle is closed by `HandleGuard`.
         let proc_h = unsafe {
             OpenProcess(
                 PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
@@ -273,6 +371,7 @@ mod win_gov {
             )
         };
         if proc_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `OpenProcess` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::PermissionDenied(format!(
                 "OpenProcess({pid}) failed with Win32 error {err}"
@@ -280,8 +379,10 @@ mod win_gov {
         }
         let _guard = HandleGuard(proc_h);
 
+        // SAFETY: `proc_h` is valid with `PROCESS_SET_QUOTA`; `usize::MAX` triggers working-set trim.
         let ok = unsafe { SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) != 0 };
         if !ok {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `SetProcessWorkingSetSizeEx` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "SetProcessWorkingSetSizeEx failed with error {err}"
@@ -296,8 +397,10 @@ mod win_gov {
             PlatformError::InvalidInput("memory limit exceeds platform pointer size".to_string())
         })?;
 
+        // SAFETY: Creates an unnamed Win32 Job Object owned exclusively by `SendJobHandle`.
         let job_h = unsafe { CreateJobObjectW(null(), null()) };
         if job_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `CreateJobObjectW` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "CreateJobObjectW failed with error {err}"
@@ -305,10 +408,12 @@ mod win_gov {
         }
         let job_guard = SendJobHandle(job_h);
 
+        // SAFETY: `JobObjectExtendedLimitInformation` is a plain-old-data `#[repr(C)]` struct where zero is valid.
         let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
         info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
         info.process_memory_limit = limit_bytes;
 
+        // SAFETY: `job_guard.0` is a valid Job Object handle and `info` matches the supplied byte length.
         let ok = unsafe {
             SetInformationJobObject(
                 job_guard.0,
@@ -318,14 +423,17 @@ mod win_gov {
             ) != 0
         };
         if !ok {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `SetInformationJobObject` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "SetInformationJobObject failed with error {err}"
             )));
         }
 
+        // SAFETY: Requests quota + terminate rights for `pid`; non-null handle is closed by `HandleGuard`.
         let proc_h = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
         if proc_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `OpenProcess` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::PermissionDenied(format!(
                 "OpenProcess({pid}) failed with error {err}"
@@ -333,7 +441,9 @@ mod win_gov {
         }
         let _proc_guard = HandleGuard(proc_h);
 
+        // SAFETY: Both `job_guard.0` and `proc_h` are valid live kernel handles.
         if unsafe { AssignProcessToJobObject(job_guard.0, proc_h) } == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `AssignProcessToJobObject` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "AssignProcessToJobObject failed with error {err}"
@@ -343,9 +453,12 @@ mod win_gov {
     }
 
     pub fn memory_pressure() -> Result<MemoryPressure, PlatformError> {
+        // SAFETY: `MemoryStatusEx` is a plain-old-data `#[repr(C)]` struct where zero is valid.
         let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
         status.dwLength = std::mem::size_of::<MemoryStatusEx>() as u32;
+        // SAFETY: `status` is stack-allocated with `dwLength` initialized to its exact struct size.
         if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `GlobalMemoryStatusEx` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "GlobalMemoryStatusEx failed with error {err}"

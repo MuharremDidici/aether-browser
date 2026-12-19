@@ -11,6 +11,7 @@ import { detectBrowserLanguage } from '@shared/constants';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATE_TARGET_LANGUAGES,
+  isRtlLocaleCode,
   type LanguageCode,
   type LanguageOption,
 } from './types';
@@ -33,6 +34,7 @@ export {
   SUPPORTED_LANGUAGES,
   TRANSLATE_TARGET_LANGUAGES,
   getCachedLocale,
+  isRtlLocaleCode,
   loadLocale,
   normalizeLang,
   resetLocaleCache,
@@ -112,10 +114,11 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [hasLoadedSettings, settingsLang, settingsDispatch]);
 
-  // Keep <html lang="..."> synchronized with the active locale
+  // Keep <html lang="..." dir="..."> synchronized with the active locale
   useEffect(() => {
     if (typeof document !== 'undefined' && document.documentElement) {
       document.documentElement.lang = lang;
+      document.documentElement.dir = isRtlLocaleCode(lang) ? 'rtl' : 'ltr';
     }
   }, [lang]);
 

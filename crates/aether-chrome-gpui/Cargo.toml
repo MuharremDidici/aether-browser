@@ -1,8 +1,8 @@
 [package]
 name = "aether-chrome-gpui"
-version.workspace = true
+version = "4.1.0"
 edition = "2024"
-license.workspace = true
+license = "MIT"
 description = "Native GPUI outer browser chrome (DX11/DirectWrite on Windows), declarative mod.json + OKLCH Studio theme engine, Spaces v2, 0px compact mode, and WebViewHostSlot docking."
 
 [lib]
@@ -20,5 +20,5 @@ aether-core = { path = "../aether-core" }
 aether-shell-native = { path = "../aether-shell-native" }
 aether-engine-api = { path = "../aether-engine-api" }
 aether-pilot = { path = "../aether-pilot" }
-serde.workspace = true
-serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

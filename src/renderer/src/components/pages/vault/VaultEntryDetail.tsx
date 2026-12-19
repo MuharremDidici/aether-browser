@@ -38,7 +38,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
   const { t } = useI18n();
 
   return (
-    <div className="rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-5">
+    <div className="rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-5">
       <div className="flex items-start justify-between gap-3 pb-4 border-b border-[var(--aether-border)]">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
@@ -60,7 +60,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
           <button
             type="button"
             onClick={() => onEdit(entry.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)]"
           >
             <Edit2 className="w-3.5 h-3.5" />
             {t('common.edit')}
@@ -72,14 +72,14 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 onClick={async () => {
                   await onConfirmDelete(entry.id);
                 }}
-                className="px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold"
+                className="px-2.5 py-1.5 rounded-r-md bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold"
               >
                 {t('vault.confirmDelete')}
               </button>
               <button
                 type="button"
                 onClick={onCancelDelete}
-                className="px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px]"
+                className="px-2.5 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px]"
               >
                 {t('common.cancel')}
               </button>
@@ -90,7 +90,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={() => onRequestDelete(entry.id)}
-              className="p-2 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+              className="p-2 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -101,7 +101,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
       {/* Credential Fields */}
       <div className="space-y-3">
         {/* Username */}
-        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
+        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('vault.username')}
@@ -116,7 +116,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               const ok = await onCopyUsername(entry.username);
               if (ok) onFlashDetailCopy('user');
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11.5px] font-medium shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome text-[11.5px] font-medium shrink-0"
           >
             {detailCopied === 'user' ? (
               <Check className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
@@ -128,7 +128,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
         </div>
 
         {/* Password */}
-        <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
+        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('vault.password')}
@@ -148,7 +148,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
               aria-pressed={Boolean(revealedPassword)}
               aria-label={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
               title={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
-              className="p-2 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome"
+              className="p-2 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome"
             >
               {revealedPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             </button>
@@ -158,7 +158,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
                 const ok = await onCopyPassword(entry.id);
                 if (ok) onFlashDetailCopy('pass');
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold"
             >
               {detailCopied === 'pass' ? (
                 <Check className="w-3.5 h-3.5" />
@@ -175,7 +175,7 @@ export const VaultEntryDetail: React.FC<VaultEntryDetailProps> = ({
 
         {/* Notes */}
         {entry.notes && (
-          <div className="rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1">
+          <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5 space-y-1">
             <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
               <FileText className="w-3 h-3" />
               {t('notes.title')}

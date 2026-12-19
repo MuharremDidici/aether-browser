@@ -658,6 +658,8 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
       };
     }, [api, setCommandPaletteOpen]);
 
+    const overridesRef = useRef(settings.shortcutOverrides);
+    overridesRef.current = settings.shortcutOverrides;
     const comboToActionMap = useMemo(() => {
       const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);
       const map = new Map<string, ShortcutActionId>();
@@ -716,8 +718,13 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
         if (isAltGraph) {
           return;
         }
-        if (isEditableTarget && !ctrl && !e.altKey && !isFunctionKey) {
-          return;
+        if (isEditableTarget && !isFunctionKey) {
+          const editableAllowed =
+            (ctrl && !e.altKey && (key === 'l' || key === 'k' || key === 't' || key === 'w' || key === 'n' || key === 'f' || key === 'r' || key === ',' || key === 'tab')) ||
+            (e.altKey && !ctrl && (key === 'left' || key === 'right' || key === 'home' || key === 'd'));
+          if (!editableAllowed) {
+            return;
+          }
         }
 
         const combo = eventToKeyCombo(e);
@@ -730,7 +737,13 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
           }
         }
 
-        // Secondary fixed/alias shortcuts that do not conflict with custom overrides
+        const hasOverride = (actionId: ShortcutActionId): boolean =>
+          Boolean(
+            overridesRef.current &&
+              Object.prototype.hasOwnProperty.call(overridesRef.current, actionId)
+          );
+
+        // Secondary fixed/alias shortcuts that yield to explicit user shortcutOverrides
         if (e.key === 'F3') {
           e.preventDefault();
           dispatch(e.shiftKey ? 'tools.findPrev' : 'tools.findNext');
@@ -746,25 +759,28 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
           dispatch('nav.focusOmnibox');
           return;
         }
-        if (e.altKey && !ctrl && key === 'd') {
+        if (e.altKey && !ctrl && key === 'd' && !hasOverride('nav.focusOmnibox')) {
           e.preventDefault();
           dispatch('nav.focusOmnibox');
           return;
         }
         if (e.altKey && !ctrl && !e.shiftKey && /^[1-4]$/.test(e.key)) {
-          e.preventDefault();
-          dispatch(`workspace.select-${e.key}`);
-          return;
+          const wsAction = `workspace.select-${e.key}` as ShortcutActionId;
+          if (!hasOverride(wsAction)) {
+            e.preventDefault();
+            dispatch(wsAction);
+            return;
+          }
         }
         if (!ctrl) return;
 
         if (e.key === 'F4') {
           e.preventDefault();
           dispatch('tab.close');
-        } else if (key === 'p' && e.shiftKey) {
+        } else if (key === 'p' && e.shiftKey && !hasOverride('view.commandPalette')) {
           e.preventDefault();
           dispatch('view.commandPalette');
-        } else if (key === 'i' && e.shiftKey) {
+        } else if (key === 'i' && e.shiftKey && !hasOverride('tools.devTools')) {
           e.preventDefault();
           dispatch('tools.devTools');
         } else if (e.key === 'PageUp') {
@@ -777,8 +793,11 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
           e.preventDefault();
           dispatch('view.zoomIn');
         } else if (/^[1-9]$/.test(e.key)) {
-          e.preventDefault();
-          dispatch(`tab.select-${e.key}`);
+          const tabAction = `tab.select-${e.key}` as ShortcutActionId;
+          if (!hasOverride(tabAction)) {
+            e.preventDefault();
+            dispatch(tabAction);
+          }
         }
       };
 

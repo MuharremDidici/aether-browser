@@ -53,13 +53,13 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
 
     return (
       <div
-        className={`p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
+        className={`p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-3 transition-opacity ${
           ext.enabled ? '' : 'opacity-80'
         }`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div className="w-10 h-10 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-10 h-10 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0 overflow-hidden">
               {hasSafeIcon ? (
                 <img
                   src={ext.iconUrl}
@@ -74,7 +74,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-[13.5px] font-semibold text-chrome truncate">{ext.name}</h3>
-                <span className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-chrome-secondary">
+                <span className="aether-badge bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-chrome-secondary">
                   {t('extensions.version', { version: ext.version })}
                 </span>
                 <span className="aether-badge bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono">
@@ -84,7 +84,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
                   <span
                     data-testid={`ext-chromium-id-${ext.id}`}
                     title={resolvedChromiumId}
-                    className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-secondary font-mono text-[10.5px]"
+                    className="aether-badge bg-[var(--aether-tonal-surface)] text-chrome-secondary font-mono text-[11px]"
                   >
                     ID: {resolvedChromiumId}
                   </span>
@@ -120,10 +120,10 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               aria-label={`Pin to Toolbar: ${ext.name}`}
               title={pinned ? 'Unpin from Toolbar' : 'Pin to Toolbar'}
               onClick={() => onPin(ext.id, !pinned)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] text-[11.5px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-lg text-[11.5px] font-medium transition-colors ${
                 pinned
                   ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                  : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
               }`}
             >
               {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
@@ -139,7 +139,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
               aria-label={`${t('extensions.remove')} ${ext.name}`}
               title={t('extensions.remove')}
               onClick={() => onRemove(ext.id)}
-              className="aether-btn-danger px-2.5 py-1.5 rounded-[12px] text-[11.5px]"
+              className="aether-btn-danger px-2.5 py-1.5 rounded-r-lg text-[11.5px]"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{t('extensions.remove')}</span>
@@ -155,7 +155,7 @@ const ExtensionCard: React.FC<ExtensionCardProps> = React.memo(
             ext.permissions.map((perm) => (
               <span
                 key={perm}
-                className="aether-badge bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[11px]"
+                className="aether-badge bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome-secondary font-mono text-[11px]"
               >
                 {perm}
               </span>
@@ -311,7 +311,7 @@ export const ExtensionsPage: React.FC = () => {
         {/* Page Header */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-[14px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
               <Puzzle className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -331,7 +331,7 @@ export const ExtensionsPage: React.FC = () => {
                 setInstallMode((prev) => (prev === 'unpacked' ? null : 'unpacked'));
                 setInstallPath('');
               }}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] text-[12px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg text-[12px] font-medium transition-colors ${
                 installMode === 'unpacked'
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold'
                   : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface)] text-chrome'
@@ -346,7 +346,7 @@ export const ExtensionsPage: React.FC = () => {
                 setInstallMode((prev) => (prev === 'archive' ? null : 'archive'));
                 setInstallPath('');
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[12px] font-semibold transition-opacity"
             >
               <Archive className="w-3.5 h-3.5" />
               <span>{t('extensions.installArchive')}</span>
@@ -358,7 +358,7 @@ export const ExtensionsPage: React.FC = () => {
         {installMode !== null && (
           <form
             onSubmit={(e) => void handleInstallSubmit(e)}
-            className="p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] space-y-3"
+            className="p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
@@ -398,13 +398,13 @@ export const ExtensionsPage: React.FC = () => {
                     ? 'C:\\Extensions\\my-mv3-extension'
                     : 'C:\\Downloads\\extension.zip'
                 }
-                className="flex-1 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+                className="flex-1 px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent focus:border-accent shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 placeholder:text-chrome-muted"
               />
               <button
                 type="button"
                 disabled={installing}
                 onClick={() => void handleBrowse()}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome shrink-0 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium text-chrome shrink-0 disabled:opacity-50"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-chrome-muted" />
                 <span>{t('settings.browseFolder')}</span>
@@ -412,7 +412,7 @@ export const ExtensionsPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={installing || !installPath.trim()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0 disabled:opacity-45"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 shrink-0 disabled:opacity-45"
               >
                 <span>{t('common.add')}</span>
               </button>
@@ -421,7 +421,7 @@ export const ExtensionsPage: React.FC = () => {
         )}
 
         {/* Search Filter */}
-        <div className="flex items-center gap-2 h-10 px-3.5 rounded-[12px] bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
+        <div className="flex items-center gap-2 h-10 px-3.5 rounded-r-lg bg-[var(--aether-tonal-surface-low)] border border-transparent focus-within:bg-tonal-tile focus-within:border-accent focus-within:shadow-[var(--aether-shadow-rest)]">
           <Search className="w-4 h-4 text-chrome-muted shrink-0" />
           <input
             type="search"
@@ -434,7 +434,7 @@ export const ExtensionsPage: React.FC = () => {
         </div>
 
         {/* Global Toggle */}
-        <div className="p-5 rounded-[18px] bg-[var(--aether-tonal-surface-low)] flex items-center justify-between gap-4">
+        <div className="p-5 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] flex items-center justify-between gap-4">
           <div className="flex items-start gap-2.5 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
             <div className="min-w-0">
@@ -459,8 +459,8 @@ export const ExtensionsPage: React.FC = () => {
             <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-tonal-indigo)] border-t-transparent animate-spin" />
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-8 rounded-[18px] bg-[var(--aether-tonal-surface-low)] text-center space-y-2.5">
-            <div className="w-11 h-11 rounded-[14px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center mx-auto">
+          <div className="p-8 rounded-r-2xl bg-[var(--aether-tonal-surface-low)] text-center space-y-2.5">
+            <div className="w-11 h-11 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center mx-auto">
               <Puzzle className="w-5 h-5" />
             </div>
             <div className="text-[13.5px] font-semibold text-chrome">{t('extensions.empty')}</div>
@@ -486,7 +486,7 @@ export const ExtensionsPage: React.FC = () => {
         {/* Honest WebView2 Capability & Chrome Web Store Notice */}
         <div
           data-testid="extensions-webview2-notice"
-          className="p-4 rounded-[16px] bg-[var(--aether-tonal-surface-low)] flex items-start gap-2.5 text-[11.5px] text-chrome-secondary"
+          className="p-4 rounded-r-xl bg-[var(--aether-tonal-surface-low)] flex items-start gap-2.5 text-[11.5px] text-chrome-secondary"
         >
           <Info className="w-4 h-4 text-[var(--aether-tonal-teal)] mt-0.5 shrink-0" />
           <div className="space-y-0.5">

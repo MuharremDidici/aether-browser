@@ -10,15 +10,9 @@ import {
   Leaf,
   MoreHorizontal,
   PanelRight,
-  Pin,
-  PinOff,
-  Power,
-  Puzzle,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { InstalledExtension } from '@shared/types';
 import {
-  ExtensionsContext,
   ProfilesContext,
   useApi,
   useOverlayCore,
@@ -28,176 +22,32 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import { isSafeChromeImageSrc } from '../utils/format';
 import { isSplitViewShowingForTab } from '../utils/splitView';
 import { getContrastTextColor, shouldReduceMotionForEco } from '../utils/theme';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
+import { ControlCenterPill } from './chrome/ControlCenterPill';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
   DownloadsBadgeButton,
   FocusTimerPill,
-  getControlCenterDotClass,
   NavButton,
   OverflowItem,
   renderProfileAvatar,
+  ToolbarExtensionStrip,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { WindowControls } from './chrome/WindowControls';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
+
+export { ToolbarExtensionStrip };
 
 const LazyProfileSwitcherPopover = lazy(() =>
   import('./popovers/ProfileSwitcherPopover').then((m) => ({
     default: m.ProfileSwitcherPopover,
   }))
 );
-
-const PinnedExtensionActionButton: React.FC<{
-  ext: InstalledExtension;
-  isPrivateMode: boolean;
-  onToggle: (id: string, enabled: boolean) => Promise<boolean>;
-  onUnpin: (id: string) => Promise<void>;
-  onManage: () => void;
-}> = ({ ext, isPrivateMode, onToggle, onUnpin, onManage }) => {
-  const { t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [ext.iconUrl]);
-
-  const showImg = isSafeChromeImageSrc(ext.iconUrl) && !imgFailed;
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        aria-label={ext.name}
-        aria-expanded={menuOpen}
-        title={`${ext.name} · ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
-        onClick={() => setMenuOpen((v) => !v)}
-        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-lg shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
-          menuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
-        } ${!ext.enabled || isPrivateMode ? 'opacity-50' : ''}`}
-      >
-        {showImg ? (
-          <img
-            src={ext.iconUrl}
-            alt=""
-            className="w-4 h-4 rounded-sm object-contain"
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <Puzzle className="w-3.5 h-3.5" />
-        )}
-        <span
-          aria-hidden="true"
-          className={`absolute bottom-1 right-1 w-1.5 h-1.5 rounded-full ${
-            ext.enabled && !isPrivateMode
-              ? 'bg-[var(--aether-success-fg)]'
-              : 'bg-chrome-muted/60'
-          }`}
-        />
-      </button>
-      <AnchoredPopover
-        isOpen={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        anchorRef={btnRef}
-        align="end"
-        widthClassName="w-56 max-w-[calc(100vw-16px)]"
-        ariaLabel={ext.name}
-      >
-        <div className="p-2 space-y-1.5 text-[12px] text-chrome">
-          <div className="flex items-center justify-between gap-2 px-1.5 py-1 border-b border-chrome">
-            <span className="font-semibold truncate">{ext.name}</span>
-            <span className="text-[10px] font-mono text-chrome-muted shrink-0">
-              {t('extensions.version', { version: ext.version })}
-            </span>
-          </div>
-          {isPrivateMode && (
-            <p className="px-1.5 text-[10.5px] text-chrome-muted">{t('extensions.privateNotice')}</p>
-          )}
-          <OverflowItem
-            icon={
-              <Power
-                className={`w-3.5 h-3.5 ${
-                  ext.enabled ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
-                }`}
-              />
-            }
-            label={ext.enabled ? t('extensions.disabled') : t('extensions.enabled')}
-            onClick={() => {
-              setMenuOpen(false);
-              void onToggle(ext.id, !ext.enabled);
-            }}
-          />
-          <OverflowItem
-            icon={ext.pinnedToToolbar ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-            label={ext.pinnedToToolbar ? t('tabs.unpin') : t('tabs.pin')}
-            onClick={() => {
-              setMenuOpen(false);
-              void onUnpin(ext.id);
-            }}
-          />
-          <OverflowItem
-            icon={<Puzzle className="w-3.5 h-3.5 text-accent" />}
-            label={t('extensions.title')}
-            onClick={() => {
-              setMenuOpen(false);
-              onManage();
-            }}
-          />
-        </div>
-      </AnchoredPopover>
-    </>
-  );
-};
-
-export const ToolbarExtensionStrip: React.FC<{ isPrivateMode: boolean }> = React.memo(
-  ({ isPrivateMode }) => {
-    const api = useApi();
-    const { settings } = useSettingsCore();
-    const { openInternalPage } = useTabsCore();
-    const extensionsCtx = useContext(ExtensionsContext);
-
-    if (settings.extensionsEnabled === false || !extensionsCtx) return null;
-
-    const pinned = extensionsCtx.extensions.filter((ext) => Boolean(ext.pinnedToToolbar));
-    if (pinned.length === 0) return null;
-
-    return (
-      <div
-        role="group"
-        aria-label={tLabelExtensions(extensionsCtx.extensions.length)}
-        data-aether-extensions-strip="true"
-        className="app-no-drag flex items-center gap-0.5 px-1 border-r border-chrome/60 mr-0.5 shrink-0"
-      >
-        {pinned.map((ext) => (
-          <PinnedExtensionActionButton
-            key={ext.id}
-            ext={ext}
-            isPrivateMode={isPrivateMode}
-            onToggle={extensionsCtx.toggleExtension}
-            onUnpin={async (id) => {
-              await api.extensions.pin?.(id, false);
-              await extensionsCtx.refreshExtensions();
-            }}
-            onManage={() => void openInternalPage('extensions')}
-          />
-        ))}
-      </div>
-    );
-  }
-);
-ToolbarExtensionStrip.displayName = 'ToolbarExtensionStrip';
-
-function tLabelExtensions(count: number): string {
-  return `Extensions (${count})`;
-}
 
 export const Toolbar: React.FC = React.memo(() => {
   const api = useApi();
@@ -223,13 +73,6 @@ export const Toolbar: React.FC = React.memo(() => {
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isEcoSurface = shouldReduceMotionForEco(settings.eco?.mode);
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
-  const controlDotClass = getControlCenterDotClass(
-    settings.shield.enabled,
-    tunnelStatus.mode,
-    tunnelStatus.state,
-    settings.eco?.mode,
-    isEcoSurface
-  );
 
   const mediaTabCount = useMemo(
     () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
@@ -276,16 +119,16 @@ export const Toolbar: React.FC = React.memo(() => {
   return (
     <div
       onMouseDown={handleUnifiedBarMouseDown}
-      className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-hidden ${
+      className={`aether-toolbar relative flex items-center min-w-0 shrink-0 select-none gap-1.5 sm:gap-2 overflow-x-clip overflow-y-visible ${
         isVerticalLayout
-          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] pl-2.5 pr-0`
+          ? `app-drag h-[42px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] ps-2.5 pe-0`
           : `h-[44px] ${isEcoSurface ? 'bg-[var(--aether-tonal-surface-low)]' : 'aether-glass'} border-b border-[var(--aether-tonal-surface-high)] px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
       <NavigationCluster>
         {isVerticalLayout && isPrivateMode && (
-          <PrivateModeBadge className="ml-0.5" />
+          <PrivateModeBadge className="ms-0.5" />
         )}
       </NavigationCluster>
 
@@ -317,7 +160,7 @@ export const Toolbar: React.FC = React.memo(() => {
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -352,29 +195,7 @@ export const Toolbar: React.FC = React.memo(() => {
         </span>
 
         {/* Unified Control Center Pill */}
-        <button
-          type="button"
-          data-control-center-anchor="toolbar"
-          aria-label={t('controlCenter.title')}
-          aria-expanded={activePopover === 'control-center'}
-          title={t('controlCenter.title')}
-          onClick={() => {
-            if (activePopover !== 'control-center') setControlCenterAnchorSource('toolbar');
-            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
-          }}
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 transition-colors ${
-            activePopover === 'control-center'
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`}
-          />
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">{t('controlCenter.title')}</span>
-        </button>
+        <ControlCenterPill anchorSource="toolbar" size="md" labelBreakpoint="xl" />
 
         {/* Right Sidebar Toggle */}
         <NavButton
@@ -531,7 +352,7 @@ export const Toolbar: React.FC = React.memo(() => {
 
       {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}
       {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-transparent overflow-hidden z-20">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden z-20">
           <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}

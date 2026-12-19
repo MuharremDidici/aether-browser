@@ -63,7 +63,7 @@ export const SettingCard: React.FC<{
     <section
       ref={sectionRef}
       data-setting-card-title={title}
-      className={`rounded-[18px] bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5 transition-shadow ${
+      className={`rounded-r-2xl bg-[var(--aether-tonal-surface-low)] p-5 space-y-3.5 transition-shadow ${
         focused
           ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
           : matched

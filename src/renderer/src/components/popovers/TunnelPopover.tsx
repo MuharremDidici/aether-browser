@@ -330,7 +330,7 @@ export const TunnelPopover: React.FC = () => {
       title: t('tunnel.modeDoh'),
       desc: t('tunnel.modeDohDesc'),
       icon: <Globe className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass: 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-1 ring-[var(--aether-tonal-indigo)]/50',
+      activeClass: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/50',
     },
     {
       mode: 'fast-dpi',
@@ -345,7 +345,7 @@ export const TunnelPopover: React.FC = () => {
       title: t('tunnel.modeTor'),
       desc: t('tunnel.modeTorDesc'),
       icon: <Waypoints className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-      activeClass: 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-1 ring-[var(--aether-tonal-indigo)]/50',
+      activeClass: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/50',
     },
   ];
 
@@ -379,7 +379,7 @@ export const TunnelPopover: React.FC = () => {
       widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className={`w-8 h-8 rounded-[10px] flex items-center justify-center ${headerIconClass}`}>
+        <div className={`w-8 h-8 rounded-r-md flex items-center justify-center ${headerIconClass}`}>
           <GlobeLock className="w-4 h-4" />
         </div>
       }
@@ -424,7 +424,7 @@ export const TunnelPopover: React.FC = () => {
       <div className="p-3.5 space-y-2.5">
         {/* Actionable Error Banner */}
         {isError && sanitizedLastError && (
-          <div className="p-3 rounded-[12px] bg-[var(--aether-danger-bg)] text-[11px] text-[var(--aether-danger-fg)] space-y-2 shadow-[var(--aether-shadow-rest)]">
+          <div className="p-3 rounded-r-lg bg-[var(--aether-danger-bg)] text-[11px] text-[var(--aether-danger-fg)] space-y-2 shadow-[var(--aether-shadow-rest)]">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span className="break-words leading-snug">{sanitizedLastError}</span>
@@ -434,7 +434,7 @@ export const TunnelPopover: React.FC = () => {
                 type="button"
                 disabled={switchingMode !== null}
                 onClick={() => void handleSelectMode('tor')}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-[var(--aether-danger-fg)] text-[11px] font-semibold shadow-[var(--aether-shadow-rest)] hover:opacity-90 disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-tonal-tile text-[var(--aether-danger-fg)] text-[11px] font-semibold shadow-[var(--aether-shadow-rest)] hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin' : ''}`} />
                 {t('tunnel.torRetry')}
@@ -501,10 +501,10 @@ export const TunnelPopover: React.FC = () => {
                 onClick={() => {
                   void handleSelectMode(card.mode);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[12px] shadow-[var(--aether-shadow-rest)] text-left transition-colors disabled:opacity-60 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-left transition-colors disabled:opacity-60 ${
                   selected
                     ? card.activeClass
-                    : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                    : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <span className="shrink-0">{card.icon}</span>
@@ -537,7 +537,7 @@ export const TunnelPopover: React.FC = () => {
         </div>
 
         {/* Compact Custom Proxy Toggle + Inline Editor */}
-        <div className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2">
+        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -588,7 +588,7 @@ export const TunnelPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingCustomProxy || !customProxyDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomProxy')}
@@ -608,7 +608,7 @@ export const TunnelPopover: React.FC = () => {
 
         {/* Live Tor Bootstrap Progress + Circuit Action + Collapsible Advanced Tor Settings */}
         {isTor && (
-          <div className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2.5">
+          <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2.5">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-semibold text-[var(--aether-tonal-indigo)] truncate">
@@ -654,7 +654,7 @@ export const TunnelPopover: React.FC = () => {
               onClick={() => {
                 void handleNewCircuit();
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold disabled:opacity-50 transition-opacity"
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 text-[11.5px] font-semibold disabled:opacity-50 transition-opacity"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
               {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
@@ -763,7 +763,7 @@ export const TunnelPopover: React.FC = () => {
                         type="button"
                         disabled={savingBridges}
                         onClick={() => void handleSaveBridges()}
-                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                       >
                         <Check className="w-3 h-3" />
                         {t('common.save')}
@@ -805,7 +805,7 @@ export const TunnelPopover: React.FC = () => {
         )}
 
         {/* Compact DoH Provider Selector */}
-        <div className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2">
+        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="tunnel-doh-provider"
@@ -866,7 +866,7 @@ export const TunnelPopover: React.FC = () => {
                 <button
                   type="submit"
                   disabled={savingCustomDoh || !customDohDraft.trim()}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomDoh')}
@@ -885,7 +885,7 @@ export const TunnelPopover: React.FC = () => {
         <div className="space-y-2">
           {hasTelemetry && (
             <div className="grid grid-cols-3 gap-1.5 text-center">
-              <div className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
                 <div className="text-[11.5px] font-mono font-semibold text-chrome tabular-nums truncate">
                   :{tunnelStatus.proxyPort}
                 </div>
@@ -893,7 +893,7 @@ export const TunnelPopover: React.FC = () => {
                   {t('tunnel.localProxy')}
                 </div>
               </div>
-              <div className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
                 <div className="text-[11.5px] font-mono font-semibold text-chrome tabular-nums truncate">
                   {dohQueriesTotal > 0
                     ? formatNumber(dohQueriesTotal, lang)
@@ -905,7 +905,7 @@ export const TunnelPopover: React.FC = () => {
                     : t('tunnel.activeConns', { count: tunnelStatus.activeConnections })}
                 </div>
               </div>
-              <div className="p-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+              <div className="p-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
                 <div className="text-[11.5px] font-mono font-semibold text-[var(--aether-tonal-teal)] tabular-nums truncate">
                   {isTor || blockedLeaks > 0
                     ? formatNumber(blockedLeaks, lang)
@@ -930,7 +930,7 @@ export const TunnelPopover: React.FC = () => {
             onClick={() => {
               void testTunnelConnection();
             }}
-            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50 transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-semibold text-chrome disabled:opacity-50 transition-colors"
           >
             <Activity className={`w-3.5 h-3.5 ${tunnelTesting ? 'animate-pulse text-[var(--aether-tonal-teal)]' : 'text-[var(--aether-tonal-teal)]'}`} />
             {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
@@ -938,7 +938,7 @@ export const TunnelPopover: React.FC = () => {
 
           {lastTestResult && (
             <div
-              className={`rounded-[12px] px-3 py-2 text-[11px] space-y-0.5 shadow-[var(--aether-shadow-rest)] ${
+              className={`rounded-r-lg px-3 py-2 text-[11px] space-y-0.5 shadow-[var(--aether-shadow-rest)] ${
                 lastTestResult.ok
                   ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
@@ -959,7 +959,7 @@ export const TunnelPopover: React.FC = () => {
                       : t('tunnel.testFailed')}
                   </span>
                 </span>
-                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shrink-0">
+                <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-[6px] bg-tonal-tile text-chrome shrink-0">
                   {lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}
                 </span>
               </div>

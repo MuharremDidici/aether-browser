@@ -11,11 +11,13 @@ members = [
   "crates/aether-engine-api",
   "crates/aether-engine-cef",
   "crates/aether-pilot",
-  "crates/aether-chrome-gpui",
   "crates/aether-sync-server",
   "crates/aether-cli",
   "crates/aether-platform-win",
   "crates/aether-platform-linux",
+]
+exclude = [
+  "crates/aether-chrome-gpui",
 ]
 
 [workspace.package]
@@ -74,6 +76,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.flate2]
 opt-level = 3
 
 [profile.test.package.scrypt]

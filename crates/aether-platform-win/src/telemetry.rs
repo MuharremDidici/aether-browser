@@ -112,11 +112,7 @@ mod win_tel {
         fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
         fn CloseHandle(object: *mut c_void) -> i32;
         fn GetLastError() -> u32;
-        fn K32GetProcessMemoryInfo(
-            process: *mut c_void,
-            counters: *mut ProcessMemoryCountersEx2,
-            cb: u32,
-        ) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut c_void, cb: u32) -> i32;
         fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
     }
 
@@ -124,6 +120,7 @@ mod win_tel {
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null Win32 handle closed exactly once on drop.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -143,6 +140,7 @@ mod win_tel {
             }
         }
         // Fallback to primary LANGID.
+        // SAFETY: `GetUserDefaultUILanguage` takes no pointers and always returns a `LANGID`.
         let lang_id = unsafe { GetUserDefaultUILanguage() };
         match lang_id & 0x03FF {
             0x1F => "tr-TR".to_string(),
@@ -154,9 +152,12 @@ mod win_tel {
     }
 
     pub fn query_system_memory_mb() -> Result<(u64, u64), PlatformError> {
+        // SAFETY: `MemoryStatusEx` is a plain-old-data `#[repr(C)]` struct where zero is valid.
         let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
         status.dwLength = size_of::<MemoryStatusEx>() as u32;
+        // SAFETY: `status` is stack-allocated with `dwLength` initialized to its exact struct size.
         if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `GlobalMemoryStatusEx` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "GlobalMemoryStatusEx failed with error {err}"
@@ -169,8 +170,10 @@ mod win_tel {
     }
 
     pub fn query_process_memory(pid: u32) -> Result<(u64, u64), PlatformError> {
+        // SAFETY: Requests `PROCESS_QUERY_LIMITED_INFORMATION` for `pid`; non-null handle is closed by `HandleGuard`.
         let proc_h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if proc_h.is_null() {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `OpenProcess` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::PermissionDenied(format!(
                 "OpenProcess({pid}) failed with error {err}"
@@ -178,9 +181,19 @@ mod win_tel {
         }
         let _guard = HandleGuard(proc_h);
 
+        // SAFETY: `ProcessMemoryCountersEx2` is a plain-old-data `#[repr(C)]` struct where zero is valid.
         let mut counters: ProcessMemoryCountersEx2 = unsafe { std::mem::zeroed() };
         counters.cb = size_of::<ProcessMemoryCountersEx2>() as u32;
-        if unsafe { K32GetProcessMemoryInfo(proc_h, &mut counters, counters.cb) } == 0 {
+        // SAFETY: `proc_h` is valid with query rights and `counters.cb` matches the exact struct size.
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                proc_h,
+                std::ptr::from_mut(&mut counters).cast::<c_void>(),
+                counters.cb,
+            )
+        } == 0
+        {
+            // SAFETY: Reads the calling thread's last Win32 error immediately after `K32GetProcessMemoryInfo` failed.
             let err = unsafe { GetLastError() };
             return Err(PlatformError::Internal(format!(
                 "K32GetProcessMemoryInfo failed with error {err}"
@@ -193,6 +206,7 @@ mod win_tel {
     }
 
     pub fn query_dxgi_gpu() -> Result<GpuTelemetry, PlatformError> {
+        // SAFETY: Calls standard DXGI factory constructor returning an owned COM interface on success.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
             return Ok(GpuTelemetry {
                 adapter_name: "Software Rasterizer".to_string(),
@@ -207,8 +221,10 @@ mod win_tel {
 
         let mut best: Option<GpuTelemetry> = None;
         let mut idx = 0u32;
+        // SAFETY: `factory` is a valid `IDXGIFactory1` interface; `EnumAdapters1` terminates when returning `Err`.
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
             idx = idx.saturating_add(1);
+            // SAFETY: `adapter` is a valid `IDXGIAdapter1` returned by `EnumAdapters1`.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
                 continue;
             };
@@ -226,6 +242,7 @@ mod win_tel {
             let mut vram_used_mb = 0u64;
             if let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() {
                 let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: `adapter3` is a valid `IDXGIAdapter3` and `info` is an initialized stack out-parameter.
                 if unsafe {
                     adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
                 }

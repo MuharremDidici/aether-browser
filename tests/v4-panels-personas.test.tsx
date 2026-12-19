@@ -258,9 +258,13 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(applyPersonaPreset).toHaveBeenCalledWith('ai-studio');
 
     // Step navigation still advances cleanly to Step 2 and Step 3
-    fireEvent.click(screen.getByText(translateCached('en', 'onboarding.next')));
+    await act(async () => {
+      fireEvent.click(screen.getByText(translateCached('en', 'onboarding.next')));
+    });
     await waitFor(() => expect(screen.getByText('Step 2 of 3')).toBeTruthy());
-    fireEvent.click(screen.getByText(translateCached('en', 'onboarding.next')));
+    await act(async () => {
+      fireEvent.click(screen.getByText(translateCached('en', 'onboarding.next')));
+    });
     await waitFor(() => expect(screen.getByText('Step 3 of 3')).toBeTruthy());
   });
 
@@ -337,7 +341,9 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
 
     // Provider selector includes Ollama, LM Studio, llama.cpp, and BYOK/Custom
     const modelMenuBtn = screen.getByRole('button', { name: /Switch model/i });
-    fireEvent.click(modelMenuBtn);
+    await act(async () => {
+      fireEvent.click(modelMenuBtn);
+    });
     expect(screen.getByRole('menuitemradio', { name: 'LM Studio' })).toBeTruthy();
     expect(screen.getByRole('menuitemradio', { name: 'llama.cpp' })).toBeTruthy();
     expect(screen.getByRole('menuitemradio', { name: translateCached('en', 'doh.custom') })).toBeTruthy();
@@ -373,9 +379,11 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(screen.getByText('.ad-banner')).toBeTruthy();
 
     // 1-click Undo hidden selector
-    fireEvent.click(
-      screen.getByRole('button', { name: `${translateCached('en', 'common.undo')}: .ad-banner` })
-    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: `${translateCached('en', 'common.undo')}: .ad-banner` })
+      );
+    });
     expect(updateBoostSpy).toHaveBeenCalledWith(
       origin,
       expect.objectContaining({ hiddenSelectors: [] }),
@@ -384,7 +392,9 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
 
     // Font family selector
     const fontSelect = screen.getByLabelText(translateCached('en', 'boost.fontFamily'));
-    fireEvent.change(fontSelect, { target: { value: 'Georgia, Cambria, serif' } });
+    await act(async () => {
+      fireEvent.change(fontSelect, { target: { value: 'Georgia, Cambria, serif' } });
+    });
     expect(updateBoostSpy).toHaveBeenCalledWith(
       origin,
       expect.objectContaining({ fontFamily: 'Georgia, Cambria, serif' }),
@@ -392,7 +402,9 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     );
 
     // Element zapper toggle + add selector
-    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'boost.elementZapper') }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'boost.elementZapper') }));
+    });
     expect(screen.getByText(translateCached('en', 'boost.elementZapperActive'))).toBeTruthy();
 
     // Export .aetherboost button present

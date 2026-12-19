@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { translateCached } from '../../i18n/localeCache';
@@ -383,7 +383,7 @@ export interface SafeMarkdownPreviewProps {
   className?: string;
 }
 
-export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
+export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.memo(({
   content,
   emptyPlaceholder = '',
   onOpenLink,
@@ -397,7 +397,22 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
   const resolvedCopiedLabel =
     copiedLabel ?? i18n?.t('markdown.copied') ?? translateCached('en', 'markdown.copied');
 
+  const onOpenLinkRef = useRef(onOpenLink);
+  onOpenLinkRef.current = onOpenLink;
+  const copyLabelRef = useRef(resolvedCopyLabel);
+  copyLabelRef.current = resolvedCopyLabel;
+  const copiedLabelRef = useRef(resolvedCopiedLabel);
+  copiedLabelRef.current = resolvedCopiedLabel;
+
+  const hasOpenLink = Boolean(onOpenLink);
+  const stableOpenLink = useCallback((url: string) => {
+    onOpenLinkRef.current?.(url);
+  }, []);
+
   const blocks = useMemo(() => {
+    const linkHandler = hasOpenLink ? stableOpenLink : undefined;
+    const activeCopyLabel = copyLabelRef.current;
+    const activeCopiedLabel = copiedLabelRef.current;
     const lines = content.replace(/\r\n/g, '\n').split('\n');
     const out: React.ReactNode[] = [];
     let i = 0;
@@ -426,8 +441,8 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
             key={`pre-${key++}`}
             language={language}
             code={codeLines.join('\n')}
-            copyLabel={resolvedCopyLabel}
-            copiedLabel={resolvedCopiedLabel}
+            copyLabel={activeCopyLabel}
+            copiedLabel={activeCopiedLabel}
           />
         );
         continue;
@@ -440,19 +455,19 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         if (level === 1) {
           out.push(
             <h1 key={`h1-${key++}`} className="text-[15px] font-bold text-chrome pt-1 tracking-tight">
-              {renderInlineMarkdown(text, onOpenLink)}
+              {renderInlineMarkdown(text, linkHandler)}
             </h1>
           );
         } else if (level === 2) {
           out.push(
             <h2 key={`h2-${key++}`} className="text-[13.5px] font-semibold text-chrome pt-0.5">
-              {renderInlineMarkdown(text, onOpenLink)}
+              {renderInlineMarkdown(text, linkHandler)}
             </h2>
           );
         } else {
           out.push(
             <h3 key={`h3-${key++}`} className="text-[12.5px] font-semibold text-chrome">
-              {renderInlineMarkdown(text, onOpenLink)}
+              {renderInlineMarkdown(text, linkHandler)}
             </h3>
           );
         }
@@ -487,7 +502,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
           >
             {quoteLines.map((ql, idx) =>
               ql ? (
-                <p key={idx}>{renderInlineMarkdown(ql, onOpenLink)}</p>
+                <p key={idx}>{renderInlineMarkdown(ql, linkHandler)}</p>
               ) : (
                 <div key={idx} className="h-1" aria-hidden="true" />
               )
@@ -516,7 +531,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
                   <Square className="w-3.5 h-3.5 text-chrome-muted mt-0.5 shrink-0" />
                 )}
                 <span className={task.checked ? 'line-through text-chrome-muted' : ''}>
-                  {renderInlineMarkdown(task.text, onOpenLink)}
+                  {renderInlineMarkdown(task.text, linkHandler)}
                 </span>
               </li>
             ))}
@@ -538,7 +553,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         out.push(
           <ul key={`ul-${key++}`} className="list-disc pl-5 space-y-1">
             {items.map((item, idx) => (
-              <li key={idx}>{renderInlineMarkdown(item, onOpenLink)}</li>
+              <li key={idx}>{renderInlineMarkdown(item, linkHandler)}</li>
             ))}
           </ul>
         );
@@ -554,7 +569,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         out.push(
           <ol key={`ol-${key++}`} className="list-decimal pl-5 space-y-1">
             {items.map((item, idx) => (
-              <li key={idx}>{renderInlineMarkdown(item, onOpenLink)}</li>
+              <li key={idx}>{renderInlineMarkdown(item, linkHandler)}</li>
             ))}
           </ol>
         );
@@ -593,7 +608,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
                       key={cIdx}
                       className={`px-2.5 py-1.5 font-semibold text-chrome border-r last:border-r-0 border-chrome ${getAlignClass(alignments[cIdx])}`}
                     >
-                      {renderInlineMarkdown(cell, onOpenLink)}
+                      {renderInlineMarkdown(cell, linkHandler)}
                     </th>
                   ))}
                 </tr>
@@ -609,7 +624,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
                         key={cIdx}
                         className={`px-2.5 py-1.5 text-chrome-secondary border-r last:border-r-0 border-chrome/70 ${getAlignClass(alignments[cIdx])}`}
                       >
-                        {renderInlineMarkdown(cell, onOpenLink)}
+                        {renderInlineMarkdown(cell, linkHandler)}
                       </td>
                     ))}
                   </tr>
@@ -636,13 +651,13 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
       }
       out.push(
         <p key={`p-${key++}`} className="leading-relaxed">
-          {renderInlineMarkdown(paraLines.join(' '), onOpenLink)}
+          {renderInlineMarkdown(paraLines.join(' '), linkHandler)}
         </p>
       );
     }
 
     return out;
-  }, [content, onOpenLink, resolvedCopyLabel, resolvedCopiedLabel]);
+  }, [content, hasOpenLink, stableOpenLink]);
 
   if (!content.trim()) {
     return (
@@ -657,4 +672,5 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
       {blocks}
     </div>
   );
-};
+});
+SafeMarkdownPreview.displayName = 'SafeMarkdownPreview';

@@ -312,7 +312,7 @@ export const QuickNotesPanel: React.FC = () => {
       {/* Header */}
       <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface-lowest)]/75 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+          <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
             <StickyNote className="w-3.5 h-3.5" />
           </div>
           <h2 className="text-[13px] font-bold truncate">{t('notes.title')}</h2>
@@ -330,7 +330,7 @@ export const QuickNotesPanel: React.FC = () => {
             aria-label={t('notes.newNote')}
             title={t('notes.newNote')}
             onClick={handleNewNote}
-            className="w-7 h-7 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors disabled:opacity-45"
+            className="w-7 h-7 rounded-r-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors disabled:opacity-45"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -341,7 +341,7 @@ export const QuickNotesPanel: React.FC = () => {
               aria-label={t('notes.insertPageLink')}
               title={`${t('notes.insertPageLink')}: ${activeTab?.title || activeTab?.url || ''}`}
               onClick={handleInsertCurrentPageLink}
-              className="w-7 h-7 rounded-[10px] text-chrome-muted hover:text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors disabled:opacity-45"
+              className="w-7 h-7 rounded-r-md text-chrome-muted hover:text-[var(--aether-tonal-teal)] hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors disabled:opacity-45"
             >
               <Link2 className="w-3.5 h-3.5" />
             </button>
@@ -351,7 +351,7 @@ export const QuickNotesPanel: React.FC = () => {
             aria-label={t('notes.exportMd')}
             title={t('notes.exportMd')}
             onClick={handleExportMd}
-            className="w-7 h-7 rounded-[10px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors"
+            className="w-7 h-7 rounded-r-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -361,12 +361,12 @@ export const QuickNotesPanel: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5">
         {loadError && !notesLoaded && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px] shrink-0">
             <span>{t('common.actionFailed')}</span>
             <button
               type="button"
               onClick={() => void loadNotes()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome font-semibold shadow-[var(--aether-shadow-rest)] shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-r-md bg-tonal-tile text-chrome font-semibold shadow-[var(--aether-shadow-rest)] shrink-0"
             >
               <RotateCcw className="w-3 h-3" />
               {t('common.retry')}
@@ -376,7 +376,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         {/* Note Search */}
         {notes.length > 1 && (
-          <div className="flex items-center gap-2 h-8 px-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] shrink-0">
+          <div className="flex items-center gap-2 h-8 px-2.5 rounded-r-lg bg-tonal-tile border border-transparent focus-within:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] shrink-0">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               type="text"
@@ -401,7 +401,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         {/* Undo Deleted Note Banner */}
         {deletedUndo && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11px] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] shrink-0">
             <span className="truncate text-chrome-secondary">
               {getDisplayNoteTitle(deletedUndo.note, t('notes.untitled'))}
             </span>
@@ -430,10 +430,10 @@ export const QuickNotesPanel: React.FC = () => {
               return (
                 <div
                   key={note.id}
-                  className={`group flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-[10px] text-[11px] shrink-0 max-w-[168px] transition-colors shadow-[var(--aether-shadow-rest)] ${
+                  className={`group flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-r-md text-[11px] shrink-0 max-w-[168px] transition-colors shadow-[var(--aether-shadow-rest)] ${
                     isSelected
                       ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold'
-                      : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary hover:text-chrome'
+                      : 'bg-tonal-tile text-chrome-secondary hover:text-chrome'
                   }`}
                 >
                   <button
@@ -505,9 +505,9 @@ export const QuickNotesPanel: React.FC = () => {
               onChange={(e) => handleUpdateActive({ title: e.target.value })}
               placeholder={t('notes.untitled')}
               aria-label={t('notes.untitled')}
-              className="flex-1 min-w-0 h-8 px-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12px] font-semibold text-chrome placeholder:text-chrome-muted outline-none shadow-[var(--aether-shadow-rest)]"
+              className="flex-1 min-w-0 h-8 px-2.5 rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12px] font-semibold text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-[var(--aether-shadow-rest)]"
             />
-            <div className="flex items-center p-0.5 rounded-[10px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] shrink-0">
+            <div className="flex items-center p-0.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] shrink-0">
               <button
                 type="button"
                 aria-label={t('notes.edit')}
@@ -542,7 +542,7 @@ export const QuickNotesPanel: React.FC = () => {
 
         {/* Editor or Safe Markdown Preview */}
         {previewMode ? (
-          <div className="flex-1 w-full overflow-y-auto rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] p-3.5">
+          <div className="flex-1 w-full overflow-y-auto rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] p-3.5">
             <SafeMarkdownPreview
               content={activeNote?.content ?? ''}
               emptyPlaceholder={t('notes.placeholder')}
@@ -568,7 +568,7 @@ export const QuickNotesPanel: React.FC = () => {
               }
             }}
             placeholder={t('notes.placeholder')}
-            className="flex-1 w-full resize-none rounded-[14px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] p-3.5 text-[12.5px] leading-relaxed text-chrome outline-none placeholder:text-chrome-muted select-text"
+            className="flex-1 w-full resize-none rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] p-3.5 text-[12.5px] leading-relaxed text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 placeholder:text-chrome-muted select-text"
           />
         )}
 

@@ -26,7 +26,7 @@ export { FEATURE_CAPABILITIES_BY_PRESET };
 
 /**
  * Detects the initial UI locale from `navigator.language`, mapping supported
- * prefixes (`tr`, `de`, `fr`, `es`) and defaulting to `'en'` for all others.
+ * prefixes (`tr`, `de`, `fr`, `es`, `ar`, `he`/`iw`, `fa`) and defaulting to `'en'` for all others.
  */
 export function detectBrowserLanguage(): SupportedLocale {
   const raw =
@@ -37,6 +37,9 @@ export function detectBrowserLanguage(): SupportedLocale {
   if (raw.startsWith('de')) return 'de';
   if (raw.startsWith('fr')) return 'fr';
   if (raw.startsWith('es')) return 'es';
+  if (raw.startsWith('ar')) return 'ar';
+  if (raw.startsWith('he') || raw.startsWith('iw')) return 'he';
+  if (raw.startsWith('fa')) return 'fa';
   return 'en';
 }
 

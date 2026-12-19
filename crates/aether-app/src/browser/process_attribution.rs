@@ -406,6 +406,36 @@ impl super::BrowserEngine {
                 .update_from_tab_map(&HashMap::new());
             return;
         }
+        let now = std::time::Instant::now();
+        let coalesced = {
+            use std::cell::RefCell;
+            thread_local! {
+                static LAST_REFRESH: RefCell<HashMap<Option<tao::window::WindowId>, std::time::Instant>> =
+                    RefCell::new(HashMap::new());
+            }
+            const PID_CACHE_REFRESH_TTL: std::time::Duration =
+                std::time::Duration::from_millis(500);
+            if self.telemetry.tab_pid_cache.is_empty() {
+                LAST_REFRESH.with(|m| {
+                    m.borrow_mut().insert(self.window_id, now);
+                });
+                false
+            } else {
+                LAST_REFRESH.with(|m| {
+                    let mut m = m.borrow_mut();
+                    if let Some(&last) = m.get(&self.window_id) {
+                        if now.duration_since(last) < PID_CACHE_REFRESH_TTL {
+                            return true;
+                        }
+                    }
+                    m.insert(self.window_id, now);
+                    false
+                })
+            }
+        };
+        if coalesced {
+            return;
+        }
         if self.telemetry.chrome_process_pids.is_empty() {
             if let Some(chrome_wv) = self.chrome.chrome_webview.clone() {
                 self.refresh_chrome_process_pids(&*chrome_wv);

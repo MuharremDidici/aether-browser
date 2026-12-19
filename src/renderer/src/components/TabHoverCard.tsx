@@ -132,7 +132,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
       <div
         ref={cardRef}
         data-aether-cutout="true"
-        className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] text-[11px] text-chrome"
+        className="aether-pop-in surface-popover pointer-events-none fixed z-popover w-[268px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] text-[11px] text-chrome"
         style={{ left, top }}
       >
         {showThumbnail && (
@@ -140,6 +140,8 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
             <img
               src={tab.thumbnailUrl}
               alt={title}
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover object-top"
               onError={() => setThumbFailed(true)}
             />
@@ -245,12 +247,12 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
     <FloatingLayerPortal>
       <div
         data-aether-cutout="true"
-        className="surface-popover pointer-events-none fixed z-50 w-[276px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] ring-1 ring-[var(--aether-tonal-indigo)]/35 shadow-lg text-[11px] text-chrome p-3 space-y-2.5"
+        className="surface-popover pointer-events-none fixed z-popover w-[276px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] ring-1 ring-[var(--aether-tonal-indigo)]/35 shadow-lg text-[11px] text-chrome p-3 space-y-2.5"
         style={{ left, top }}
       >
         {/* Crisp Elevated Tab Preview Header */}
         <div className="flex items-start gap-2.5">
-          <div className="w-7 h-7 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
+          <div className="w-7 h-7 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
             <TabPreviewFavicon url={tab.url} favicon={tab.favicon} sizeClassName="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
@@ -258,7 +260,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
               {title}
             </div>
             {host && (
-              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
+              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
                 <Globe className="w-2.5 h-2.5 shrink-0 text-[var(--aether-tonal-teal)]" />
                 <span className="truncate">{host}</span>
               </div>
@@ -298,7 +300,7 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
                 {t('eco.sleeping')}
               </span>
             ) : !tab.url.startsWith('aether://') && liveMemoryKB > 0 ? (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] font-mono tabular-nums">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono tabular-nums">
                 {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
               </span>
             ) : null}

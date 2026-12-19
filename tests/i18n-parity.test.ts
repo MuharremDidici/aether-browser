@@ -8,7 +8,7 @@ import {
   type LanguageCode,
 } from '../src/renderer/src/i18n/translations';
 
-const LOCALES: LanguageCode[] = ['tr', 'en', 'de', 'fr', 'es'];
+const LOCALES: LanguageCode[] = ['tr', 'en', 'de', 'fr', 'es', 'ar', 'he', 'fa'];
 
 function extractPlaceholders(value: string): string[] {
   const matches = value.match(/\{[a-zA-Z0-9_]+\}/g) ?? [];
@@ -239,6 +239,10 @@ describe('detectBrowserLanguage OS locale mapping', () => {
     withNavigatorLanguage('de-AT', () => expect(detectBrowserLanguage()).toBe('de'));
     withNavigatorLanguage('fr-CA', () => expect(detectBrowserLanguage()).toBe('fr'));
     withNavigatorLanguage('es-MX', () => expect(detectBrowserLanguage()).toBe('es'));
+    withNavigatorLanguage('ar-SA', () => expect(detectBrowserLanguage()).toBe('ar'));
+    withNavigatorLanguage('he-IL', () => expect(detectBrowserLanguage()).toBe('he'));
+    withNavigatorLanguage('iw-IL', () => expect(detectBrowserLanguage()).toBe('he'));
+    withNavigatorLanguage('fa-IR', () => expect(detectBrowserLanguage()).toBe('fa'));
     withNavigatorLanguage('en-GB', () => expect(detectBrowserLanguage()).toBe('en'));
     withNavigatorLanguage('ja-JP', () => expect(detectBrowserLanguage()).toBe('en'));
     withNavigatorLanguage('', () => expect(detectBrowserLanguage()).toBe('en'));

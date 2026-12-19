@@ -119,7 +119,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
             onChange={(e) => setCurrentMasterInput(e.target.value)}
             placeholder={t('vault.currentPassword')}
             aria-label={t('vault.currentPassword')}
-            className="w-full px-3 py-2 pr-9 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[13px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+            className="w-full px-3 py-2 pr-9 rounded-r-lg bg-tonal-tile border border-transparent text-[13px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
           />
           <button
             type="button"
@@ -140,7 +140,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
           onChange={(e) => setNewMasterInput(e.target.value)}
           placeholder={t('vault.newPassword')}
           aria-label={t('vault.newPassword')}
-          className="w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border border-transparent text-[13px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
+          className="w-full px-3 py-2 rounded-r-lg bg-tonal-tile border border-transparent text-[13px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)]"
         />
 
         <PasswordStrengthMeter
@@ -163,7 +163,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
           onChange={(e) => setConfirmNewMasterInput(e.target.value)}
           placeholder={t('vault.confirmNewPassword')}
           aria-label={t('vault.confirmNewPassword')}
-          className={`w-full px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border text-[13px] text-chrome outline-none focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
+          className={`w-full px-3 py-2 rounded-r-lg bg-tonal-tile border text-[13px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus:border-[var(--aether-tonal-indigo)] shadow-[var(--aether-shadow-rest)] ${
             hasMismatch ? 'border-[var(--aether-danger-border)]' : 'border-transparent'
           }`}
         />
@@ -175,14 +175,14 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
         )}
 
         {helloEnabled && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-secondary">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11.5px] text-chrome-secondary">
             <Fingerprint className="w-4 h-4 shrink-0 text-[var(--aether-tonal-teal)]" />
             <span>{t('vault.helloClearedOnPasswordChange')}</span>
           </div>
         )}
 
         {changeMasterError && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-[12px] bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
             <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
             <span>{changeMasterError}</span>
           </div>
@@ -193,14 +193,14 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
             type="button"
             disabled={changeMasterBusy}
             onClick={onClose}
-            className="px-3.5 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
+            className="px-3.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome text-[12px] font-medium shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
           >
             {t('common.cancel')}
           </button>
           <button
             type="submit"
             disabled={!canSubmit}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-50"
           >
             {changeMasterBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{t('common.save')}</span>

@@ -198,31 +198,8 @@ pub fn is_windows_11_or_newer() -> bool {
     *WIN11_OR_NEWER.get_or_init(|| {
         #[cfg(target_os = "windows")]
         {
-            #[repr(C)]
-            struct OsVersionInfoW {
-                dw_os_version_info_size: u32,
-                dw_major_version: u32,
-                dw_minor_version: u32,
-                dw_build_number: u32,
-                dw_platform_id: u32,
-                sz_csd_version: [u16; 128],
-            }
-            #[link(name = "ntdll")]
-            extern "system" {
-                fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
-            }
-            let mut info = OsVersionInfoW {
-                dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
-                dw_major_version: 0,
-                dw_minor_version: 0,
-                dw_build_number: 0,
-                dw_platform_id: 0,
-                sz_csd_version: [0u16; 128],
-            };
-            // SAFETY: `info` is stack-allocated with `dw_os_version_info_size` initialized to
-            // `size_of::<OsVersionInfoW>()`, satisfying `ntdll!RtlGetVersion`'s contract.
-            let status = unsafe { RtlGetVersion(&mut info) };
-            status == 0 && is_windows_11_build_or_newer(info.dw_major_version, info.dw_build_number)
+            let (major, _minor, build) = aether_platform_win::backdrop::query_windows_version();
+            is_windows_11_build_or_newer(major, build)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -335,7 +312,6 @@ mod imp {
         system_prefers_dark_theme, BackdropMaterial, DwmWindowPolicy, ThemeModifiers, ThemePreset,
         Win32DwmCompositor, WindowGeometryFlags,
     };
-    use core::ffi::c_void;
     use tao::platform::windows::WindowExtWindows;
     use tao::window::Window;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -343,10 +319,6 @@ mod imp {
     };
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE,
-    };
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
     use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
@@ -390,34 +362,18 @@ mod imp {
         } else {
             super::set_window_bg_colorref(raw_hwnd, spec.colorref);
         }
-        // SAFETY: `hwnd` is a live top-level window handle checked via `!is_invalid()`, and every
-        // attribute pointer points to a live stack `i32` with matching byte size.
+        // SAFETY: `hwnd` is a live top-level window handle checked via `!is_invalid()`.
         unsafe {
             if IsWindowVisible(hwnd).as_bool() {
                 let _ = InvalidateRect(Some(hwnd), None, true);
             }
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&use_dark as *const i32).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWINDOWATTRIBUTE(DWMWA_WINDOW_CORNER_PREFERENCE.0),
-                std::ptr::from_ref(&corner).cast::<c_void>(),
-                std::mem::size_of_val(&corner) as u32,
-            );
-            if include_backdrop {
-                // Safe on Windows 10 (returns E_INVALIDARG and is ignored).
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&backdrop as *const i32).cast::<c_void>(),
-                    std::mem::size_of::<i32>() as u32,
-                );
-            }
         }
+        aether_platform_win::backdrop::apply_dwm_theme_attrs_best_effort(
+            raw_hwnd,
+            use_dark != 0,
+            corner,
+            include_backdrop.then_some(backdrop),
+        );
     }
 
     pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
@@ -436,19 +392,10 @@ mod imp {
     }
 
     pub fn set_hwnd_corner_preference(raw_hwnd: isize, corner_preference: i32) {
-        let hwnd = HWND(raw_hwnd as *mut _);
-        if hwnd.is_invalid() {
-            return;
-        }
-        // SAFETY: `hwnd` is checked non-null and `&corner_preference` is a live stack `i32`.
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWINDOWATTRIBUTE(DWMWA_WINDOW_CORNER_PREFERENCE.0),
-                std::ptr::from_ref(&corner_preference).cast::<c_void>(),
-                std::mem::size_of_val(&corner_preference) as u32,
-            );
-        }
+        aether_platform_win::backdrop::apply_corner_preference_best_effort(
+            raw_hwnd,
+            corner_preference,
+        );
     }
 
     /// Applies WebView2's `DefaultBackgroundColor` to transparent when `mica_active` is true,

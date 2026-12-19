@@ -15,6 +15,7 @@ fn launched_from_standalone_console() -> bool {
     let mut pids = [0u32; 2];
     // Returns 1 iff this process is the sole process attached to a newly created console
     // (e.g. double-clicked in Windows Explorer), vs >= 2 when run inside PowerShell/cmd.
+    // SAFETY: `pids` is a valid stack buffer of length 2 matching `process_count`.
     let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
     count == 1
 }

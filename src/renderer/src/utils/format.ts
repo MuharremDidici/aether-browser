@@ -45,6 +45,43 @@ export function resolveIntlLocale(locale?: string): string | undefined {
   return INTL_LOCALE_MAP[normalized] ?? (INTL_LOCALE_MAP[normalized.slice(0, 2)] ?? locale);
 }
 
+const INTL_CACHE_LIMIT = 24;
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const dateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const numberFormatterCache = new Map<string, Intl.NumberFormat>();
+const relativeTimeFormatterCache = new Map<string, Intl.RelativeTimeFormat>();
+
+function getCachedFormatter<T>(
+  cache: Map<string, T>,
+  key: string,
+  create: () => T
+): T {
+  const existing = cache.get(key);
+  if (existing) return existing;
+  if (cache.size >= INTL_CACHE_LIMIT) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  const created = create();
+  cache.set(key, created);
+  return created;
+}
+
+function buildIntlOptionsKey(
+  locale: string | undefined,
+  options?: Intl.DateTimeFormatOptions
+): string {
+  const base = locale ?? '__default__';
+  if (!options) return base;
+  return `${base}:${Object.keys(options)
+    .sort()
+    .map((k) => `${k}=${String(options[k as keyof Intl.DateTimeFormatOptions])}`)
+    .join(',')}`;
+}
+
 export function formatDate(
   input: number | Date,
   locale?: string,
@@ -52,7 +89,16 @@ export function formatDate(
 ): string {
   const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString(resolveIntlLocale(locale), options);
+  const resolved = resolveIntlLocale(locale);
+  try {
+    return getCachedFormatter(
+      dateFormatterCache,
+      buildIntlOptionsKey(resolved, options),
+      () => new Intl.DateTimeFormat(resolved, options)
+    ).format(date);
+  } catch {
+    return date.toLocaleDateString(resolved, options);
+  }
 }
 
 export function formatTime(
@@ -62,7 +108,16 @@ export function formatTime(
 ): string {
   const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString(resolveIntlLocale(locale), options);
+  const resolved = resolveIntlLocale(locale);
+  try {
+    return getCachedFormatter(
+      timeFormatterCache,
+      buildIntlOptionsKey(resolved, options),
+      () => new Intl.DateTimeFormat(resolved, options)
+    ).format(date);
+  } catch {
+    return date.toLocaleTimeString(resolved, options);
+  }
 }
 
 export function formatDateTime(
@@ -72,12 +127,30 @@ export function formatDateTime(
 ): string {
   const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(resolveIntlLocale(locale), options);
+  const resolved = resolveIntlLocale(locale);
+  try {
+    return getCachedFormatter(
+      dateTimeFormatterCache,
+      buildIntlOptionsKey(resolved, options),
+      () => new Intl.DateTimeFormat(resolved, options)
+    ).format(date);
+  } catch {
+    return date.toLocaleString(resolved, options);
+  }
 }
 
 export function formatNumber(value: number, locale?: string): string {
   if (!Number.isFinite(value)) return '0';
-  return value.toLocaleString(resolveIntlLocale(locale));
+  const resolved = resolveIntlLocale(locale);
+  try {
+    return getCachedFormatter(
+      numberFormatterCache,
+      resolved ?? '__default__',
+      () => new Intl.NumberFormat(resolved)
+    ).format(value);
+  } catch {
+    return value.toLocaleString(resolved);
+  }
 }
 
 export interface RelativeTimeLabels {
@@ -89,6 +162,23 @@ export interface RelativeTimeLabels {
 export function normalizeTimestampMs(ts: number): number {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return 0;
   return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+}
+
+function getRelativeTimeFormatter(
+  locale: string,
+  numeric: 'always' | 'auto'
+): Intl.RelativeTimeFormat {
+  const resolved = resolveIntlLocale(locale) ?? locale;
+  const key = `${resolved}:${numeric}:narrow`;
+  return getCachedFormatter(
+    relativeTimeFormatterCache,
+    key,
+    () =>
+      new Intl.RelativeTimeFormat(resolved, {
+        numeric,
+        style: 'narrow',
+      })
+  );
 }
 
 export function formatRelativeTime(
@@ -103,10 +193,7 @@ export function formatRelativeTime(
     if (labels) return labels.justNow;
     if (locale) {
       try {
-        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
-          numeric: 'auto',
-          style: 'narrow',
-        }).format(0, 'second');
+        return getRelativeTimeFormatter(locale, 'auto').format(0, 'second');
       } catch {
         // fallback below
       }
@@ -118,10 +205,7 @@ export function formatRelativeTime(
     if (labels) return labels.minutesAgo(mins);
     if (locale) {
       try {
-        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
-          numeric: 'always',
-          style: 'narrow',
-        }).format(-mins, 'minute');
+        return getRelativeTimeFormatter(locale, 'always').format(-mins, 'minute');
       } catch {
         // fallback below
       }
@@ -133,10 +217,7 @@ export function formatRelativeTime(
     if (labels) return labels.hoursAgo(hours);
     if (locale) {
       try {
-        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
-          numeric: 'always',
-          style: 'narrow',
-        }).format(-hours, 'hour');
+        return getRelativeTimeFormatter(locale, 'always').format(-hours, 'hour');
       } catch {
         // fallback below
       }

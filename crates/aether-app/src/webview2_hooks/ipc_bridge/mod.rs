@@ -1,0 +1,125 @@
+#[cfg(target_os = "windows")]
+mod bridge;
+#[cfg(target_os = "windows")]
+mod clipboard;
+#[cfg(target_os = "windows")]
+mod scripts;
+#[cfg(not(target_os = "windows"))]
+mod stub;
+#[cfg(all(test, target_os = "windows"))]
+mod tests;
+#[cfg(target_os = "windows")]
+mod zapper;
+
+use super::AsWebViewRef;
+use serde_json::{json, Value};
+
+/// Validates that a WebMessage's authoritative `args.Source()` URL is an `http://` or `https://`
+/// document whose canonical origin exactly matches the payload's claimed `origin`, returning the
+/// authoritative canonical origin (never blindly trusting JSON `origin`).
+pub(crate) fn verify_webmessage_origin(source_url: &str, claimed_origin: &str) -> Option<String> {
+    let source_parsed = url::Url::parse(source_url.trim()).ok()?;
+    if !matches!(source_parsed.scheme(), "http" | "https")
+        || source_parsed.host_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let source_origin = source_parsed.origin().ascii_serialization();
+    if source_origin.is_empty() || source_origin == "null" {
+        return None;
+    }
+    let claimed_parsed = url::Url::parse(claimed_origin.trim()).ok()?;
+    if !matches!(claimed_parsed.scheme(), "http" | "https")
+        || claimed_parsed.host_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let claimed_canon = claimed_parsed.origin().ascii_serialization();
+    if source_origin != claimed_canon {
+        return None;
+    }
+    Some(source_origin)
+}
+
+/// Constant-time comparison for the per-tab CSPRNG WebMessage authentication token.
+pub(crate) fn verify_webmessage_token(actual: &str, expected: &str) -> bool {
+    !expected.is_empty()
+        && aether_core::sync::constant_time_eq(actual.as_bytes(), expected.as_bytes())
+}
+
+/// Structured inline autofill trigger request posted by the closed Shadow-DOM autofill pill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineAutofillRequest {
+    pub origin: String,
+    pub kind: String,
+}
+
+/// Validates and parses an `inline_autofill_request` WebMessage payload.
+pub fn parse_inline_autofill_request(val: &Value) -> Option<InlineAutofillRequest> {
+    if val.get("type").and_then(|v| v.as_str()) != Some("inline_autofill_request") {
+        return None;
+    }
+    let origin = val
+        .get("origin")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))?
+        .to_string();
+    let kind = val.get("kind").and_then(|v| v.as_str())?;
+    if !matches!(kind, "password" | "card" | "address") {
+        return None;
+    }
+    Some(InlineAutofillRequest {
+        origin,
+        kind: kind.to_string(),
+    })
+}
+
+/// Formats a zero-parse WebView2 response envelope `{"t":"res","id":id,"ok":ok,"p":payload}`.
+pub fn format_ipc_response_json(id: &str, ok: bool, payload: &Value) -> String {
+    json!({
+        "t": "res",
+        "id": id,
+        "ok": ok,
+        "p": payload,
+    })
+    .to_string()
+}
+
+/// Formats a zero-parse WebView2 push event envelope `{"t":"ev","ch":channel,"p":payload}`.
+pub fn format_ipc_event_json(channel: &str, payload: &Value) -> String {
+    json!({
+        "t": "ev",
+        "ch": channel,
+        "p": payload,
+    })
+    .to_string()
+}
+
+/// Posts a structured event envelope (`{"t":"ev","ch":channel,"p":payload}`) via
+/// `ICoreWebView2::PostWebMessageAsJson`. Returns `false` on non-Windows or error.
+pub fn post_chrome_event<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    channel: &str,
+    payload: &Value,
+) -> bool {
+    let json_str = format_ipc_event_json(channel, payload);
+    post_chrome_json(webview, &json_str)
+}
+
+#[cfg(target_os = "windows")]
+pub(super) use bridge::attach_page_webmessage_bridge;
+#[cfg(target_os = "windows")]
+pub use bridge::{cleanup_tab_bridge_token, post_chrome_json};
+#[cfg(target_os = "windows")]
+pub use clipboard::{clear_clipboard_if_matches, paste_text_in_tab, write_text_to_clipboard};
+#[cfg(target_os = "windows")]
+pub use scripts::{fill_credentials_in_tab, show_selection_translation};
+#[cfg(not(target_os = "windows"))]
+pub use stub::{
+    cleanup_tab_bridge_token, clear_clipboard_if_matches, fill_credentials_in_tab,
+    paste_text_in_tab, post_chrome_json, show_selection_translation, start_element_zapper,
+    stop_element_zapper, write_text_to_clipboard,
+};
+#[cfg(target_os = "windows")]
+pub use zapper::{start_element_zapper, stop_element_zapper};

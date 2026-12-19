@@ -1,0 +1,234 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AetherAPI } from '@shared/ipc';
+import type { AiPosture, BrowserSettings, MemoryFact, Workspace } from '@shared/types';
+import { AI_PROVIDER_DEFAULTS } from './aiChatUtils';
+import type { AiProviderId } from './AiModelSwitcher';
+
+export interface UseAiControlsOptions {
+  api: AetherAPI;
+  settings: BrowserSettings;
+  activeWorkspace: Workspace | null;
+  activePosture: Exclude<AiPosture, 'pure'>;
+  provider: string;
+  showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export function useAiControls({
+  api,
+  settings,
+  activeWorkspace,
+  activePosture,
+  provider,
+  showToast,
+  t,
+}: UseAiControlsOptions) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [updatingModel, setUpdatingModel] = useState(false);
+  const [tidyingTabs, setTidyingTabs] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memories, setMemories] = useState<MemoryFact[]>([]);
+  const [loadingMemories, setLoadingMemories] = useState(false);
+  const [updatingPosture, setUpdatingPosture] = useState(false);
+
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const modelsReqSeqRef = useRef(0);
+
+  const fetchOllamaModels = useCallback(async () => {
+    const seq = ++modelsReqSeqRef.current;
+    setLoadingModels(true);
+    setModelsError(null);
+    try {
+      const res = await api.ai.listModels(settings.aiEndpoint?.trim() || undefined);
+      if (modelsReqSeqRef.current !== seq) return;
+      if (res.ok) {
+        setOllamaModels(res.models ?? []);
+      } else {
+        setOllamaModels([]);
+        setModelsError(res.error || t('ai.connectionFailed'));
+      }
+    } catch (err) {
+      if (modelsReqSeqRef.current !== seq) return;
+      setOllamaModels([]);
+      setModelsError(err instanceof Error ? err.message : t('ai.connectionFailed'));
+    } finally {
+      if (modelsReqSeqRef.current === seq) setLoadingModels(false);
+    }
+  }, [api, settings.aiEndpoint, t]);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    if (provider === 'ollama') void fetchOllamaModels();
+    const onMouseDown = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSwitcherOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [switcherOpen, provider, fetchOllamaModels]);
+
+  const handleSelectProvider = useCallback(
+    async (nextProvider: AiProviderId) => {
+      if (updatingModel) return;
+      const preset = AI_PROVIDER_DEFAULTS[nextProvider];
+      const patch: Partial<BrowserSettings> = { aiProvider: nextProvider };
+      const currentEndpoint = (settings.aiEndpoint ?? '').trim();
+      const currentModel = (settings.aiModel ?? '').trim();
+      const isKnownDefaultEndpoint =
+        !currentEndpoint ||
+        Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.endpoint && d.endpoint === currentEndpoint);
+      const isKnownDefaultModel =
+        !currentModel ||
+        Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.model && d.model === currentModel);
+      if (preset) {
+        if (nextProvider === 'ollama' || nextProvider === 'lmstudio' || nextProvider === 'llamacpp') {
+          const isLocalEp = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(currentEndpoint);
+          if (isKnownDefaultEndpoint || !isLocalEp) patch.aiEndpoint = preset.endpoint;
+        } else if (isKnownDefaultEndpoint) {
+          patch.aiEndpoint = preset.endpoint;
+        }
+        if (isKnownDefaultModel && preset.model) patch.aiModel = preset.model;
+      }
+      setUpdatingModel(true);
+      try {
+        await api.settings.update(patch);
+        if (nextProvider !== 'ollama') setSwitcherOpen(false);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      } finally {
+        setUpdatingModel(false);
+      }
+    },
+    [api, settings.aiEndpoint, settings.aiModel, updatingModel, showToast, t]
+  );
+
+  const handleSelectModel = useCallback(
+    async (nextModel: string, nextProvider?: string) => {
+      if (updatingModel) return;
+      setUpdatingModel(true);
+      try {
+        await api.settings.update({
+          ...(nextProvider ? { aiProvider: nextProvider } : {}),
+          aiModel: nextModel,
+        });
+        setSwitcherOpen(false);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      } finally {
+        setUpdatingModel(false);
+      }
+    },
+    [api, updatingModel, showToast, t]
+  );
+
+  const handleTogglePosture = useCallback(
+    async (nextPosture: 'assist' | 'pilot') => {
+      if (updatingPosture || nextPosture === activePosture) return;
+      setUpdatingPosture(true);
+      try {
+        await api.pilot?.setPosture(nextPosture);
+        await api.settings.update({
+          aiPosture: nextPosture,
+          featureCapabilitiesOverride: {
+            ...(settings.featureCapabilitiesOverride ?? {}),
+            aiPosture: nextPosture,
+          },
+        });
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      } finally {
+        setUpdatingPosture(false);
+      }
+    },
+    [api, activePosture, settings.featureCapabilitiesOverride, updatingPosture, showToast, t]
+  );
+
+  const handleTidyTabs = useCallback(async () => {
+    if (tidyingTabs || typeof api.pilot?.tidyTabs !== 'function') return;
+    setTidyingTabs(true);
+    try {
+      const res = await api.pilot.tidyTabs(activeWorkspace?.id);
+      if (res.ok && res.groups.length > 0) {
+        for (const group of res.groups) {
+          const created = await api.groups?.create(group.name, group.color, activeWorkspace?.id);
+          if (created?.id) {
+            await Promise.all(group.tabIds.map((tid) => api.tabs?.setGroup(tid, created.id)));
+          }
+        }
+        showToast(`${t('pilot.tidyTabs')}: ${res.groups.length}`, 'success');
+      } else if (!res.ok) {
+        showToast(res.error || t('common.actionFailed'), 'error');
+      } else {
+        showToast(t('pilot.tidyTabs'), 'info');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setTidyingTabs(false);
+    }
+  }, [api, activeWorkspace?.id, tidyingTabs, showToast, t]);
+
+  const loadMemories = useCallback(async () => {
+    if (typeof api.pilot?.memoryList !== 'function') return;
+    setLoadingMemories(true);
+    try {
+      const list = await api.pilot.memoryList();
+      setMemories(Array.isArray(list) ? list : []);
+    } catch {
+      setMemories([]);
+    } finally {
+      setLoadingMemories(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (memoryOpen) void loadMemories();
+  }, [memoryOpen, loadMemories]);
+
+  const handleDeleteMemory = useCallback(
+    async (id: string) => {
+      if (typeof api.pilot?.memoryDelete !== 'function') return;
+      try {
+        if (await api.pilot.memoryDelete(id)) {
+          setMemories((prev) => prev.filter((m) => m.id !== id));
+        }
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, showToast, t]
+  );
+
+  return {
+    switcherRef,
+    switcherOpen,
+    setSwitcherOpen,
+    ollamaModels,
+    loadingModels,
+    modelsError,
+    updatingModel,
+    tidyingTabs,
+    memoryOpen,
+    setMemoryOpen,
+    memories,
+    loadingMemories,
+    updatingPosture,
+    fetchOllamaModels,
+    handleSelectProvider,
+    handleSelectModel,
+    handleTogglePosture,
+    handleTidyTabs,
+    handleDeleteMemory,
+  };
+}

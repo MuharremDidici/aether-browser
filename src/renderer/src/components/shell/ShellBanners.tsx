@@ -94,7 +94,7 @@ export const ShellBanners: React.FC<ShellBannersProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onDismissHungTab(activeTab.id)}
-                className="px-2.5 py-1 rounded-lg bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-medium hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+                className="px-2.5 py-1 rounded-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome text-[11px] font-medium hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
               >
                 {t('tabs.unresponsiveWait')}
               </button>

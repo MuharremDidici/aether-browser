@@ -210,6 +210,28 @@ impl PlatformBackdrop for WinBackdrop {
     }
 }
 
+/// Applies `DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_WINDOW_CORNER_PREFERENCE`, and optional
+/// `DWMWA_SYSTEMBACKDROP_TYPE` directly to a live Win32 `HWND`, ignoring per-attribute errors
+/// so Windows 10 hosts gracefully skip unsupported Win11 attributes.
+pub fn apply_dwm_theme_attrs_best_effort(
+    raw_hwnd: isize,
+    use_dark_mode: bool,
+    corner_preference: i32,
+    backdrop_type: Option<i32>,
+) {
+    win_dwm::apply_theme_attrs_best_effort(
+        raw_hwnd,
+        use_dark_mode,
+        corner_preference,
+        backdrop_type,
+    );
+}
+
+/// Applies `DWMWA_WINDOW_CORNER_PREFERENCE` to a live Win32 `HWND`, ignoring unsupported errors.
+pub fn apply_corner_preference_best_effort(raw_hwnd: isize, corner_preference: i32) {
+    let _ = win_dwm::apply_corner_policy(raw_hwnd, corner_preference);
+}
+
 #[cfg(windows)]
 mod win_dwm {
     use super::WinBackdropPolicy;
@@ -235,6 +257,42 @@ mod win_dwm {
             )));
         }
         Ok(hwnd)
+    }
+
+    pub fn apply_theme_attrs_best_effort(
+        raw_hwnd: isize,
+        use_dark_mode: bool,
+        corner_preference: i32,
+        backdrop_type: Option<i32>,
+    ) {
+        let Ok(hwnd) = validate_hwnd(raw_hwnd) else {
+            return;
+        };
+        let dark = i32::from(use_dark_mode);
+        // SAFETY: `hwnd` is validated via `IsWindow`; every pointer targets a live stack `i32` with size 4.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                std::ptr::from_ref(&dark).cast::<c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                std::ptr::from_ref(&corner_preference).cast::<c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            if let Some(backdrop) = backdrop_type {
+                // Safe on Windows 10 (returns E_INVALIDARG and is ignored).
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    std::ptr::from_ref(&backdrop).cast::<c_void>(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
     }
 
     pub fn apply_backdrop(raw_hwnd: isize, policy: WinBackdropPolicy) -> Result<(), PlatformError> {
@@ -308,5 +366,13 @@ mod win_dwm {
         Err(PlatformError::Unsupported(
             "Win32 DWM is only available on Windows".to_string(),
         ))
+    }
+
+    pub fn apply_theme_attrs_best_effort(
+        _raw_hwnd: isize,
+        _use_dark_mode: bool,
+        _corner_preference: i32,
+        _backdrop_type: Option<i32>,
+    ) {
     }
 }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readProdSourceOrDir } from './sourceReadUtils';
 import { pinNavigatorLanguage } from './localeTestUtils';
 import {
   BrowserProvider,
@@ -677,7 +678,17 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
       );
     }
 
-    const proxySrc = prodByFile.get('crates/aether-tunnel/src/proxy.rs') ?? '';
+    const joinTunnelProd = (modName: string) =>
+      Array.from(prodByFile.entries())
+        .filter(
+          ([rel]) =>
+            rel === `crates/aether-tunnel/src/${modName}.rs` ||
+            rel.startsWith(`crates/aether-tunnel/src/${modName}/`)
+        )
+        .map(([, src]) => src)
+        .join('\n');
+
+    const proxySrc = joinTunnelProd('proxy');
     expect(proxySrc).toContain('bind_std_loopback_listener');
     expect(proxySrc).toContain('SocketAddr::from(([127, 0, 0, 1], port))');
     expect(proxySrc).toContain('SO_EXCLUSIVEADDRUSE');
@@ -692,21 +703,21 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
     expect(proxySrc).toContain('subscribe_circuit_epoch');
     expect(proxySrc).toContain('connect_ips_happy_eyeballs');
 
-    const dohSrc = prodByFile.get('crates/aether-tunnel/src/doh.rs') ?? '';
+    const dohSrc = joinTunnelProd('doh');
     expect(dohSrc).toContain('webpki_roots::TLS_SERVER_ROOTS');
     expect(dohSrc).toContain('with_root_certificates');
     expect(dohSrc).toContain('dns.google');
     expect(dohSrc).toContain('InFlightGuard');
     expect(dohSrc).toContain('provider_generation');
 
-    const secSrc = prodByFile.get('crates/aether-tunnel/src/security.rs') ?? '';
+    const secSrc = joinTunnelProd('security');
     expect(secSrc).toContain('MAX_CONCURRENT_CONNECTIONS: usize = 512');
     expect(secSrc).toContain('MAX_HEADER_BYTES: usize = 16 * 1024');
     expect(secSrc).toContain('parsed.scheme() != "https"');
     expect(secSrc).toContain('"tor-state"');
     expect(secSrc).toContain('"tor-cache"');
 
-    const torSrc = prodByFile.get('crates/aether-tunnel/src/tor.rs') ?? '';
+    const torSrc = joinTunnelProd('tor');
     expect(torSrc).toContain('allow_local_addrs(false)');
     expect(torSrc).toContain('allow_resolving_local_addrs(false)');
     expect(torSrc).toContain('client.connect_with_prefs((host, port)');
@@ -715,7 +726,7 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
 
   it('enforces strict WebView2 proxy bypass list (<-loopback> routes loopback through Tor/Tunnel) and ECH feature flag', () => {
     const themeEcoPath = path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs');
-    const prod = stripTestModuleAndComments(fs.readFileSync(themeEcoPath, 'utf8'));
+    const prod = stripTestModuleAndComments(readProdSourceOrDir(themeEcoPath));
     expect(prod).toContain('--proxy-server=http://127.0.0.1:{proxy_port}');
     expect(prod).toContain(
       '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'

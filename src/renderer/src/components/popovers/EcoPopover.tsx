@@ -38,12 +38,12 @@ const ECO_PROFILES: {
   {
     mode: 'performance',
     icon: <Flame className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-    accent: 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-1 ring-[var(--aether-tonal-indigo)]/55',
+    accent: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/55',
   },
   {
     mode: 'balanced',
     icon: <Gauge className="w-4 h-4 text-[var(--aether-tonal-indigo)]" />,
-    accent: 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] ring-1 ring-[var(--aether-tonal-indigo)]/55',
+    accent: 'bg-tonal-tile ring-1 ring-[var(--aether-tonal-indigo)]/55',
   },
   {
     mode: 'eco',
@@ -216,7 +216,7 @@ export const EcoPopover: React.FC = () => {
       widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Cpu className="w-3.5 h-3.5" />
         </div>
       }
@@ -233,7 +233,7 @@ export const EcoPopover: React.FC = () => {
               type="button"
               disabled={trimming}
               onClick={() => void handleTrimMemory()}
-              className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px] rounded-[10px]"
+              className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px] rounded-r-md"
             >
               <Eraser className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
               <span className="truncate">{t('limiter.trimMemory')}</span>
@@ -241,7 +241,7 @@ export const EcoPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleHibernateInactive()}
-              className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
+              className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
             >
               <Moon className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{t('tabs.sleepIdle')}</span>
@@ -261,19 +261,19 @@ export const EcoPopover: React.FC = () => {
       <div className="p-3.5 space-y-2.5">
         {/* Live Telemetry Bar */}
         <div className="grid grid-cols-3 gap-1.5 text-center">
-          <div className="py-2.5 px-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+          <div className="py-2.5 px-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
             <div className="text-[13.5px] font-mono font-bold text-chrome tabular-nums">
               {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
             </div>
             <div className="text-[11px] text-chrome-muted truncate mt-0.5">{t('eco.ramUsed')}</div>
           </div>
-          <div className="py-2.5 px-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+          <div className="py-2.5 px-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
             <div className="text-[13.5px] font-mono font-bold text-[var(--aether-tonal-teal)] tabular-nums">
               {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
             <div className="text-[11px] text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
           </div>
-          <div className="py-2.5 px-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+          <div className="py-2.5 px-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
             <div className="text-[13.5px] font-mono font-bold text-chrome tabular-nums">
               {metrics?.hibernatedTabCount ?? 0}
             </div>
@@ -291,10 +291,10 @@ export const EcoPopover: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => void handleSetEcoMode(p.mode)}
-                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-[12px] shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
+                className={`flex items-start gap-2 px-2.5 py-2.5 rounded-r-lg shadow-[var(--aether-shadow-rest)] text-left transition-colors ${
                   active
                     ? p.accent
-                    : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                    : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
                 }`}
               >
                 <span className="mt-0.5 shrink-0">{p.icon}</span>
@@ -312,7 +312,7 @@ export const EcoPopover: React.FC = () => {
         </div>
 
         {/* Resource Limiter Controls */}
-        <div className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-3">
+        <div className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="aether-section-label">{t('limiter.title')}</span>
             {(limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled) && (
@@ -433,7 +433,7 @@ export const EcoPopover: React.FC = () => {
                         networkUploadKbps: preset.upKbps,
                       })
                     }
-                    className={`py-1.5 rounded-[10px] text-[11px] font-mono font-semibold transition-colors tabular-nums ${
+                    className={`py-1.5 rounded-r-md text-[11px] font-mono font-semibold transition-colors tabular-nums ${
                       isSelected
                         ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
                         : 'bg-chrome-surface text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'

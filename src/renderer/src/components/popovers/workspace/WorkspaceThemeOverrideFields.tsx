@@ -1,0 +1,199 @@
+import React, { useEffect, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Palette } from 'lucide-react';
+import type { ThemeMode } from '@shared/types';
+import { useI18n } from '../../../i18n';
+import {
+  ACCENT_PRESETS,
+  THEME_DEFINITIONS,
+  getContrastTextColor,
+  normalizeHexColor,
+} from '../../../utils/theme';
+
+interface WorkspaceThemeOverrideFieldsProps {
+  themeOverride: ThemeMode | '';
+  onThemeOverrideChange: (val: ThemeMode | '') => void;
+  accentOverride: string;
+  onAccentOverrideChange: (val: string) => void;
+}
+
+export const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> = ({
+  themeOverride,
+  onThemeOverrideChange,
+  accentOverride,
+  onAccentOverrideChange,
+}) => {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(
+    () => Boolean(themeOverride) || Boolean(accentOverride)
+  );
+  const [customHexInput, setCustomHexInput] = useState(
+    () => normalizeHexColor(accentOverride) ?? ''
+  );
+
+  useEffect(() => {
+    const normalized = normalizeHexColor(accentOverride);
+    setCustomHexInput(normalized ?? '');
+  }, [accentOverride]);
+
+  const trimmedHex = customHexInput.trim();
+  const normalizedHex = normalizeHexColor(trimmedHex);
+  const isInvalidHex = trimmedHex.length > 0 && !normalizedHex;
+  const pickerValue = normalizedHex ?? '#6366f1';
+  const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
+
+  return (
+    <div className="rounded-r-lg bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <Palette className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="truncate">{t('workspace.appearanceSection')}</span>
+          {hasOverride && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />}
+        </span>
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-chrome-muted">
+              {t('workspace.themeOverride')}
+            </span>
+            <select
+              aria-label={t('workspace.themeOverride')}
+              value={themeOverride}
+              onChange={(e) => onThemeOverrideChange(e.target.value as ThemeMode | '')}
+              className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+            >
+              <option value="">{t('workspace.useGlobalTheme')}</option>
+              {THEME_DEFINITIONS.map((th) => (
+                <option key={th.id} value={th.id}>
+                  {t(th.labelKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-chrome-muted">
+              {t('workspace.accentOverride')}
+            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                aria-pressed={accentOverride === ''}
+                onClick={() => {
+                  setCustomHexInput('');
+                  onAccentOverrideChange('');
+                }}
+                className={`px-2 py-0.5 rounded-r-sm border text-[11px] font-medium transition-colors ${
+                  accentOverride === ''
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-chrome bg-chrome-surface text-chrome-muted hover:text-chrome'
+                }`}
+              >
+                {t('workspace.useGlobalAccent')}
+              </button>
+              {ACCENT_PRESETS.map((p) => {
+                const selected = accentOverride === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-label={p.label}
+                    aria-pressed={selected}
+                    title={p.label}
+                    onClick={() => {
+                      setCustomHexInput('');
+                      onAccentOverrideChange(p.id);
+                    }}
+                    className={`w-4 h-4 rounded-full flex items-center justify-center transition-transform ${
+                      selected
+                        ? 'ring-2 ring-[var(--aether-text)] scale-110'
+                        : 'opacity-85 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: p.hex, color: getContrastTextColor(p.hex) }}
+                  >
+                    {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-1 space-y-1">
+              <div className="flex items-center gap-1.5">
+                <label
+                  className="relative flex items-center justify-center w-7 h-7 rounded-r-md border border-chrome overflow-hidden cursor-pointer shrink-0"
+                  title={t('workspace.customAccent')}
+                >
+                  <input
+                    type="color"
+                    aria-label={t('workspace.customAccent')}
+                    value={pickerValue}
+                    onChange={(e) => {
+                      const norm = normalizeHexColor(e.target.value);
+                      if (norm) {
+                        setCustomHexInput(norm);
+                        onAccentOverrideChange(norm);
+                      }
+                    }}
+                    className="absolute inset-0 w-10 h-10 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
+                  />
+                </label>
+                <input
+                  type="text"
+                  aria-label={t('workspace.customAccent')}
+                  value={customHexInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setCustomHexInput(raw);
+                    const norm = normalizeHexColor(raw);
+                    if (norm && /^#?[0-9a-f]{6}$/i.test(raw.trim())) {
+                      onAccentOverrideChange(norm);
+                    } else if (!raw.trim()) {
+                      onAccentOverrideChange('');
+                    }
+                  }}
+                  onBlur={() => {
+                    const norm = normalizeHexColor(customHexInput);
+                    if (norm) {
+                      setCustomHexInput(norm);
+                      onAccentOverrideChange(norm);
+                    }
+                  }}
+                  placeholder={t('workspace.customAccentPlaceholder')}
+                  maxLength={7}
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1 text-[11px] font-mono"
+                />
+                {normalizedHex && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-r-sm text-[11px] font-mono font-semibold shrink-0"
+                    style={{
+                      backgroundColor: normalizedHex,
+                      color: getContrastTextColor(normalizedHex),
+                    }}
+                  >
+                    {normalizedHex}
+                  </span>
+                )}
+              </div>
+              {isInvalidHex && (
+                <p className="text-[11px] text-[var(--aether-danger-fg)]">
+                  {t('workspace.invalidHex')}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

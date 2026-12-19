@@ -191,7 +191,7 @@ export const TabSearchPopover: React.FC = () => {
     >
       <div className="flex flex-col flex-1 min-h-0">
         {/* Search Input */}
-        <div className="flex items-center gap-2 px-3 h-11 bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] border-b border-[var(--aether-border)]/60 shrink-0">
+        <div className="flex items-center gap-2 px-3 h-11 bg-tonal-tile border-b border-[var(--aether-border)]/60 focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent/50 shrink-0">
           <Search className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
           <input
             ref={inputRef}
@@ -256,9 +256,9 @@ export const TabSearchPopover: React.FC = () => {
                   <div
                     key={tab.id}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-[12px] transition-colors ${
+                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-r-lg transition-colors ${
                       isSelected
-                        ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
+                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
                         : isActive
                           ? 'bg-[var(--aether-tonal-surface)]/80'
                           : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -276,7 +276,7 @@ export const TabSearchPopover: React.FC = () => {
                       onFocus={() => setSelectedIdx(idx)}
                       onClick={() => void activateSelected(idx)}
                       onKeyDown={(e) => handleOptionKeyDown(e, idx)}
-                      className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
+                      className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
                     >
                       {tab.isHibernated ? (
                         <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
@@ -401,9 +401,9 @@ export const TabSearchPopover: React.FC = () => {
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
                     onClick={() => void activateSelected(flatIdx)}
                     onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
-                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-[12px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-r-lg text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       isSelected
-                        ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
+                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/45'
                         : 'hover:bg-[var(--aether-tonal-surface)]'
                     }`}
                   >

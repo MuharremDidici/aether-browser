@@ -1,0 +1,282 @@
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import type React from 'react';
+import type { Tab, TabFolder, TabGroup, Workspace } from '@shared/types';
+import {
+  buildTabFolderTree,
+  getEssentialsTabs,
+  getVisibleTabStripTabs,
+  getWorkspacePinnedTabs,
+  useTabIslands,
+} from '../../../store/tabIslands';
+import { useApi } from '../../../store/useBrowserStore';
+import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
+import { pruneTabSelection } from '../../TabItem';
+import { buildVerticalUnpinnedEntries, computeVisibleUnpinnedIds } from './types';
+
+interface UseVerticalTabListStateOptions {
+  tabs: Tab[];
+  workspaceTabs: Tab[];
+  tabFolders: TabFolder[] | undefined;
+  tabStripScope: string | undefined;
+  settingsTabStripScope: string | undefined;
+  lockedWorkspaceIds: string[] | undefined;
+  tabGroups: TabGroup[];
+  workspaces: Workspace[];
+  activeWorkspace: Workspace | null;
+  activeWorkspaceId: string;
+  activeTabId: string | null;
+  autoTabIslands: boolean;
+  filter: string;
+  verticalTabsCollapsed: boolean;
+  ecoReducedMotion: boolean;
+  listRef: React.RefObject<HTMLDivElement | null>;
+}
+
+export function useVerticalTabListState({
+  tabs,
+  workspaceTabs,
+  tabFolders,
+  tabStripScope,
+  settingsTabStripScope,
+  lockedWorkspaceIds,
+  tabGroups,
+  workspaces,
+  activeWorkspace,
+  activeWorkspaceId,
+  activeTabId,
+  autoTabIslands,
+  filter,
+  verticalTabsCollapsed,
+  ecoReducedMotion,
+  listRef,
+}: UseVerticalTabListStateOptions) {
+  const api = useApi();
+  const lastWheelWorkspaceSwitchRef = useRef<number>(0);
+
+  const {
+    ungroupedDomains,
+    collapsedDomains,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+  } = useTabIslands();
+
+  const lockedIdSet = useMemo(() => new Set(lockedWorkspaceIds ?? []), [lockedWorkspaceIds]);
+  const effectiveScope =
+    settingsTabStripScope === 'unified' || tabStripScope === 'unified' ? 'unified' : 'workspace';
+  const isUnifiedStrip = Boolean(
+    effectiveScope === 'unified' &&
+      activeWorkspace &&
+      !activeWorkspace.isPrivate &&
+      !activeWorkspace.strictIsolation &&
+      !activeWorkspace.lockedByBiometric &&
+      !lockedIdSet.has(activeWorkspace.id)
+  );
+
+  const baseStripTabs = useMemo(
+    () =>
+      isUnifiedStrip
+        ? getVisibleTabStripTabs(tabs, workspaces, activeWorkspaceId, 'unified', lockedIdSet)
+        : workspaceTabs,
+    [isUnifiedStrip, tabs, workspaces, activeWorkspaceId, lockedIdSet, workspaceTabs]
+  );
+
+  useEffect(() => {
+    pruneTabSelection(new Set(baseStripTabs.map((tab) => tab.id)));
+  }, [baseStripTabs]);
+
+  const workspaceColorById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ws of workspaces) {
+      map.set(ws.id, normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color));
+    }
+    return map;
+  }, [workspaces]);
+
+  const filteredTabs = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return baseStripTabs;
+    return baseStripTabs.filter(
+      (tab) => tab.title.toLowerCase().includes(q) || tab.url.toLowerCase().includes(q)
+    );
+  }, [baseStripTabs, filter]);
+
+  const essentialsTabs = useMemo(() => {
+    const raw = getEssentialsTabs(tabs, workspaces, lockedIdSet);
+    const q = filter.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter(
+      (tab) => tab.title.toLowerCase().includes(q) || tab.url.toLowerCase().includes(q)
+    );
+  }, [tabs, workspaces, lockedIdSet, filter]);
+
+  const pinnedTabs = useMemo(() => {
+    const essentialIds = new Set(essentialsTabs.map((t) => t.id));
+    if (isUnifiedStrip) {
+      return filteredTabs.filter(
+        (tab) => !essentialIds.has(tab.id) && (tab.pinTier === 'workspace' || tab.isPinned)
+      );
+    }
+    return getWorkspacePinnedTabs(filteredTabs, activeWorkspaceId).filter(
+      (tab) => !essentialIds.has(tab.id)
+    );
+  }, [filteredTabs, essentialsTabs, isUnifiedStrip, activeWorkspaceId]);
+
+  const workspaceFolders = useMemo(
+    () => (tabFolders ?? []).filter((f) => f.workspaceId === activeWorkspaceId),
+    [tabFolders, activeWorkspaceId]
+  );
+  const folderIdSet = useMemo(
+    () => new Set(workspaceFolders.map((f) => f.id)),
+    [workspaceFolders]
+  );
+  const folderTree = useMemo(
+    () => buildTabFolderTree(tabFolders ?? [], activeWorkspaceId),
+    [tabFolders, activeWorkspaceId]
+  );
+  const unpinnedTabs = useMemo(
+    () =>
+      filteredTabs.filter(
+        (tab) =>
+          tab.pinTier !== 'essential' &&
+          !tab.isPinned &&
+          tab.pinTier !== 'workspace' &&
+          (!tab.folderId || !folderIdSet.has(tab.folderId))
+      ),
+    [filteredTabs, folderIdSet]
+  );
+  const pinnedIds = useMemo(
+    () => [...essentialsTabs.map((tab) => tab.id), ...pinnedTabs.map((tab) => tab.id)],
+    [essentialsTabs, pinnedTabs]
+  );
+  const groupMap = useMemo(() => {
+    const map = new Map<string, TabGroup>();
+    for (const g of tabGroups) {
+      if (g.workspaceId === activeWorkspaceId) map.set(g.id, g);
+    }
+    return map;
+  }, [tabGroups, activeWorkspaceId]);
+
+  const verticalUnpinnedEntries = useMemo(
+    () =>
+      buildVerticalUnpinnedEntries(
+        unpinnedTabs,
+        groupMap,
+        filter,
+        autoTabIslands,
+        ungroupedDomains
+      ),
+    [unpinnedTabs, groupMap, filter, autoTabIslands, ungroupedDomains]
+  );
+
+  const visibleUnpinnedIds = useMemo(
+    () =>
+      computeVisibleUnpinnedIds(
+        verticalUnpinnedEntries,
+        activeTabId,
+        collapsedDomains,
+        verticalTabsCollapsed
+      ),
+    [verticalUnpinnedEntries, activeTabId, collapsedDomains, verticalTabsCollapsed]
+  );
+
+  const allVisibleTabIds = useMemo(
+    () => [...pinnedIds, ...visibleUnpinnedIds],
+    [pinnedIds, visibleUnpinnedIds]
+  );
+  const focusableTabId = useMemo(
+    () =>
+      activeTabId && allVisibleTabIds.includes(activeTabId)
+        ? activeTabId
+        : (allVisibleTabIds[0] ?? null),
+    [activeTabId, allVisibleTabIds]
+  );
+
+  const hibernatedCount = useMemo(
+    () => workspaceTabs.filter((tab) => tab.isHibernated).length,
+    [workspaceTabs]
+  );
+  const nowPlayingTab = useMemo(
+    () =>
+      workspaceTabs.find((tab) => tab.isAudible) ??
+      tabs.find((tab) => tab.isAudible) ??
+      workspaceTabs.find((tab) => tab.mediaPaused || tab.isMuted) ??
+      tabs.find((tab) => tab.mediaPaused || tab.isMuted) ??
+      null,
+    [tabs, workspaceTabs]
+  );
+
+  const cycleWorkspaceByWheel = useCallback(
+    (e: React.WheelEvent<HTMLElement>) => {
+      if (workspaces.length < 2) return;
+      const now = Date.now();
+      if (now - lastWheelWorkspaceSwitchRef.current < 180) return;
+      lastWheelWorkspaceSwitchRef.current = now;
+      const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId);
+      if (idx === -1) return;
+      const next =
+        workspaces[(idx + (e.deltaY > 0 ? 1 : -1) + workspaces.length) % workspaces.length];
+      if (next && next.id !== activeWorkspaceId) void api.workspaces.switch(next.id);
+    },
+    [workspaces, activeWorkspaceId, api]
+  );
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container || !activeTabId) return;
+    const activeEl = container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView({
+      behavior: ecoReducedMotion ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
+  }, [activeTabId, workspaceTabs.length, ecoReducedMotion, listRef]);
+
+  return {
+    baseStripTabs,
+    filteredTabs,
+    essentialsTabs,
+    pinnedTabs,
+    pinnedIds,
+    workspaceFoldersCount: workspaceFolders.length,
+    folderTree,
+    workspaceColorById,
+    verticalUnpinnedEntries,
+    visibleUnpinnedIds,
+    allVisibleTabIds,
+    focusableTabId,
+    isUnifiedStrip,
+    hibernatedCount,
+    nowPlayingTab,
+    ungroupedDomains,
+    collapsedDomains,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+    cycleWorkspaceByWheel,
+  };
+}
+
+export function handleVerticalTabListKeyDown(
+  e: React.KeyboardEvent<HTMLDivElement>,
+  container: HTMLDivElement | null
+): void {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home' && e.key !== 'End') {
+    return;
+  }
+  if (!container) return;
+  const els = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+  if (els.length === 0) return;
+  const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+  const idx = current ? els.indexOf(current) : -1;
+  if (idx === -1) return;
+  e.preventDefault();
+  const nextIdx =
+    e.key === 'ArrowDown'
+      ? (idx + 1) % els.length
+      : e.key === 'ArrowUp'
+        ? (idx - 1 + els.length) % els.length
+        : e.key === 'Home'
+          ? 0
+          : els.length - 1;
+  els[nextIdx]?.focus();
+}

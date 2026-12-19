@@ -15,7 +15,7 @@ pub const MAX_HOSTNAME_LEN: usize = 255;
 ///
 /// Reflects whether `arti-client` was built with onion service client support.
 pub const fn is_onion_supported() -> bool {
-    true
+    cfg!(feature = "tor")
 }
 
 /// Returns `true` if `host` is a syntactically valid Tor v3 `.onion` address
@@ -899,7 +899,7 @@ mod tests {
         assert!(validate_tor_target("192.168.1.10", 80, false).is_ok());
 
         // Honest .onion capability reporting, v3 validation in Tor mode, and non-Tor leak blocking
-        assert!(is_onion_supported());
+        assert_eq!(is_onion_supported(), cfg!(feature = "tor"));
         assert!(validate_tor_target(
             "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
             80,

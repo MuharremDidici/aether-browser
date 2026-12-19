@@ -1,26 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Fingerprint,
-  Layers,
-  Lock,
-  Network,
-  Palette,
-  Pencil,
-  Plus,
-  RotateCcw,
-  Route,
-  Save,
-  Trash2,
-  Unlock,
-} from 'lucide-react';
-import {
-  TAB_GROUP_COLORS,
-  createDefaultSpaceRoutingRule,
-  normalizeWorkspaceRouteMode,
-} from '@shared/constants';
+import { Fingerprint, Layers, Network, Plus } from 'lucide-react';
+import { createDefaultSpaceRoutingRule, normalizeWorkspaceRouteMode } from '@shared/constants';
 import type {
   SessionSnapshot,
   SpaceRouteBehavior,
@@ -40,236 +20,19 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, formatTime } from '../../utils/format';
-import {
-  ACCENT_PRESETS,
-  THEME_DEFINITIONS,
-  getContrastTextColor,
-  getGroupColorHex,
-  normalizeHexColor,
-} from '../../utils/theme';
+import { formatTime } from '../../utils/format';
 import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../utils/workspace';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
-import { renderWorkspaceIcon } from '../chrome/ToolbarPrimitives';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
-
-const ROUTE_MODES: ReadonlyArray<{ id: WorkspaceRouteMode; label: string }> = [
-  { id: 'direct', label: 'Direct' },
-  { id: 'doh3-only', label: 'DoH3Only' },
-  { id: 'dpi-ech-bypass', label: 'DpiEchBypass' },
-  { id: 'tor', label: 'Tor' },
-  { id: 'wire-guard', label: 'WireGuard' },
-  { id: 'custom-proxy', label: 'CustomProxy' },
-];
-
-const WORKSPACE_ICONS = [
-  'globe',
-  'briefcase',
-  'book-open',
-  'layers',
-  'shield',
-  'code',
-  'home',
-  'sparkles',
-  'music',
-  'gamepad',
-] as const;
-
-interface WorkspaceThemeOverrideFieldsProps {
-  themeOverride: ThemeMode | '';
-  onThemeOverrideChange: (val: ThemeMode | '') => void;
-  accentOverride: string;
-  onAccentOverrideChange: (val: string) => void;
-}
-
-const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> = ({
-  themeOverride,
-  onThemeOverrideChange,
-  accentOverride,
-  onAccentOverrideChange,
-}) => {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(
-    () => Boolean(themeOverride) || Boolean(accentOverride)
-  );
-  const [customHexInput, setCustomHexInput] = useState(
-    () => normalizeHexColor(accentOverride) ?? ''
-  );
-
-  useEffect(() => {
-    const normalized = normalizeHexColor(accentOverride);
-    setCustomHexInput(normalized ?? '');
-  }, [accentOverride]);
-
-  const trimmedHex = customHexInput.trim();
-  const normalizedHex = normalizeHexColor(trimmedHex);
-  const isInvalidHex = trimmedHex.length > 0 && !normalizedHex;
-  const pickerValue = normalizedHex ?? '#6366f1';
-  const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
-
-  return (
-    <div className="rounded-[12px] bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
-      >
-        <span className="inline-flex items-center gap-1.5 min-w-0">
-          <Palette className="w-3.5 h-3.5 text-accent shrink-0" />
-          <span className="truncate">{t('workspace.appearanceSection')}</span>
-          {hasOverride && (
-            <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
-          )}
-        </span>
-        {expanded ? (
-          <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-        )}
-      </button>
-
-      {expanded && (
-        <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-chrome-muted">
-              {t('workspace.themeOverride')}
-            </span>
-            <select
-              aria-label={t('workspace.themeOverride')}
-              value={themeOverride}
-              onChange={(e) => onThemeOverrideChange(e.target.value as ThemeMode | '')}
-              className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
-            >
-              <option value="">{t('workspace.useGlobalTheme')}</option>
-              {THEME_DEFINITIONS.map((th) => (
-                <option key={th.id} value={th.id}>
-                  {t(th.labelKey)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="block text-[11px] font-medium text-chrome-muted">
-              {t('workspace.accentOverride')}
-            </span>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                aria-pressed={accentOverride === ''}
-                onClick={() => {
-                  setCustomHexInput('');
-                  onAccentOverrideChange('');
-                }}
-                className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors ${
-                  accentOverride === ''
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : 'border-chrome bg-chrome-surface text-chrome-muted hover:text-chrome'
-                }`}
-              >
-                {t('workspace.useGlobalAccent')}
-              </button>
-              {ACCENT_PRESETS.map((p) => {
-                const selected = accentOverride === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    aria-label={p.label}
-                    aria-pressed={selected}
-                    title={p.label}
-                    onClick={() => {
-                      setCustomHexInput('');
-                      onAccentOverrideChange(p.id);
-                    }}
-                    className={`w-4 h-4 rounded-full flex items-center justify-center transition-transform ${
-                      selected
-                        ? 'ring-2 ring-[var(--aether-text)] scale-110'
-                        : 'opacity-85 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: p.hex, color: getContrastTextColor(p.hex) }}
-                  >
-                    {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="pt-1 space-y-1">
-              <div className="flex items-center gap-1.5">
-                <label
-                  className="relative flex items-center justify-center w-7 h-7 rounded-lg border border-chrome overflow-hidden cursor-pointer shrink-0"
-                  title={t('workspace.customAccent')}
-                >
-                  <input
-                    type="color"
-                    aria-label={t('workspace.customAccent')}
-                    value={pickerValue}
-                    onChange={(e) => {
-                      const norm = normalizeHexColor(e.target.value);
-                      if (norm) {
-                        setCustomHexInput(norm);
-                        onAccentOverrideChange(norm);
-                      }
-                    }}
-                    className="absolute inset-0 w-10 h-10 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
-                  />
-                </label>
-                <input
-                  type="text"
-                  aria-label={t('workspace.customAccent')}
-                  value={customHexInput}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setCustomHexInput(raw);
-                    const norm = normalizeHexColor(raw);
-                    if (norm && /^#?[0-9a-f]{6}$/i.test(raw.trim())) {
-                      onAccentOverrideChange(norm);
-                    } else if (!raw.trim()) {
-                      onAccentOverrideChange('');
-                    }
-                  }}
-                  onBlur={() => {
-                    const norm = normalizeHexColor(customHexInput);
-                    if (norm) {
-                      setCustomHexInput(norm);
-                      onAccentOverrideChange(norm);
-                    }
-                  }}
-                  placeholder={t('workspace.customAccentPlaceholder')}
-                  maxLength={7}
-                  className="aether-input flex-1 min-w-0 px-2.5 py-1 text-[11px] font-mono"
-                />
-                {normalizedHex && (
-                  <span
-                    className="px-1.5 py-0.5 rounded-md text-[11px] font-mono font-semibold shrink-0"
-                    style={{
-                      backgroundColor: normalizedHex,
-                      color: getContrastTextColor(normalizedHex),
-                    }}
-                  >
-                    {normalizedHex}
-                  </span>
-                )}
-              </div>
-              {isInvalidHex && (
-                <p className="text-[11px] text-[var(--aether-danger-fg)]">
-                  {t('workspace.invalidHex')}
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+import { WorkspaceCardRow } from './workspace/WorkspaceCardRow';
+import { ROUTE_MODES, WorkspaceForm } from './workspace/WorkspaceForm';
+import { WorkspaceRoutingSection } from './workspace/WorkspaceRoutingSection';
+import { WorkspaceSessionsSection } from './workspace/WorkspaceSessionsSection';
 
 export const WorkspacePopover: React.FC = () => {
   const api = useApi();
@@ -280,7 +43,6 @@ export const WorkspacePopover: React.FC = () => {
   const { t, lang } = useI18n();
 
   const [tabMode, setTabMode] = useState<'workspaces' | 'sessions'>('workspaces');
-
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [color, setColor] = useState<TabGroupColor>('cyan');
@@ -343,6 +105,8 @@ export const WorkspacePopover: React.FC = () => {
   }, [isOpen, api, showToast, t]);
 
   if (!isOpen) return null;
+
+  const getColorLabel = (c: TabGroupColor) => t(GROUP_COLOR_I18N_KEYS[c]);
 
   const startEdit = (ws: Workspace) => {
     setCreating(false);
@@ -441,11 +205,8 @@ export const WorkspacePopover: React.FC = () => {
 
   const handleToggleBiometricLock = async (ws: Workspace) => {
     try {
-      if (ws.lockedByBiometric) {
-        await api.workspaces.unlock?.(ws.id);
-      } else {
-        await api.workspaces.lock?.(ws.id);
-      }
+      if (ws.lockedByBiometric) await api.workspaces.unlock?.(ws.id);
+      else await api.workspaces.lock?.(ws.id);
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -465,11 +226,8 @@ export const WorkspacePopover: React.FC = () => {
     );
     const nextRules = [...(targetWs.routingRules ?? []), newRule];
     try {
-      if (api.workspaces.setRoutingRules) {
-        await api.workspaces.setRoutingRules(targetWs.id, nextRules);
-      } else {
-        await api.workspaces.update(targetWs.id, { routingRules: nextRules });
-      }
+      if (api.workspaces.setRoutingRules) await api.workspaces.setRoutingRules(targetWs.id, nextRules);
+      else await api.workspaces.update(targetWs.id, { routingRules: nextRules });
       setRulePattern('');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -479,11 +237,8 @@ export const WorkspacePopover: React.FC = () => {
   const handleRemoveRoutingRule = async (ws: Workspace, ruleId: string) => {
     const nextRules = (ws.routingRules ?? []).filter((r) => r.id !== ruleId);
     try {
-      if (api.workspaces.setRoutingRules) {
-        await api.workspaces.setRoutingRules(ws.id, nextRules);
-      } else {
-        await api.workspaces.update(ws.id, { routingRules: nextRules });
-      }
+      if (api.workspaces.setRoutingRules) await api.workspaces.setRoutingRules(ws.id, nextRules);
+      else await api.workspaces.update(ws.id, { routingRules: nextRules });
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -515,8 +270,7 @@ export const WorkspacePopover: React.FC = () => {
       .map((tab) => ({ url: tab.url, title: tab.title }));
     try {
       await api.sessions.save(label, fallbackTabs);
-      const updated = await api.sessions.list();
-      setSessions(updated);
+      setSessions(await api.sessions.list());
       setSessionName('');
       showToast(`${t('sessions.savedToast')}: ${label}`, 'success');
     } catch {
@@ -554,7 +308,7 @@ export const WorkspacePopover: React.FC = () => {
       widthClassName="w-[388px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Layers className="w-3.5 h-3.5" />
         </div>
       }
@@ -576,17 +330,11 @@ export const WorkspacePopover: React.FC = () => {
       }
     >
       <div className="p-3.5 space-y-3">
-        {/* Segmented Tab Switcher: Workspaces vs Sessions */}
         <div
           role="tablist"
           aria-label={t('workspace.title')}
           onKeyDown={(e) => {
-            if (
-              e.key !== 'ArrowLeft' &&
-              e.key !== 'ArrowRight' &&
-              e.key !== 'Home' &&
-              e.key !== 'End'
-            ) {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
               return;
             }
             e.preventDefault();
@@ -599,12 +347,9 @@ export const WorkspacePopover: React.FC = () => {
                     ? 'sessions'
                     : 'workspaces';
             setTabMode(nextMode);
-            const targetBtn = e.currentTarget.querySelector<HTMLButtonElement>(
-              `#aether-ws-tab-${nextMode}`
-            );
-            targetBtn?.focus();
+            e.currentTarget.querySelector<HTMLButtonElement>(`#aether-ws-tab-${nextMode}`)?.focus();
           }}
-          className="grid grid-cols-2 gap-1 p-1 rounded-[12px] bg-[var(--aether-tonal-surface-high)]"
+          className="grid grid-cols-2 gap-1 p-1 rounded-r-lg bg-[var(--aether-tonal-surface-high)]"
         >
           <button
             id="aether-ws-tab-workspaces"
@@ -614,9 +359,9 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'workspaces'}
             aria-controls="aether-ws-tabpanel-workspaces"
             onClick={() => setTabMode('workspaces')}
-            className={`py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
+            className={`py-1.5 px-2.5 rounded-r-md text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
               tabMode === 'workspaces'
-                ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)]'
+                ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
@@ -630,9 +375,9 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'sessions'}
             aria-controls="aether-ws-tabpanel-sessions"
             onClick={() => setTabMode('sessions')}
-            className={`py-1.5 px-2.5 rounded-[9px] text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
+            className={`py-1.5 px-2.5 rounded-r-md text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
               tabMode === 'sessions'
-                ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)]'
+                ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
@@ -651,367 +396,98 @@ export const WorkspacePopover: React.FC = () => {
               {workspaces.map((ws) => {
                 const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
                 const active = ws.id === activeWorkspaceId;
-                const isEditing = editingId === ws.id;
-                const displayName = getLocalizedWorkspaceName(ws, t);
-                const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
 
-                if (isEditing) {
+                if (editingId === ws.id) {
                   return (
-                    <form
+                    <WorkspaceForm
                       key={ws.id}
+                      mode="edit"
+                      heading={t('containers.edit')}
+                      name={editName}
+                      color={editColor}
+                      icon={editIcon}
+                      isPrivate={editIsPrivate}
+                      strictIsolation={editStrictIsolation}
+                      themeOverride={editThemeOverride}
+                      accentOverride={editAccentOverride}
+                      routeMode={editRouteMode}
+                      biometricLockOnBlur={editBiometricLockOnBlur}
+                      submitLabel={t('common.save')}
+                      getColorLabel={getColorLabel}
+                      onNameChange={setEditName}
+                      onColorChange={setEditColor}
+                      onIconChange={setEditIcon}
+                      onStrictIsolationChange={setEditStrictIsolation}
+                      onThemeOverrideChange={setEditThemeOverride}
+                      onAccentOverrideChange={setEditAccentOverride}
+                      onRouteModeChange={setEditRouteMode}
+                      onBiometricLockOnBlurChange={setEditBiometricLockOnBlur}
                       onSubmit={(e) => void handleSaveEdit(e)}
-                      className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
-                    >
-                      <div className="aether-section-label text-[var(--aether-tonal-indigo)]">
-                        {t('containers.edit')}
-                      </div>
-                      <input
-                        autoFocus
-                        aria-label={t('workspace.namePlaceholder')}
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        placeholder={t('workspace.namePlaceholder')}
-                        className="aether-input w-full px-2.5 py-1.5 text-[12px]"
-                      />
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
-                          const hex = getGroupColorHex(c);
-                          const selected = editColor === c;
-                          const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]);
-                          return (
-                            <button
-                              key={c}
-                              type="button"
-                              aria-label={colorLabel}
-                              aria-pressed={selected}
-                              title={colorLabel}
-                              onClick={() => setEditColor(c)}
-                              className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
-                                selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
-                              }`}
-                              style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
-                            >
-                              {selected && <Check className="w-3 h-3 stroke-[3]" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="grid grid-cols-5 gap-1">
-                        {WORKSPACE_ICONS.map((ic) => (
-                          <button
-                            key={ic}
-                            type="button"
-                            aria-label={ic}
-                            aria-pressed={editIcon === ic}
-                            onClick={() => setEditIcon(ic)}
-                            className={`h-8 rounded-[10px] flex items-center justify-center transition-colors ${
-                              editIcon === ic
-                                ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
-                                : 'bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
-                            }`}
-                          >
-                            {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
-                          </button>
-                        ))}
-                      </div>
-                      {!editIsPrivate && (
-                        <Checkbox
-                          checked={editStrictIsolation}
-                          onChange={setEditStrictIsolation}
-                          label={t('containers.strictIsolationLabel')}
-                          description={t('containers.strictIsolationHint')}
-                        />
-                      )}
-                      <WorkspaceThemeOverrideFields
-                        themeOverride={editThemeOverride}
-                        onThemeOverrideChange={setEditThemeOverride}
-                        accentOverride={editAccentOverride}
-                        onAccentOverrideChange={setEditAccentOverride}
-                      />
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-medium text-chrome-muted">
-                          {t('spaces.routeModeLabel')}
-                        </span>
-                        <select
-                          aria-label={t('spaces.routeModeLabel')}
-                          value={editRouteMode}
-                          onChange={(e) => setEditRouteMode(e.target.value as WorkspaceRouteMode)}
-                          className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
-                        >
-                          {ROUTE_MODES.map((rm) => (
-                            <option key={rm.id} value={rm.id}>
-                              {rm.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <Checkbox
-                        checked={editBiometricLockOnBlur}
-                        onChange={setEditBiometricLockOnBlur}
-                        label={t('spaces.lockOnBlur')}
-                      />
-                      <div className="flex gap-1.5 pt-0.5">
-                        <button
-                          type="submit"
-                          className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          {t('common.save')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          className="aether-btn-secondary px-3 py-1.5 text-[11.5px] rounded-[10px]"
-                        >
-                          {t('common.cancel')}
-                        </button>
-                      </div>
-                    </form>
+                      onCancel={() => setEditingId(null)}
+                      t={t}
+                    />
                   );
                 }
 
                 return (
-                  <div
+                  <WorkspaceCardRow
                     key={ws.id}
-                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] transition-colors text-chrome ${
-                      active
-                        ? 'ring-1 ring-[var(--aether-tonal-indigo)]/55'
-                        : 'hover:bg-[var(--aether-tonal-surface)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void handleSwitchWorkspace(ws.id)}
-                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
-                    >
-                      <span
-                        className="flex items-center justify-center w-8 h-8 rounded-[10px] shrink-0 shadow-[var(--aether-shadow-rest)]"
-                        style={{
-                          backgroundColor: wsHex,
-                          color: getContrastTextColor(wsHex),
-                        }}
-                      >
-                        {renderWorkspaceIcon(ws.icon, 'w-4 h-4')}
-                      </span>
-
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
-                          {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
-                            <span
-                              className="inline-flex items-center text-[var(--aether-tonal-teal)] shrink-0"
-                              title={t('workspace.customThemeBadge')}
-                            >
-                              <Palette className="w-3 h-3" />
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          {ws.isPrivate ? (
-                            <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]">
-                              {t('containers.ephemeralBadge')}
-                            </span>
-                          ) : ws.strictIsolation ? (
-                            <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]">
-                              {t('containers.strictBadge')}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-chrome-muted">
-                              {t('containers.isolatedBadge')}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <span
-                        className={`aether-badge font-mono tabular-nums shrink-0 ${
-                          active
-                            ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                            : 'bg-[var(--aether-tonal-surface)] text-chrome-secondary'
-                        }`}
-                      >
-                        {t('workspace.tabsCount', { count })}
-                      </span>
-                    </button>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        title={
-                          ws.lockedByBiometric
-                            ? t('spaces.biometricUnlock')
-                            : t('spaces.biometricLock')
-                        }
-                        aria-label={`${
-                          ws.lockedByBiometric
-                            ? t('spaces.biometricUnlock')
-                            : t('spaces.biometricLock')
-                        }: ${displayName}`}
-                        onClick={() => void handleToggleBiometricLock(ws)}
-                        className={`btn-ghost w-7 h-7 ${
-                          ws.lockedByBiometric
-                            ? 'text-accent opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
-                        }`}
-                      >
-                        {ws.lockedByBiometric ? (
-                          <Unlock className="w-3.5 h-3.5" />
-                        ) : (
-                          <Lock className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        title={t('containers.rename')}
-                        aria-label={`${t('containers.rename')} ${displayName}`}
-                        onClick={() => startEdit(ws)}
-                        className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      {workspaces.length > 1 && !active && (
-                        confirmDeleteWsId === ws.id ? (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteWorkspace(ws.id)}
-                              className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
-                            >
-                              {t('common.delete')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteWsId(null)}
-                              className="px-1.5 py-1 rounded-lg bg-[var(--aether-tonal-surface)] text-[11px]"
-                            >
-                              {t('common.cancel')}
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`${t('common.delete')} ${displayName}`}
-                            onClick={() => setConfirmDeleteWsId(ws.id)}
-                            className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
+                    ws={ws}
+                    tabCount={count}
+                    active={active}
+                    canDelete={workspaces.length > 1 && !active}
+                    confirmDelete={confirmDeleteWsId === ws.id}
+                    onSwitch={() => void handleSwitchWorkspace(ws.id)}
+                    onToggleBiometricLock={() => void handleToggleBiometricLock(ws)}
+                    onStartEdit={() => startEdit(ws)}
+                    onRequestDelete={() => setConfirmDeleteWsId(ws.id)}
+                    onConfirmDelete={() => void handleDeleteWorkspace(ws.id)}
+                    onCancelDelete={() => setConfirmDeleteWsId(null)}
+                    t={t}
+                  />
                 );
               })}
             </div>
 
             {creating && (
-              <form
+              <WorkspaceForm
+                mode="create"
+                heading={t('workspace.new')}
+                name={name}
+                color={color}
+                icon={icon}
+                isPrivate={isPrivate}
+                strictIsolation={strictIsolation}
+                themeOverride={themeOverride}
+                accentOverride={accentOverride}
+                submitLabel={t('workspace.create')}
+                getColorLabel={getColorLabel}
+                onNameChange={setName}
+                onColorChange={setColor}
+                onIconChange={setIcon}
+                onIsPrivateChange={setIsPrivate}
+                onStrictIsolationChange={setStrictIsolation}
+                onThemeOverrideChange={setThemeOverride}
+                onAccentOverrideChange={setAccentOverride}
                 onSubmit={(e) => void handleCreate(e)}
-                className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/40 space-y-2.5"
-              >
-                <div className="aether-section-label text-[var(--aether-tonal-indigo)]">{t('workspace.new')}</div>
-                <input
-                  autoFocus
-                  aria-label={t('workspace.namePlaceholder')}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={t('workspace.namePlaceholder')}
-                  className="aether-input w-full px-2.5 py-1.5 text-[12px]"
-                />
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
-                    const hex = getGroupColorHex(c);
-                    const selected = color === c;
-                    const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]);
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-label={colorLabel}
-                        aria-pressed={selected}
-                        title={colorLabel}
-                        onClick={() => setColor(c)}
-                        className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
-                          selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
-                      >
-                        {selected && <Check className="w-3 h-3 stroke-[3]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="grid grid-cols-5 gap-1">
-                  {WORKSPACE_ICONS.map((ic) => (
-                    <button
-                      key={ic}
-                      type="button"
-                      aria-label={ic}
-                      aria-pressed={icon === ic}
-                      onClick={() => setIcon(ic)}
-                      className={`h-8 rounded-[10px] flex items-center justify-center transition-colors ${
-                        icon === ic
-                          ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
-                          : 'bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome'
-                      }`}
-                    >
-                      {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
-                    </button>
-                  ))}
-                </div>
-                <Checkbox
-                  checked={isPrivate}
-                  onChange={setIsPrivate}
-                  label={t('workspace.privateSession')}
-                />
-                {!isPrivate && (
-                  <Checkbox
-                    checked={strictIsolation}
-                    onChange={setStrictIsolation}
-                    label={t('containers.strictIsolationLabel')}
-                    description={t('containers.strictIsolationHint')}
-                  />
-                )}
-                <WorkspaceThemeOverrideFields
-                  themeOverride={themeOverride}
-                  onThemeOverrideChange={setThemeOverride}
-                  accentOverride={accentOverride}
-                  onAccentOverrideChange={setAccentOverride}
-                />
-                <div className="flex gap-1.5 pt-0.5">
-                  <button
-                    type="submit"
-                    className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95"
-                  >
-                    {t('workspace.create')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCreating(false)}
-                    className="aether-btn-secondary px-3 py-1.5 text-[12px] rounded-[10px]"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                </div>
-              </form>
+                onCancel={() => setCreating(false)}
+                t={t}
+              />
             )}
 
-            {/* Tab Strip Scope (Active Space Only vs Unified Container Strip) */}
-            <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-surface)]/75 space-y-1.5">
+            <div className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-surface)]/75 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-chrome">
-                  {t('spaces.stripScopeLabel')}
-                </span>
+                <span className="text-[11px] font-semibold text-chrome">{t('spaces.stripScopeLabel')}</span>
                 <div
                   role="group"
                   aria-label={t('spaces.stripScopeLabel')}
-                  className="inline-flex items-center rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
+                  className="inline-flex items-center rounded-r-md bg-[var(--aether-tonal-surface-lowest)] border border-chrome p-0.5"
                 >
                   <button
                     type="button"
                     aria-pressed={currentStripScope === 'workspace'}
                     onClick={() => void api.settings.update({ tabStripScope: 'workspace' })}
-                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                    className={`px-2 py-0.5 rounded-r-sm text-[11px] font-medium transition-colors ${
                       currentStripScope === 'workspace'
                         ? 'bg-accent-soft text-accent font-semibold'
                         : 'text-chrome-muted hover:text-chrome'
@@ -1023,7 +499,7 @@ export const WorkspacePopover: React.FC = () => {
                     type="button"
                     aria-pressed={currentStripScope === 'unified'}
                     onClick={() => void api.settings.update({ tabStripScope: 'unified' })}
-                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                    className={`px-2 py-0.5 rounded-r-sm text-[11px] font-medium transition-colors ${
                       currentStripScope === 'unified'
                         ? 'bg-accent-soft text-accent font-semibold'
                         : 'text-chrome-muted hover:text-chrome'
@@ -1033,14 +509,11 @@ export const WorkspacePopover: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <p className="text-[10.5px] text-chrome-muted leading-snug">
-                {t('spaces.unifiedPrivacyNote')}
-              </p>
+              <p className="text-[11px] text-chrome-muted leading-snug">{t('spaces.unifiedPrivacyNote')}</p>
             </div>
 
-            {/* Active Space Network Lane & Biometric Lock Controls */}
             {activeWorkspace && (
-              <div className="p-2.5 rounded-[12px] bg-[var(--aether-tonal-surface)]/75 space-y-2">
+              <div className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-surface)]/75 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome">
                     <Network className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -1063,7 +536,6 @@ export const WorkspacePopover: React.FC = () => {
                     ))}
                   </select>
                 </div>
-
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-chrome/60">
                   <button
                     type="button"
@@ -1079,7 +551,6 @@ export const WorkspacePopover: React.FC = () => {
                     </span>
                   </button>
                 </div>
-
                 <Checkbox
                   checked={Boolean(activeWorkspace.biometricLockOnBlur)}
                   onChange={(checked) =>
@@ -1092,244 +563,42 @@ export const WorkspacePopover: React.FC = () => {
               </div>
             )}
 
-            {/* Collapsible Space Auto-Router & Live URL Tester */}
-            <div className="rounded-[12px] bg-[var(--aether-tonal-surface)]/75 overflow-hidden">
-              <button
-                type="button"
-                aria-expanded={routerExpanded}
-                onClick={() => setRouterExpanded((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <Route className="w-3.5 h-3.5 text-accent shrink-0" />
-                  <span className="truncate">{t('router.title')}</span>
-                  {allRoutingRules.length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-mono tabular-nums">
-                      {allRoutingRules.length}
-                    </span>
-                  )}
-                </span>
-                {routerExpanded ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-                )}
-              </button>
-
-              {routerExpanded && (
-                <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
-                  <p className="text-[10.5px] text-chrome-muted leading-snug">{t('router.desc')}</p>
-                  <p className="text-[10px] text-[var(--aether-tonal-teal)] leading-snug">
-                    {t('router.oauthGuardNote')}
-                  </p>
-
-                  {allRoutingRules.length > 0 && (
-                    <div className="space-y-1">
-                      {allRoutingRules.map(({ workspace: ruleWs, rule }) => (
-                        <div
-                          key={rule.id}
-                          className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[11px]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="font-mono truncate text-chrome">{rule.pattern}</div>
-                            <div className="text-[10px] text-chrome-muted truncate">
-                              {getLocalizedWorkspaceName(ruleWs, t)} · {rule.matchType} · {rule.behavior}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            aria-label={`${t('common.delete')} ${rule.pattern}`}
-                            onClick={() => void handleRemoveRoutingRule(ruleWs, rule.id)}
-                            className="btn-ghost w-6 h-6 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)] shrink-0"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <form onSubmit={(e) => void handleAddRoutingRule(e)} className="space-y-1.5">
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <select
-                        aria-label={t('workspace.title')}
-                        value={effectiveRuleWsId}
-                        onChange={(e) => setRuleTargetWsId(e.target.value)}
-                        className="aether-input px-2 py-1 text-[11px]"
-                      >
-                        {workspaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {getLocalizedWorkspaceName(w, t)}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label={t('router.matchDomain')}
-                        value={ruleMatchType}
-                        onChange={(e) => setRuleMatchType(e.target.value as SpaceRouteMatchType)}
-                        className="aether-input px-2 py-1 text-[11px]"
-                      >
-                        <option value="domain">{t('router.matchDomain')}</option>
-                        <option value="glob">{t('router.matchGlob')}</option>
-                        <option value="regex">{t('router.matchRegex')}</option>
-                      </select>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <input
-                        aria-label={t('router.patternPlaceholder')}
-                        value={rulePattern}
-                        onChange={(e) => setRulePattern(e.target.value)}
-                        placeholder={t('router.patternPlaceholder')}
-                        className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                      />
-                      <select
-                        aria-label={t('router.behaviorSwitch')}
-                        value={ruleBehavior}
-                        onChange={(e) => setRuleBehavior(e.target.value as SpaceRouteBehavior)}
-                        className="aether-input px-2 py-1 text-[11px]"
-                      >
-                        <option value="switch-and-open">{t('router.behaviorSwitch')}</option>
-                        <option value="open-in-background">{t('router.behaviorBackground')}</option>
-                        <option value="ask">{t('router.behaviorAsk')}</option>
-                      </select>
-                    </div>
-                    <button
-                      type="submit"
-                      className="aether-btn-secondary w-full py-1 text-[11px] font-semibold"
-                    >
-                      <Plus className="w-3 h-3 text-accent" />
-                      {t('router.addRule')}
-                    </button>
-                  </form>
-
-                  <form
-                    onSubmit={(e) => void handleTestRoute(e)}
-                    className="pt-1.5 border-t border-chrome/60 space-y-1.5"
-                  >
-                    <div className="flex gap-1.5">
-                      <input
-                        aria-label={t('router.testUrl')}
-                        value={testRouteUrl}
-                        onChange={(e) => setTestRouteUrl(e.target.value)}
-                        placeholder="https://example.com"
-                        className="aether-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                      />
-                      <button
-                        type="submit"
-                        className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-semibold shrink-0 hover:opacity-90"
-                      >
-                        {t('router.testUrl')}
-                      </button>
-                    </div>
-                    {testRouteResult && (
-                      <div
-                        data-route-test-result="true"
-                        className="px-2 py-1 rounded-lg bg-[var(--aether-tonal-surface-lowest)] border border-chrome text-[10.5px] text-chrome-secondary"
-                      >
-                        {testRouteResult.action === 'no-match'
-                          ? t('router.testNoMatch')
-                          : testRouteResult.action === 'bypassed-oauth'
-                            ? t('router.oauthGuardNote')
-                            : `${testRouteResult.action}: ${
-                                getLocalizedWorkspaceName(
-                                  workspaces.find((w) => w.id === testRouteResult.targetWorkspaceId),
-                                  t
-                                )
-                              }`}
-                      </div>
-                    )}
-                  </form>
-                </div>
-              )}
-            </div>
+            <WorkspaceRoutingSection
+              workspaces={workspaces}
+              allRoutingRules={allRoutingRules}
+              routerExpanded={routerExpanded}
+              effectiveRuleWsId={effectiveRuleWsId}
+              ruleMatchType={ruleMatchType}
+              rulePattern={rulePattern}
+              ruleBehavior={ruleBehavior}
+              testRouteUrl={testRouteUrl}
+              testRouteResult={testRouteResult}
+              onToggleExpanded={() => setRouterExpanded((v) => !v)}
+              onRuleTargetWsChange={setRuleTargetWsId}
+              onRuleMatchTypeChange={setRuleMatchType}
+              onRulePatternChange={setRulePattern}
+              onRuleBehaviorChange={setRuleBehavior}
+              onTestRouteUrlChange={setTestRouteUrl}
+              onAddRoutingRule={(e) => void handleAddRoutingRule(e)}
+              onRemoveRoutingRule={(ws, ruleId) => void handleRemoveRoutingRule(ws, ruleId)}
+              onTestRoute={(e) => void handleTestRoute(e)}
+              t={t}
+            />
           </div>
         ) : (
-          <div
-            id="aether-ws-tabpanel-sessions"
-            role="tabpanel"
-            aria-labelledby="aether-ws-tab-sessions"
-            className="space-y-2.5"
-          >
-            <form onSubmit={(e) => void handleSaveSession(e)} className="flex gap-1.5">
-              <input
-                aria-label={t('sessions.namePlaceholder')}
-                value={sessionName}
-                onChange={(e) => setSessionName(e.target.value)}
-                disabled={Boolean(activeWorkspace?.isPrivate)}
-                placeholder={t('sessions.namePlaceholder')}
-                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[12px] disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={Boolean(activeWorkspace?.isPrivate)}
-                aria-label={t('sessions.saveCurrent')}
-                title={t('sessions.saveCurrent')}
-                className="inline-flex items-center justify-center px-3 py-1.5 rounded-[10px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 disabled:opacity-45 shrink-0"
-              >
-                <Save className="w-3.5 h-3.5" />
-              </button>
-            </form>
-
-            {sessions.length === 0 ? (
-              <div className="text-[12px] text-chrome-muted px-2 py-8 text-center">
-                {t('sessions.empty')}
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] transition-colors"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold truncate text-chrome">{s.name}</div>
-                      <div className="text-[11px] text-chrome-muted truncate font-mono tabular-nums">
-                        {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
-                        {formatDate(s.createdAt, lang)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`${t('sessions.restore')}: ${s.name}`}
-                      title={t('sessions.restore')}
-                      onClick={() => void handleRestoreSession(s)}
-                      className="btn-ghost w-7 h-7 text-[var(--aether-tonal-teal)] shrink-0"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-                    {confirmDeleteSessionId === s.id ? (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteSession(s.id)}
-                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
-                        >
-                          {t('common.delete')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteSessionId(null)}
-                          className="px-1.5 py-1 rounded-lg bg-[var(--aether-tonal-surface)] text-[11px]"
-                        >
-                          {t('common.cancel')}
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={`${t('common.delete')}: ${s.name}`}
-                        title={t('common.delete')}
-                        onClick={() => setConfirmDeleteSessionId(s.id)}
-                        className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)] shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <WorkspaceSessionsSection
+            sessions={sessions}
+            sessionName={sessionName}
+            isPrivateWorkspace={Boolean(activeWorkspace?.isPrivate)}
+            confirmDeleteSessionId={confirmDeleteSessionId}
+            lang={lang}
+            onSessionNameChange={setSessionName}
+            onSaveSession={(e) => void handleSaveSession(e)}
+            onRestoreSession={(s) => void handleRestoreSession(s)}
+            onRequestDeleteSession={setConfirmDeleteSessionId}
+            onConfirmDeleteSession={(id) => void handleDeleteSession(id)}
+            t={t}
+          />
         )}
       </div>
     </AnchoredPopover>

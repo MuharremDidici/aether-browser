@@ -150,10 +150,10 @@ export const PermissionPromptBanner: React.FC = () => {
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[12px] font-medium">
         <span className="truncate">{displayLabel}</span>
         {currentPrompt.permission === 'openExternal' && currentPrompt.protocolScheme && (
-          <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[10.5px] shrink-0">
+          <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface)] text-chrome-muted font-mono text-[11px] shrink-0">
             {currentPrompt.protocolScheme}://
           </span>
         )}

@@ -1,10 +1,7 @@
-export type LanguageCode = 'tr' | 'en' | 'de' | 'fr' | 'es';
+export type LanguageCode = 'tr' | 'en' | 'de' | 'fr' | 'es' | 'ar' | 'he' | 'fa';
 
 export type ExtendedLocaleCode =
   | LanguageCode
-  | 'ar'
-  | 'he'
-  | 'fa'
   | 'ja'
   | 'zh-CN'
   | 'zh-TW'
@@ -32,6 +29,9 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: 'de', nativeName: 'Deutsch', flag: 'DE' },
   { code: 'fr', nativeName: 'Français', flag: 'FR' },
   { code: 'es', nativeName: 'Español', flag: 'ES' },
+  { code: 'ar', nativeName: 'العربية', flag: 'AR' },
+  { code: 'he', nativeName: 'עברית', flag: 'HE' },
+  { code: 'fa', nativeName: 'فارسی', flag: 'FA' },
 ];
 
 export const TRANSLATE_TARGET_LANGUAGES: { code: string; name: string }[] = [

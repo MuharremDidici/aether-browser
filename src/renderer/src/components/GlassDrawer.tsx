@@ -47,7 +47,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
     activeWorkspaceId,
   } = useTabsCore();
   const isPrivateWorkspace = Boolean(activeWorkspace?.isPrivate);
-  const { setGlassDrawerOpen, focusOmnibox } = useOverlayCore();
+  const { setGlassDrawerOpen, setSidebarPanel, focusOmnibox } = useOverlayCore();
   const { shieldStats } = useShieldStats();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = settings.framedCanvas ?? true;
@@ -83,10 +83,10 @@ export const GlassDrawer: React.FC = React.memo(() => {
           setGlassDrawerOpen?.(false);
         }
       }}
-      className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
+      className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass bg-chrome-surface'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
         framedCanvas
           ? 'aether-rail-card rounded-[12px] border border-[var(--aether-tonal-surface-high)]'
-          : 'border-r border-[var(--aether-tonal-surface-high)]'
+          : 'border-e border-[var(--aether-tonal-surface-high)]'
       }`}
     >
       <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--aether-tonal-surface-high)]">
@@ -125,9 +125,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   onClick={() => {
                     void api.workspaces.switch(ws.id);
                   }}
-                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-left transition-[background-color,color,box-shadow] ${
+                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-start transition-[background-color,color,box-shadow] ${
                     isActive
-                      ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/25 text-chrome'
+                      ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/25 text-chrome'
                       : 'bg-[var(--aether-tonal-surface)]/70 text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
                   }`}
                 >
@@ -186,16 +186,17 @@ export const GlassDrawer: React.FC = React.memo(() => {
                   key={tab.id}
                   className={`group flex items-center gap-2 px-2 py-1.5 rounded-xl transition-colors ${
                     isActive
-                      ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-chrome'
+                      ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-chrome'
                       : 'hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome'
                   }`}
                 >
                   <button
                     type="button"
+                    aria-current={isActive ? 'page' : undefined}
                     onClick={() => {
                       void api.tabs.activate(tab.id);
                     }}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    className="flex items-center gap-2 min-w-0 flex-1 text-start"
                   >
                     <span className="w-4 h-4 rounded-sm flex items-center justify-center shrink-0">
                       <SiteFavicon
@@ -235,9 +236,23 @@ export const GlassDrawer: React.FC = React.memo(() => {
         </section>
 
         <section>
-          <div className="flex items-center gap-1.5 px-1 mb-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
-            <BookOpen className="w-3 h-3" />
-            <span>{t('glassDrawer.readingList')}</span>
+          <div className="flex items-center justify-between gap-2 px-1 mb-1.5">
+            <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--aether-tonal-teal)]">
+              <BookOpen className="w-3 h-3" />
+              <span>{t('glassDrawer.readingList')}</span>
+            </div>
+            {readingItems.length > 4 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGlassDrawerOpen?.(false);
+                  setSidebarPanel('reading-list');
+                }}
+                className="text-[11px] font-medium text-accent hover:underline"
+              >
+                {t('glassDrawer.viewAllReadingList')}
+              </button>
+            )}
           </div>
           {readingItems.length === 0 ? (
             <div className="px-2.5 py-2 rounded-xl bg-[var(--aether-tonal-surface)] text-[11.5px] text-chrome-muted">
@@ -257,7 +272,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
                       activate: true,
                     });
                   }}
-                  className="w-full flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-[var(--aether-tonal-surface-high)] text-left transition-colors"
+                  className="w-full flex items-start gap-2 px-2 py-1.5 rounded-r-lg hover:bg-[var(--aether-tonal-surface-high)] text-start transition-colors"
                 >
                   <span className="mt-0.5 text-[11px] text-[var(--aether-tonal-teal)] shrink-0">
                     {item.isRead ? '✓' : '•'}

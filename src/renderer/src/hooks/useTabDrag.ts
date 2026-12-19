@@ -42,6 +42,24 @@ export interface ActiveTabDragState {
 }
 
 const DRAG_ACTIVATION_PX = 6;
+const IDENTITY_SHIFT_STYLE: React.CSSProperties = Object.freeze({
+  transform: 'translate3d(0px, 0px, 0)',
+  transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+});
+const orderedIndexMapCache = new WeakMap<string[], Map<string, number>>();
+
+function getTabIndexInOrder(orderedMatchingTabIds: string[], tabId: string): number {
+  let indexMap = orderedIndexMapCache.get(orderedMatchingTabIds);
+  if (!indexMap) {
+    indexMap = new Map<string, number>();
+    for (let i = 0; i < orderedMatchingTabIds.length; i += 1) {
+      const id = orderedMatchingTabIds[i];
+      if (id !== undefined) indexMap.set(id, i);
+    }
+    orderedIndexMapCache.set(orderedMatchingTabIds, indexMap);
+  }
+  return indexMap.get(tabId) ?? -1;
+}
 
 function is2DGridLayout(matching: TabCandidateRect[]): boolean {
   const has2DCoords = matching.every(
@@ -102,16 +120,13 @@ export function getTabDragTransformStyle(
     return undefined;
   }
 
-  const myIndex = orderedMatchingTabIds.indexOf(tabId);
+  const myIndex = getTabIndexInOrder(orderedMatchingTabIds, tabId);
   if (myIndex === -1) return undefined;
 
   if (dragState.is2DGrid) {
     const off = dragState.gridSlotOffsets?.[tabId];
     if (!off || (off.dx === 0 && off.dy === 0)) {
-      return {
-        transform: 'translate3d(0px, 0px, 0)',
-        transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
-      };
+      return IDENTITY_SHIFT_STYLE;
     }
     return {
       transform: `translate3d(${Math.round(off.dx)}px, ${Math.round(off.dy)}px, 0)`,
@@ -130,10 +145,7 @@ export function getTabDragTransformStyle(
   }
 
   if (shift === 0) {
-    return {
-      transform: 'translate3d(0px, 0px, 0)',
-      transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
-    };
+    return IDENTITY_SHIFT_STYLE;
   }
 
   return {

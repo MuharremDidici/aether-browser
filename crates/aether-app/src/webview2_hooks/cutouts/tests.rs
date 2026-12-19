@@ -1,0 +1,254 @@
+use super::region::{
+    bounds_cache_matches, bounds_cache_record, clamp_cutout_radius, collect_carved_cutout_rects,
+    effective_outer_region_radius, invalidate_hwnd_region_cache, is_full_viewport_cutout,
+    region_cache_has_region, region_cache_matches, region_cache_record, OverlayCutoutRect,
+    RegionSignature, RegionSignatureCache, ZeroCutoutDecision,
+};
+
+fn sample_cutout(x: f64, y: f64, w: f64, h: f64, radius: f64) -> OverlayCutoutRect {
+    OverlayCutoutRect {
+        x,
+        y,
+        width: w,
+        height: h,
+        radius,
+        persistent: false,
+        kind: None,
+    }
+}
+
+#[test]
+fn clamp_cutout_radius_caps_rounded_full_to_half_min_dimension() {
+    // 300x32 pill with Tailwind rounded-full (9999px) must clamp to 16, not 19998
+    assert_eq!(clamp_cutout_radius(9999.0, 1.0, 300, 32), 16);
+    assert_eq!(clamp_cutout_radius(9999.0, 1.5, 450, 48), 24);
+    assert_eq!(clamp_cutout_radius(12.0, 1.0, 200, 100), 12);
+    assert_eq!(clamp_cutout_radius(-5.0, 1.0, 200, 100), 0);
+    // Viewport stage corner radius scales cleanly with DPI
+    assert_eq!(clamp_cutout_radius(12.0, 1.25, 1600, 900), 15);
+}
+
+#[test]
+fn is_full_viewport_cutout_blocks_full_screen_scrims_only() {
+    assert!(is_full_viewport_cutout(0, 0, 1440, 816, 1440, 816));
+    assert!(is_full_viewport_cutout(-1, -1, 1441, 817, 1440, 816));
+    // Normal popovers, menus, and centered modals must pass through
+    assert!(!is_full_viewport_cutout(1080, 12, 1428, 520, 1440, 816));
+    assert!(!is_full_viewport_cutout(420, 90, 1020, 560, 1440, 816));
+    assert!(!is_full_viewport_cutout(0, 0, 0, 0, 0, 0));
+}
+
+#[test]
+fn region_signature_equality_and_geometry_sensitivity() {
+    let cutouts_a = vec![sample_cutout(100.0, 20.0, 320.0, 48.0, 12.0)];
+    let cutouts_b = vec![
+        sample_cutout(100.0, 20.0, 320.0, 48.0, 12.0),
+        sample_cutout(0.0, 0.0, 0.0, 10.0, 0.0), // zero-width ignored
+    ];
+    let sig_a = RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_a).unwrap();
+    let sig_b = RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_b).unwrap();
+    assert_eq!(sig_a, sig_b);
+
+    // Any geometry, corner radius, DPI scale, or cutout change invalidates equality
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(57, 42, 1200, 800, 12, 1.25, &cutouts_a).unwrap()
+    );
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 43, 1200, 800, 12, 1.25, &cutouts_a).unwrap()
+    );
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 42, 1201, 800, 12, 1.25, &cutouts_a).unwrap()
+    );
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 42, 1200, 801, 12, 1.25, &cutouts_a).unwrap()
+    );
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 42, 1200, 800, 8, 1.25, &cutouts_a).unwrap()
+    );
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 42, 1200, 800, 12, 1.5, &cutouts_a).unwrap()
+    );
+    let cutouts_c = vec![sample_cutout(101.0, 20.0, 320.0, 48.0, 12.0)];
+    assert_ne!(
+        sig_a,
+        RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_c).unwrap()
+    );
+
+    // Zero / invalid bounds return None
+    assert!(RegionSignature::new(0, 0, 0, 800, 12, 1.0, &cutouts_a).is_none());
+    assert!(RegionSignature::new(0, 0, 800, 0, 12, 1.0, &cutouts_a).is_none());
+    assert!(RegionSignature::new(0, 0, 800, 600, 12, f64::NAN, &cutouts_a).is_none());
+    assert!(RegionSignature::new(0, 0, 800, 600, 12, 0.0, &cutouts_a).is_none());
+}
+
+#[test]
+fn region_signature_cache_hits_updates_and_invalidates() {
+    let mut cache = RegionSignatureCache::default();
+    let hwnd: isize = 0x1234_5678;
+    let cutouts = vec![sample_cutout(10.0, 10.0, 200.0, 40.0, 8.0)];
+    let sig1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &cutouts).unwrap();
+
+    assert!(!cache.matches(hwnd, &sig1));
+    assert!(!cache.has_region(hwnd));
+    cache.record(hwnd, sig1, true);
+    assert!(cache.matches(hwnd, &sig1));
+    assert!(cache.has_region(hwnd));
+
+    // Updating signature replaces previous entry
+    let sig2 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &[]).unwrap();
+    assert!(!cache.matches(hwnd, &sig2));
+    cache.record(hwnd, sig2, false);
+    assert!(cache.matches(hwnd, &sig2));
+    assert!(!cache.has_region(hwnd));
+    assert!(!cache.matches(hwnd, &sig1));
+
+    // Bounds cache tracks last applied geometry and invalidates alongside region cache
+    assert!(!cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
+    cache.record_bounds(hwnd, (0, 40, 1280, 760));
+    assert!(cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
+    assert!(!cache.bounds_matches(hwnd, (0, 40, 1281, 760)));
+
+    // Invalidation clears entry (e.g., on reparent or zero/invalid bounds)
+    assert!(cache.invalidate(hwnd));
+    assert!(!cache.matches(hwnd, &sig2));
+    assert!(!cache.has_region(hwnd));
+    assert!(!cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
+    assert!(!cache.invalidate(hwnd));
+}
+
+#[test]
+fn global_hwnd_region_cache_invalidates_on_webview_teardown() {
+    let hwnd: isize = 0x7FFF_1234;
+    let cutouts = vec![sample_cutout(10.0, 20.0, 100.0, 50.0, 6.0)];
+    let sig = RegionSignature::new(0, 40, 800, 600, 12, 1.0, &cutouts).unwrap();
+
+    region_cache_record(hwnd, sig, true);
+    bounds_cache_record(hwnd, (0, 40, 800, 600));
+    assert!(region_cache_matches(hwnd, &sig));
+    assert!(region_cache_has_region(hwnd));
+    assert!(bounds_cache_matches(hwnd, (0, 40, 800, 600)));
+
+    invalidate_hwnd_region_cache(hwnd);
+    assert!(!region_cache_matches(hwnd, &sig));
+    assert!(!region_cache_has_region(hwnd));
+    assert!(!bounds_cache_matches(hwnd, (0, 40, 800, 600)));
+}
+
+#[test]
+fn region_signature_cache_evicts_oldest_bounded_at_512() {
+    let mut cache = RegionSignatureCache::default();
+    let make_sig = |x: i32| RegionSignature::new(x, 40, 800, 600, 12, 1.0, &[]).unwrap();
+
+    for i in 1..=512isize {
+        cache.record(i, make_sig(i as i32), false);
+    }
+    assert!(cache.matches(1, &make_sig(1)));
+    assert!(cache.matches(512, &make_sig(512)));
+
+    // Refreshing an existing key keeps size at 512 and moves it to the back of FIFO order.
+    cache.record(1, make_sig(1001), true);
+    assert!(cache.matches(1, &make_sig(1001)));
+    assert!(cache.matches(2, &make_sig(2)));
+
+    // Adding a 513th distinct key evicts only the oldest entry (key 2), preserving the rest.
+    cache.record(513, make_sig(513), false);
+    assert!(!cache.matches(2, &make_sig(2)));
+    assert!(cache.matches(1, &make_sig(1001)));
+    assert!(cache.matches(3, &make_sig(3)));
+    assert!(cache.matches(513, &make_sig(513)));
+}
+
+#[test]
+fn zero_cutout_mpo_fast_path_skips_empty_to_empty_and_resets_once_on_non_empty_to_empty() {
+    let mut cache = RegionSignatureCache::default();
+    let hwnd: isize = 0x5555_0001;
+
+    // Even with corner_radius = 12 (Spatial framed mode), 0 cutouts must stay on the MPO fast-path.
+    let empty_cutouts: Vec<OverlayCutoutRect> = Vec::new();
+    let carved_empty = collect_carved_cutout_rects(0, 40, 1280, 760, 1.0, &empty_cutouts);
+    assert!(carved_empty.is_empty());
+
+    let sig_empty_1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &empty_cutouts).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_1, !carved_empty.is_empty()),
+        ZeroCutoutDecision::SkipMpoFastPath
+    );
+    cache.record(hwnd, sig_empty_1, false);
+    assert!(!cache.has_region(hwnd));
+
+    // Same empty geometry hits cache -> CachedNoop
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_1, false),
+        ZeroCutoutDecision::CachedNoop
+    );
+
+    // Resized empty -> empty still skips SetWindowRgn (no GDI calls, MPO stays active)
+    let sig_empty_resized =
+        RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &empty_cutouts).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_resized, false),
+        ZeroCutoutDecision::SkipMpoFastPath
+    );
+    cache.record(hwnd, sig_empty_resized, false);
+    assert!(!cache.has_region(hwnd));
+
+    // Degenerate / full-viewport-only cutouts also produce 0 carved rects -> SkipMpoFastPath
+    let full_scrim = vec![sample_cutout(0.0, 40.0, 1440.0, 900.0, 0.0)];
+    let carved_scrim = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &full_scrim);
+    assert!(carved_scrim.is_empty());
+
+    // Transition empty -> non-empty applies GDI region and marks has_region = true
+    let popover = vec![sample_cutout(1080.0, 52.0, 320.0, 400.0, 12.0)];
+    let carved_popover = collect_carved_cutout_rects(0, 40, 1440, 900, 1.0, &popover);
+    assert_eq!(carved_popover.len(), 1);
+    let sig_popover = RegionSignature::new(0, 40, 1440, 900, 12, 1.0, &popover).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_popover, !carved_popover.is_empty()),
+        ZeroCutoutDecision::ApplyCarvedRegion
+    );
+    cache.record(hwnd, sig_popover, true);
+    assert!(cache.has_region(hwnd));
+
+    // Transition non-empty -> empty resets SetWindowRgn(hwnd, None, true) ONCE and clears has_region
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_resized, false),
+        ZeroCutoutDecision::ResetRegionOnce
+    );
+    cache.record(hwnd, sig_empty_resized, false);
+    assert!(!cache.has_region(hwnd));
+
+    // Subsequent empty -> empty (even after another resize) skips SetWindowRgn again
+    let sig_empty_3 = RegionSignature::new(0, 40, 1600, 900, 12, 1.0, &empty_cutouts).unwrap();
+    assert_eq!(
+        cache.decide_region_action(hwnd, &sig_empty_3, false),
+        ZeroCutoutDecision::SkipMpoFastPath
+    );
+
+    // Outer viewport GDI radius stays 0 even when spatial corner_radius > 0 so transient
+    // popovers never snap the rectangular MPO viewport into jagged 1-bit rounded corners.
+    assert_eq!(effective_outer_region_radius(0), 0);
+    assert_eq!(effective_outer_region_radius(12), 0);
+    assert_eq!(effective_outer_region_radius(24), 0);
+}
+
+#[test]
+fn collect_carved_cutout_rects_preserves_unclamped_top_edge_for_straddling_dropdowns() {
+    // Dropdown starts above the tab WebView2 (rect.y = 38 < child_phys_y = 60).
+    // Keeping raw `t < 0` prevents CreateRoundRectRgn from carving rounded notches mid-edge.
+    let dropdown = vec![sample_cutout(200.0, 38.0, 420.0, 140.0, 16.0)];
+    let carved = collect_carved_cutout_rects(0, 60, 1280, 720, 1.0, &dropdown);
+    assert_eq!(carved.len(), 1);
+    assert_eq!(carved[0].t, -23);
+    assert_eq!(carved[0].b, 119);
+    assert_eq!(carved[0].radius, 16);
+
+    // Cutout completely above the viewport is still skipped cleanly.
+    let above = vec![sample_cutout(200.0, 0.0, 420.0, 40.0, 16.0)];
+    assert!(collect_carved_cutout_rects(0, 60, 1280, 720, 1.0, &above).is_empty());
+}

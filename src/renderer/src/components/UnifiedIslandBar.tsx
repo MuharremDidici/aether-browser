@@ -12,7 +12,6 @@ import {
   MoreHorizontal,
   PanelRight,
   Search,
-  SlidersHorizontal,
 } from 'lucide-react';
 import {
   ProfilesContext,
@@ -34,22 +33,21 @@ import { isSplitViewShowingForTab } from '../utils/splitView';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { getLocalizedWorkspaceName } from './TabItem';
-import { ToolbarExtensionStrip } from './Toolbar';
+import { ControlCenterPill } from './chrome/ControlCenterPill';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { NavigationCluster } from './chrome/NavigationCluster';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
   DownloadsBadgeButton,
   FocusTimerPill,
-  getControlCenterDotClass,
   NavButton,
   OverflowItem,
   renderProfileAvatar,
   renderWorkspaceIcon,
+  ToolbarExtensionStrip,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { WindowControls } from './chrome/WindowControls';
-import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 const LazyProfileSwitcherPopover = lazy(() =>
   import('./popovers/ProfileSwitcherPopover').then((m) => ({
@@ -145,19 +143,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const moreToolsLabel = t('toolbar.moreTools');
   const tunnelActive = tunnelStatus.mode !== 'off' || tunnelStatus.state === 'error';
-  const controlDotClass = getControlCenterDotClass(
-    settings.shield.enabled,
-    tunnelStatus.mode,
-    tunnelStatus.state,
-    settings.eco?.mode,
-    isEcoSurface
-  );
   const avatarBg = activeProfile?.avatarColor || '#2563eb';
 
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className={`aether-island-bar relative app-drag flex items-center min-w-0 pl-2 pr-0 select-none shrink-0 gap-1.5 overflow-hidden ${
+      className={`aether-island-bar relative app-drag flex items-center min-w-0 ps-2 pe-0 select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible ${
         isEcoSurface
           ? 'bg-[var(--aether-tonal-surface-low)] border-b border-[var(--aether-tonal-surface-high)]'
           : 'aether-glass border-b border-[var(--aether-tonal-surface-high)]'
@@ -178,7 +169,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         className={`app-no-drag relative z-10 flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
           activePopover === 'workspace'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-            : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
+            : 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
@@ -197,7 +188,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
       {/* Steady-Width Address Capsule (calibrated for 1280–1366px Island tab headroom) */}
-      <div className="w-[clamp(160px,21vw,320px)] shrink-0">
+      <div className="w-[clamp(160px,21vw,320px)] min-w-0 shrink">
         <Omnibox compactIsland />
       </div>
 
@@ -225,7 +216,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               }`}
             >
               <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--aether-tonal-teal)] text-[11px] font-mono font-bold text-[var(--aether-tonal-on-indigo)] flex items-center justify-center tabular-nums">
                 {mediaTabCount}
               </span>
             </button>
@@ -254,29 +245,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           </button>
         </span>
 
-        <button
-          type="button"
-          data-control-center-anchor="island"
-          aria-label={t('controlCenter.title')}
-          aria-expanded={activePopover === 'control-center'}
-          title={t('controlCenter.title')}
-          onClick={() => {
-            if (activePopover !== 'control-center') setControlCenterAnchorSource('island');
-            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
-          }}
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 transition-[background-color,color,transform] active:scale-[0.97] ${
-            activePopover === 'control-center'
-              ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-              : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary shadow-[var(--aether-shadow-rest)] hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)]'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`}
-          />
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden 2xl:inline">{t('controlCenter.title')}</span>
-        </button>
+        <ControlCenterPill anchorSource="island" size="md" labelBreakpoint="2xl" />
 
         <NavButton
           label={t('toolbar.sidebar')}
@@ -426,7 +395,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       )}
 
       {activeTab?.isLoading && (
-        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-transparent overflow-hidden z-20">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 h-[2px] bg-transparent overflow-hidden z-20">
           <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}

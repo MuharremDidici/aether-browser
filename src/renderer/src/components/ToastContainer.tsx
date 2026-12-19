@@ -18,42 +18,60 @@ export const ToastContainer: React.FC = React.memo(() => {
     return <Info className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)] shrink-0" />;
   };
 
+  const politeToasts = toasts.filter((item) => item.tone !== 'error');
+  const errorToasts = toasts.filter((item) => item.tone === 'error');
+
+  const renderToast = (tItem: (typeof toasts)[number]) => (
+    <div
+      key={tItem.id}
+      data-aether-cutout="true"
+      data-aether-cutout-persistent="true"
+      onClick={() => dismissToast(tItem.id)}
+      className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-r-xl bg-[var(--aether-tonal-surface-low)] text-[12px] font-medium text-chrome cursor-pointer hover:bg-tonal-tile transition-colors ${
+        tItem.tone === 'error'
+          ? 'ring-1 ring-[var(--aether-danger-border)]'
+          : tItem.tone === 'success' || tItem.tone === 'shield'
+            ? 'ring-1 ring-[var(--aether-tonal-teal)]/30'
+            : ''
+      }`}
+    >
+      {renderIcon(tItem.tone)}
+      <span className="flex-1 leading-snug">{tItem.message}</span>
+      <button
+        type="button"
+        aria-label={t('common.dismiss')}
+        onClick={(e) => {
+          e.stopPropagation();
+          dismissToast(tItem.id);
+        }}
+        className="p-0.5 rounded-r-md text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+
   return (
     <div
-      aria-live="polite"
       data-sidebar-open={sidebarPanel !== 'none' ? 'true' : 'false'}
-      style={{ right: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
-      className="fixed bottom-4 z-50 flex flex-col gap-1.5 pointer-events-none max-w-xs"
+      style={{ insetInlineEnd: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
+      className="fixed bottom-4 z-toast flex flex-col gap-1.5 pointer-events-none max-w-xs"
     >
-      {toasts.map((tItem) => (
-        <div
-          key={tItem.id}
-          data-aether-cutout="true"
-          data-aether-cutout-persistent="true"
-          onClick={() => dismissToast(tItem.id)}
-          className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[var(--aether-tonal-surface-low)] text-[12px] font-medium text-chrome cursor-pointer hover:bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] transition-colors ${
-            tItem.tone === 'error'
-              ? 'ring-1 ring-[var(--aether-danger-border)]'
-              : tItem.tone === 'success' || tItem.tone === 'shield'
-                ? 'ring-1 ring-[var(--aether-tonal-teal)]/30'
-                : ''
-          }`}
-        >
-          {renderIcon(tItem.tone)}
-          <span className="flex-1 leading-snug">{tItem.message}</span>
-          <button
-            type="button"
-            aria-label={t('common.dismiss')}
-            onClick={(e) => {
-              e.stopPropagation();
-              dismissToast(tItem.id);
-            }}
-            className="p-0.5 rounded-lg text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface-high)] transition-colors"
-          >
-            <X className="w-3 h-3" />
-          </button>
+      {politeToasts.length > 0 && (
+        <div role="status" aria-live="polite" className="flex flex-col gap-1.5">
+          {politeToasts.map(renderToast)}
         </div>
-      ))}
+      )}
+      {errorToasts.length > 0 && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          aria-label={t('toast.errorRegion')}
+          className="flex flex-col gap-1.5"
+        >
+          {errorToasts.map(renderToast)}
+        </div>
+      )}
     </div>
   );
 });

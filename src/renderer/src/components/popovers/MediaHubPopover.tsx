@@ -177,7 +177,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
       widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <Headphones className="w-3.5 h-3.5" />
         </div>
       }
@@ -216,7 +216,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
 
         {sessions.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] text-[var(--aether-tonal-teal)] mx-auto">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[var(--aether-tonal-teal)] mx-auto">
               <Headphones className="w-5 h-5" />
             </div>
             <div className="text-[12.5px] font-semibold text-chrome">{t('media.empty')}</div>
@@ -227,10 +227,10 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
             {sessions.map((s) => (
               <div
                 key={s.tabId}
-                className="p-3 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-2.5 transition-colors"
+                className="p-3 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2.5 transition-colors"
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="w-8 h-8 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
+                  <span className="w-8 h-8 rounded-r-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0 relative">
                     <MediaFavicon favicon={s.favicon} />
                     {!s.isPaused && !s.isMuted && (
                       <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--aether-tonal-teal)] ring-2 ring-[var(--aether-tonal-surface-low)]" />
@@ -264,7 +264,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                   <button
                     type="button"
                     onClick={() => void handleControl(s.tabId, s.isPaused ? 'play' : 'pause')}
-                    className="aether-btn-secondary flex-1 py-1.5 text-[11px] rounded-[10px]"
+                    className="aether-btn-secondary flex-1 py-1.5 text-[11px] rounded-r-md"
                   >
                     {s.isPaused ? (
                       <>
@@ -283,7 +283,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     onClick={() => void handleControl(s.tabId, s.isMuted ? 'unmute' : 'mute')}
                     aria-label={s.isMuted ? t('media.unmute') : t('media.mute')}
                     title={s.isMuted ? t('media.unmute') : t('media.mute')}
-                    className="aether-btn-secondary px-2.5 py-1.5 text-[11px] rounded-[10px]"
+                    className="aether-btn-secondary px-2.5 py-1.5 text-[11px] rounded-r-md"
                   >
                     {s.isMuted ? (
                       <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
@@ -297,7 +297,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     aria-label={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
                     aria-pressed={Boolean(s.isPip)}
                     title={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
-                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-[10px] text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-r-md text-[11px] font-semibold transition-colors ${
                       s.isPip
                         ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                         : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90'
@@ -313,7 +313,7 @@ export const MediaHubPopover: React.FC<MediaHubPopoverProps> = ({ onSelectTab })
                     type="button"
                     onClick={() => void handleReturnToTab(s, true)}
                     aria-label={`Return to Tab: ${s.title}`}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[10px] bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-semibold text-chrome transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11px] font-semibold text-chrome transition-colors"
                   >
                     <CornerUpLeft className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />
                     <span>Return to Tab</span>

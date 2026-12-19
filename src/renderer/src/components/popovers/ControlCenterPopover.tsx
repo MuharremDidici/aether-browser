@@ -313,7 +313,7 @@ export const ControlCenterPopover: React.FC = () => {
       subtitle={t('controlCenter.subtitle')}
       closeLabel={t('common.close')}
       icon={
-        <div className="w-7 h-7 rounded-[10px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
           <SlidersHorizontal className="w-3.5 h-3.5" />
         </div>
       }
@@ -323,7 +323,7 @@ export const ControlCenterPopover: React.FC = () => {
             <span className="text-[11px] font-semibold tracking-tight text-chrome-muted shrink-0">
               {t('controlCenter.layoutLabel')}
             </span>
-            <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[var(--aether-tonal-surface-high)]">
+            <div className="inline-flex items-center p-0.5 rounded-r-md bg-[var(--aether-tonal-surface-high)]">
               <button
                 type="button"
                 aria-pressed={activeChromeStyle === 'island'}
@@ -368,7 +368,7 @@ export const ControlCenterPopover: React.FC = () => {
               {t('controlCenter.themeLabel')}
             </span>
             <div className="flex items-center justify-end gap-1.5">
-              <div className="inline-flex items-center p-0.5 rounded-[10px] bg-[var(--aether-tonal-surface-high)]">
+              <div className="inline-flex items-center p-0.5 rounded-r-md bg-[var(--aether-tonal-surface-high)]">
                 <button
                   type="button"
                   aria-pressed={isDarkPolarity}
@@ -415,10 +415,10 @@ export const ControlCenterPopover: React.FC = () => {
                   setActivePopover('none');
                   setZenMode(!zenMode);
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-r-md text-[11px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${
                   zenMode
                     ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
-                    : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)]'
+                    : 'bg-tonal-tile text-chrome-secondary hover:text-chrome shadow-[var(--aether-shadow-rest)]'
                 }`}
               >
                 <Maximize2 className="w-3 h-3" />
@@ -433,17 +433,17 @@ export const ControlCenterPopover: React.FC = () => {
         {/* 2x2 Quick Toggle Tiles */}
         <div className="grid grid-cols-2 gap-2">
           <div
-            className={`relative rounded-[12px] shadow-[var(--aether-shadow-rest)] transition-colors ${
+            className={`relative rounded-r-lg shadow-[var(--aether-shadow-rest)] transition-colors ${
               shieldEnabled
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
               type="button"
               aria-pressed={shieldEnabled}
               onClick={() => void handleToggleShield()}
-              className="w-full p-2.5 pr-7 rounded-[12px] text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-r-lg text-left transition-[transform] active:scale-[0.985]"
             >
               <Shield
                 className={`w-4 h-4 mb-1.5 ${
@@ -480,17 +480,17 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
 
           <div
-            className={`relative rounded-[12px] shadow-[var(--aether-shadow-rest)] transition-colors ${
+            className={`relative rounded-r-lg shadow-[var(--aether-shadow-rest)] transition-colors ${
               tunnelStatus.mode !== 'off'
                 ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
               type="button"
               aria-pressed={tunnelStatus.mode !== 'off'}
               onClick={() => void quickToggleTunnel()}
-              className="w-full p-2.5 pr-7 rounded-[12px] text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-r-lg text-left transition-[transform] active:scale-[0.985]"
             >
               <GlobeLock
                 className={`w-4 h-4 mb-1.5 ${
@@ -531,16 +531,16 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
 
           <div
-            className={`relative rounded-[12px] shadow-[var(--aether-shadow-rest)] transition-colors ${
+            className={`relative rounded-r-lg shadow-[var(--aether-shadow-rest)] transition-colors ${
               settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
                 ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
               type="button"
               onClick={() => void handleCycleEco()}
-              className="w-full p-2.5 pr-7 rounded-[12px] text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pr-7 rounded-r-lg text-left transition-[transform] active:scale-[0.985]"
             >
               <Cpu
                 className={`w-4 h-4 mb-1.5 ${
@@ -584,10 +584,10 @@ export const ControlCenterPopover: React.FC = () => {
           </div>
 
           <div
-            className={`relative rounded-[12px] shadow-[var(--aether-shadow-rest)] transition-colors ${
+            className={`relative rounded-r-lg shadow-[var(--aether-shadow-rest)] transition-colors ${
               readerActive || splitViewShowing
                 ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)]'
+                : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
@@ -605,7 +605,7 @@ export const ControlCenterPopover: React.FC = () => {
                   void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                 }
               }}
-              className="w-full p-2.5 pr-7 rounded-[12px] text-left transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
+              className="w-full p-2.5 pr-7 rounded-r-lg text-left transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <BookOpen
                 className={`w-4 h-4 mb-1.5 ${
@@ -664,9 +664,9 @@ export const ControlCenterPopover: React.FC = () => {
 
         {/* Live Media Strip — shown only when active/paused media exists */}
         {primaryMedia && (
-          <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+          <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-[10px] bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
+              <span className="w-8 h-8 rounded-r-md bg-[var(--aether-tonal-surface)] flex items-center justify-center shrink-0">
                 {isSafeChromeImageSrc(primaryMedia.favicon) && !mediaFaviconFailed ? (
                   <img
                     src={primaryMedia.favicon}
@@ -768,7 +768,7 @@ export const ControlCenterPopover: React.FC = () => {
               void openInternalPage('vault');
             }
           }}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-left transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-left transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-[12px] font-medium text-chrome">
             <KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />

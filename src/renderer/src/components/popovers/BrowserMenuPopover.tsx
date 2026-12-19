@@ -191,7 +191,7 @@ export const BrowserMenuPopover: React.FC = () => {
         <button
           type="button"
           onClick={() => handleOpenPage('profiles')}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-left transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-left transition-colors"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span
@@ -212,7 +212,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </button>
 
         {/* Inline Zoom (- 100% + | Fullscreen) Row */}
-        <div className="px-3 py-2 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] flex items-center justify-between gap-2">
+        <div className="px-3 py-2 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-between gap-2">
           <span className="text-[12px] font-medium text-chrome-secondary shrink-0">
             {t('menu.zoom')}
           </span>
@@ -266,7 +266,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Window & Navigation */}
-        <div className="p-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+        <div className="p-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
           <MenuSection label={t('menu.sectionWindow')}>
             <MenuBtn
               icon={<Plus className="w-4 h-4" />}
@@ -361,7 +361,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Library */}
-        <div className="p-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+        <div className="p-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
           <MenuSection label={t('menu.sectionLibrary')}>
             <MenuBtn
               icon={<Bookmark className="w-4 h-4" />}
@@ -419,7 +419,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Page & Tools */}
-        <div className="p-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]">
+        <div className="p-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
           <MenuSection label={t('menu.sectionPage')}>
             <MenuBtn
               icon={<BookOpen className="w-4 h-4 text-[var(--aether-success-fg)]" />}
@@ -483,7 +483,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Collapsible More Tools */}
-        <div className="rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] overflow-hidden">
+        <div className="rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] overflow-hidden">
           <button
             type="button"
             onClick={() => setMoreToolsOpen((v) => !v)}
@@ -614,7 +614,7 @@ export const BrowserMenuPopover: React.FC = () => {
                       className={`py-1 rounded-[8px] text-[11px] font-semibold transition-colors ${
                         lang === l.code
                           ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] shadow-[var(--aether-shadow-rest)]'
-                          : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'
+                          : 'bg-tonal-tile text-chrome-muted hover:text-chrome shadow-[var(--aether-shadow-rest)]'
                       }`}
                       title={l.nativeName}
                     >
@@ -628,7 +628,7 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Privacy & Chrome Toggles */}
-        <div className="p-1.5 rounded-[12px] bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] space-y-0.5">
+        <div className="p-1.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-0.5">
           <MenuBtn
             icon={<Bookmark className="w-4 h-4" />}
             label={settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')}

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isSafeChromeImageSrc } from '../src/renderer/src/utils/format';
+import { readSourceOrDir } from './sourceReadUtils';
 
 const ROOT = resolve(__dirname, '..');
 const COMPONENTS_DIR = join(ROOT, 'src', 'renderer', 'src', 'components');
@@ -128,9 +129,8 @@ describe('Overhaul Regressions', () => {
       join(ROOT, 'src', 'renderer', 'src', 'shell', 'OverlayCutoutSync.tsx'),
       'utf8'
     );
-    const cutoutsSrc = readFileSync(
-      join(ROOT, 'crates', 'aether-app', 'src', 'webview2_hooks', 'cutouts.rs'),
-      'utf8'
+    const cutoutsSrc = readSourceOrDir(
+      join(ROOT, 'crates', 'aether-app', 'src', 'webview2_hooks', 'cutouts.rs')
     );
 
     expect(appSrc).not.toMatch(

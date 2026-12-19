@@ -8,9 +8,41 @@ use aether_core::models::{ChromeLayoutInsets, SidebarStageRect, WindowState, INT
 use aether_shell_native::compute_split_bounds_n;
 use aether_shell_native::layout::SPLIT_DIVIDER_WIDTH;
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tao::dpi::PhysicalSize;
-use tao::window::Window;
+use tao::window::{Window, WindowId};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChromeLayoutCache {
+    pub last_chrome_phys_size: Option<(u32, u32)>,
+    pub last_chrome_visible: Option<bool>,
+    pub chrome_bottom_asserted: bool,
+    pub last_fullscreen: bool,
+}
+
+thread_local! {
+    static CHROME_LAYOUT_CACHE: RefCell<HashMap<Option<WindowId>, ChromeLayoutCache>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(super) fn reset_chrome_layout_cache(window_id: Option<WindowId>) {
+    CHROME_LAYOUT_CACHE.with(|map| {
+        map.borrow_mut().remove(&window_id);
+    });
+}
+
+/// Returns `true` when fullscreen tab video/content has no chrome overlay or cutout holes,
+/// allowing `chrome_webview` to be hidden + marked LOW memory so Windows 11 DWM can promote
+/// the active tab surface to zero-copy Independent Flip / Hardware MPO scanout.
+pub(crate) fn should_hide_chrome_for_fullscreen_mpo(
+    is_fullscreen: bool,
+    overlay_visible: bool,
+    cutout_count: usize,
+) -> bool {
+    is_fullscreen && !overlay_visible && cutout_count == 0
+}
 
 /// Minimum interval between `event:window-state-updated` emissions during live resize drags
 /// (maximize/fullscreen/focus state transitions bypass throttling immediately).
@@ -144,13 +176,52 @@ impl BrowserEngine {
         } else {
             (phys_size.width.max(1), phys_size.height.max(1))
         };
+        let hide_chrome_for_mpo = should_hide_chrome_for_fullscreen_mpo(
+            is_fullscreen,
+            self.overlay_visible,
+            self.chrome.overlay_cutouts.len(),
+        );
         if let Some(ref wv) = self.chrome.chrome_webview {
-            webview2_hooks::sync_webview_to_client_rect(wv, phys_w, phys_h);
-            // Cutout layering keeps chrome_webview at HWND_BOTTOM beneath visible tab WebViews
-            // (which carve transparent SetWindowRgn holes for popovers/toasts to show through).
-            // Re-assert bottom ordering on every layout (including fullscreen exit) so Z-order
-            // never drifts regardless of external subclassing.
-            webview2_hooks::send_webview_to_bottom(wv);
+            let mut cache = CHROME_LAYOUT_CACHE.with(|map| {
+                map.borrow()
+                    .get(&self.window_id)
+                    .copied()
+                    .unwrap_or_default()
+            });
+            if cache.last_fullscreen != is_fullscreen {
+                cache.last_fullscreen = is_fullscreen;
+                cache.chrome_bottom_asserted = false;
+            }
+            if hide_chrome_for_mpo {
+                if cache.last_chrome_visible != Some(false) {
+                    #[cfg(target_os = "windows")]
+                    let _ = wv.set_visible(false);
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                    cache.last_chrome_visible = Some(false);
+                    cache.chrome_bottom_asserted = false;
+                }
+            } else {
+                if cache.last_chrome_visible != Some(true) {
+                    #[cfg(target_os = "windows")]
+                    let _ = wv.set_visible(true);
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+                    cache.last_chrome_visible = Some(true);
+                    cache.chrome_bottom_asserted = false;
+                }
+                if cache.last_chrome_phys_size != Some((phys_w, phys_h)) {
+                    webview2_hooks::sync_webview_to_client_rect(wv, phys_w, phys_h);
+                    cache.last_chrome_phys_size = Some((phys_w, phys_h));
+                }
+                // Cutout layering keeps chrome_webview at HWND_BOTTOM beneath visible tab WebViews.
+                // Re-assert bottom ordering on visibility/fullscreen transitions rather than every resize frame.
+                if !cache.chrome_bottom_asserted {
+                    webview2_hooks::send_webview_to_bottom(wv);
+                    cache.chrome_bottom_asserted = true;
+                }
+            }
+            CHROME_LAYOUT_CACHE.with(|map| {
+                map.borrow_mut().insert(self.window_id, cache);
+            });
         }
 
         let visible_ids = self.visible_tab_ids();
@@ -323,8 +394,30 @@ impl BrowserEngine {
                 effective_radius,
             );
             // Keep visible tab WebViews explicitly above the bottom chrome_webview in both
-            // fullscreen and normal/cutout modes so exiting fullscreen restores Z-order cleanly.
-            webview2_hooks::cutouts::bring_webview_to_top(wv);
+            // fullscreen and normal/cutout modes, caching the last top tab per window to avoid
+            // redundant Z-order churn on every resize frame.
+            let should_raise = {
+                use std::cell::RefCell;
+                use std::collections::HashMap;
+                thread_local! {
+                    static LAST_TOP_TAB: RefCell<HashMap<Option<tao::window::WindowId>, String>> =
+                        RefCell::new(HashMap::new());
+                }
+                let changed_top = LAST_TOP_TAB.with(|map| {
+                    let mut map = map.borrow_mut();
+                    let prev_top = map.get(&self.window_id).map(String::as_str);
+                    if prev_top == Some(tab_id) {
+                        false
+                    } else {
+                        map.insert(self.window_id, tab_id.to_string());
+                        true
+                    }
+                });
+                !prev.visible || is_fullscreen || changed_top
+            };
+            if should_raise {
+                webview2_hooks::cutouts::bring_webview_to_top(wv);
+            }
             if !prev.visible {
                 let _ = wv.set_visible(true);
             }
@@ -503,9 +596,17 @@ impl BrowserEngine {
                 let (rects, interactive, preserve_chrome_focus) =
                     parse_overlay_cutouts_payload(&payload);
                 let was_interactive = self.overlay_interactive;
+                let was_empty = self.chrome.overlay_cutouts.is_empty();
+                let now_empty = rects.is_empty();
                 self.chrome.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
-                self.apply_cutouts_to_visible(window);
+                if (self.html_fullscreen || self.f11_fullscreen) && was_empty != now_empty {
+                    // Transitioning between 0 and >0 cutouts in fullscreen toggles chrome_webview
+                    // visibility/memory target for Hardware MPO scanout.
+                    self.layout_webviews(window);
+                } else {
+                    self.apply_cutouts_to_visible(window);
+                }
                 if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen
                 {
                     self.focus_chrome_ui();
@@ -681,5 +782,44 @@ mod tests {
             true,
             preserve2
         ));
+    }
+
+    #[test]
+    fn fullscreen_mpo_hides_chrome_only_without_overlay_or_cutouts() {
+        use super::should_hide_chrome_for_fullscreen_mpo;
+
+        assert!(should_hide_chrome_for_fullscreen_mpo(true, false, 0));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(false, false, 0));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(true, true, 0));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(true, false, 1));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(true, true, 2));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(false, true, 0));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(false, false, 3));
+        assert!(!should_hide_chrome_for_fullscreen_mpo(false, true, 1));
+    }
+
+    #[test]
+    fn chrome_layout_cache_resets_cleanly_per_window() {
+        use super::{reset_chrome_layout_cache, ChromeLayoutCache, CHROME_LAYOUT_CACHE};
+
+        let key = None;
+        let sample = ChromeLayoutCache {
+            last_chrome_phys_size: Some((1920, 1080)),
+            last_chrome_visible: Some(false),
+            chrome_bottom_asserted: true,
+            last_fullscreen: true,
+        };
+        CHROME_LAYOUT_CACHE.with(|map| {
+            map.borrow_mut().insert(key, sample);
+        });
+        assert_eq!(
+            CHROME_LAYOUT_CACHE.with(|map| map.borrow().get(&key).copied()),
+            Some(sample)
+        );
+        reset_chrome_layout_cache(key);
+        assert_eq!(
+            CHROME_LAYOUT_CACHE.with(|map| map.borrow().get(&key).copied()),
+            None
+        );
     }
 }

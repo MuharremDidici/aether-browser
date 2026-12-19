@@ -98,8 +98,10 @@ export const SettingsProvider: React.FC<
   const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
   boostsRef.current = boosts;
   const boostsEpochRef = useRef(0);
+  const MAX_BOOST_ORIGIN_SEQ_ENTRIES = 256;
   const boostOriginSeqRef = useRef<Map<string, number>>(new Map());
   const settingsPushedSeqRef = useRef(0);
+  const lastAppliedThemeSigRef = useRef<string>('');
   const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
     themeOverride?: ThemeMode | '';
     accentOverride?: string;
@@ -301,28 +303,46 @@ export const SettingsProvider: React.FC<
         ? getGroupColorHex(workspaceThemeOverride.workspaceColor)
         : undefined;
 
-    applyThemeToDocument(
+    const themeSig = JSON.stringify([
+      settingTheme,
       effectiveTheme,
       effectiveAccentId,
-      ecoReduced,
       effectiveCustomHex,
+      ecoReduced,
       highContrast,
-      workspaceTintHex,
+      Boolean(settingMicaBackdrop),
+      workspaceTintHex ?? '',
       privateModeOverride,
-      undefined,
-      settingStudioPalette
-    );
-    applyAetherModsToDocument(settingAetherMods, Boolean(settingSafeMode));
-    applyLocaleDirectionToDocument(settingLanguage);
+      settingStudioPalette ?? null,
+      settingAetherMods ?? null,
+      Boolean(settingSafeMode),
+      settingLanguage,
+    ]);
+    if (themeSig !== lastAppliedThemeSigRef.current) {
+      lastAppliedThemeSigRef.current = themeSig;
+      applyThemeToDocument(
+        effectiveTheme,
+        effectiveAccentId,
+        ecoReduced,
+        effectiveCustomHex,
+        highContrast,
+        workspaceTintHex,
+        privateModeOverride,
+        undefined,
+        settingStudioPalette
+      );
+      applyAetherModsToDocument(settingAetherMods, Boolean(settingSafeMode));
+      applyLocaleDirectionToDocument(settingLanguage);
 
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('aether.theme', settingTheme);
-        localStorage.setItem('aether.highContrast', String(highContrast));
-        localStorage.setItem('aether.micaBackdrop', String(Boolean(settingMicaBackdrop)));
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('aether.theme', settingTheme);
+          localStorage.setItem('aether.highContrast', String(highContrast));
+          localStorage.setItem('aether.micaBackdrop', String(Boolean(settingMicaBackdrop)));
+        }
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      // ignore storage errors
     }
 
     if (
@@ -379,7 +399,12 @@ export const SettingsProvider: React.FC<
     async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
       boostsEpochRef.current += 1;
       const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.delete(origin);
       boostOriginSeqRef.current.set(origin, originSeq);
+      if (boostOriginSeqRef.current.size > MAX_BOOST_ORIGIN_SEQ_ENTRIES) {
+        const oldestOrigin = boostOriginSeqRef.current.keys().next().value;
+        if (oldestOrigin !== undefined) boostOriginSeqRef.current.delete(oldestOrigin);
+      }
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       const normalized = normalizeBoostConfig(origin, config);
@@ -414,7 +439,12 @@ export const SettingsProvider: React.FC<
     async (origin: string, tabId?: string | null) => {
       boostsEpochRef.current += 1;
       const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.delete(origin);
       boostOriginSeqRef.current.set(origin, originSeq);
+      if (boostOriginSeqRef.current.size > MAX_BOOST_ORIGIN_SEQ_ENTRIES) {
+        const oldestOrigin = boostOriginSeqRef.current.keys().next().value;
+        if (oldestOrigin !== undefined) boostOriginSeqRef.current.delete(oldestOrigin);
+      }
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       setBoosts((prev) => {

@@ -5,6 +5,45 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::{Compression, Crc};
 use std::io::{Read, Write};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+
+type BgTask = Box<dyn FnOnce() + Send + 'static>;
+const BG_POOL_WORKERS: usize = 2;
+
+/// Submits a short-lived blocking task (thumbnail downscaling, screenshot JSON/disk I/O,
+/// download MOTW/hashing, icon warming, stale dir pruning) to a shared 2-thread bounded
+/// background pool instead of spawning unbounded OS threads.
+pub(crate) fn spawn_bg_task<F>(task: F) -> bool
+where
+    F: FnOnce() + Send + 'static,
+{
+    static BG_POOL_TX: OnceLock<Mutex<mpsc::Sender<BgTask>>> = OnceLock::new();
+    let tx = BG_POOL_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<BgTask>();
+        let shared_rx = Arc::new(Mutex::new(rx));
+        for idx in 0..BG_POOL_WORKERS {
+            let rx_worker = Arc::clone(&shared_rx);
+            let _ = std::thread::Builder::new()
+                .name(format!("aether-bg-{idx}"))
+                .spawn(move || loop {
+                    let next_job = {
+                        let Ok(guard) = rx_worker.lock() else {
+                            return;
+                        };
+                        guard.recv()
+                    };
+                    match next_job {
+                        Ok(job) => job(),
+                        Err(_) => return,
+                    }
+                });
+        }
+        Mutex::new(tx)
+    });
+    tx.lock()
+        .map(|sender| sender.send(Box::new(task)).is_ok())
+        .unwrap_or(false)
+}
 
 /// Default maximum byte size for a captured tab thumbnail PNG (2 MB).
 pub const MAX_PREVIEW_PNG_BYTES: usize = 2 * 1024 * 1024;
@@ -431,24 +470,21 @@ mod imp {
                 match raw_res {
                     Ok(raw_bytes) => {
                         let cb_worker = Arc::clone(&cb_done);
-                        let spawn_res = std::thread::Builder::new()
-                            .name("aether-thumb-scale".into())
-                            .spawn(move || {
-                                let scaled = downscale_thumbnail_png(
-                                    raw_bytes,
-                                    THUMBNAIL_MAX_WIDTH,
-                                    THUMBNAIL_MAX_HEIGHT,
-                                );
-                                let final_res =
-                                    validate_bounded_preview_len(scaled.len(), max_bytes)
-                                        .map(|_| scaled);
-                                if let Some(cb) = cb_worker.lock().ok().and_then(|mut g| g.take()) {
-                                    cb(final_res);
-                                }
-                            });
-                        if spawn_res.is_err() {
+                        let queued = super::spawn_bg_task(move || {
+                            let scaled = downscale_thumbnail_png(
+                                raw_bytes,
+                                THUMBNAIL_MAX_WIDTH,
+                                THUMBNAIL_MAX_HEIGHT,
+                            );
+                            let final_res = validate_bounded_preview_len(scaled.len(), max_bytes)
+                                .map(|_| scaled);
+                            if let Some(cb) = cb_worker.lock().ok().and_then(|mut g| g.take()) {
+                                cb(final_res);
+                            }
+                        });
+                        if !queued {
                             if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
-                                cb(Err("Failed spawning thumbnail downscale worker".into()));
+                                cb(Err("Failed queuing thumbnail downscale worker".into()));
                             }
                         }
                     }

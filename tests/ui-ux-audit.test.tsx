@@ -3,6 +3,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readSourceOrDir } from './sourceReadUtils';
 import { pinNavigatorLanguage } from './localeTestUtils';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
@@ -316,7 +317,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       'src/renderer/src/components/TabGroupContextMenu.tsx',
       'src/renderer/src/components/pages/newtab/NtpCustomizer.tsx',
     ]) {
-      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const src = readSourceOrDir(path.join(ROOT, rel));
       expect(src, `${rel} container should have tabIndex={-1}`).toContain('tabIndex={-1}');
     }
 

@@ -1,0 +1,659 @@
+use super::ai_chat::{extract_ai_reply_text, parse_ollama_tags_response, strip_think_tags};
+use super::ai_errors::{
+    extract_error_detail_from_body, format_http_status_error, normalize_ai_chat_endpoint,
+    normalize_ollama_base_url,
+};
+use super::ai_stream::{
+    parse_anthropic_sse_stream, parse_ollama_ndjson_stream, parse_openai_sse_stream,
+    read_bounded_line, MAX_AI_STREAM_BYTES, MAX_AI_STREAM_LINE_BYTES,
+};
+use super::image_download::{
+    create_unique_image_file, force_safe_image_filename, safe_raster_ext_for_content_type,
+};
+use super::net::{
+    ai_agent, ai_local_agent, ai_tags_agent, apply_no_lan_header, image_download_agent,
+    translate_agent, validate_public_http_url, validate_public_http_url_with_proxy,
+    LoopbackOnlyResolver, SsrfSafePublicResolver, PROXY_AGENT_CACHE,
+};
+use super::translate::{cache_get, cache_put};
+use super::*;
+use serde_json::json;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+
+#[test]
+fn rejects_svg_and_forces_safe_raster_extension() {
+    assert_eq!(
+        safe_raster_ext_for_content_type("image/png; charset=utf-8"),
+        Some("png")
+    );
+    assert_eq!(safe_raster_ext_for_content_type("image/jpeg"), Some("jpg"));
+    assert_eq!(safe_raster_ext_for_content_type("image/svg+xml"), None);
+    assert_eq!(safe_raster_ext_for_content_type("text/html"), None);
+
+    assert_eq!(
+        force_safe_image_filename("dropper.exe", "png"),
+        "dropper.png"
+    );
+    assert_eq!(
+        force_safe_image_filename("payload.svg", "webp"),
+        "payload.webp"
+    );
+    assert_eq!(force_safe_image_filename("photo.jpg", "png"), "photo.jpg");
+}
+
+#[test]
+fn blocks_ssrf_loopback_and_private_ips() {
+    assert!(validate_public_http_url("http://127.0.0.1:11434/api").is_err());
+    assert!(validate_public_http_url("http://localhost:8080/a.png").is_err());
+    assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/").is_err());
+    assert!(validate_public_http_url("file:///C:/Windows/win.ini").is_err());
+    // Extended IPv4/IPv6/NAT64 SSRF checks
+    assert!(validate_public_http_url("http://0.0.0.1/a.png").is_err());
+    assert!(validate_public_http_url("http://198.18.0.1/a.png").is_err());
+    assert!(validate_public_http_url("http://[64:ff9b::127.0.0.1]/a.png").is_err());
+    assert!(validate_public_http_url("http://[64:ff9b::169.254.169.254]/a.png").is_err());
+    assert!(validate_public_http_url("http://[64:ff9b:1::1]/a.png").is_err());
+    assert!(validate_public_http_url("http://[2002:7f00:0001::]/a.png").is_err());
+    assert!(validate_public_http_url("http://[fc00::1]/a.png").is_err());
+    assert!(!is_forbidden_ssrf_ip("8.8.8.8".parse().unwrap()));
+    assert!(!is_forbidden_ssrf_ip("64:ff9b::0808:0808".parse().unwrap()));
+    // Cloud metadata hostnames must be blocked explicitly before proxy check
+    assert!(
+        validate_public_http_url("http://metadata.google.internal/computeMetadata/v1/").is_err()
+    );
+    assert!(validate_public_http_url("http://metadata.goog/computeMetadata/v1/").is_err());
+    assert!(validate_public_http_url("http://instance-data/latest/meta-data/").is_err());
+    assert!(validate_public_http_url("https://metadata.azure.com/metadata/instance").is_err());
+}
+
+#[test]
+fn ssrf_safe_public_resolver_blocks_private_loopback_and_allows_public_ip() {
+    use ureq::Resolver;
+    let resolver = SsrfSafePublicResolver;
+
+    for blocked in [
+        "127.0.0.1:443",
+        "169.254.169.254:80",
+        "[::1]:443",
+        "localhost:80",
+    ] {
+        let err = resolver
+            .resolve(blocked)
+            .expect_err("expected private/loopback target to be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    let allowed = resolver
+        .resolve("93.184.216.34:443")
+        .expect("public IP literal should resolve");
+    assert_eq!(
+        allowed,
+        vec!["93.184.216.34:443".parse::<SocketAddr>().unwrap()]
+    );
+}
+
+#[test]
+fn ollama_rejects_remote_http_and_splits_mutated_batch_delimiters() {
+    let msgs = vec![("user".to_string(), "hi".to_string())];
+    let err = ai_chat_sync("ollama", "http://192.168.1.50:11434", "llama3.2", "", &msgs);
+    assert!(err.is_err());
+
+    let parts = split_batch_translation("Merhaba ⟪ AETHER_77 ⟫ Dünya\n<<AETHER_77>>Test", 3)
+        .expect("should parse whitespace-mutated batch delimiters");
+    assert_eq!(parts, vec!["Merhaba", "Dünya", "Test"]);
+}
+
+#[test]
+fn reuses_persistent_ureq_agents_across_calls() {
+    assert!(std::ptr::eq(translate_agent(), translate_agent()));
+    assert!(std::ptr::eq(image_download_agent(), image_download_agent()));
+    assert!(std::ptr::eq(ai_agent(), ai_agent()));
+    assert!(std::ptr::eq(ai_local_agent(), ai_local_agent()));
+    assert!(std::ptr::eq(ai_tags_agent(), ai_tags_agent()));
+}
+
+#[test]
+fn extracts_ai_reply_text_across_thinking_and_empty_variants() {
+    let normal = json!({ "message": { "role": "assistant", "content": "Merhaba!" } });
+    assert_eq!(extract_ai_reply_text(&normal).unwrap(), "Merhaba!");
+
+    let with_think = json!({
+        "message": { "content": "<think>internal reasoning</think>\nFinal answer." }
+    });
+    assert_eq!(extract_ai_reply_text(&with_think).unwrap(), "Final answer.");
+
+    let thinking_fallback = json!({
+        "message": { "content": "   ", "thinking": "Step 1: consider options." }
+    });
+    assert_eq!(
+        extract_ai_reply_text(&thinking_fallback).unwrap(),
+        "Step 1: consider options."
+    );
+
+    let empty_both = json!({ "message": { "content": "", "thinking": "  " } });
+    assert!(extract_ai_reply_text(&empty_both).is_err());
+
+    let openai_reasoning = json!({
+        "choices": [{ "message": { "content": "", "reasoning_content": "Reasoned reply" } }]
+    });
+    assert_eq!(
+        extract_ai_reply_text(&openai_reasoning).unwrap(),
+        "Reasoned reply"
+    );
+
+    let openai_blocks = json!({
+        "choices": [{
+            "message": {
+                "content": [
+                    { "type": "reasoning", "text": "internal" },
+                    { "type": "text", "text": "OpenAI block reply" }
+                ]
+            }
+        }]
+    });
+    assert_eq!(
+        extract_ai_reply_text(&openai_blocks).unwrap(),
+        "OpenAI block reply"
+    );
+
+    let anthropic_blocks = json!({
+        "content": [
+            { "type": "thinking", "thinking": "hidden" },
+            { "type": "text", "text": "Visible Claude text" }
+        ]
+    });
+    assert_eq!(
+        extract_ai_reply_text(&anthropic_blocks).unwrap(),
+        "Visible Claude text"
+    );
+}
+
+#[test]
+fn ai_chat_sync_validates_provider_preflight_requirements() {
+    let sys_only = vec![("system".to_string(), "Be concise".to_string())];
+    let err_key = ai_chat_sync("anthropic", "", "", "", &sys_only).unwrap_err();
+    assert!(err_key.contains("Anthropic API key"));
+
+    let err_msg = ai_chat_sync("anthropic", "", "", "sk-test", &sys_only).unwrap_err();
+    assert!(err_msg.contains("user or assistant message"));
+
+    let user_msg = vec![("user".to_string(), "Hello".to_string())];
+    let err_openai = ai_chat_sync("openai", "", "", "", &user_msg).unwrap_err();
+    assert!(err_openai.contains("OpenAI API key"));
+}
+
+#[test]
+fn parses_ollama_tags_and_error_bodies_and_normalizes_endpoint() {
+    let raw_tags = r#"{"models":[{"name":"qwen3.5:9b"},{"name":"moondream:latest"},{"name":"qwen3.5:9b"},{"name":""}]}"#;
+    assert_eq!(
+        parse_ollama_tags_response(raw_tags).unwrap(),
+        vec!["qwen3.5:9b".to_string(), "moondream:latest".to_string()]
+    );
+    assert!(parse_ollama_tags_response(r#"{"models":[]}"#)
+        .unwrap()
+        .is_empty());
+
+    assert_eq!(
+        extract_error_detail_from_body(r#"{"error":"model 'llama3.2' not found"}"#),
+        Some("model 'llama3.2' not found".to_string())
+    );
+    assert_eq!(
+        extract_error_detail_from_body(r#"{"error":{"message":"invalid api key"}}"#),
+        Some("invalid api key".to_string())
+    );
+    assert_eq!(
+        extract_error_detail_from_body("Gateway timeout"),
+        Some("Gateway timeout".to_string())
+    );
+
+    assert_eq!(
+        normalize_ollama_base_url("").unwrap(),
+        ("http://127.0.0.1:11434".to_string(), true)
+    );
+    assert_eq!(
+        normalize_ollama_base_url("http://localhost:11434/api/chat/").unwrap(),
+        ("http://localhost:11434".to_string(), true)
+    );
+    assert_eq!(
+        normalize_ollama_base_url("http://127.0.0.1:11434/api/tags").unwrap(),
+        ("http://127.0.0.1:11434".to_string(), true)
+    );
+    assert!(normalize_ollama_base_url("http://192.168.1.50:11434").is_err());
+}
+
+#[test]
+fn ai_endpoints_and_public_validator_reject_ssrf_userinfo_and_query_smuggling() {
+    assert!(validate_public_http_url("https://user:pass@8.8.8.8/image.png").is_err());
+    assert!(validate_public_http_url("https://user@8.8.8.8/image.png").is_err());
+
+    assert!(normalize_ollama_base_url("https://10.0.0.1:11434").is_err());
+    assert!(normalize_ollama_base_url("https://169.254.169.254/latest").is_err());
+    assert!(normalize_ollama_base_url("https://metadata.internal").is_err());
+    assert!(normalize_ollama_base_url("http://localhost:11434?x=1").is_err());
+    assert!(normalize_ollama_base_url("http://user@localhost:11434").is_err());
+
+    assert!(normalize_ai_chat_endpoint("anthropic", "http://api.anthropic.com").is_err());
+    assert!(normalize_ai_chat_endpoint("anthropic", "https://169.254.169.254").is_err());
+    assert!(normalize_ai_chat_endpoint("anthropic", "https://127.0.0.1:8443/v1?x=1").is_err());
+    assert!(normalize_ai_chat_endpoint("anthropic", "https://user@8.8.8.8").is_err());
+    assert_eq!(
+        normalize_ai_chat_endpoint("anthropic", "").unwrap(),
+        ("https://api.anthropic.com/v1/messages".to_string(), false)
+    );
+    assert_eq!(
+        normalize_ai_chat_endpoint("anthropic", "https://127.0.0.1:8443/proxy").unwrap(),
+        ("https://127.0.0.1:8443/proxy/v1/messages".to_string(), true)
+    );
+
+    assert!(normalize_ai_chat_endpoint("openai", "https://192.168.1.10/v1").is_err());
+    assert!(normalize_ai_chat_endpoint("openai", "http://127.0.0.1:8080/#frag").is_err());
+    assert_eq!(
+        normalize_ai_chat_endpoint("openai", "http://127.0.0.1:1234/v1").unwrap(),
+        (
+            "http://127.0.0.1:1234/v1/chat/completions".to_string(),
+            true
+        )
+    );
+}
+
+#[test]
+fn private_mode_blocks_single_and_batch_external_translation() {
+    let err_single = translate_single_scoped("Hello world", "tr", true).unwrap_err();
+    assert!(err_single.contains("Private mode"));
+
+    let err_empty = translate_single_scoped("", "tr", true).unwrap_err();
+    assert!(err_empty.contains("Private mode"));
+
+    let err_batch =
+        translate_batch_scoped(vec!["Hello".into(), "World".into()], "tr", true).unwrap_err();
+    assert!(err_batch.contains("Private mode"));
+}
+
+#[test]
+fn strip_think_tags_handles_multiple_mixed_case_utf8_and_unclosed() {
+    assert_eq!(
+        strip_think_tags("<THINK>step 1</THINK>Merhaba <think>step 2</think>Dünya!"),
+        "Merhaba Dünya!"
+    );
+    assert_eq!(
+        strip_think_tags("Answer prefix <think>unclosed reasoning"),
+        "Answer prefix"
+    );
+    assert_eq!(
+        strip_think_tags("<think>only thinking</think>"),
+        "<think>only thinking</think>"
+    );
+}
+
+#[test]
+fn caches_proxy_ureq_agents_by_proxy_and_timeout() {
+    let _a1 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 12, 0);
+    let _a2 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 12, 0);
+    let _a3 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 20, 0);
+    let cache = PROXY_AGENT_CACHE.lock().unwrap();
+    assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 12, 0)));
+    assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 20, 0)));
+}
+
+#[test]
+fn ai_chat_sync_cancellable_aborts_immediately_when_flag_is_set() {
+    let cancel = AtomicBool::new(true);
+    let err = ai_chat_sync_cancellable(
+        "openai",
+        "https://api.openai.com",
+        "gpt-4o-mini",
+        "sk-test",
+        &[("user".into(), "hello".into())],
+        Some(&cancel),
+    )
+    .unwrap_err();
+    assert!(err.contains("cancelled"));
+    // Non-cancellable wrapper validates empty messages without hitting network
+    assert!(ai_chat_sync("openai", "", "", "", &[]).is_err());
+}
+
+#[test]
+fn create_unique_image_file_avoids_toctou_overwrite() {
+    let dir = std::env::temp_dir().join(format!("aether-img-toctou-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let (p1, f1) = create_unique_image_file(&dir, "photo.png", "png").unwrap();
+    drop(f1);
+    assert_eq!(p1.file_name().and_then(|s| s.to_str()), Some("photo.png"));
+
+    let (p2, f2) = create_unique_image_file(&dir, "photo.png", "png").unwrap();
+    drop(f2);
+    assert_eq!(
+        p2.file_name().and_then(|s| s.to_str()),
+        Some("photo (1).png")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn streaming_think_filter_strips_across_chunk_boundaries_and_preserves_fallback() {
+    let mut filter = StreamingThinkFilter::new();
+    let mut visible = String::new();
+    for chunk in [
+        "<Th",
+        "InK>secret ",
+        "thought</th",
+        "ink>\n\nHello ",
+        "<b>world</b>!",
+    ] {
+        visible.push_str(&filter.push(chunk));
+    }
+    let (trailing, final_text) = filter.finish().unwrap();
+    visible.push_str(&trailing);
+    assert_eq!(visible, "Hello <b>world</b>!");
+    assert_eq!(final_text, "Hello <b>world</b>!");
+
+    // Reasoning-only fallback emits captured thinking when visible output is empty
+    let mut think_only = StreamingThinkFilter::new();
+    assert_eq!(think_only.push("<think>only reasoning</think>   "), "");
+    let (fb_delta, fb_final) = think_only.finish().unwrap();
+    assert_eq!(fb_delta, "only reasoning");
+    assert_eq!(fb_final, "only reasoning");
+
+    // Empty both -> error
+    let empty = StreamingThinkFilter::new();
+    assert!(empty.finish().is_err());
+}
+
+#[test]
+fn parses_ollama_ndjson_openai_sse_and_anthropic_sse_streams() {
+    use std::io::Cursor;
+
+    let ollama_body = concat!(
+        "\n",
+        r#"{"message":{"content":"<thi"},"done":false}"#,
+        "\n",
+        r#"{"message":{"content":"nk>hidden</think>\nMerhaba "},"done":false}"#,
+        "\n",
+        r#"{"message":{"content":"Dünya!"},"done":true}"#,
+        "\n",
+    );
+    let mut chunks = Vec::new();
+    let ollama_out =
+        parse_ollama_ndjson_stream(Cursor::new(ollama_body.as_bytes()), None, |d, _f| {
+            chunks.push(d.to_string())
+        })
+        .unwrap();
+    assert_eq!(ollama_out, "Merhaba Dünya!");
+    assert_eq!(chunks.concat(), "Merhaba Dünya!");
+
+    let openai_body = concat!(
+        ": keep-alive\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"OpenAI\"}]}}]}\n\n",
+        "data: [DONE]\n",
+    );
+    let mut openai_chunks = Vec::new();
+    let openai_out = parse_openai_sse_stream(Cursor::new(openai_body.as_bytes()), None, |d, _f| {
+        openai_chunks.push(d.to_string())
+    })
+    .unwrap();
+    assert_eq!(openai_out, "Hello OpenAI");
+    assert_eq!(openai_chunks.concat(), "Hello OpenAI");
+
+    let openai_err = "data: {\"error\":{\"message\":\"rate limit exceeded\"}}\n";
+    assert!(
+        parse_openai_sse_stream(Cursor::new(openai_err.as_bytes()), None, |_, _| {})
+            .unwrap_err()
+            .contains("rate limit exceeded")
+    );
+
+    let anthropic_body = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\"}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"skip me\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude \"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"streams!\"}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let mut anth_chunks = Vec::new();
+    let anth_out =
+        parse_anthropic_sse_stream(Cursor::new(anthropic_body.as_bytes()), None, |d, _f| {
+            anth_chunks.push(d.to_string())
+        })
+        .unwrap();
+    assert_eq!(anth_out, "Claude streams!");
+    assert_eq!(anth_chunks.concat(), "Claude streams!");
+
+    let anth_err =
+        "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n";
+    assert!(
+        parse_anthropic_sse_stream(Cursor::new(anth_err.as_bytes()), None, |_, _| {})
+            .unwrap_err()
+            .contains("overloaded")
+    );
+}
+
+#[test]
+fn stream_line_reader_enforces_line_and_total_byte_caps_and_cancellation() {
+    use std::io::Cursor;
+
+    let big_line = format!("{}\n", "a".repeat(MAX_AI_STREAM_LINE_BYTES + 16));
+    let mut total = 0usize;
+    let err = read_bounded_line(
+        &mut Cursor::new(big_line.as_bytes()),
+        MAX_AI_STREAM_LINE_BYTES,
+        &mut total,
+        MAX_AI_STREAM_BYTES,
+    )
+    .unwrap_err();
+    assert!(err.contains("64 KiB"));
+
+    let cancel = AtomicBool::new(true);
+    let ndjson = "{\"message\":{\"content\":\"hi\"},\"done\":true}\n";
+    let cancel_err =
+        parse_ollama_ndjson_stream(Cursor::new(ndjson.as_bytes()), Some(&cancel), |_, _| {})
+            .unwrap_err();
+    assert!(cancel_err.contains("cancelled"));
+}
+
+#[test]
+fn ai_chat_stream_cancellable_handles_ollama_400_think_fallback_over_loopback() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            reader.read_exact(&mut body_buf).unwrap();
+            let req_body = String::from_utf8_lossy(&body_buf);
+
+            if attempt == 0 {
+                assert!(req_body.contains("\"think\":false"));
+                assert!(req_body.contains("\"stream\":true"));
+                let err_json = r#"{"error":"unknown field: think"}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err_json.len(),
+                    err_json
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            } else {
+                assert!(!req_body.contains("\"think\""));
+                assert!(req_body.contains("\"stream\":true"));
+                let ndjson = concat!(
+                    r#"{"message":{"content":"Local "},"done":false}"#,
+                    "\n",
+                    r#"{"message":{"content":"Ollama"},"done":true}"#,
+                    "\n",
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ndjson.len(),
+                    ndjson
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            }
+        }
+    });
+
+    let endpoint = format!("http://{}", addr);
+    let mut received = String::new();
+    let out = ai_chat_stream_cancellable(
+        "ollama",
+        &endpoint,
+        "llama3.2",
+        "",
+        &[("user".into(), "hi".into())],
+        None,
+        |delta, _full| received.push_str(delta),
+    )
+    .unwrap();
+    assert_eq!(out, "Local Ollama");
+    assert_eq!(received, "Local Ollama");
+    handle.join().unwrap();
+}
+
+#[test]
+fn clear_translation_cache_purges_cached_entries() {
+    clear_translation_cache();
+    cache_put("tr", "hello-cache-test", "merhaba".to_string());
+    assert_eq!(
+        cache_get("tr", "hello-cache-test").as_deref(),
+        Some("merhaba")
+    );
+    clear_translation_cache();
+    assert_eq!(cache_get("tr", "hello-cache-test"), None);
+}
+
+#[test]
+fn format_http_status_error_sanitizes_secrets_query_params_and_raw_html() {
+    let html_err = format_http_status_error(
+        "https://user:pass@api.example.com/v1/chat?api_key=sk-secret-1234567890abcdef#frag",
+        502,
+        Some("Bad Gateway"),
+        "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1><p>Authorization: Bearer topsecret</p></body></html>",
+    );
+    assert!(html_err.contains("HTTP 502 Bad Gateway"));
+    assert!(html_err.contains("https://api.example.com/v1/chat"));
+    assert!(!html_err.contains("user:pass"));
+    assert!(!html_err.contains("sk-secret"));
+    assert!(!html_err.contains("<html"));
+    assert!(!html_err.contains("topsecret"));
+
+    let secret_json_err = format_http_status_error(
+        "https://api.openai.com/v1/chat/completions",
+        401,
+        Some("Unauthorized"),
+        r#"{"error":{"message":"Invalid Authorization: Bearer sk-proj-1234567890abcdef1234 with key=mysecret"}}"#,
+    );
+    assert!(secret_json_err.contains("HTTP 401 Unauthorized"));
+    assert!(!secret_json_err.contains("sk-proj-1234567890"));
+    assert!(!secret_json_err.contains("mysecret"));
+    assert!(secret_json_err.contains("[REDACTED]"));
+}
+
+#[test]
+fn loopback_ssrf_validation_requires_strictly_loopback_resolved_ips() {
+    use ureq::Resolver;
+
+    let ok_addrs = vec![
+        "127.0.0.1:11434".parse::<SocketAddr>().unwrap(),
+        "[::1]:11434".parse::<SocketAddr>().unwrap(),
+    ];
+    assert!(validate_loopback_socket_addrs(ok_addrs).is_ok());
+
+    for non_loopback in [
+        "192.168.1.10:11434",
+        "169.254.169.254:80",
+        "10.0.0.1:11434",
+        "0.0.0.0:11434",
+        "8.8.8.8:443",
+    ] {
+        let mixed = vec![
+            "127.0.0.1:11434".parse::<SocketAddr>().unwrap(),
+            non_loopback.parse::<SocketAddr>().unwrap(),
+        ];
+        let err = validate_loopback_socket_addrs(mixed).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    let resolver = LoopbackOnlyResolver;
+    assert!(resolver.resolve("127.0.0.1:11434").is_ok());
+    assert!(resolver.resolve("[::1]:11434").is_ok());
+    assert_eq!(
+        resolver.resolve("169.254.169.254:80").unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        resolver.resolve("192.168.1.50:11434").unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn non_tor_proxy_skips_os_dns_while_preserving_literal_ssrf_and_no_lan_header() {
+    // With any proxy configured, hostname validation skips local OS DNS resolution
+    // (an unresolvable `.invalid` host returns Ok instead of calling GetAddrInfoW/ToSocketAddrs).
+    assert!(validate_public_http_url_with_proxy(
+        "https://nonexistent-dns-leak-check.invalid/translate",
+        true
+    )
+    .is_ok());
+
+    // Literal private/loopback/metadata targets remain blocked even with a proxy configured.
+    assert!(validate_public_http_url_with_proxy("http://127.0.0.1:8080/x", true).is_err());
+    assert!(validate_public_http_url_with_proxy("http://192.168.1.1/x", true).is_err());
+    assert!(validate_public_http_url_with_proxy("http://169.254.169.254/x", true).is_err());
+    assert!(validate_public_http_url_with_proxy("http://[::1]/x", true).is_err());
+    assert!(validate_public_http_url_with_proxy("http://localhost/x", true).is_err());
+    assert!(validate_public_http_url_with_proxy(
+        "http://metadata.google.internal/computeMetadata/v1/",
+        true
+    )
+    .is_err());
+
+    // End-to-end check with non-Tor active_proxy_url() set (restored on Drop)
+    struct ProxyResetGuard;
+    impl Drop for ProxyResetGuard {
+        fn drop(&mut self) {
+            set_active_proxy_mode(None, false);
+        }
+    }
+    let _guard = ProxyResetGuard;
+    set_active_proxy_url(Some("http://127.0.0.1:19999".to_string()));
+    assert!(!active_proxy_is_tor());
+    assert!(active_proxy_url().is_some());
+    assert!(
+        validate_public_http_url("https://nonexistent-dns-leak-check.invalid/image.png").is_ok()
+    );
+
+    // Remote requests carry `X-Aether-No-Lan: 1`, while loopback requests omit it
+    let agent = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 5, 0);
+    let remote_req = apply_no_lan_header(agent.get("https://example.com"), false);
+    assert_eq!(remote_req.header("X-Aether-No-Lan"), Some("1"));
+    let local_req = apply_no_lan_header(agent.get("http://127.0.0.1:11434"), true);
+    assert_eq!(local_req.header("X-Aether-No-Lan"), None);
+}

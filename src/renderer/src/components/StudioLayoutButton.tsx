@@ -40,13 +40,13 @@ const ShellMiniPreview: React.FC<{ mode: ChromeStyleMode; active: boolean }> = (
 }) => {
   const accentBar = active ? 'bg-[var(--aether-tonal-indigo)]' : 'bg-chrome-muted/50';
   const surfaceTone = active
-    ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)]'
+    ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)]'
     : 'bg-[var(--aether-tonal-surface-low)]';
 
   if (mode === 'island') {
     return (
       <div className="w-14 h-10 rounded-lg bg-[var(--aether-tonal-surface)] p-1 flex flex-col gap-1 shrink-0">
-        <div className="h-2.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-1 flex items-center gap-0.5">
+        <div className="h-2.5 rounded-md bg-tonal-tile px-1 flex items-center gap-0.5">
           <span className={`w-3.5 h-1 rounded-full ${accentBar}`} />
           <span className="w-2.5 h-1 rounded-full bg-chrome-muted/35" />
           <span className="w-2 h-1 rounded-full bg-chrome-muted/25 ml-auto" />
@@ -59,11 +59,11 @@ const ShellMiniPreview: React.FC<{ mode: ChromeStyleMode; active: boolean }> = (
   if (mode === 'spatial') {
     return (
       <div className="w-14 h-10 rounded-lg bg-[var(--aether-tonal-surface)] p-1 flex flex-col gap-1 shrink-0">
-        <div className="h-2 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-1 flex items-center justify-center">
+        <div className="h-2 rounded-md bg-tonal-tile px-1 flex items-center justify-center">
           <span className="w-6 h-1 rounded-full bg-chrome-muted/40" />
         </div>
         <div className="flex-1 flex gap-1 min-h-0">
-          <div className="w-3.5 rounded-md bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] p-0.5 flex flex-col justify-between">
+          <div className="w-3.5 rounded-md bg-tonal-tile p-0.5 flex flex-col justify-between">
             <span className={`w-full h-1 rounded-full ${accentBar}`} />
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-tonal-teal)] mx-auto" />
           </div>
@@ -79,7 +79,7 @@ const ShellMiniPreview: React.FC<{ mode: ChromeStyleMode; active: boolean }> = (
         <span className={`w-3.5 h-1 rounded-t-sm ${accentBar}`} />
         <span className="w-3 h-1 rounded-t-sm bg-chrome-muted/35" />
       </div>
-      <div className="h-2 rounded-sm bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] px-1 flex items-center">
+      <div className="h-2 rounded-sm bg-tonal-tile px-1 flex items-center">
         <span className="w-7 h-1 rounded-full bg-chrome-muted/40" />
       </div>
       <div className={`flex-1 rounded-md ${surfaceTone}`} />
@@ -160,7 +160,7 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                 setOpen(false);
                 setZenMode(true);
               }}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)] text-[12px] font-medium text-chrome transition-colors"
             >
               <span className="flex items-center gap-2">
                 <Maximize2 className="w-3.5 h-3.5 text-[var(--aether-tonal-indigo)]" />
@@ -182,7 +182,7 @@ export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
                     onClick={() => selectMode(opt)}
                     className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-left transition-colors ${
                       active
-                        ? 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/30 text-chrome'
+                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/30 text-chrome'
                         : 'bg-[var(--aether-tonal-surface)]/60 hover:bg-[var(--aether-tonal-surface-high)]'
                     }`}
                   >

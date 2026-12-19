@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, Search } from 'lucide-react';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import {
   useApi,
   useOverlayCore,
@@ -12,7 +13,7 @@ import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { HorizontalTabStrip } from './chrome/HorizontalTabStrip';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
-import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { formatTooltipWithShortcut, renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { WindowControls } from './chrome/WindowControls';
 
 export const Titlebar: React.FC = React.memo(() => {
@@ -34,6 +35,11 @@ export const Titlebar: React.FC = React.memo(() => {
   });
 
   const chromeStyle = settings.chromeStyle ?? 'island';
+  const effectiveShortcuts = resolveEffectiveShortcuts(settings.shortcutOverrides);
+  const tabSearchTooltip = formatTooltipWithShortcut(
+    t('tabs.searchTabs'),
+    effectiveShortcuts['tab.search']
+  );
 
   // Floating Deck ('classic') and defensive non-island horizontal layouts use the separate 40px Titlebar row
   if (!isHorizontal || chromeStyle === 'island') {
@@ -43,7 +49,7 @@ export const Titlebar: React.FC = React.memo(() => {
   return (
     <header
       onMouseDown={handleTitlebarMouseDown}
-      className="aether-titlebar relative app-drag flex items-center min-w-0 h-[40px] pl-2 pr-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-hidden"
+      className="aether-titlebar relative app-drag flex items-center min-w-0 h-[40px] ps-2 pe-0 bg-[var(--aether-tonal-surface-low)] select-none shrink-0 gap-1.5 overflow-x-clip overflow-y-visible"
     >
       {/* Bottom 1px hairline behind the tab strip so active tab fuses seamlessly into Toolbar */}
       <div
@@ -62,7 +68,7 @@ export const Titlebar: React.FC = React.memo(() => {
         className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg text-[12px] font-medium shrink-0 transition-[background-color,color] ${
           activePopover === 'workspace'
             ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] shadow-[var(--aether-shadow-rest)]'
-            : 'bg-[var(--aether-tonal-tile,var(--aether-tonal-surface-lowest))] text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
+            : 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)] hover:bg-[var(--aether-tonal-surface-high)]'
         }`}
       >
         <span
@@ -90,7 +96,7 @@ export const Titlebar: React.FC = React.memo(() => {
         data-tab-search-trigger="true"
         aria-label={t('tabs.searchTabs')}
         aria-expanded={activePopover === 'tab-search'}
-        title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+        title={tabSearchTooltip}
         onClick={() =>
           setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
         }
