@@ -12,6 +12,7 @@ import type {
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../../i18n/localeCache';
 import type { LanguageCode } from '../../i18n/types';
+import { getOriginFromUrl } from '../../components/shell/inline-autofill/anchorPosition';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import {
   SettingsDispatchContext,
@@ -38,6 +39,8 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
   const [inlineAutofillPrompt, setInlineAutofillPrompt] = useState<InlineAutofillRequest | null>(
     null
   );
+  const inlinePromptRef = useRef<InlineAutofillRequest | null>(null);
+  inlinePromptRef.current = inlineAutofillPrompt;
   const epochRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -81,6 +84,26 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
       }),
       api.on.dismissOverlays(() => {
         setInlineAutofillPrompt(null);
+      }),
+      api.on.tabsUpdated(({ tabs, activeTabId }) => {
+        const prompt = inlinePromptRef.current;
+        if (!prompt) return;
+        if (activeTabId && prompt.tabId && activeTabId !== prompt.tabId) {
+          setInlineAutofillPrompt(null);
+          return;
+        }
+        if (prompt.tabId && Array.isArray(tabs)) {
+          const promptTab = tabs.find((tb) => tb.id === prompt.tabId);
+          if (!promptTab) {
+            setInlineAutofillPrompt(null);
+            return;
+          }
+          const promptOrigin = getOriginFromUrl(prompt.origin);
+          const tabOrigin = getOriginFromUrl(promptTab.url);
+          if (promptOrigin && tabOrigin !== promptOrigin) {
+            setInlineAutofillPrompt(null);
+          }
+        }
       }),
       api.on.vaultStatus((status) => {
         if (!status?.unlocked) {

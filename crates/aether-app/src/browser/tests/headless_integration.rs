@@ -230,21 +230,75 @@ fn headless_snapshot_bootstrap_matches_individual_ipcs_and_inline_autofill() {
         tab_id: "tab-login".into(),
         origin: "https://accounts.example".into(),
         kind: "password".into(),
+        anchor_rect: None,
     };
     assert!(proxy.send_event(inline_ev).is_ok());
 
     // Locked vault path + unlocked vault path across password/card/address kinds.
-    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "password");
+    let sample_page_rect = crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect {
+        x: 40.0,
+        top: 120.0,
+        y: 160.0,
+        width: 280.0,
+        height: 40.0,
+    };
+    super::super::layout_chrome::set_tab_logical_bounds(
+        "tab-login",
+        aether_core::layout::Rect {
+            x: 244,
+            y: 84,
+            width: 1000,
+            height: 700,
+        },
+    );
+    let locked_payload = engine
+        .build_inline_autofill_event_payload(
+            "tab-login",
+            "https://accounts.example",
+            "password",
+            Some(sample_page_rect),
+        )
+        .expect("locked inline autofill payload");
+    assert_eq!(locked_payload["locked"], json!(true));
+    assert_eq!(locked_payload["initialized"], json!(false));
+    assert_eq!(locked_payload["anchorRect"]["x"], json!(284.0));
+    assert_eq!(locked_payload["anchorRect"]["top"], json!(204.0));
+    assert_eq!(locked_payload["anchorRect"]["y"], json!(244.0));
+
+    engine.on_inline_autofill_requested(
+        "tab-login",
+        "https://accounts.example",
+        "password",
+        Some(sample_page_rect),
+    );
     {
         let mut vault = runtime.vault.lock().unwrap();
         vault.setup("HeadlessVaultPass!42").unwrap();
         assert!(vault.is_unlocked());
     }
-    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "password");
-    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "card");
-    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "address");
+    let unlocked_payload = engine
+        .build_inline_autofill_event_payload(
+            "tab-login",
+            "https://accounts.example",
+            "password",
+            Some(sample_page_rect),
+        )
+        .expect("unlocked inline autofill payload");
+    assert_eq!(unlocked_payload["locked"], json!(false));
+    assert_eq!(unlocked_payload["initialized"], json!(true));
+    assert_eq!(unlocked_payload["anchorRect"]["x"], json!(284.0));
+
+    engine.on_inline_autofill_requested(
+        "tab-login",
+        "https://accounts.example",
+        "password",
+        Some(sample_page_rect),
+    );
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "card", None);
+    engine.on_inline_autofill_requested("tab-login", "https://accounts.example", "address", None);
     // Origin mismatch must safely no-op.
-    engine.on_inline_autofill_requested("tab-login", "https://evil.example", "password");
+    engine.on_inline_autofill_requested("tab-login", "https://evil.example", "password", None);
+    super::super::layout_chrome::remove_tab_logical_bounds("tab-login");
 
     let inline_fill = invoke(
         &mut engine,
@@ -328,4 +382,96 @@ fn startup_profiles_persist_and_coalesced_zoom_saver_avoid_hot_path_disk_writes(
     assert!((saved_factor - 2.0).abs() < 1e-6);
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn translate_inline_anchor_to_chrome_handles_offsets_and_clamping() {
+    use super::super::layout_chrome::translate_inline_anchor_to_chrome;
+    use crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect;
+    use aether_core::layout::Rect;
+
+    // Vertical rail offset.
+    let rail_tab = Rect {
+        x: 244,
+        y: 84,
+        width: 1000,
+        height: 700,
+    };
+    let page_field = InlineAutofillAnchorRect {
+        x: 40.0,
+        top: 120.0,
+        y: 160.0,
+        width: 280.0,
+        height: 40.0,
+    };
+    assert_eq!(
+        translate_inline_anchor_to_chrome(page_field, rail_tab),
+        InlineAutofillAnchorRect {
+            x: 284.0,
+            top: 204.0,
+            y: 244.0,
+            width: 280.0,
+            height: 40.0,
+        }
+    );
+
+    // Right split-view pane offset.
+    let right_split = Rect {
+        x: 640,
+        y: 84,
+        width: 640,
+        height: 700,
+    };
+    assert_eq!(
+        translate_inline_anchor_to_chrome(page_field, right_split),
+        InlineAutofillAnchorRect {
+            x: 680.0,
+            top: 204.0,
+            y: 244.0,
+            width: 280.0,
+            height: 40.0,
+        }
+    );
+
+    // Negative / out-of-bounds clamping and oversized dimensions.
+    assert_eq!(
+        translate_inline_anchor_to_chrome(
+            InlineAutofillAnchorRect {
+                x: -50.0,
+                top: -20.0,
+                y: 900.0,
+                width: 2000.0,
+                height: 1500.0,
+            },
+            rail_tab,
+        ),
+        InlineAutofillAnchorRect {
+            x: 244.0,
+            top: 84.0,
+            y: 784.0,
+            width: 1000.0,
+            height: 700.0,
+        }
+    );
+
+    // Past right/bottom edge clamps position and shrinks remaining width/height to 0.
+    assert_eq!(
+        translate_inline_anchor_to_chrome(
+            InlineAutofillAnchorRect {
+                x: 1200.0,
+                top: 850.0,
+                y: 800.0,
+                width: 200.0,
+                height: 40.0,
+            },
+            rail_tab,
+        ),
+        InlineAutofillAnchorRect {
+            x: 1244.0,
+            top: 784.0,
+            y: 784.0,
+            width: 0.0,
+            height: 0.0,
+        }
+    );
 }

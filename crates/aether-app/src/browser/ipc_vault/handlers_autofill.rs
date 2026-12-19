@@ -477,7 +477,87 @@ impl BrowserEngine {
         json!({ "ok": false })
     }
 
-    pub fn on_inline_autofill_requested(&mut self, tab_id: &str, origin: &str, kind: &str) {
+    pub(in crate::browser) fn build_inline_autofill_event_payload(
+        &mut self,
+        tab_id: &str,
+        verified_origin: &str,
+        kind: &str,
+        page_rect: Option<crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect>,
+    ) -> Option<Value> {
+        let anchor_rect =
+            page_rect.map(
+                |pr| match super::super::layout_chrome::get_tab_logical_bounds(tab_id) {
+                    Some(tab_rect) => {
+                        super::super::layout_chrome::translate_inline_anchor_to_chrome(pr, tab_rect)
+                    }
+                    None => pr,
+                },
+            );
+        let mut vault = self.vault_lock();
+        let initialized = vault.status().initialized;
+        let mut payload = if !vault.is_unlocked() {
+            json!({
+                "tabId": tab_id,
+                "origin": verified_origin,
+                "kind": kind,
+                "locked": true,
+                "initialized": initialized,
+                "entries": [],
+                "cards": [],
+                "addresses": [],
+            })
+        } else {
+            vault.touch(now_millis());
+            match kind {
+                "password" => {
+                    let entries = vault.list(Some(verified_origin));
+                    json!({
+                        "tabId": tab_id,
+                        "origin": verified_origin,
+                        "kind": kind,
+                        "locked": false,
+                        "initialized": initialized,
+                        "entries": entries,
+                    })
+                }
+                "card" => {
+                    let cards = vault.list_cards();
+                    json!({
+                        "tabId": tab_id,
+                        "origin": verified_origin,
+                        "kind": kind,
+                        "locked": false,
+                        "initialized": initialized,
+                        "cards": cards,
+                    })
+                }
+                "address" => {
+                    let addresses = vault.list_addresses();
+                    json!({
+                        "tabId": tab_id,
+                        "origin": verified_origin,
+                        "kind": kind,
+                        "locked": false,
+                        "initialized": initialized,
+                        "addresses": addresses,
+                    })
+                }
+                _ => return None,
+            }
+        };
+        if let (Some(obj), Some(rect)) = (payload.as_object_mut(), anchor_rect) {
+            obj.insert("anchorRect".to_string(), json!(rect));
+        }
+        Some(payload)
+    }
+
+    pub fn on_inline_autofill_requested(
+        &mut self,
+        tab_id: &str,
+        origin: &str,
+        kind: &str,
+        page_rect: Option<crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect>,
+    ) {
         self.check_vault_auto_lock();
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
             return;
@@ -497,56 +577,11 @@ impl BrowserEngine {
             self.on_password_form_detected(tab_id.to_string(), verified_origin.clone(), true);
         }
 
-        let payload = {
-            let mut vault = self.vault_lock();
-            if !vault.is_unlocked() {
-                json!({
-                    "tabId": tab_id,
-                    "origin": verified_origin,
-                    "kind": kind,
-                    "locked": true,
-                    "entries": [],
-                    "cards": [],
-                    "addresses": [],
-                })
-            } else {
-                vault.touch(now_millis());
-                match kind {
-                    "password" => {
-                        let entries = vault.list(Some(&verified_origin));
-                        json!({
-                            "tabId": tab_id,
-                            "origin": verified_origin,
-                            "kind": kind,
-                            "locked": false,
-                            "entries": entries,
-                        })
-                    }
-                    "card" => {
-                        let cards = vault.list_cards();
-                        json!({
-                            "tabId": tab_id,
-                            "origin": verified_origin,
-                            "kind": kind,
-                            "locked": false,
-                            "cards": cards,
-                        })
-                    }
-                    "address" => {
-                        let addresses = vault.list_addresses();
-                        json!({
-                            "tabId": tab_id,
-                            "origin": verified_origin,
-                            "kind": kind,
-                            "locked": false,
-                            "addresses": addresses,
-                        })
-                    }
-                    _ => return,
-                }
-            }
-        };
-        self.emit("event:inline-autofill-requested", payload);
+        if let Some(payload) =
+            self.build_inline_autofill_event_payload(tab_id, &verified_origin, kind, page_rect)
+        {
+            self.emit("event:inline-autofill-requested", payload);
+        }
     }
 
     pub(super) fn handle_autofill_inline(&mut self, args: &[Value]) -> Value {

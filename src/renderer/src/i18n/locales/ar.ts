@@ -1673,6 +1673,9 @@ const ar: TranslationDictionary = {
   "common.urlLabel": "URL",
   "glassDrawer.viewAllReadingList": "عرض الكل",
   "toast.errorRegion": "إشعارات الأخطاء",
+  "vault.inlineUseMasterPassword": "استخدام كلمة المرور الرئيسية",
+  "vault.inlineGeneratePassword": "إنشاء كلمة مرور ونسخها",
+  "vault.inlineManageVault": "إدارة الخزينة",
 };
 
 export default ar;

@@ -105,6 +105,7 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                         tab_id: tab_id_msg.clone(),
                         origin: verified_origin,
                         kind: inline_req.kind,
+                        anchor_rect: inline_req.rect,
                     });
                     return Ok(());
                 }

@@ -162,6 +162,71 @@ fn password_autofill_pill_and_webmessage_security_checks() {
 }
 
 #[test]
+fn parse_inline_autofill_request_validates_and_normalizes_anchor_rect() {
+    use super::InlineAutofillAnchorRect;
+
+    // Valid rect with explicit top.
+    let full = parse_inline_autofill_request(&json!({
+        "type": "inline_autofill_request",
+        "origin": "https://login.example",
+        "kind": "password",
+        "rect": { "x": 40.0, "top": 120.0, "y": 160.0, "width": 280.0, "height": 40.0 },
+    }))
+    .expect("valid request with full rect");
+    assert_eq!(
+        full.rect,
+        Some(InlineAutofillAnchorRect {
+            x: 40.0,
+            top: 120.0,
+            y: 160.0,
+            width: 280.0,
+            height: 40.0,
+        })
+    );
+
+    // Partial rect omitting top derives (y - height).max(0.0).
+    let partial = parse_inline_autofill_request(&json!({
+        "type": "inline_autofill_request",
+        "origin": "https://login.example",
+        "kind": "password",
+        "rect": { "x": 12.0, "y": 150.0, "width": 200.0, "height": 34.0 },
+    }))
+    .expect("valid request omitting top");
+    assert_eq!(partial.rect.map(|r| r.top), Some(116.0));
+
+    let clamped_top = parse_inline_autofill_request(&json!({
+        "type": "inline_autofill_request",
+        "origin": "https://login.example",
+        "kind": "card",
+        "rect": { "x": 0.0, "y": 20.0, "width": 180.0, "height": 40.0 },
+    }))
+    .expect("valid request clamping derived top to 0");
+    assert_eq!(clamped_top.rect.map(|r| r.top), Some(0.0));
+
+    // Malformed rects must degrade gracefully to rect: None while accepting the request.
+    for bad_rect in [
+        json!("not-an-object"),
+        json!(null),
+        json!({ "x": "NaN", "top": 10.0, "y": 40.0, "width": 100.0, "height": 30.0 }),
+        json!({ "x": 10.0, "top": null, "y": 40.0, "width": 100.0, "height": 30.0 }),
+        json!({ "x": -10_001.0, "top": 10.0, "y": 40.0, "width": 100.0, "height": 30.0 }),
+        json!({ "x": 10.0, "top": 10.0, "y": 50_001.0, "width": 100.0, "height": 30.0 }),
+        json!({ "x": 10.0, "top": 10.0, "y": 40.0, "width": -1.0, "height": 30.0 }),
+        json!({ "x": 10.0, "top": 10.0, "y": 40.0, "width": 100.0, "height": 50_001.0 }),
+        json!({ "x": 10.0, "y": 40.0, "width": 100.0 }),
+    ] {
+        let req = parse_inline_autofill_request(&json!({
+            "type": "inline_autofill_request",
+            "origin": "https://login.example",
+            "kind": "address",
+            "rect": bad_rect,
+        }))
+        .expect("request stays valid when rect is malformed");
+        assert_eq!(req.rect, None, "expected None for bad rect {bad_rect}");
+    }
+}
+
+#[test]
 fn element_zapper_overlay_uses_closed_shadow_dom_symbol_and_zero_globals() {
     let js = build_element_zapper_js("tok-zapper-123");
     assert!(js.contains("attachShadow({ mode: 'closed' })"));

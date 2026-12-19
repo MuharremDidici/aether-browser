@@ -185,6 +185,7 @@ fn handle_tab_content_and_vault_event(
             tab_id,
             origin,
             kind,
+            anchor_rect,
         } => {
             let target_wid = state
                 .windows
@@ -200,7 +201,7 @@ fn handle_tab_content_and_vault_event(
                 });
             if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
                 bw.engine
-                    .on_inline_autofill_requested(&tab_id, &origin, &kind);
+                    .on_inline_autofill_requested(&tab_id, &origin, &kind, anchor_rect);
             }
         }
         other => return Some(other),

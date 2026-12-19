@@ -1673,6 +1673,9 @@ const fr: TranslationDictionary = {
   "common.urlLabel": "URL",
   "glassDrawer.viewAllReadingList": "Tout afficher",
   "toast.errorRegion": "Notifications d'erreur",
+  "vault.inlineUseMasterPassword": "Utiliser le mot de passe principal",
+  "vault.inlineGeneratePassword": "Générer et copier un mot de passe",
+  "vault.inlineManageVault": "Gérer le coffre",
 };
 
 export default fr;

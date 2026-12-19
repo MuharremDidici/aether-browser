@@ -318,6 +318,7 @@ impl BrowserEngine {
     pub(in crate::browser) fn remove_tab_webview(&mut self, tab_id: &str) {
         self.cleanup_tab_metadata_and_hooks(tab_id);
         self.telemetry.tab_pid_cache.remove_tab(tab_id);
+        super::super::layout_chrome::remove_tab_logical_bounds(tab_id);
         let removed_wv = self.tab_state.tab_webviews.remove(tab_id);
         if let Some(wv) = removed_wv {
             webview2_hooks::invalidate_webview_region_cache(&wv);

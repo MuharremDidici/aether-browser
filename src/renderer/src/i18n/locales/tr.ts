@@ -1673,6 +1673,9 @@ const tr: TranslationDictionary = {
   "common.urlLabel": "URL",
   "glassDrawer.viewAllReadingList": "Tümünü gör",
   "toast.errorRegion": "Hata bildirimleri",
+  "vault.inlineUseMasterPassword": "Ana parola kullan",
+  "vault.inlineGeneratePassword": "Parola oluştur ve kopyala",
+  "vault.inlineManageVault": "Kasayı yönet",
 };
 
 export default tr;

@@ -302,6 +302,7 @@ pub enum UserEvent {
         tab_id: String,
         origin: String,
         kind: String,
+        anchor_rect: Option<crate::webview2_hooks::ipc_bridge::InlineAutofillAnchorRect>,
     },
     ExtensionRegisteredInProfile {
         ext_id: String,

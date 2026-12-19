@@ -297,12 +297,13 @@
     if (kind !== 'password' && kind !== 'card' && kind !== 'address') return;
     const originEnc = encodeField(location.origin, 256);
     if (typeof originEnc !== 'string') return;
-    const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, bottom: 0, width: 0, height: 0 };
+    const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, bottom: 0, width: 0, height: 0 };
     postMsg(
       '{"__aetherToken":' + TOKEN_JSON +
       ',"type":"inline_autofill_request","origin":' + originEnc +
       ',"kind":"' + kind +
       '","rect":{"x":' + Math.round(r.left) +
+      ',"top":' + Math.round(r.top) +
       ',"y":' + Math.round(r.bottom) +
       ',"width":' + Math.round(r.width) +
       ',"height":' + Math.round(r.height) + '}}'

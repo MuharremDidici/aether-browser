@@ -1,10 +1,27 @@
-import React from 'react';
-import { CreditCard, KeyRound, Lock, MapPin, X } from 'lucide-react';
-import { useTabsCore, useToast, useVaultAutofill } from '../../store/useBrowserStore';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CreditCard, ExternalLink, KeyRound, Lock, MapPin, X } from 'lucide-react';
+import type {
+  VaultAddress,
+  VaultCardSummary,
+  VaultEntrySummary,
+  VaultHelloStatus,
+} from '@shared/security-types';
+import { useApi, useTabsCore, useToast, useVaultAutofill } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { clipboardAutoClear } from '../../utils/clipboard';
+import { computeInlineAnchorStyle } from './inline-autofill/anchorPosition';
+import { InlinePickerList, buildPickerItems } from './inline-autofill/InlinePickerList';
+import { InlineUnlockView } from './inline-autofill/InlineUnlockView';
+
+interface PostUnlockData {
+  entries: VaultEntrySummary[];
+  cards: VaultCardSummary[];
+  addresses: VaultAddress[];
+}
 
 export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.memo(
   ({ isFullScreen }) => {
+    const api = useApi();
     const {
       inlineAutofillPrompt,
       vaultCards,
@@ -16,160 +33,453 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     const { showToast } = useToast();
     const { t } = useI18n();
 
-    if (isFullScreen || !inlineAutofillPrompt) return null;
+    const cardRef = useRef<HTMLDivElement>(null);
+    const masterInputRef = useRef<HTMLInputElement>(null);
+    const mountedRef = useRef(true);
+    const activePromptKeyRef = useRef('');
+    const helloAttemptedKeyRef = useRef('');
+    const switchedToPasswordRef = useRef(false);
+    const totpTimerRef = useRef<number | null>(null);
 
-    const targetTabId = inlineAutofillPrompt.tabId || activeTabId || undefined;
-    const kind = inlineAutofillPrompt.kind;
-    const KindIcon = kind === 'card' ? CreditCard : kind === 'address' ? MapPin : KeyRound;
+    const [helloStatus, setHelloStatus] = useState<VaultHelloStatus | null>(null);
+    const [verifyingHello, setVerifyingHello] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [unlockError, setUnlockError] = useState('');
+    const [unlockedData, setUnlockedData] = useState<PostUnlockData | null>(null);
+    const [activeIndex, setActiveIndex] = useState(0);
+    const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
 
-    const handleFill = async (itemId?: string) => {
-      const res = await triggerInlineAutofill({
-        tabId: targetTabId,
-        kind,
-        itemId,
-      });
-      if (res.ok) {
-        showToast(t('vault.autofilledToast'), 'shield');
-      } else {
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (totpTimerRef.current !== null) {
+          window.clearTimeout(totpTimerRef.current);
+          totpTimerRef.current = null;
+        }
+      };
+    }, []);
+
+    const promptKey = inlineAutofillPrompt
+      ? `${inlineAutofillPrompt.tabId}|${inlineAutofillPrompt.origin}|${inlineAutofillPrompt.kind}|${inlineAutofillPrompt.locked ? '1' : '0'}|${inlineAutofillPrompt.initialized ?? 'u'}|${inlineAutofillPrompt.anchorRect ? `${inlineAutofillPrompt.anchorRect.x},${inlineAutofillPrompt.anchorRect.top},${inlineAutofillPrompt.anchorRect.y}` : 'none'}`
+      : '';
+    activePromptKeyRef.current = promptKey;
+
+    const targetTabId = inlineAutofillPrompt?.tabId || activeTabId || undefined;
+    const isEffectivelyLocked = Boolean(inlineAutofillPrompt?.locked && unlockedData === null);
+    const isSetupMode = Boolean(
+      isEffectivelyLocked && inlineAutofillPrompt?.initialized === false
+    );
+
+    const handleFill = useCallback(
+      async (itemId?: string) => {
+        if (!inlineAutofillPrompt) return;
+        const res = await triggerInlineAutofill({
+          tabId: targetTabId,
+          kind: inlineAutofillPrompt.kind,
+          itemId,
+        });
+        if (res.ok) {
+          showToast(t('vault.autofilledToast'), 'shield');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      },
+      [inlineAutofillPrompt, targetTabId, triggerInlineAutofill, showToast, t]
+    );
+
+    const runPostUnlockFlow = useCallback(
+      async (forKey: string) => {
+        if (!inlineAutofillPrompt || activePromptKeyRef.current !== forKey) return;
+        const kind = inlineAutofillPrompt.kind;
+        try {
+          if (kind === 'card') {
+            const cards = await api.vault.getCards();
+            if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+            const list = Array.isArray(cards) ? cards : [];
+            if (list.length === 1 && list[0]) {
+              await handleFill(list[0].id);
+              return;
+            }
+            setUnlockedData({ entries: [], cards: list, addresses: [] });
+            setActiveIndex(0);
+            return;
+          }
+          if (kind === 'address') {
+            const addresses = await api.vault.getAddresses();
+            if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+            const list = Array.isArray(addresses) ? addresses : [];
+            if (list.length === 1 && list[0]) {
+              await handleFill(list[0].id);
+              return;
+            }
+            setUnlockedData({ entries: [], cards: [], addresses: list });
+            setActiveIndex(0);
+            return;
+          }
+          const state = await api.vault.getAutofillState(targetTabId);
+          if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+          const entries = Array.isArray(state?.entries) ? state.entries : [];
+          if (entries.length === 1 && entries[0]) {
+            await handleFill(entries[0].id);
+            return;
+          }
+          setUnlockedData({ entries, cards: [], addresses: [] });
+          setActiveIndex(0);
+        } catch {
+          if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+          setUnlockedData({ entries: [], cards: [], addresses: [] });
+          showToast(t('common.actionFailed'), 'error');
+        }
+      },
+      [api, inlineAutofillPrompt, targetTabId, handleFill, showToast, t]
+    );
+
+    const attemptHelloUnlock = useCallback(
+      async (forKey: string) => {
+        if (typeof api.vault?.unlockHello !== 'function') return;
+        setVerifyingHello(true);
+        setUnlockError('');
+        try {
+          const ok = await api.vault.unlockHello();
+          if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+          if (ok) {
+            setVerifyingHello(false);
+            await runPostUnlockFlow(forKey);
+            return;
+          }
+          setVerifyingHello(false);
+          if (!switchedToPasswordRef.current) {
+            setUnlockError(t('vault.helloFailedFallback'));
+          }
+          window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        } catch {
+          if (!mountedRef.current || activePromptKeyRef.current !== forKey) return;
+          setVerifyingHello(false);
+          if (!switchedToPasswordRef.current) {
+            setUnlockError(t('vault.helloFailedFallback'));
+          }
+          window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        }
+      },
+      [api, runPostUnlockFlow, t]
+    );
+
+    // Reset state cleanly on prompt change and auto-trigger Windows Hello once when enabled
+    useEffect(() => {
+      switchedToPasswordRef.current = false;
+      setUnlockError('');
+      setUnlockedData(null);
+      setActiveIndex(0);
+      setCopiedTotpId(null);
+      setBusy(false);
+      setVerifyingHello(false);
+      setHelloStatus(null);
+
+      if (isFullScreen || !inlineAutofillPrompt || !inlineAutofillPrompt.locked) {
+        if (!inlineAutofillPrompt) {
+          helloAttemptedKeyRef.current = '';
+        }
+        return;
+      }
+      if (inlineAutofillPrompt.initialized === false) {
+        window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        return;
+      }
+      if (helloAttemptedKeyRef.current === promptKey) return;
+      helloAttemptedKeyRef.current = promptKey;
+
+      if (typeof api.vault?.helloStatus !== 'function') {
+        window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        return;
+      }
+
+      const keySnapshot = promptKey;
+      void api.vault
+        .helloStatus()
+        .then((status) => {
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          setHelloStatus(status ?? null);
+          if (
+            status?.available &&
+            status?.enabled &&
+            !switchedToPasswordRef.current &&
+            typeof api.vault?.unlockHello === 'function'
+          ) {
+            void attemptHelloUnlock(keySnapshot);
+          } else {
+            window.requestAnimationFrame(() => masterInputRef.current?.focus());
+          }
+        })
+        .catch(() => {
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        });
+    }, [api, inlineAutofillPrompt, isFullScreen, promptKey, attemptHelloUnlock]);
+
+    // Click-outside dismiss
+    useEffect(() => {
+      if (isFullScreen || !inlineAutofillPrompt || typeof document === 'undefined') return;
+      const onPointerDown = (e: MouseEvent) => {
+        if (cardRef.current && !cardRef.current.contains(e.target as Node)) {
+          dismissInlineAutofillPrompt();
+        }
+      };
+      document.addEventListener('mousedown', onPointerDown);
+      return () => {
+        document.removeEventListener('mousedown', onPointerDown);
+      };
+    }, [isFullScreen, inlineAutofillPrompt, dismissInlineAutofillPrompt]);
+
+    const pickerItems = useMemo(() => {
+      if (!inlineAutofillPrompt || isEffectivelyLocked) return [];
+      const entries = unlockedData ? unlockedData.entries : (inlineAutofillPrompt.entries ?? []);
+      const cards = unlockedData
+        ? unlockedData.cards
+        : (inlineAutofillPrompt.cards ?? vaultCards);
+      const addresses = unlockedData
+        ? unlockedData.addresses
+        : (inlineAutofillPrompt.addresses ?? vaultAddresses);
+      return buildPickerItems(inlineAutofillPrompt.kind, entries, cards, addresses);
+    }, [inlineAutofillPrompt, isEffectivelyLocked, unlockedData, vaultCards, vaultAddresses]);
+
+    useEffect(() => {
+      if (activeIndex >= pickerItems.length) {
+        setActiveIndex(0);
+      }
+    }, [activeIndex, pickerItems.length]);
+
+    const handleSubmitUnlock = useCallback(
+      async (masterPassword: string) => {
+        const keySnapshot = promptKey;
+        setBusy(true);
+        setUnlockError('');
+        try {
+          const ok = await api.vault.unlock(masterPassword);
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          if (!ok) {
+            setUnlockError(t('vault.wrongMaster'));
+            window.requestAnimationFrame(() => masterInputRef.current?.focus());
+            return;
+          }
+          await runPostUnlockFlow(keySnapshot);
+        } catch {
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          setUnlockError(t('vault.wrongMaster'));
+        } finally {
+          if (mountedRef.current && activePromptKeyRef.current === keySnapshot) {
+            setBusy(false);
+          }
+        }
+      },
+      [api, promptKey, runPostUnlockFlow, t]
+    );
+
+    const handleSubmitSetup = useCallback(
+      async (masterPassword: string) => {
+        const keySnapshot = promptKey;
+        setBusy(true);
+        setUnlockError('');
+        try {
+          const ok = await api.vault.setup(masterPassword);
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          if (!ok) {
+            setUnlockError(t('common.actionFailed'));
+            return;
+          }
+          showToast(t('vault.createdToast'), 'success');
+          await runPostUnlockFlow(keySnapshot);
+        } catch {
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          setUnlockError(t('common.actionFailed'));
+        } finally {
+          if (mountedRef.current && activePromptKeyRef.current === keySnapshot) {
+            setBusy(false);
+          }
+        }
+      },
+      [api, promptKey, runPostUnlockFlow, showToast, t]
+    );
+
+    const handleCopyTotp = useCallback(
+      async (entryId: string) => {
+        try {
+          const totp = await api.vault.getTotp(entryId);
+          if (!totp?.code) {
+            showToast(t('common.actionFailed'), 'error');
+            return;
+          }
+          const copied = await clipboardAutoClear(totp.code, 30_000);
+          if (!mountedRef.current) return;
+          if (copied) {
+            setCopiedTotpId(entryId);
+            if (totpTimerRef.current !== null) window.clearTimeout(totpTimerRef.current);
+            totpTimerRef.current = window.setTimeout(() => {
+              totpTimerRef.current = null;
+              setCopiedTotpId(null);
+            }, 2500);
+            showToast(t('vault.copy2fa'), 'shield');
+          } else {
+            showToast(t('common.actionFailed'), 'error');
+          }
+        } catch {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      },
+      [api, showToast, t]
+    );
+
+    const handleGeneratePassword = useCallback(async () => {
+      try {
+        const generated = await api.vault.generatePassword(20, {
+          numbers: true,
+          symbols: true,
+        });
+        const copied = await clipboardAutoClear(generated, 30_000);
+        if (copied) {
+          showToast(t('vault.generatedPreview'), 'shield');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      } catch {
         showToast(t('common.actionFailed'), 'error');
       }
+    }, [api, showToast, t]);
+
+    const handleManageVault = useCallback(() => {
+      dismissInlineAutofillPrompt();
+      void openInternalPage('vault');
+    }, [dismissInlineAutofillPrompt, openInternalPage]);
+
+    if (isFullScreen || !inlineAutofillPrompt) return null;
+
+    const kind = inlineAutofillPrompt.kind;
+    const KindIcon = kind === 'card' ? CreditCard : kind === 'address' ? MapPin : KeyRound;
+    const placement = computeInlineAnchorStyle(inlineAutofillPrompt.anchorRect, {
+      locked: isEffectivelyLocked,
+    });
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissInlineAutofillPrompt();
+        return;
+      }
+      if (isEffectivelyLocked || pickerItems.length === 0) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev + 1) % pickerItems.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev - 1 + pickerItems.length) % pickerItems.length);
+      } else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+        const selected = pickerItems[activeIndex];
+        if (selected) {
+          e.preventDefault();
+          void handleFill(selected.id);
+        }
+      }
     };
 
-    const renderUnlockedActions = () => {
-      if (kind === 'card') {
-        const cards = (inlineAutofillPrompt.cards ?? vaultCards).slice(0, 3);
-        if (cards.length > 0) {
-          return cards.map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => void handleFill(card.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-            >
-              <CreditCard className="w-3 h-3" />
-              <span>
-                {card.label || card.brand} •••• <span className="font-mono tabular-nums">{card.last4}</span>
-              </span>
-            </button>
-          ));
-        }
-        return (
-          <button
-            type="button"
-            onClick={() => void handleFill()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-          >
-            <CreditCard className="w-3 h-3" />
-            <span>{t('vault.inlineFillCard')}</span>
-          </button>
-        );
-      }
-
-      if (kind === 'address') {
-        const addresses = (inlineAutofillPrompt.addresses ?? vaultAddresses).slice(0, 3);
-        if (addresses.length > 0) {
-          return addresses.map((addr) => (
-            <button
-              key={addr.id}
-              type="button"
-              onClick={() => void handleFill(addr.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-            >
-              <MapPin className="w-3 h-3" />
-              <span>{addr.label || addr.fullName}</span>
-            </button>
-          ));
-        }
-        return (
-          <button
-            type="button"
-            onClick={() => void handleFill()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-          >
-            <MapPin className="w-3 h-3" />
-            <span>{t('vault.inlineFillAddress')}</span>
-          </button>
-        );
-      }
-
-      const entries = (inlineAutofillPrompt.entries ?? []).slice(0, 3);
-      if (entries.length > 0) {
-        return entries.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            onClick={() => void handleFill(entry.id)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-          >
-            <KeyRound className="w-3 h-3" />
-            <span>{entry.username || entry.title}</span>
-          </button>
-        ));
-      }
-      return (
-        <button
-          type="button"
-          onClick={() => void handleFill()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity shrink-0"
-        >
-          <KeyRound className="w-3 h-3" />
-          <span>{t('vault.inlineFillLogin')}</span>
-        </button>
-      );
-    };
+    const subtitle = isEffectivelyLocked
+      ? isSetupMode
+        ? t('vault.createTitle')
+        : t('vault.inlineLocked')
+      : inlineAutofillPrompt.origin;
 
     return (
       <div
+        ref={cardRef}
         role="region"
         aria-label={t('vault.inlineTitle')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in surface-popover fixed bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[var(--aether-tonal-surface-low)] text-[12px] text-chrome"
+        data-inline-anchored={placement.anchored ? 'true' : 'false'}
+        data-inline-flipped={placement.flippedAbove ? 'true' : 'false'}
+        onKeyDown={handleKeyDown}
+        style={placement.style}
+        className={`aether-pop-in surface-popover z-popover rounded-r-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] p-3 space-y-2.5 text-[12px] text-chrome ${
+          placement.anchored
+            ? ''
+            : 'fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(340px,calc(100vw-24px))]'
+        }`}
       >
-        <span className="w-7 h-7 rounded-xl bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
-          {inlineAutofillPrompt.locked ? (
-            <Lock className="w-3.5 h-3.5" />
-          ) : (
-            <KindIcon className="w-3.5 h-3.5" />
-          )}
-        </span>
+        <div className="flex items-start gap-2.5">
+          <span className="w-7 h-7 rounded-r-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0">
+            {isEffectivelyLocked ? (
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <KindIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </span>
 
-        <div className="min-w-0">
-          <div className="font-display text-[11.5px] font-semibold text-chrome truncate">
-            {t('vault.inlineTitle')}
+          <div className="min-w-0 flex-1">
+            <div className="font-display text-[12px] font-semibold text-chrome truncate">
+              {t('vault.inlineTitle')}
+            </div>
+            <div className="text-[11px] text-chrome-muted truncate">{subtitle}</div>
           </div>
-          <div className="font-mono text-[11px] text-chrome-muted truncate">
-            {inlineAutofillPrompt.locked ? t('vault.inlineLocked') : inlineAutofillPrompt.origin}
-          </div>
-        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          {inlineAutofillPrompt.locked ? (
+          <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                dismissInlineAutofillPrompt();
-                void openInternalPage('vault');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold px-2.5 py-1 text-[11px] hover:opacity-95 transition-opacity"
+              aria-label={t('vault.inlineManageVault')}
+              title={t('vault.inlineManageVault')}
+              onClick={handleManageVault}
+              className="btn-ghost w-6 h-6 rounded-r-md hover:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
-              <Lock className="w-3 h-3" />
-              <span>{t('vault.unlockBtn')}</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-          ) : (
-            renderUnlockedActions()
-          )}
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              title={t('common.close')}
+              onClick={dismissInlineAutofillPrompt}
+              className="btn-ghost w-6 h-6 rounded-r-md hover:bg-[var(--aether-tonal-surface-high)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        <button
-          type="button"
-          aria-label={t('common.close')}
-          title={t('common.close')}
-          onClick={dismissInlineAutofillPrompt}
-          className="btn-ghost w-6 h-6 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        {isEffectivelyLocked ? (
+          <InlineUnlockView
+            isSetup={isSetupMode}
+            verifyingHello={verifyingHello}
+            busy={busy}
+            error={unlockError}
+            helloStatus={helloStatus}
+            masterInputRef={masterInputRef}
+            onSwitchToPassword={() => {
+              switchedToPasswordRef.current = true;
+              setVerifyingHello(false);
+              setUnlockError('');
+              window.requestAnimationFrame(() => masterInputRef.current?.focus());
+            }}
+            onRetryHello={() => {
+              switchedToPasswordRef.current = false;
+              void attemptHelloUnlock(promptKey);
+            }}
+            onSubmitUnlock={(pw) => void handleSubmitUnlock(pw)}
+            onSubmitSetup={(pw) => void handleSubmitSetup(pw)}
+            onClearError={() => setUnlockError('')}
+            t={t}
+          />
+        ) : (
+          <InlinePickerList
+            kind={kind}
+            items={pickerItems}
+            activeIndex={activeIndex}
+            copiedTotpId={copiedTotpId}
+            onHoverIndex={setActiveIndex}
+            onFillItem={(itemId) => void handleFill(itemId)}
+            onCopyTotp={(entryId) => void handleCopyTotp(entryId)}
+            onGeneratePassword={() => void handleGeneratePassword()}
+            onManageVault={handleManageVault}
+            t={t}
+          />
+        )}
       </div>
     );
   }

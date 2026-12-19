@@ -1673,6 +1673,9 @@ const fa: TranslationDictionary = {
   "common.urlLabel": "URL",
   "glassDrawer.viewAllReadingList": "مشاهده همه",
   "toast.errorRegion": "اعلان‌های خطا",
+  "vault.inlineUseMasterPassword": "استفاده از گذرواژه اصلی",
+  "vault.inlineGeneratePassword": "ساخت و کپی گذرواژه",
+  "vault.inlineManageVault": "مدیریت گاوصندوق",
 };
 
 export default fa;

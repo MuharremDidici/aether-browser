@@ -1,0 +1,185 @@
+import React, { useMemo, useState } from 'react';
+import { Eye, EyeOff, Fingerprint, Loader2, Lock, ShieldAlert, Unlock } from 'lucide-react';
+import type { VaultHelloStatus } from '@shared/security-types';
+import { PasswordStrengthMeter } from '../../vault/PasswordStrengthMeter';
+import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from '../../vault/vaultUtils';
+
+interface InlineUnlockViewProps {
+  isSetup: boolean;
+  verifyingHello: boolean;
+  busy: boolean;
+  error: string;
+  helloStatus: VaultHelloStatus | null;
+  masterInputRef: React.RefObject<HTMLInputElement | null>;
+  onSwitchToPassword: () => void;
+  onRetryHello: () => void;
+  onSubmitUnlock: (masterPassword: string) => void;
+  onSubmitSetup: (masterPassword: string) => void;
+  onClearError: () => void;
+  t: (key: string, params?: Record<string, string | number>) => string;
+}
+
+export const InlineUnlockView: React.FC<InlineUnlockViewProps> = ({
+  isSetup,
+  verifyingHello,
+  busy,
+  error,
+  helloStatus,
+  masterInputRef,
+  onSwitchToPassword,
+  onRetryHello,
+  onSubmitUnlock,
+  onSubmitSetup,
+  onClearError,
+  t,
+}) => {
+  const [masterPassword, setMasterPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showMaster, setShowMaster] = useState(false);
+  const [localValidationError, setLocalValidationError] = useState('');
+
+  const strength = useMemo(() => scorePasswordStrength(masterPassword), [masterPassword]);
+  const displayError = localValidationError || error;
+  const canUseHello = Boolean(!isSetup && helloStatus?.available && helloStatus?.enabled);
+
+  if (verifyingHello) {
+    return (
+      <div className="space-y-3 py-1">
+        <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)]">
+          <Loader2
+            className="w-4 h-4 text-[var(--aether-tonal-indigo)] animate-spin shrink-0"
+            aria-hidden="true"
+          />
+          <span className="text-[12px] font-medium text-chrome">
+            {t('vault.helloUnlocking')}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onSwitchToPassword}
+          className="w-full h-8 px-3 rounded-r-md bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-[11.5px] font-medium text-chrome-secondary hover:text-chrome transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {t('vault.inlineUseMasterPassword')}
+        </button>
+      </div>
+    );
+  }
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setLocalValidationError('');
+    onClearError();
+
+    if (isSetup) {
+      if (masterPassword.length < MIN_MASTER_PASSWORD_LENGTH) {
+        setLocalValidationError(t('vault.minLengthError'));
+        return;
+      }
+      if (masterPassword !== confirmPassword) {
+        setLocalValidationError(t('vault.mismatch'));
+        return;
+      }
+      onSubmitSetup(masterPassword);
+      return;
+    }
+
+    if (!masterPassword) return;
+    onSubmitUnlock(masterPassword);
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-2.5">
+      <div className="relative">
+        <input
+          ref={masterInputRef}
+          type={showMaster ? 'text' : 'password'}
+          autoFocus
+          disabled={busy}
+          value={masterPassword}
+          onChange={(e) => {
+            setMasterPassword(e.target.value);
+            if (localValidationError) setLocalValidationError('');
+            if (error) onClearError();
+          }}
+          placeholder={t('vault.masterPlaceholder')}
+          aria-label={t('vault.masterPlaceholder')}
+          className="w-full h-9 ps-3 pe-9 rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12.5px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
+        />
+        <button
+          type="button"
+          disabled={busy}
+          aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
+          aria-pressed={showMaster}
+          onClick={() => setShowMaster((v) => !v)}
+          className="absolute end-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-r-sm flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {showMaster ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+
+      {isSetup && (
+        <>
+          <PasswordStrengthMeter
+            length={masterPassword.length}
+            level={strength.level}
+            bits={strength.bits}
+          />
+          <input
+            type={showMaster ? 'text' : 'password'}
+            disabled={busy}
+            value={confirmPassword}
+            onChange={(e) => {
+              setConfirmPassword(e.target.value);
+              if (localValidationError) setLocalValidationError('');
+              if (error) onClearError();
+            }}
+            placeholder={t('vault.confirmPlaceholder')}
+            aria-label={t('vault.confirmPlaceholder')}
+            className="w-full h-9 px-3 rounded-r-lg bg-tonal-tile border border-transparent focus:border-[var(--aether-tonal-indigo)] text-[12.5px] text-chrome placeholder:text-chrome-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 shadow-[var(--aether-shadow-rest)] disabled:opacity-50"
+          />
+        </>
+      )}
+
+      {displayError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 px-2.5 py-2 rounded-r-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] leading-snug"
+        >
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{displayError}</span>
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="submit"
+          disabled={busy || (!isSetup && !masterPassword)}
+          className="flex-1 h-8 px-3 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {busy ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+          ) : isSetup ? (
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+          <span>{isSetup ? t('vault.initBtn') : t('vault.unlockAndFill')}</span>
+        </button>
+
+        {canUseHello && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={t('vault.unlockHelloBtn')}
+            title={t('vault.unlockHelloBtn')}
+            onClick={onRetryHello}
+            className="h-8 px-2.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-[var(--aether-tonal-teal)] shadow-[var(--aether-shadow-rest)] inline-flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Fingerprint className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </form>
+  );
+};

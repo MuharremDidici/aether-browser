@@ -206,11 +206,21 @@ export type VaultAddressInput = Omit<VaultAddress, 'id' | 'createdAt' | 'updated
 
 export type InlineAutofillKind = 'password' | 'card' | 'address';
 
+export interface InlineAutofillAnchorRect {
+  x: number;
+  top: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface InlineAutofillRequest {
   tabId: string;
   origin: string;
   kind: InlineAutofillKind;
   locked: boolean;
+  initialized?: boolean;
+  anchorRect?: InlineAutofillAnchorRect;
   entries?: VaultEntrySummary[];
   cards?: VaultCardSummary[];
   addresses?: VaultAddress[];

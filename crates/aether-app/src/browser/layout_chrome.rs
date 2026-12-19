@@ -25,12 +25,48 @@ pub(crate) struct ChromeLayoutCache {
 thread_local! {
     static CHROME_LAYOUT_CACHE: RefCell<HashMap<Option<WindowId>, ChromeLayoutCache>> =
         RefCell::new(HashMap::new());
+    static TAB_LOGICAL_BOUNDS: RefCell<HashMap<String, aether_core::layout::Rect>> =
+        RefCell::new(HashMap::new());
+    static LAST_TOP_TAB: RefCell<HashMap<Option<WindowId>, String>> =
+        RefCell::new(HashMap::new());
 }
 
 pub(super) fn reset_chrome_layout_cache(window_id: Option<WindowId>) {
-    CHROME_LAYOUT_CACHE.with(|map| {
-        map.borrow_mut().remove(&window_id);
-    });
+    CHROME_LAYOUT_CACHE.with(|map| map.borrow_mut().remove(&window_id));
+}
+
+pub(super) fn set_tab_logical_bounds(tab_id: &str, rect: aether_core::layout::Rect) {
+    TAB_LOGICAL_BOUNDS.with(|map| map.borrow_mut().insert(tab_id.to_string(), rect));
+}
+
+pub(super) fn get_tab_logical_bounds(tab_id: &str) -> Option<aether_core::layout::Rect> {
+    TAB_LOGICAL_BOUNDS.with(|map| map.borrow().get(tab_id).copied())
+}
+
+pub(super) fn remove_tab_logical_bounds(tab_id: &str) {
+    TAB_LOGICAL_BOUNDS.with(|map| map.borrow_mut().remove(tab_id));
+}
+
+/// Translates a tab-viewport CSS-pixel autofill anchor rect into Chrome window coordinates,
+/// clamping cleanly inside `tab_rect` across vertical rails, horizontal bars, and split panes.
+pub(crate) fn translate_inline_anchor_to_chrome(
+    page_rect: webview2_hooks::ipc_bridge::InlineAutofillAnchorRect,
+    tab_rect: aether_core::layout::Rect,
+) -> webview2_hooks::ipc_bridge::InlineAutofillAnchorRect {
+    let min_x = tab_rect.x as f64;
+    let min_y = tab_rect.y as f64;
+    let max_x = (tab_rect.x + tab_rect.width.max(0)) as f64;
+    let max_y = (tab_rect.y + tab_rect.height.max(0)) as f64;
+    let x = (min_x + page_rect.x).clamp(min_x, max_x);
+    let top = (min_y + page_rect.top).clamp(min_y, max_y);
+    let y = (min_y + page_rect.y).clamp(top, max_y);
+    webview2_hooks::ipc_bridge::InlineAutofillAnchorRect {
+        x,
+        top,
+        y,
+        width: page_rect.width.max(0.0).min((max_x - x).max(0.0)),
+        height: page_rect.height.max(0.0).min((max_y - top).max(0.0)),
+    }
 }
 
 /// Returns `true` when fullscreen tab video/content has no chrome overlay or cutout holes,
@@ -219,9 +255,7 @@ impl BrowserEngine {
                     cache.chrome_bottom_asserted = true;
                 }
             }
-            CHROME_LAYOUT_CACHE.with(|map| {
-                map.borrow_mut().insert(self.window_id, cache);
-            });
+            CHROME_LAYOUT_CACHE.with(|map| map.borrow_mut().insert(self.window_id, cache));
         }
 
         let visible_ids = self.visible_tab_ids();
@@ -342,6 +376,7 @@ impl BrowserEngine {
         if rect.width <= 0 || rect.height <= 0 {
             return;
         }
+        set_tab_logical_bounds(tab_id, rect);
         let px = (rect.x as f64 * scale).round() as i32;
         let py = (rect.y as f64 * scale).round() as i32;
         let pw = (rect.width as f64 * scale).round().max(1.0) as i32;
@@ -396,26 +431,16 @@ impl BrowserEngine {
             // Keep visible tab WebViews explicitly above the bottom chrome_webview in both
             // fullscreen and normal/cutout modes, caching the last top tab per window to avoid
             // redundant Z-order churn on every resize frame.
-            let should_raise = {
-                use std::cell::RefCell;
-                use std::collections::HashMap;
-                thread_local! {
-                    static LAST_TOP_TAB: RefCell<HashMap<Option<tao::window::WindowId>, String>> =
-                        RefCell::new(HashMap::new());
+            let changed_top = LAST_TOP_TAB.with(|map| {
+                let mut map = map.borrow_mut();
+                if map.get(&self.window_id).map(String::as_str) == Some(tab_id) {
+                    false
+                } else {
+                    map.insert(self.window_id, tab_id.to_string());
+                    true
                 }
-                let changed_top = LAST_TOP_TAB.with(|map| {
-                    let mut map = map.borrow_mut();
-                    let prev_top = map.get(&self.window_id).map(String::as_str);
-                    if prev_top == Some(tab_id) {
-                        false
-                    } else {
-                        map.insert(self.window_id, tab_id.to_string());
-                        true
-                    }
-                });
-                !prev.visible || is_fullscreen || changed_top
-            };
-            if should_raise {
+            });
+            if !prev.visible || is_fullscreen || changed_top {
                 webview2_hooks::cutouts::bring_webview_to_top(wv);
             }
             if !prev.visible {
@@ -809,9 +834,7 @@ mod tests {
             chrome_bottom_asserted: true,
             last_fullscreen: true,
         };
-        CHROME_LAYOUT_CACHE.with(|map| {
-            map.borrow_mut().insert(key, sample);
-        });
+        CHROME_LAYOUT_CACHE.with(|map| map.borrow_mut().insert(key, sample));
         assert_eq!(
             CHROME_LAYOUT_CACHE.with(|map| map.borrow().get(&key).copied()),
             Some(sample)

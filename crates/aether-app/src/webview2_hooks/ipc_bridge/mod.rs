@@ -47,11 +47,54 @@ pub(crate) fn verify_webmessage_token(actual: &str, expected: &str) -> bool {
         && aether_core::sync::constant_time_eq(actual.as_bytes(), expected.as_bytes())
 }
 
+/// Field bounding rectangle (CSS pixels) anchoring the Chrome-layer inline autofill popover.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InlineAutofillAnchorRect {
+    pub x: f64,
+    pub top: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+const MAX_ANCHOR_POS_ABS: f64 = 50_000.0;
+const MIN_ANCHOR_POS: f64 = -10_000.0;
+
+fn parse_inline_autofill_rect(raw: Option<&Value>) -> Option<InlineAutofillAnchorRect> {
+    let obj = raw?.as_object()?;
+    let finite_pos = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (MIN_ANCHOR_POS..=MAX_ANCHOR_POS_ABS).contains(v))
+    };
+    let finite_size = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (0.0..=MAX_ANCHOR_POS_ABS).contains(v))
+    };
+    let x = finite_pos("x")?;
+    let y = finite_pos("y")?;
+    let width = finite_size("width")?;
+    let height = finite_size("height")?;
+    let top = match obj.get("top") {
+        Some(_) => finite_pos("top")?,
+        None => (y - height).max(0.0),
+    };
+    Some(InlineAutofillAnchorRect {
+        x,
+        top,
+        y,
+        width,
+        height,
+    })
+}
+
 /// Structured inline autofill trigger request posted by the closed Shadow-DOM autofill pill.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InlineAutofillRequest {
     pub origin: String,
     pub kind: String,
+    pub rect: Option<InlineAutofillAnchorRect>,
 }
 
 /// Validates and parses an `inline_autofill_request` WebMessage payload.
@@ -69,9 +112,11 @@ pub fn parse_inline_autofill_request(val: &Value) -> Option<InlineAutofillReques
     if !matches!(kind, "password" | "card" | "address") {
         return None;
     }
+    let rect = parse_inline_autofill_rect(val.get("rect"));
     Some(InlineAutofillRequest {
         origin,
         kind: kind.to_string(),
+        rect,
     })
 }
 

@@ -1673,6 +1673,9 @@ const he: TranslationDictionary = {
   "common.urlLabel": "כתובת URL",
   "glassDrawer.viewAllReadingList": "הצג הכל",
   "toast.errorRegion": "התראות שגיאה",
+  "vault.inlineUseMasterPassword": "שימוש בסיסמה ראשית",
+  "vault.inlineGeneratePassword": "יצירת סיסמה והעתקתה",
+  "vault.inlineManageVault": "ניהול הכספת",
 };
 
 export default he;
