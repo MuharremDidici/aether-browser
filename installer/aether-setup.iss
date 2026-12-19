@@ -3,7 +3,7 @@
 ; Start Menu Search shortcut, Desktop shortcut, Installed Apps uninstall entry, and Default Browser registration.
 
 #ifndef AppVersion
-  #define AppVersion "4.1.0"
+  #define AppVersion "4.2.0"
 #endif
 #ifndef OutputDirPath
   #define OutputDirPath "..\release"
