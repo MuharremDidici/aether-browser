@@ -86,7 +86,7 @@
 
 ```text
 aether-browser/
-├── Cargo.toml                           # Rust Cargo workspace root (v4.2.1, 14 active crates + gpui standalone)
+├── Cargo.toml                           # Rust Cargo workspace root (v4.3.0, 14 active crates + gpui standalone)
 ├── vite.config.ts                       # Pure Vite 6 build -> out/renderer/ (zero Electron deps)
 ├── crates/
 │   ├── aether-core/                     # Pure-Rust browser engine logic (107 tests)
@@ -163,7 +163,7 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets + corpora (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 (8/8 Windows UI E2E checks) & sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 4.2.1)
+│   ├── shared/                          # Canonical TS types, IPC contracts & constants (APP_VERSION 4.3.0)
 │   └── renderer/                        # React 19 + Pure Vite 6 + Tailwind Aura Glass + DWM Mica Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Lean shell root, inset sync, html.aether-mica & private mode coordination
