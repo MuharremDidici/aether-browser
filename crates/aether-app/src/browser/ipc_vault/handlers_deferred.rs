@@ -1,7 +1,9 @@
 use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::hello_workers::{
-    rotate_master_password_off_lock, run_vault_hello_enable_worker, run_vault_unlock_hello_worker,
-    VAULT_PW_CHANGE_BUSY_ERR,
+    rotate_master_password_off_lock, run_vault_export_passwords_worker,
+    run_vault_hello_enable_worker, run_vault_setup_mode_worker, run_vault_switch_mode_worker,
+    run_vault_unlock_device_worker, run_vault_unlock_hello_worker, VaultSetupModeRequest,
+    VaultSwitchModeRequest, VAULT_PW_CHANGE_BUSY_ERR,
 };
 use super::helpers::{
     enrich_hello_status_json, enriched_vault_status, should_apply_staged_unlock, vault_profile_dir,
@@ -318,6 +320,140 @@ impl BrowserEngine {
                 ok: true,
                 payload: json!(report),
             });
+        });
+        IpcReply::Deferred
+    }
+
+    pub(super) fn handle_vault_setup_mode_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let obj = msg.args.first().and_then(|v| v.as_object());
+        let req = VaultSetupModeRequest {
+            mode: obj
+                .and_then(|o| o.get("mode").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            master_password: obj
+                .and_then(|o| o.get("masterPassword").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string(),
+            enable_hello: obj
+                .and_then(|o| o.get("enableHello").and_then(|v| v.as_bool()))
+                .unwrap_or(false),
+            require_verify_on_reveal: obj
+                .and_then(|o| o.get("requireVerifyOnReveal").and_then(|v| v.as_bool()))
+                .unwrap_or(false),
+        };
+        let configured_auto_lock = self.storage_lock().settings().vault_auto_lock_minutes;
+        let vault = self.runtime.vault.clone();
+        let kdf_lock = self.runtime.vault_kdf_lock.clone();
+        let write_gen = self.runtime.vault_write_gen.clone();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            run_vault_setup_mode_worker(
+                &vault,
+                &kdf_lock,
+                &write_gen,
+                configured_auto_lock,
+                &proxy,
+                ipc_id,
+                req,
+            );
+        });
+        IpcReply::Deferred
+    }
+
+    pub(super) fn handle_vault_switch_mode_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let obj = msg.args.first().and_then(|v| v.as_object());
+        let req = VaultSwitchModeRequest {
+            target_mode: obj
+                .and_then(|o| o.get("targetMode").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            current_password: obj
+                .and_then(|o| o.get("currentPassword").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string(),
+            new_password: obj
+                .and_then(|o| o.get("newPassword").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string(),
+            enable_hello: obj
+                .and_then(|o| o.get("enableHello").and_then(|v| v.as_bool()))
+                .unwrap_or(false),
+            require_verify_on_reveal: obj
+                .and_then(|o| o.get("requireVerifyOnReveal").and_then(|v| v.as_bool())),
+        };
+        let configured_auto_lock = self.storage_lock().settings().vault_auto_lock_minutes;
+        let vault = self.runtime.vault.clone();
+        let kdf_lock = self.runtime.vault_kdf_lock.clone();
+        let write_gen = self.runtime.vault_write_gen.clone();
+        let pw_change_in_flight = self.runtime.vault_pw_change_in_flight.clone();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            run_vault_switch_mode_worker(
+                &vault,
+                &kdf_lock,
+                &write_gen,
+                &pw_change_in_flight,
+                configured_auto_lock,
+                &proxy,
+                ipc_id,
+                req,
+            );
+        });
+        IpcReply::Deferred
+    }
+
+    pub(super) fn handle_vault_unlock_device_deferred(&self, msg: &IpcMessage) -> IpcReply {
+        let recovery_key = match msg.args.first() {
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Some(Value::Object(obj)) => obj
+                .get("recoveryKey")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            _ => None,
+        };
+        let vault = self.runtime.vault.clone();
+        let kdf_lock = self.runtime.vault_kdf_lock.clone();
+        let write_gen = self.runtime.vault_write_gen.clone();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            run_vault_unlock_device_worker(
+                &vault,
+                &kdf_lock,
+                &write_gen,
+                &proxy,
+                ipc_id,
+                recovery_key,
+            );
+        });
+        IpcReply::Deferred
+    }
+
+    pub(super) fn handle_vault_export_passwords_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        self.check_vault_auto_lock();
+        let format = msg
+            .args
+            .first()
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("csv")
+            .to_ascii_lowercase();
+        let vault = self.runtime.vault.clone();
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        std::thread::spawn(move || {
+            run_vault_export_passwords_worker(&vault, &proxy, ipc_id, format);
         });
         IpcReply::Deferred
     }

@@ -150,8 +150,26 @@ impl PasswordVault {
         }
     }
 
+    fn device_key_file_path(&self) -> PathBuf {
+        match self.vault_file_path.parent() {
+            Some(parent) => parent.join("vault.devicekey.json"),
+            None => PathBuf::from("vault.devicekey.json"),
+        }
+    }
+
     pub(crate) fn clear_hello_state(&self) {
         let path = self.hello_file_path();
+        if let Ok(meta) = fs::metadata(&path) {
+            let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
+            if !zeros.is_empty() {
+                let _ = fs::write(&path, &zeros);
+            }
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    pub(crate) fn clear_device_key_state(&self) {
+        let path = self.device_key_file_path();
         if let Ok(meta) = fs::metadata(&path) {
             let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
             if !zeros.is_empty() {

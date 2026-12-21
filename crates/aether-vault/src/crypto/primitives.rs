@@ -116,6 +116,13 @@ pub(crate) fn zeroize_entry(entry: &mut VaultEntry) {
     if let Some(ref mut totp) = entry.totp_secret {
         totp.zeroize();
     }
+    for tag in &mut entry.tags {
+        tag.zeroize();
+    }
+    entry.tags.clear();
+    if let Some(ref mut cat) = entry.category {
+        cat.zeroize();
+    }
 }
 
 pub(crate) fn zeroize_entries_map(map: &mut HashMap<String, VaultEntry>) {

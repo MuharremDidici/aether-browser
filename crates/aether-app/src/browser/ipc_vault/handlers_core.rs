@@ -1,8 +1,10 @@
 use super::super::{arg_str, BrowserEngine};
 use super::helpers::{
-    enrich_hello_status_json, enriched_vault_status, wipe_vault_hello_state,
+    enrich_hello_status_json, enriched_vault_status, generate_secret_from_args,
+    is_vault_device_seamless, wipe_vault_hello_state, zeroize_imported_credential,
     zeroize_pending_prompt, zeroize_vault_entry,
 };
+use crate::webview2_hooks;
 use aether_core::models::{now_millis, VaultAddress, VaultCard, VaultEntry};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -47,7 +49,16 @@ impl BrowserEngine {
                 match raw_minutes {
                     Ok(m) => {
                         let minutes = u32::try_from(m).unwrap_or(u32::MAX);
-                        self.vault_lock().set_auto_lock_minutes(minutes);
+                        let profile_dir = self.runtime.data_dir.clone();
+                        {
+                            let mut vault = self.vault_lock();
+                            let effective = if is_vault_device_seamless(&profile_dir, &vault) {
+                                0
+                            } else {
+                                minutes
+                            };
+                            vault.set_auto_lock_minutes(effective);
+                        }
                         let next_settings = {
                             let storage = self.storage_lock();
                             let mut s = storage.settings();
@@ -62,7 +73,6 @@ impl BrowserEngine {
                             self.save_and_emit_settings(s);
                         }
                         let locked = self.check_vault_auto_lock();
-                        let profile_dir = self.runtime.data_dir.clone();
                         let status = enriched_vault_status(&profile_dir, &self.vault_lock());
                         if !locked {
                             self.emit("event:vault-status", json!(status));
@@ -229,6 +239,23 @@ impl BrowserEngine {
                     .filter(|s| !s.trim().is_empty())
                     .map(String::from),
                 password_updated_at,
+                favorite: obj
+                    .get("favorite")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                tags: obj
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|t| t.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                category: obj
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
             };
             vault.save(entry)
         };
@@ -245,6 +272,8 @@ impl BrowserEngine {
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "vault:fill-tab" | "vault:fill" => Ok(self.fill_vault_tab(args)),
+            "vault:fill-generated" => Ok(self.fill_generated_vault_tab(args)),
+            "vault:import-passwords" => self.handle_vault_import_passwords_ipc(args),
             "vault:autofill-state" => {
                 let tab_id = args
                     .first()
@@ -273,35 +302,11 @@ impl BrowserEngine {
                 Ok(json!(report))
             }
             "vault:generate-password" => {
-                let len = args.first().and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-                let opts = args.get(1).cloned().unwrap_or(json!({}));
-                let symbols = opts
-                    .get("symbols")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let numbers = opts
-                    .get("numbers")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let upper = opts
-                    .get("uppercase")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let lower = opts
-                    .get("lowercase")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let exclude_ambiguous = opts
-                    .get("excludeAmbiguous")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                Ok(json!(self.vault_lock().generate_password_with_options(
-                    len,
-                    upper,
-                    lower,
-                    numbers,
-                    symbols,
-                    exclude_ambiguous
+                let vault = self.vault_lock();
+                Ok(json!(generate_secret_from_args(
+                    &vault,
+                    args.first(),
+                    args.get(1)
                 )))
             }
             "vault:get-cards"
@@ -439,5 +444,119 @@ impl BrowserEngine {
             }
             _ => Err(format!("Unsupported card/address vault channel: {channel}")),
         }
+    }
+
+    fn handle_vault_import_passwords_ipc(&mut self, args: &[Value]) -> Result<Value, String> {
+        self.check_vault_auto_lock();
+        let content = arg_str(args, 0);
+        if content.trim().is_empty() {
+            return Ok(json!({
+                "ok": false,
+                "imported": 0,
+                "skipped": 0,
+                "total": 0,
+                "error": "Import content is empty.",
+            }));
+        }
+        let mut creds = match aether_core::importer::parse_passwords_import(&content) {
+            Ok(list) => list,
+            Err(err) => {
+                return Ok(json!({
+                    "ok": false,
+                    "imported": 0,
+                    "skipped": 0,
+                    "total": 0,
+                    "error": err,
+                }));
+            }
+        };
+        let total = creds.len();
+        let now = now_millis();
+        let entries: Vec<VaultEntry> = creds
+            .iter_mut()
+            .map(|c| {
+                let entry = VaultEntry {
+                    id: String::new(),
+                    title: std::mem::take(&mut c.title),
+                    origin: std::mem::take(&mut c.origin),
+                    username: std::mem::take(&mut c.username),
+                    password: std::mem::take(&mut c.password),
+                    notes: c.notes.take(),
+                    created_at: now,
+                    updated_at: now,
+                    last_used_at: None,
+                    totp_secret: c.totp_secret.take(),
+                    password_updated_at: now,
+                    favorite: false,
+                    tags: Vec::new(),
+                    category: Some("login".to_string()),
+                };
+                zeroize_imported_credential(c);
+                entry
+            })
+            .collect();
+        creds.clear();
+
+        let batch_res = {
+            let mut vault = self.vault_lock();
+            self.ensure_vault_writable_under_lock()?;
+            self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
+            vault.save_batch(entries)
+        };
+        match batch_res {
+            Ok(imported) => {
+                let skipped = total.saturating_sub(imported);
+                self.emit_autofill_state_for_active_tab(false);
+                Ok(json!({
+                    "ok": true,
+                    "imported": imported,
+                    "skipped": skipped,
+                    "total": total,
+                }))
+            }
+            Err(err) => Ok(json!({
+                "ok": false,
+                "imported": 0,
+                "skipped": total,
+                "total": total,
+                "error": err,
+            })),
+        }
+    }
+
+    fn fill_generated_vault_tab(&mut self, args: &[Value]) -> Value {
+        let first = args.first();
+        let raw_tab_id = first
+            .and_then(|v| v.get("tabId").and_then(|s| s.as_str()))
+            .unwrap_or("");
+        let target_tab_id = if raw_tab_id.is_empty() {
+            self.tab_state.active_tab_id.clone().unwrap_or_default()
+        } else {
+            raw_tab_id.to_string()
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
+            return json!({ "ok": false, "reason": "tab-not-found" });
+        };
+        if tab.is_private {
+            return json!({ "ok": false, "reason": "private-tab" });
+        }
+        let mut password = {
+            let vault = self.vault_lock();
+            generate_secret_from_args(&vault, first, args.get(1))
+        };
+        if !self.tab_state.tab_webviews.contains_key(&target_tab_id) {
+            aether_vault::zeroize_string(&mut password);
+            return json!({ "ok": false, "reason": "webview-unmounted" });
+        }
+        let resumed = self.resume_suspended_tab_if_needed(&target_tab_id);
+        if let Some(wv) = self.tab_state.tab_webviews.get(&target_tab_id) {
+            webview2_hooks::fill_generated_password_in_tab(wv, &password);
+        }
+        if resumed {
+            self.emit_tabs_throttled();
+        }
+        let payload = json!({ "ok": true, "password": password });
+        aether_vault::zeroize_string(&mut password);
+        payload
     }
 }

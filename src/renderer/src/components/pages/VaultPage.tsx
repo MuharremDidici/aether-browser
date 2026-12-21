@@ -4,6 +4,7 @@ import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
+import { VaultRecoveryKeyModal } from '../vault/VaultRecoveryKeyModal';
 import { TotpCountdownRing } from '../vault/TotpCountdownRing';
 import { formatTotpDisplay } from '../vault/vaultUtils';
 import { VaultAddressesTab } from './vault/VaultAddressesTab';
@@ -11,6 +12,10 @@ import { VaultAuditSection } from './vault/VaultAuditSection';
 import { VaultCardsTab } from './vault/VaultCardsTab';
 import { VaultEntriesList } from './vault/VaultEntriesList';
 import { VaultHeader } from './vault/VaultHeader';
+import { VaultNotesTab } from './vault/VaultNotesTab';
+import { VaultPasskeysTab } from './vault/VaultPasskeysTab';
+import { VaultSecurityView } from './vault/VaultSecurityView';
+import { VaultSidebar } from './vault/VaultSidebar';
 import { useVaultState } from './vault/useVaultState';
 import {
   EMPTY_ENTRY_FORM,
@@ -22,6 +27,9 @@ import {
 
 const VaultChangePasswordModal = lazy(() =>
   import('../vault/VaultChangePasswordModal').then((m) => ({ default: m.VaultChangePasswordModal }))
+);
+const VaultImportExportModal = lazy(() =>
+  import('../vault/VaultImportExportModal').then((m) => ({ default: m.VaultImportExportModal }))
 );
 const VaultGeneratorDrawer = lazy(() =>
   import('../vault/VaultGeneratorDrawer').then((m) => ({ default: m.VaultGeneratorDrawer }))
@@ -80,6 +88,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const [totpExpiresAtMap, setTotpExpiresAtMap] = useState<Record<string, number>>({});
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<EntryFormDraft>(EMPTY_ENTRY_FORM);
+  const [passkeysLoadedCount, setPasskeysLoadedCount] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
   const viewRef = useRef<VaultView>(view);
@@ -93,6 +102,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const editIdRef = useRef(form.editId);
   editIdRef.current = form.editId;
   const handledActionUrlRef = useRef<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -107,7 +117,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     setForm(EMPTY_ENTRY_FORM);
   }, []);
 
-  const shouldFetchTotpOnLoad = useCallback(() => viewRef.current === 'entries', []);
+  const isEntryListView = view === 'entries' || view === 'all' || view === 'favorites';
+
+  const shouldFetchTotpOnLoad = useCallback(
+    () => viewRef.current === 'entries' || viewRef.current === 'all' || viewRef.current === 'favorites',
+    []
+  );
 
   const clearTotpState = useCallback(() => {
     setTotpMap({});
@@ -170,6 +185,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const vault = useVaultState({
     api,
     compact,
+    view,
     mountedRef,
     showToast,
     t,
@@ -195,9 +211,37 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   // Subscribe to backend auto-lock / status broadcasts (`IPC_EVENTS.VAULT_STATUS`)
   useEffect(() => api.on.vaultStatus(vault.applyVaultStatusEvent), [api, vault.applyVaultStatusEvent]);
 
+  // Global keyboard shortcut: `/` or `Ctrl+K` / `Cmd+K` focuses Vault search
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (!isEntryListView) setView('entries');
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return;
+      }
+      if (e.key === '/' && !inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (isEntryListView && searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isEntryListView, status?.unlocked]);
+
   const hasTotpEntries = useMemo(() => entries.some((e) => e.hasTotp), [entries]);
   useEffect(() => {
-    if (!status?.unlocked || view !== 'entries' || !hasTotpEntries) return;
+    if (!status?.unlocked || !isEntryListView || !hasTotpEntries) return;
     let timer: number | null = null;
     let cancelled = false;
     const scheduleCheck = () => {
@@ -221,7 +265,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [status?.unlocked, view, hasTotpEntries, refreshTotpCodes]);
+  }, [status?.unlocked, isEntryListView, hasTotpEntries, refreshTotpCodes]);
 
   useEffect(() => {
     const targetUrl = propUrl ?? (!compact ? activeTab?.url : undefined);
@@ -236,7 +280,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   }, [compact, propUrl, status?.unlocked, activeTab?.url, vault.openNewForm]);
 
   useEffect(() => {
-    if (!status?.unlocked || view !== 'entries') return;
+    if (!status?.unlocked || !isEntryListView) return;
     const nowMs = Date.now();
     const needed = entriesCtrl.activeTotpTargets.filter(
       (e) => e.hasTotp && (!totpMapRef.current[e.id] || (totpExpiresAtRef.current[e.id] ?? 0) <= nowMs)
@@ -249,7 +293,7 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
       }
       void refreshTotpCodes(needed);
     }
-  }, [status?.unlocked, view, entriesCtrl.activeTotpTargets, refreshTotpCodes]);
+  }, [status?.unlocked, isEntryListView, entriesCtrl.activeTotpTargets, refreshTotpCodes]);
 
   const handleAutoLockChange = useCallback(
     async (next: number) => {
@@ -271,6 +315,23 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
     [api, autoLockMinutes, showToast, t, vault.setStatus]
   );
 
+  const handleOpenSite = useCallback(
+    (safeUrl: string) => {
+      void api.tabs.create({ url: safeUrl }).catch(() => {
+        showToast(t('common.actionFailed'), 'error');
+      });
+    },
+    [api, showToast, t]
+  );
+
+  const handleSelectView = useCallback(
+    (nextView: VaultView) => {
+      setView(nextView);
+      if (nextView === 'health') void healthState.loadHealth();
+    },
+    [healthState.loadHealth]
+  );
+
   if (!status) {
     return (
       <div className="h-full flex items-center justify-center bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted text-[13px] gap-2.5">
@@ -289,9 +350,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         error={vault.error}
         onSetError={vault.setError}
         onSetup={auth.handleSetup}
+        onSetupMode={auth.handleSetupMode}
         onUnlock={auth.handleUnlock}
+        onUnlockDevice={auth.handleUnlockDevice}
         helloStatus={vault.helloStatus ?? undefined}
         onUnlockHello={auth.handleUnlockHello}
+        protectionMode={status.protectionMode}
       />
     );
   }
@@ -299,6 +363,16 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   const scoreColor = getHealthScoreColor(healthState.health?.score);
   const selectedEntry = entriesCtrl.selectedEntry;
   const selectedTotp = selectedEntry?.hasTotp ? totpMap[selectedEntry.id] : undefined;
+  const favoritesCount = entries.filter((e) => Boolean(e.favorite)).length;
+  const passkeysCount = passkeysLoadedCount ?? status.passkeysCount ?? 0;
+  const hasMasterPassword =
+    status.hasMasterPassword ??
+    (status.protectionMode !== 'device-seamless' && status.protectionMode !== 'device-hello');
+
+  const loginEntries = entriesCtrl.loginEntries ?? [];
+  const noteEntries = entriesCtrl.noteEntries ?? [];
+  const availableTags = entriesCtrl.availableTags ?? [];
+
   const entryFormSlot = (
     <Suspense fallback={null}>
       <VaultEntryForm
@@ -311,6 +385,9 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         showFormPassword={form.showFormPassword}
         notes={form.notes}
         totpSecret={form.totpSecret}
+        category={form.category}
+        favorite={form.favorite}
+        tags={form.tags}
         onChangeTitle={(title) => setForm((p) => ({ ...p, title }))}
         onChangeOrigin={(origin) => setForm((p) => ({ ...p, origin }))}
         onChangeUsername={(username) => setForm((p) => ({ ...p, username }))}
@@ -318,6 +395,9 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
         onToggleShowFormPassword={() => setForm((p) => ({ ...p, showFormPassword: !p.showFormPassword }))}
         onChangeNotes={(notes) => setForm((p) => ({ ...p, notes }))}
         onChangeTotpSecret={(totpSecret) => setForm((p) => ({ ...p, totpSecret }))}
+        onChangeCategory={(category) => setForm((p) => ({ ...p, category }))}
+        onToggleFavorite={() => setForm((p) => ({ ...p, favorite: !p.favorite }))}
+        onChangeTags={(tags) => setForm((p) => ({ ...p, tags }))}
         onGeneratePassword={() => void secrets.handleGenerate(true)}
         onSubmit={(e) => void entriesCtrl.handleSaveEntry(e)}
         onCancel={closeForm}
@@ -326,16 +406,12 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
   );
 
   return (
-    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
-      <div className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}>
+    <div className={`h-full flex flex-col bg-[var(--aether-tonal-surface-lowest)] text-chrome ${compact ? 'p-3' : 'p-5 sm:p-7'}`}>
+      <div className={`${compact ? 'w-full' : 'max-w-[1380px] mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}>
         <VaultHeader
-          view={view}
-          entriesCount={entries.length}
-          cardsCount={autofill.cards.vaultCards.length}
-          addressesCount={autofill.addresses.vaultAddresses.length}
-          health={healthState.health}
-          scoreColor={scoreColor}
-          search={vault.search}
+          entriesCount={loginEntries.length}
+          protectionMode={status.protectionMode}
+          hasMasterPassword={hasMasterPassword}
           actionError={vault.actionError}
           autoLockMinutes={autoLockMinutes}
           helloStatus={vault.helloStatus}
@@ -345,30 +421,36 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               ? autofill.cards.openNewCardForm()
               : view === 'addresses'
                 ? autofill.addresses.openNewAddressForm()
-                : vault.openNewForm()
+                : view === 'notes'
+                  ? vault.openNewNoteForm()
+                  : vault.openNewForm()
           }
           onLock={() => void auth.handleLock()}
           onToggleGenerator={secrets.toggleGenerator}
           onOpenChangeMaster={() => vault.setChangeMasterOpen(true)}
+          onOpenImportExport={() => vault.setImportExportOpen(true)}
+          onOpenSecurity={() => handleSelectView('security')}
           onToggleHello={() => void auth.handleToggleHello()}
           onChangeAutoLock={(next) => void handleAutoLockChange(next)}
           onDismissActionError={() => vault.setActionError('')}
-          onSelectView={(nextView) => {
-            setView(nextView);
-            if (nextView === 'health') void healthState.loadHealth();
-          }}
-          onChangeSearch={vault.setSearch}
         />
 
         {secrets.generatorOpen && (
           <Suspense fallback={null}>
             <VaultGeneratorDrawer
               compact={compact}
+              genMode={secrets.genMode}
+              onChangeMode={secrets.setGenMode}
               genLength={secrets.genLength}
               genUpper={secrets.genUpper}
               genLower={secrets.genLower}
               genNumbers={secrets.genNumbers}
               genSymbols={secrets.genSymbols}
+              genExcludeAmbiguous={secrets.genExcludeAmbiguous}
+              genWordCount={secrets.genWordCount}
+              genSeparator={secrets.genSeparator}
+              genCapitalize={secrets.genCapitalize}
+              genIncludeNumber={secrets.genIncludeNumber}
               generatedPreview={secrets.generatedPreview}
               showForm={showForm}
               onChangeLength={secrets.setGenLength}
@@ -376,6 +458,11 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
               onChangeLower={secrets.setGenLower}
               onChangeNumbers={secrets.setGenNumbers}
               onChangeSymbols={secrets.setGenSymbols}
+              onChangeExcludeAmbiguous={secrets.setGenExcludeAmbiguous}
+              onChangeWordCount={secrets.setGenWordCount}
+              onChangeSeparator={secrets.setGenSeparator}
+              onChangeCapitalize={secrets.setGenCapitalize}
+              onChangeIncludeNumber={secrets.setGenIncludeNumber}
               onGenerate={secrets.handleGenerate}
               onCopy={(txt, lbl) => void secrets.copySecret(txt, lbl)}
               onClose={secrets.closeGenerator}
@@ -383,59 +470,174 @@ export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
           </Suspense>
         )}
 
-        {view === 'cards' && (
-          <VaultCardsTab compact={compact} cards={autofill.cards} onClearSearch={vault.clearSearch} onCopySecret={secrets.copySecret} />
-        )}
-
-        {view === 'addresses' && (
-          <VaultAddressesTab compact={compact} addresses={autofill.addresses} onClearSearch={vault.clearSearch} onCopySecret={secrets.copySecret} />
-        )}
-
-        {view === 'health' && (
-          <VaultAuditSection
+        {/* 3-Pane Body: Left Sidebar Rail + Active Workspace */}
+        <div className={`flex-1 flex ${compact ? 'flex-col' : 'flex-row'} gap-4 min-h-0 overflow-hidden`}>
+          <VaultSidebar
             compact={compact}
-            entries={entries}
+            view={view}
+            protectionMode={status.protectionMode}
+            allCount={entries.length}
+            favoritesCount={favoritesCount}
+            loginsCount={loginEntries.length}
+            notesCount={noteEntries.length}
+            cardsCount={autofill.cards.vaultCards.length}
+            addressesCount={autofill.addresses.vaultAddresses.length}
+            passkeysCount={passkeysCount}
             health={healthState.health}
             scoreColor={scoreColor}
-            breachReport={healthState.breachReport}
-            checkingBreaches={healthState.checkingBreaches}
-            breachError={healthState.breachError}
-            neverSaveOrigins={healthState.neverSaveOrigins}
-            onCheckBreaches={() => void healthState.handleCheckBreaches()}
-            onEditEntry={entriesCtrl.handleEditCard}
-            onClearedNeverSave={() => showToast(t('common.clear'), 'info')}
+            onSelectView={handleSelectView}
+            onToggleGenerator={secrets.toggleGenerator}
+            onOpenImportExport={() => vault.setImportExportOpen(true)}
           />
-        )}
 
-        {view === 'entries' && (
-          <VaultEntriesList
-            compact={compact}
-            entriesCount={entries.length}
-            showForm={showForm}
-            entryFormSlot={entryFormSlot}
-            detailTotpSlot={
-              selectedEntry && selectedTotp ? (
-                <TotpCodeDisplay
-                  totp={selectedTotp}
-                  expiresAtMs={totpExpiresAtMap[selectedEntry.id]}
-                  copied={secrets.detailCopied === 'totp'}
-                  onCopy={(code) => void secrets.handleCopyTotp(code)}
-                />
-              ) : undefined
-            }
-            entriesCtrl={entriesCtrl}
-            totpMap={totpMap}
-            totpExpiresAtMap={totpExpiresAtMap}
-            revealed={secrets.revealed}
-            confirmDeleteId={vault.confirmDeleteId}
-            detailCopied={secrets.detailCopied}
-            onOpenNewForm={vault.openNewForm}
-            onClearSearch={vault.clearSearch}
-            onCopyPassword={secrets.copyEntryPassword}
-            onFlashDetailCopy={secrets.flashDetailCopy}
-          />
-        )}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+            {view === 'cards' && (
+              <VaultCardsTab
+                compact={compact}
+                cards={autofill.cards}
+                onClearSearch={vault.clearSearch}
+                onCopySecret={secrets.copySecret}
+              />
+            )}
+
+            {view === 'addresses' && (
+              <VaultAddressesTab
+                compact={compact}
+                addresses={autofill.addresses}
+                onClearSearch={vault.clearSearch}
+                onCopySecret={secrets.copySecret}
+              />
+            )}
+
+            {view === 'notes' && (
+              <VaultNotesTab
+                compact={compact}
+                notes={noteEntries}
+                search={vault.search}
+                confirmDeleteId={vault.confirmDeleteId}
+                onClearSearch={vault.clearSearch}
+                onNewNote={vault.openNewNoteForm}
+                onEditNote={(id) => void entriesCtrl.openEditForm(id)}
+                onToggleFavorite={(entry) => void entriesCtrl.handleToggleFavorite?.(entry)}
+                onCopyNote={secrets.copySecret}
+                onRequestDelete={entriesCtrl.handleRequestDeleteCard}
+                onConfirmDelete={entriesCtrl.handleConfirmDeleteCard}
+                onCancelDelete={entriesCtrl.handleCancelDeleteCard}
+                showForm={showForm}
+                entryFormSlot={entryFormSlot}
+              />
+            )}
+
+            {view === 'passkeys' && (
+              <VaultPasskeysTab
+                compact={compact}
+                onCopySecret={secrets.copySecret}
+                onCountsLoaded={(pkCount, sshCount) => setPasskeysLoadedCount(pkCount + sshCount)}
+              />
+            )}
+
+            {view === 'health' && (
+              <VaultAuditSection
+                compact={compact}
+                entries={loginEntries}
+                health={healthState.health}
+                scoreColor={scoreColor}
+                breachReport={healthState.breachReport}
+                checkingBreaches={healthState.checkingBreaches}
+                breachError={healthState.breachError}
+                neverSaveOrigins={healthState.neverSaveOrigins}
+                onCheckBreaches={() => void healthState.handleCheckBreaches()}
+                onEditEntry={entriesCtrl.handleEditCard}
+                onClearedNeverSave={() => showToast(t('common.clear'), 'info')}
+              />
+            )}
+
+            {view === 'security' && (
+              <VaultSecurityView
+                status={status}
+                helloStatus={vault.helloStatus}
+                helloBusy={auth.helloBusy}
+                autoLockMinutes={autoLockMinutes}
+                neverSaveOrigins={healthState.neverSaveOrigins}
+                onChangeAutoLock={(next) => void handleAutoLockChange(next)}
+                onToggleHello={() => void auth.handleToggleHello()}
+                onOpenChangeMaster={() => vault.setChangeMasterOpen(true)}
+                onOpenImportExport={() => vault.setImportExportOpen(true)}
+                onModeSwitched={vault.handleModeSwitched}
+                onClearedNeverSave={() => showToast(t('common.clear'), 'info')}
+              />
+            )}
+
+            {isEntryListView && (
+              <VaultEntriesList
+                compact={compact}
+                entriesCount={
+                  view === 'all'
+                    ? entries.length
+                    : view === 'favorites'
+                      ? favoritesCount
+                      : loginEntries.length
+                }
+                showForm={showForm}
+                entryFormSlot={entryFormSlot}
+                detailTotpSlot={
+                  selectedEntry && selectedTotp ? (
+                    <TotpCodeDisplay
+                      totp={selectedTotp}
+                      expiresAtMs={totpExpiresAtMap[selectedEntry.id]}
+                      copied={secrets.detailCopied === 'totp'}
+                      onCopy={(code) => void secrets.handleCopyTotp(code)}
+                    />
+                  ) : undefined
+                }
+                entriesCtrl={entriesCtrl}
+                totpMap={totpMap}
+                totpExpiresAtMap={totpExpiresAtMap}
+                revealed={secrets.revealed}
+                confirmDeleteId={vault.confirmDeleteId}
+                detailCopied={secrets.detailCopied}
+                search={vault.search}
+                onChangeSearch={vault.setSearch}
+                searchInputRef={searchInputRef}
+                quickFilter={vault.quickFilter}
+                onChangeQuickFilter={vault.setQuickFilter}
+                sortBy={vault.sortBy}
+                onChangeSortBy={vault.setSortBy}
+                availableTags={availableTags}
+                selectedTag={vault.selectedTag}
+                onSelectTag={vault.setSelectedTag}
+                healthSeverityMap={vault.healthSeverityMap}
+                healthIssuesMap={vault.healthIssuesMap}
+                onOpenNewForm={vault.openNewForm}
+                onClearSearch={vault.clearSearch}
+                onCopyPassword={secrets.copyEntryPassword}
+                onFlashDetailCopy={secrets.flashDetailCopy}
+                onToggleFavorite={(entry) => void entriesCtrl.handleToggleFavorite?.(entry)}
+                onDuplicate={(id) => void entriesCtrl.handleDuplicateEntry?.(id)}
+                onOpenSite={handleOpenSite}
+                onRotatePassword={(id) => void entriesCtrl.handleRotatePassword?.(id)}
+              />
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Recovery Key Modal (shown once after device-hello setup or switch) */}
+      <VaultRecoveryKeyModal
+        open={Boolean(auth.pendingRecoveryKey)}
+        recoveryKey={auth.pendingRecoveryKey ?? ''}
+        onConfirm={auth.clearPendingRecoveryKey}
+      />
+
+      {vault.importExportOpen && (
+        <Suspense fallback={null}>
+          <VaultImportExportModal
+            open={vault.importExportOpen}
+            onClose={() => vault.setImportExportOpen(false)}
+            onImported={() => vault.loadVault()}
+          />
+        </Suspense>
+      )}
 
       {vault.changeMasterOpen && (
         <Suspense fallback={null}>

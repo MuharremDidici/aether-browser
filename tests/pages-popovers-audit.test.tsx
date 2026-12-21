@@ -610,8 +610,13 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
     expect(vaultSrc).toContain('React.memo(');
     expect(vaultSrc).toContain('totpExpiresAtRef');
     expect(vaultSrc).toContain('fetchedAt + remaining * 1000');
-    expect(vaultSrc).toContain("if (!status?.unlocked || view !== 'entries' || !hasTotpEntries) return;");
-    expect(vaultSrc).toContain("viewRef.current === 'entries'");
+    expect(vaultSrc).toMatch(
+      /const isEntryListView = view === 'entries' \|\| view === 'all' \|\| view === 'favorites';/
+    );
+    expect(vaultSrc).toContain('if (!status?.unlocked || !isEntryListView || !hasTotpEntries) return;');
+    expect(vaultSrc).toMatch(
+      /viewRef\.current === 'entries' \|\| viewRef\.current === 'all' \|\| viewRef\.current === 'favorites'/
+    );
     expect(vaultSrc).not.toContain('Math.floor(nowSec / 30)');
   });
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import { clipboardAutoClear } from '../../../utils/clipboard';
+import { loadClipboardTimeoutSecs } from '../../vault/vaultUtils';
 import type { DetailCopyField, ShowToastFn, TranslateFn } from './vaultTypes';
 
 export interface UseVaultSecretsParams {
@@ -23,6 +24,8 @@ export interface VaultSecretsController {
   toggleReveal: (id: string) => Promise<void>;
   clearRevealedEntry: (id: string) => void;
   generatorOpen: boolean;
+  genMode: 'random' | 'passphrase';
+  setGenMode: (v: 'random' | 'passphrase') => void;
   genLength: number;
   setGenLength: (v: number) => void;
   genUpper: boolean;
@@ -33,6 +36,16 @@ export interface VaultSecretsController {
   setGenNumbers: (v: boolean) => void;
   genSymbols: boolean;
   setGenSymbols: (v: boolean) => void;
+  genExcludeAmbiguous: boolean;
+  setGenExcludeAmbiguous: (v: boolean) => void;
+  genWordCount: number;
+  setGenWordCount: (v: number) => void;
+  genSeparator: string;
+  setGenSeparator: (v: string) => void;
+  genCapitalize: boolean;
+  setGenCapitalize: (v: boolean) => void;
+  genIncludeNumber: boolean;
+  setGenIncludeNumber: (v: boolean) => void;
   generatedPreview: string;
   handleGenerate: (applyToForm?: boolean) => Promise<void>;
   toggleGenerator: () => void;
@@ -57,11 +70,17 @@ export function useVaultSecrets({
   const detailCopyTimerRef = useRef<number | null>(null);
 
   const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [genMode, setGenMode] = useState<'random' | 'passphrase'>('random');
   const [genLength, setGenLength] = useState(20);
   const [genUpper, setGenUpper] = useState(true);
   const [genLower, setGenLower] = useState(true);
   const [genNumbers, setGenNumbers] = useState(true);
   const [genSymbols, setGenSymbols] = useState(true);
+  const [genExcludeAmbiguous, setGenExcludeAmbiguous] = useState(false);
+  const [genWordCount, setGenWordCount] = useState(4);
+  const [genSeparator, setGenSeparator] = useState('-');
+  const [genCapitalize, setGenCapitalize] = useState(true);
+  const [genIncludeNumber, setGenIncludeNumber] = useState(true);
   const [generatedPreview, setGeneratedPreview] = useState('');
 
   const clearAllRevealTimers = useCallback(() => {
@@ -93,9 +112,13 @@ export function useVaultSecrets({
 
   const copySecret = useCallback(
     async (text: string, label: string): Promise<boolean> => {
-      const ok = await clipboardAutoClear(text, 30_000);
+      const secs = loadClipboardTimeoutSecs();
+      const ok = await clipboardAutoClear(text, secs * 1000);
       if (ok) {
-        showToastRef.current(`${label} · ${tRef.current('common.copy')} (30s)`, 'success');
+        showToastRef.current(
+          `${label} · ${tRef.current('vault.clipboardCopiedAutoClear', { secs })}`,
+          'success'
+        );
       } else {
         setActionError(`${tRef.current('common.copy')} — ${label}`);
       }
@@ -178,20 +201,48 @@ export function useVaultSecrets({
     async (applyToForm = true) => {
       setActionError('');
       try {
-        const pwd = await api.vault.generatePassword(genLength, {
-          length: genLength,
-          uppercase: genUpper,
-          lowercase: genLower,
-          numbers: genNumbers,
-          symbols: genSymbols,
-        });
+        const opts =
+          genMode === 'passphrase'
+            ? {
+                mode: 'passphrase' as const,
+                wordCount: genWordCount,
+                separator: genSeparator,
+                capitalize: genCapitalize,
+                includeNumber: genIncludeNumber,
+              }
+            : {
+                mode: 'random' as const,
+                length: genLength,
+                uppercase: genUpper,
+                lowercase: genLower,
+                numbers: genNumbers,
+                symbols: genSymbols,
+                excludeAmbiguous: genExcludeAmbiguous,
+              };
+        const pwd = await api.vault.generatePassword(genLength, opts);
         setGeneratedPreview(pwd);
         if (applyToForm) onApplyGeneratedPassword(pwd);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : tRef.current('vault.generate'));
       }
     },
-    [api, genLength, genLower, genNumbers, genSymbols, genUpper, onApplyGeneratedPassword, setActionError, tRef]
+    [
+      api,
+      genCapitalize,
+      genExcludeAmbiguous,
+      genIncludeNumber,
+      genLength,
+      genLower,
+      genMode,
+      genNumbers,
+      genSeparator,
+      genSymbols,
+      genUpper,
+      genWordCount,
+      onApplyGeneratedPassword,
+      setActionError,
+      tRef,
+    ]
   );
 
   const toggleGenerator = useCallback(() => {
@@ -226,6 +277,8 @@ export function useVaultSecrets({
     toggleReveal,
     clearRevealedEntry,
     generatorOpen,
+    genMode,
+    setGenMode,
     genLength,
     setGenLength,
     genUpper,
@@ -236,6 +289,16 @@ export function useVaultSecrets({
     setGenNumbers,
     genSymbols,
     setGenSymbols,
+    genExcludeAmbiguous,
+    setGenExcludeAmbiguous,
+    genWordCount,
+    setGenWordCount,
+    genSeparator,
+    setGenSeparator,
+    genCapitalize,
+    setGenCapitalize,
+    genIncludeNumber,
+    setGenIncludeNumber,
     generatedPreview,
     handleGenerate,
     toggleGenerator,

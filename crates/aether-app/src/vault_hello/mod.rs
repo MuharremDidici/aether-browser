@@ -1,6 +1,7 @@
 //! Windows Hello / OS user-consent verification and TPM-CNG / DPAPI vault-identity
 //! key wrapping (`vault.hello.json`) for Password Vault Pro.
 
+mod device_key;
 mod enrollment;
 
 #[cfg(target_os = "windows")]
@@ -23,10 +24,21 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU8;
 
+#[cfg(test)]
+pub use device_key::{
+    compute_device_key_entropy, device_key_file_path, parse_device_key_record,
+    read_device_key_record, PROTECTION_MODE_NONE, VAULT_DEVICE_KEY_FILE,
+};
+pub use device_key::{
+    is_device_key_enrolled, require_verify_on_reveal, seal_device_key,
+    set_require_verify_on_reveal, unseal_device_key, wipe_device_key_state,
+    PROTECTION_MODE_DEVICE_HELLO, PROTECTION_MODE_DEVICE_SEAMLESS, PROTECTION_MODE_MASTER_PASSWORD,
+};
 pub use enrollment::{
-    build_hello_status, cached_os_availability, enrich_vault_status, is_hello_enrolled,
-    is_hello_hardware_backed, localized_hello_prompt_message, refresh_os_availability,
-    request_os_verification, seal_hello_key, should_clear_on_lock, unseal_hello_key,
+    build_hello_status, cached_os_availability, determine_protection_mode, enrich_vault_status,
+    is_hello_enrolled, is_hello_hardware_backed, is_hello_passwordless,
+    localized_hello_prompt_message, refresh_os_availability, request_os_verification,
+    seal_hello_key, seal_hello_key_with_options, should_clear_on_lock, unseal_hello_key,
     wipe_vault_hello_state,
 };
 #[cfg(test)]
@@ -77,6 +89,8 @@ pub struct VaultHelloRecord {
     pub clear_on_lock: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection: Option<String>,
+    #[serde(default)]
+    pub passwordless: bool,
 }
 
 /// 32-byte key wrapper that zeroizes its contents immediately on `Drop`.

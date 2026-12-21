@@ -16,16 +16,32 @@ import type {
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
+  VaultExportResult,
+  VaultFillGeneratedResult,
   VaultHealthIssue,
   VaultHealthReport,
   VaultHelloStatus,
+  VaultImportResult,
+  VaultModeActionResult,
+  VaultSetupModePayload,
   VaultStatus,
+  VaultSwitchModePayload,
 } from '@shared/security-types';
 import {
   detectCardBrand,
   normalizeForgetfulDomain,
   type PreviewFallbackState,
 } from './state';
+import {
+  createPasswordString,
+  entryDedupeKey,
+  escapeCsvCell,
+  generatePreviewRecoveryKey,
+  normalizeCategory,
+  normalizeRecoveryKey,
+  normalizeTags,
+  parseImportItems,
+} from './vaultHelpers';
 
 export type PreviewVaultDomain = Pick<AetherAPI, 'vault'>;
 
@@ -39,10 +55,97 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         state.vaultInitialized = true;
         state.vaultUnlocked = true;
         state.vaultMasterPassword = masterPassword;
+        state.vaultProtectionMode = 'master-password';
+        state.vaultRequireVerifyOnReveal = false;
+        state.vaultRecoveryKey = generatePreviewRecoveryKey();
         state.vaultHelloEnabled = false;
         state.vaultHelloClearOnLock = false;
         state.emitVaultStatus();
         return true;
+      },
+      async setupMode(payload: VaultSetupModePayload): Promise<VaultModeActionResult> {
+        if (payload.mode === 'master-password') {
+          if (!payload.masterPassword || payload.masterPassword.length < 10) {
+            return { ok: false, error: 'Master password must be at least 10 characters' };
+          }
+          state.vaultMasterPassword = payload.masterPassword;
+          state.vaultHelloEnabled = Boolean(payload.enableHello);
+        } else if (payload.mode === 'device-hello') {
+          state.vaultMasterPassword = '';
+          state.vaultHelloEnabled = true;
+        } else if (payload.mode === 'device-seamless') {
+          state.vaultMasterPassword = '';
+          state.vaultHelloEnabled = Boolean(payload.enableHello);
+        } else {
+          return { ok: false, error: 'Invalid vault protection mode' };
+        }
+
+        const recoveryKey = generatePreviewRecoveryKey();
+        state.vaultInitialized = true;
+        state.vaultUnlocked = true;
+        state.vaultProtectionMode = payload.mode;
+        state.vaultRecoveryKey = recoveryKey;
+        state.vaultRequireVerifyOnReveal = Boolean(payload.requireVerifyOnReveal);
+        state.vaultHelloClearOnLock = false;
+        state.emitVaultStatus();
+        return {
+          ok: true,
+          status: state.getVaultStatusSnapshot(),
+          recoveryKey,
+        };
+      },
+      async switchMode(payload: VaultSwitchModePayload): Promise<VaultModeActionResult> {
+        if (!state.vaultInitialized) {
+          return { ok: false, error: 'Vault is not initialized' };
+        }
+
+        const currentMode = state.vaultProtectionMode;
+        const needsCurrentPassword =
+          currentMode === 'master-password' &&
+          (!state.vaultUnlocked ||
+            payload.targetMode !== 'master-password' ||
+            payload.newPassword !== undefined ||
+            payload.currentPassword !== undefined);
+
+        if (needsCurrentPassword && payload.currentPassword !== state.vaultMasterPassword) {
+          return { ok: false, error: 'Current master password is incorrect' };
+        }
+
+        if (payload.targetMode === 'master-password') {
+          if (currentMode !== 'master-password' || payload.newPassword !== undefined) {
+            if (!payload.newPassword || payload.newPassword.length < 10) {
+              return { ok: false, error: 'Master password must be at least 10 characters' };
+            }
+            state.vaultMasterPassword = payload.newPassword;
+          }
+          if (payload.enableHello !== undefined) {
+            state.vaultHelloEnabled = Boolean(payload.enableHello);
+          }
+        } else if (payload.targetMode === 'device-hello') {
+          state.vaultMasterPassword = '';
+          state.vaultHelloEnabled = true;
+        } else if (payload.targetMode === 'device-seamless') {
+          state.vaultMasterPassword = '';
+          state.vaultHelloEnabled =
+            payload.enableHello !== undefined ? Boolean(payload.enableHello) : false;
+        } else {
+          return { ok: false, error: 'Invalid vault protection mode' };
+        }
+
+        if (payload.requireVerifyOnReveal !== undefined) {
+          state.vaultRequireVerifyOnReveal = Boolean(payload.requireVerifyOnReveal);
+        }
+        state.vaultProtectionMode = payload.targetMode;
+        state.vaultUnlocked = true;
+        if (!state.vaultRecoveryKey) {
+          state.vaultRecoveryKey = generatePreviewRecoveryKey();
+        }
+        state.emitVaultStatus();
+        return {
+          ok: true,
+          status: state.getVaultStatusSnapshot(),
+          recoveryKey: state.vaultRecoveryKey,
+        };
       },
       async unlock(masterPassword: string) {
         if (!state.vaultInitialized || !state.vaultMasterPassword) {
@@ -54,6 +157,29 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         state.vaultUnlocked = true;
         state.emitVaultStatus();
         return true;
+      },
+      async unlockDevice(recoveryKey?: string): Promise<boolean> {
+        if (!state.vaultInitialized) {
+          return false;
+        }
+        if (recoveryKey !== undefined && recoveryKey.trim().length > 0) {
+          if (!state.vaultRecoveryKey) return false;
+          if (normalizeRecoveryKey(recoveryKey) !== normalizeRecoveryKey(state.vaultRecoveryKey)) {
+            return false;
+          }
+          state.vaultUnlocked = true;
+          state.emitVaultStatus();
+          return true;
+        }
+        if (
+          state.vaultProtectionMode === 'device-seamless' ||
+          state.vaultProtectionMode === 'device-hello'
+        ) {
+          state.vaultUnlocked = true;
+          state.emitVaultStatus();
+          return true;
+        }
+        return false;
       },
       async lock() {
         state.vaultUnlocked = false;
@@ -83,6 +209,7 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
           return { ok: false, error: 'New master password must be at least 10 characters' };
         }
         state.vaultMasterPassword = newPassword;
+        state.vaultProtectionMode = 'master-password';
         state.vaultUnlocked = true;
         state.vaultHelloEnabled = false;
         state.emitVaultStatus();
@@ -142,6 +269,7 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         if (rawOrigin) {
           const targetHost = normalizeForgetfulDomain(rawOrigin);
           filtered = state.vaultEntries.filter((e) => {
+            if (e.category === 'note') return false;
             if (e.origin === rawOrigin) return true;
             if (!targetHost) return false;
             const entryHost = normalizeForgetfulDomain(e.origin);
@@ -171,10 +299,20 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
           if (!existing) {
             throw new Error('Vault entry not found');
           }
+          const category =
+            entry.category !== undefined
+              ? normalizeCategory(entry.category)
+              : (existing.category ?? 'login');
+          const favorite =
+            entry.favorite !== undefined ? Boolean(entry.favorite) : existing.favorite;
+          const tags = entry.tags !== undefined ? normalizeTags(entry.tags) : existing.tags;
           const updated: VaultEntry = {
             ...existing,
             ...entry,
             id: existing.id,
+            category,
+            ...(favorite !== undefined ? { favorite } : {}),
+            ...(tags !== undefined ? { tags } : { tags: undefined }),
             createdAt: existing.createdAt,
             updatedAt: now,
             passwordUpdatedAt:
@@ -183,38 +321,167 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
                 : (existing.passwordUpdatedAt ?? existing.updatedAt),
           };
           state.vaultEntries = state.vaultEntries.map((e) => (e.id === entry.id ? updated : e));
+          state.emitVaultStatus();
           const { password: _p, totpSecret, ...summary } = updated;
           return { ...summary, hasTotp: Boolean(totpSecret) };
         }
+        const category = normalizeCategory(entry.category);
+        const tags = normalizeTags(entry.tags);
         const created: VaultEntry = {
           ...entry,
           id: state.nextId('v'),
+          category,
+          ...(entry.favorite !== undefined ? { favorite: Boolean(entry.favorite) } : {}),
+          ...(tags ? { tags } : {}),
           createdAt: now,
           updatedAt: now,
           passwordUpdatedAt: now,
         };
         state.vaultEntries = [created, ...state.vaultEntries];
+        state.emitVaultStatus();
         const { password: _p, totpSecret, ...summary } = created;
         return { ...summary, hasTotp: Boolean(totpSecret) };
       },
       async delete(id: string) {
         if (!state.vaultUnlocked) return false;
+        const before = state.vaultEntries.length;
         state.vaultEntries = state.vaultEntries.filter((e) => e.id !== id);
+        if (state.vaultEntries.length !== before) {
+          state.emitVaultStatus();
+        }
         return true;
       },
       async generatePassword(length = 20, options?: PasswordGenOptions) {
-        const lower = options?.lowercase === false ? '' : 'abcdefghijkmnopqrstuvwxyz';
-        const upper = options?.uppercase === false ? '' : 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-        const nums = options?.numbers === false ? '' : '23456789';
-        const syms = options?.symbols === false ? '' : '!@#$%^&*()-_=+[]{}';
-        const pool = lower + upper + nums + syms || 'abcdefghijkmnopqrstuvwxyz';
-        let out = '';
-        const arr = new Uint32Array(length);
-        crypto.getRandomValues(arr);
-        for (let i = 0; i < length; i++) {
-          out += pool[(arr[i] ?? 0) % pool.length] ?? 'a';
+        return createPasswordString(length, options);
+      },
+      async fillGeneratedPassword(payload?: {
+        tabId?: string;
+        length?: number;
+        options?: PasswordGenOptions;
+      }): Promise<VaultFillGeneratedResult> {
+        if (!state.vaultUnlocked) {
+          return { ok: false, reason: 'vault-locked' };
         }
-        return out;
+        const targetTab = state.tabs.find((t) => t.id === (payload?.tabId || state.activeTabId));
+        if (!targetTab) {
+          return { ok: false, reason: 'tab-not-found' };
+        }
+        if (
+          targetTab.isPrivate ||
+          (state.tunnelStatus.mode === 'tor' && state.tunnelConfig.torEphemeralPrivate)
+        ) {
+          return { ok: false, reason: 'disallowed-context' };
+        }
+        const password = createPasswordString(payload?.length, payload?.options);
+        return { ok: true, password };
+      },
+      async importPasswords(content: string): Promise<VaultImportResult> {
+        if (!state.vaultUnlocked) {
+          return { ok: false, imported: 0, skipped: 0, total: 0, error: 'Vault is locked' };
+        }
+        try {
+          const parsed = parseImportItems(content);
+          const seen = new Set(state.vaultEntries.map((e) => entryDedupeKey(e)));
+          const now = Date.now();
+          let imported = 0;
+          let skipped = 0;
+          const added: VaultEntry[] = [];
+
+          for (const item of parsed) {
+            const key = entryDedupeKey(item);
+            if (seen.has(key)) {
+              skipped++;
+              continue;
+            }
+            seen.add(key);
+            added.push({
+              id: state.nextId('v'),
+              title: item.title,
+              origin: item.origin,
+              username: item.username,
+              password: item.password,
+              ...(item.notes !== undefined ? { notes: item.notes } : {}),
+              ...(item.totpSecret !== undefined ? { totpSecret: item.totpSecret } : {}),
+              ...(item.favorite ? { favorite: true } : {}),
+              ...(item.tags ? { tags: item.tags } : {}),
+              category: item.category,
+              createdAt: now,
+              updatedAt: now,
+              passwordUpdatedAt: now,
+            });
+            imported++;
+          }
+
+          if (added.length > 0) {
+            state.vaultEntries = [...added, ...state.vaultEntries];
+            state.emitVaultStatus();
+          }
+
+          return {
+            ok: true,
+            imported,
+            skipped,
+            total: imported + skipped,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            imported: 0,
+            skipped: 0,
+            total: 0,
+            error: err instanceof Error ? err.message : 'Invalid import format',
+          };
+        }
+      },
+      async exportPasswords(format: 'csv' | 'json' = 'csv'): Promise<VaultExportResult> {
+        if (!state.vaultUnlocked) {
+          return { ok: false, error: 'Vault is locked' };
+        }
+        if (format === 'json') {
+          const exported = state.vaultEntries.map((e) => ({
+            id: e.id,
+            title: e.title,
+            origin: e.origin,
+            username: e.username,
+            password: e.password,
+            ...(e.notes !== undefined ? { notes: e.notes } : {}),
+            ...(e.totpSecret !== undefined ? { totpSecret: e.totpSecret } : {}),
+            favorite: Boolean(e.favorite),
+            tags: e.tags ?? [],
+            category: e.category ?? 'login',
+            createdAt: e.createdAt,
+            updatedAt: e.updatedAt,
+            passwordUpdatedAt: e.passwordUpdatedAt ?? e.updatedAt,
+            ...(e.lastUsedAt !== undefined ? { lastUsedAt: e.lastUsedAt } : {}),
+          }));
+          return {
+            ok: true,
+            content: JSON.stringify(exported, null, 2),
+            count: exported.length,
+          };
+        }
+
+        const header = ['name', 'url', 'username', 'password', 'note', 'totp', 'favorite', 'tags', 'category'];
+        const lines: string[] = [header.join(',')];
+        for (const e of state.vaultEntries) {
+          const cells = [
+            e.title,
+            e.origin,
+            e.username,
+            e.password,
+            e.notes ?? '',
+            e.totpSecret ?? '',
+            e.favorite ? 'true' : 'false',
+            (e.tags ?? []).join(';'),
+            e.category ?? 'login',
+          ];
+          lines.push(cells.map(escapeCsvCell).join(','));
+        }
+        return {
+          ok: true,
+          content: lines.join('\r\n'),
+          count: state.vaultEntries.length,
+        };
       },
       async getTotp(id: string): Promise<TotpCode | null> {
         const found = state.vaultEntries.find((e) => e.id === id);
@@ -238,6 +505,7 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
           hasForm: false,
           locked: !state.vaultUnlocked,
           initialized: state.vaultInitialized,
+          protectionMode: state.vaultProtectionMode,
           hasAnyEntries: state.vaultEntries.length > 0,
           entries: [],
         };
@@ -260,9 +528,10 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
             issues: [],
           };
         }
-        const totpCount = state.vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
+        const loginEntries = state.vaultEntries.filter((e) => e.category !== 'note');
+        const totpCount = loginEntries.filter((e) => Boolean(e.totpSecret)).length;
         const pwdCounts = new Map<string, number>();
-        for (const e of state.vaultEntries) {
+        for (const e of loginEntries) {
           if (e.password) {
             pwdCounts.set(e.password, (pwdCounts.get(e.password) ?? 0) + 1);
           }
@@ -275,7 +544,7 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
         const oldIds: string[] = [];
         const issues: VaultHealthIssue[] = [];
 
-        for (const e of state.vaultEntries) {
+        for (const e of loginEntries) {
           const pwd = e.password ?? '';
           const classes =
             (/[a-z]/.test(pwd) ? 1 : 0) +
@@ -321,7 +590,7 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
           }
         }
 
-        const total = state.vaultEntries.length;
+        const total = loginEntries.length;
         const shortCount = shortIds.length;
         const penalty =
           weakIds.length * 18 + shortCount * 8 + reusedIds.length * 14 + oldIds.length * 6;
@@ -361,15 +630,16 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
           ['admin123', 640_000],
           ['letmein', 920_000],
         ]);
+        const loginEntries = state.vaultEntries.filter((e) => e.category !== 'note');
         const breachedEntries: VaultBreachEntry[] = [];
-        for (const entry of state.vaultEntries) {
+        for (const entry of loginEntries) {
           const hit = commonExposed.get(entry.password.toLowerCase());
           if (hit) {
             breachedEntries.push({ id: entry.id, title: entry.title, count: hit });
           }
         }
         return {
-          checkedCount: state.vaultEntries.length,
+          checkedCount: loginEntries.length,
           breachedEntries,
           checkedAt: Date.now(),
         };

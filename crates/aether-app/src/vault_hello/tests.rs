@@ -337,3 +337,88 @@ fn tpm_dpapi_fallback_allows_only_genuine_unavailability_hresults() {
         );
     }
 }
+
+#[test]
+fn device_key_seal_unseal_tamper_cross_profile_mode_detection_and_wipe() {
+    let dir_a = temp_dir("dk-a");
+    let dir_b = temp_dir("dk-b");
+    let salt_a = [0xA1u8; 32];
+    let salt_b = [0xB2u8; 32];
+    let key = [0x5Cu8; 32];
+
+    assert_eq!(
+        determine_protection_mode(&dir_a, false, None),
+        PROTECTION_MODE_NONE
+    );
+    // Legacy vault without device key or passwordless hello resolves to master-password
+    assert_eq!(
+        determine_protection_mode(&dir_a, true, Some(&salt_a)),
+        PROTECTION_MODE_MASTER_PASSWORD
+    );
+
+    // Entropy binds salt & profile directory
+    assert_ne!(
+        compute_device_key_entropy(&salt_a, &dir_a),
+        compute_device_key_entropy(&salt_b, &dir_a)
+    );
+    assert_ne!(
+        compute_device_key_entropy(&salt_a, &dir_a),
+        compute_device_key_entropy(&salt_a, &dir_b)
+    );
+
+    seal_device_key(&dir_a, &salt_a, &key, false).unwrap();
+    assert_eq!(
+        device_key_file_path(&dir_a)
+            .file_name()
+            .and_then(|s| s.to_str()),
+        Some(VAULT_DEVICE_KEY_FILE)
+    );
+    let raw_dk = fs::read_to_string(device_key_file_path(&dir_a)).unwrap();
+    assert!(parse_device_key_record(&raw_dk).is_some());
+    assert!(parse_device_key_record(r#"{"version":2,"mode":"device-seamless"}"#).is_none());
+    assert!(device_key_file_path(&dir_a).exists());
+    assert!(is_device_key_enrolled(&dir_a, Some(&salt_a)));
+    assert!(!is_device_key_enrolled(&dir_a, Some(&salt_b)));
+    assert_eq!(
+        determine_protection_mode(&dir_a, true, Some(&salt_a)),
+        PROTECTION_MODE_DEVICE_SEAMLESS
+    );
+    assert!(!require_verify_on_reveal(&dir_a));
+
+    set_require_verify_on_reveal(&dir_a, &salt_a, true).unwrap();
+    assert!(require_verify_on_reveal(&dir_a));
+    assert!(set_require_verify_on_reveal(&dir_a, &salt_b, false).is_err());
+
+    let unsealed = unseal_device_key(&dir_a, &salt_a).unwrap();
+    assert_eq!(unsealed.0, key);
+    assert!(unseal_device_key(&dir_a, &salt_b).is_err());
+
+    // Cross-profile replay fails
+    fs::copy(device_key_file_path(&dir_a), device_key_file_path(&dir_b)).unwrap();
+    assert!(unseal_device_key(&dir_b, &salt_a).is_err());
+
+    // Tampered ciphertext rejected
+    let mut rec = read_device_key_record(&dir_a).unwrap();
+    rec.sealed_key = "dpapi:v1:corrupted".to_string();
+    fs::write(
+        device_key_file_path(&dir_a),
+        serde_json::to_vec(&rec).unwrap(),
+    )
+    .unwrap();
+    assert!(unseal_device_key(&dir_a, &salt_a).is_err());
+
+    wipe_device_key_state(&dir_a);
+    assert!(!device_key_file_path(&dir_a).exists());
+
+    // Passwordless device-hello forces clear_on_lock = false
+    seal_hello_key_with_options(&dir_a, &salt_a, &key, true, true).unwrap();
+    assert_eq!(
+        determine_protection_mode(&dir_a, true, Some(&salt_a)),
+        PROTECTION_MODE_DEVICE_HELLO
+    );
+    assert!(!should_clear_on_lock(&dir_a));
+    wipe_vault_hello_state(&dir_a);
+
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
+}

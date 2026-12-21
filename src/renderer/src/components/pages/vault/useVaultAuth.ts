@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { VaultHelloStatus, VaultStatus } from '@shared/security-types';
+import type {
+  VaultHelloStatus,
+  VaultModeActionResult,
+  VaultSetupModePayload,
+  VaultStatus,
+} from '@shared/security-types';
 import { flushClipboardAutoClear } from '../../../utils/clipboard';
 import { normalizeTimestampMs } from '../../vault/vaultUtils';
 import type { ShowToastFn, TranslateFn } from './vaultTypes';
@@ -26,8 +31,13 @@ export interface UseVaultAuthParams {
 export interface VaultAuthController {
   busy: boolean;
   helloBusy: boolean;
+  pendingRecoveryKey: string | null;
+  setPendingRecoveryKey: (key: string | null) => void;
+  clearPendingRecoveryKey: () => void;
   handleSetup: (masterPassword: string) => Promise<boolean>;
+  handleSetupMode: (payload: VaultSetupModePayload) => Promise<VaultModeActionResult>;
   handleUnlock: (masterPassword: string) => Promise<boolean>;
+  handleUnlockDevice: (recoveryKey?: string) => Promise<boolean>;
   handleUnlockHello: () => Promise<boolean>;
   handleToggleHello: () => Promise<void>;
   handleLock: () => Promise<void>;
@@ -51,6 +61,11 @@ export function useVaultAuth({
 }: UseVaultAuthParams): VaultAuthController {
   const [busy, setBusy] = useState(false);
   const [helloBusy, setHelloBusy] = useState(false);
+  const [pendingRecoveryKey, setPendingRecoveryKey] = useState<string | null>(null);
+
+  const clearPendingRecoveryKey = useCallback(() => {
+    setPendingRecoveryKey(null);
+  }, []);
 
   // Brute-force lockout countdown (runs ONLY while locked out -> 0% idle CPU)
   useEffect(() => {
@@ -113,6 +128,37 @@ export function useVaultAuth({
     [api, authTransitioningRef, loadVault, setError, showToast, t, wasUnlockedRef]
   );
 
+  const handleSetupMode = useCallback(
+    async (payload: VaultSetupModePayload): Promise<VaultModeActionResult> => {
+      setError('');
+      setBusy(true);
+      authTransitioningRef.current = true;
+      try {
+        const res = await api.vault.setupMode(payload);
+        if (res.ok) {
+          wasUnlockedRef.current = true;
+          if (res.recoveryKey) {
+            setPendingRecoveryKey(res.recoveryKey);
+          }
+          await loadVault();
+          showToast(t('vault.createdToast'), 'success');
+          return res;
+        }
+        const errMsg = res.error || t('vault.createTitle');
+        setError(errMsg);
+        return { ...res, error: errMsg };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : t('vault.createTitle');
+        setError(errMsg);
+        return { ok: false, error: errMsg };
+      } finally {
+        authTransitioningRef.current = false;
+        setBusy(false);
+      }
+    },
+    [api, authTransitioningRef, loadVault, setError, showToast, t, wasUnlockedRef]
+  );
+
   const handleUnlock = useCallback(
     async (masterPassword: string): Promise<boolean> => {
       if (lockoutSecs > 0) return false;
@@ -131,6 +177,41 @@ export function useVaultAuth({
         return false;
       } catch (err) {
         await applyLockoutError(err instanceof Error ? err.message : t('vault.unlockTitle'));
+        return false;
+      } finally {
+        authTransitioningRef.current = false;
+        setBusy(false);
+      }
+    },
+    [api, applyLockoutError, authTransitioningRef, loadVault, lockoutSecs, setError, showToast, t, wasUnlockedRef]
+  );
+
+  const handleUnlockDevice = useCallback(
+    async (recoveryKey?: string): Promise<boolean> => {
+      if (recoveryKey && lockoutSecs > 0) return false;
+      setError('');
+      setBusy(true);
+      authTransitioningRef.current = true;
+      try {
+        const ok = await api.vault.unlockDevice(recoveryKey);
+        if (ok) {
+          wasUnlockedRef.current = true;
+          await loadVault();
+          showToast(t('vault.unlockedToast'), 'success');
+          return true;
+        }
+        await applyLockoutError(
+          recoveryKey ? t('vault.recoveryKeyInvalid') : t('vault.unlockTitle')
+        );
+        return false;
+      } catch (err) {
+        await applyLockoutError(
+          err instanceof Error
+            ? err.message
+            : recoveryKey
+              ? t('vault.recoveryKeyInvalid')
+              : t('vault.unlockTitle')
+        );
         return false;
       } finally {
         authTransitioningRef.current = false;
@@ -204,8 +285,13 @@ export function useVaultAuth({
   return {
     busy,
     helloBusy,
+    pendingRecoveryKey,
+    setPendingRecoveryKey,
+    clearPendingRecoveryKey,
     handleSetup,
+    handleSetupMode,
     handleUnlock,
+    handleUnlockDevice,
     handleUnlockHello,
     handleToggleHello,
     handleLock,

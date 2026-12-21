@@ -310,6 +310,51 @@
     );
   };
 
+  const createAutofillIconSvg = (kind) => {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.45');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    if (kind === 'card') {
+      const rect = document.createElementNS(NS, 'rect');
+      rect.setAttribute('x', '1.75');
+      rect.setAttribute('y', '3.5');
+      rect.setAttribute('width', '12.5');
+      rect.setAttribute('height', '9');
+      rect.setAttribute('rx', '1.6');
+      const line = document.createElementNS(NS, 'path');
+      line.setAttribute('d', 'M1.75 6.8h12.5M4.5 9.8h2.5');
+      svg.appendChild(rect);
+      svg.appendChild(line);
+    } else if (kind === 'address') {
+      const pin = document.createElementNS(NS, 'path');
+      pin.setAttribute('d', 'M8 14s4.25-4.1 4.25-7.25a4.25 4.25 0 1 0-8.5 0C3.75 9.9 8 14 8 14z');
+      const dot = document.createElementNS(NS, 'circle');
+      dot.setAttribute('cx', '8');
+      dot.setAttribute('cy', '6.75');
+      dot.setAttribute('r', '1.5');
+      svg.appendChild(pin);
+      svg.appendChild(dot);
+    } else {
+      const bow = document.createElementNS(NS, 'circle');
+      bow.setAttribute('cx', '5.2');
+      bow.setAttribute('cy', '8');
+      bow.setAttribute('r', '2.8');
+      const shaft = document.createElementNS(NS, 'path');
+      shaft.setAttribute('d', 'M8 8h6M11.6 8v2.2M13.6 8v1.6');
+      svg.appendChild(bow);
+      svg.appendChild(shaft);
+    }
+    return svg;
+  };
+
   const mountAutofillPill = (el, kind) => {
     if (!el || !el.isConnected || !kind) { removeAutofillPill(); return; }
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
@@ -317,7 +362,7 @@
     const style = window.getComputedStyle(el);
     if (!style || style.display === 'none' || style.visibility === 'hidden') { removeAutofillPill(); return; }
     const r = el.getBoundingClientRect();
-    if (!r || r.width < 24 || r.height < 12) { removeAutofillPill(); return; }
+    if (!r || r.width < 32 || r.height < 14) { removeAutofillPill(); return; }
 
     removeAutofillPill();
     pillTarget = el;
@@ -325,18 +370,39 @@
     pillHost.style.cssText = 'position:fixed;z-index:2147483647;top:0;left:0;pointer-events:none;';
     pillShadow = pillHost.attachShadow({ mode: 'closed' });
 
-    const pillWidth = 86;
-    const pillHeight = 24;
+    const pillWidth = 28;
+    const pillHeight = 22;
+    const isRtl = style.direction === 'rtl';
+    const isPassField = kind === 'password' && (el.type || '').toLowerCase() === 'password';
+    const padRight = parseFloat(style.paddingRight) || 0;
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    // Leave clear breathing room for built-in browser/site password reveal eye icons.
+    const edgeOffset = isPassField && r.width >= 92
+      ? Math.min(44, Math.max(32, (isRtl ? padLeft : padRight) + 4))
+      : 6;
+    const rawLeft = isRtl ? r.left + edgeOffset : r.right - pillWidth - edgeOffset;
+    const minLeft = Math.max(4, r.left + 4);
+    const maxLeft = Math.min(window.innerWidth - pillWidth - 4, r.right - pillWidth - 4);
     const top = Math.max(4, Math.min(window.innerHeight - pillHeight - 4, r.top + (r.height - pillHeight) / 2));
-    const left = Math.max(4, Math.min(window.innerWidth - pillWidth - 4, r.right - pillWidth - 6));
+    const left = maxLeft >= minLeft ? Math.max(minLeft, Math.min(maxLeft, rawLeft)) : Math.max(4, Math.min(window.innerWidth - pillWidth - 4, rawLeft));
 
+    const label = kind === 'card' ? 'Aether Card Autofill' : (kind === 'address' ? 'Aether Address Autofill' : 'Aether Autofill');
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = kind === 'card' ? 'Card' : (kind === 'address' ? 'Address' : 'Autofill');
-    btn.setAttribute('aria-label', 'Aether Autofill');
-    btn.style.cssText = `position:fixed;top:${Math.round(top)}px;left:${Math.round(left)}px;height:${pillHeight}px;min-width:64px;padding:0 10px;pointer-events:auto;border-radius:9999px;border:1px solid rgba(129,140,248,0.45);background:rgba(18,21,31,0.94);color:#e0e7ff;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:11px;font-weight:600;line-height:22px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.35);display:inline-flex;align-items:center;justify-content:center;`;
-    btn.onmouseenter = () => { btn.style.background = 'rgba(49,46,129,0.96)'; };
-    btn.onmouseleave = () => { btn.style.background = 'rgba(18,21,31,0.94)'; };
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    btn.style.cssText = `position:fixed;top:${Math.round(top)}px;left:${Math.round(left)}px;width:${pillWidth}px;height:${pillHeight}px;padding:0;pointer-events:auto;border-radius:6px;border:1px solid rgba(129,140,248,0.42);background:rgba(18,21,31,0.9);color:#c7d2fe;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,0.32);display:inline-flex;align-items:center;justify-content:center;backdrop-filter:blur(8px);transition:background 120ms ease,border-color 120ms ease,color 120ms ease;`;
+    btn.appendChild(createAutofillIconSvg(kind));
+    btn.onmouseenter = () => {
+      btn.style.background = 'rgba(49,46,129,0.95)';
+      btn.style.borderColor = 'rgba(165,180,252,0.72)';
+      btn.style.color = '#eef2ff';
+    };
+    btn.onmouseleave = () => {
+      btn.style.background = 'rgba(18,21,31,0.9)';
+      btn.style.borderColor = 'rgba(129,140,248,0.42)';
+      btn.style.color = '#c7d2fe';
+    };
     btn.onmousedown = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();

@@ -5,6 +5,7 @@ import type {
   VaultCardSummary,
   VaultEntrySummary,
   VaultHelloStatus,
+  VaultProtectionMode,
 } from '@shared/security-types';
 import { useApi, useTabsCore, useToast, useVaultAutofill } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -17,6 +18,21 @@ interface PostUnlockData {
   entries: VaultEntrySummary[];
   cards: VaultCardSummary[];
   addresses: VaultAddress[];
+}
+
+const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
+
+function getClipboardTimeoutSecs(): number {
+  try {
+    const raw = window.localStorage.getItem(CLIPBOARD_TIMEOUT_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed)) {
+      return Math.min(120, Math.max(15, Math.round(parsed)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 30;
 }
 
 export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.memo(
@@ -42,6 +58,9 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     const totpTimerRef = useRef<number | null>(null);
 
     const [helloStatus, setHelloStatus] = useState<VaultHelloStatus | null>(null);
+    const [fetchedProtectionMode, setFetchedProtectionMode] = useState<
+      VaultProtectionMode | undefined
+    >(undefined);
     const [verifyingHello, setVerifyingHello] = useState(false);
     const [busy, setBusy] = useState(false);
     const [unlockError, setUnlockError] = useState('');
@@ -61,7 +80,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     }, []);
 
     const promptKey = inlineAutofillPrompt
-      ? `${inlineAutofillPrompt.tabId}|${inlineAutofillPrompt.origin}|${inlineAutofillPrompt.kind}|${inlineAutofillPrompt.locked ? '1' : '0'}|${inlineAutofillPrompt.initialized ?? 'u'}|${inlineAutofillPrompt.anchorRect ? `${inlineAutofillPrompt.anchorRect.x},${inlineAutofillPrompt.anchorRect.top},${inlineAutofillPrompt.anchorRect.y}` : 'none'}`
+      ? `${inlineAutofillPrompt.tabId}|${inlineAutofillPrompt.origin}|${inlineAutofillPrompt.kind}|${inlineAutofillPrompt.locked ? '1' : '0'}|${inlineAutofillPrompt.initialized ?? 'u'}|${inlineAutofillPrompt.protectionMode ?? 'u'}|${inlineAutofillPrompt.anchorRect ? `${inlineAutofillPrompt.anchorRect.x},${inlineAutofillPrompt.anchorRect.top},${inlineAutofillPrompt.anchorRect.y}` : 'none'}`
       : '';
     activePromptKeyRef.current = promptKey;
 
@@ -70,6 +89,8 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     const isSetupMode = Boolean(
       isEffectivelyLocked && inlineAutofillPrompt?.initialized === false
     );
+    const effectiveProtectionMode: VaultProtectionMode | undefined =
+      inlineAutofillPrompt?.protectionMode ?? fetchedProtectionMode;
 
     const handleFill = useCallback(
       async (itemId?: string) => {
@@ -165,7 +186,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
       [api, runPostUnlockFlow, t]
     );
 
-    // Reset state cleanly on prompt change and auto-trigger Windows Hello once when enabled
+    // Reset state cleanly on prompt change, resolve protection mode, and auto-trigger Windows Hello once when appropriate
     useEffect(() => {
       switchedToPasswordRef.current = false;
       setUnlockError('');
@@ -175,6 +196,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
       setBusy(false);
       setVerifyingHello(false);
       setHelloStatus(null);
+      setFetchedProtectionMode(undefined);
 
       if (isFullScreen || !inlineAutofillPrompt || !inlineAutofillPrompt.locked) {
         if (!inlineAutofillPrompt) {
@@ -183,38 +205,72 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
         return;
       }
       if (inlineAutofillPrompt.initialized === false) {
-        window.requestAnimationFrame(() => masterInputRef.current?.focus());
+        return;
+      }
+      if (inlineAutofillPrompt.protectionMode === 'device-seamless') {
         return;
       }
       if (helloAttemptedKeyRef.current === promptKey) return;
       helloAttemptedKeyRef.current = promptKey;
 
-      if (typeof api.vault?.helloStatus !== 'function') {
-        window.requestAnimationFrame(() => masterInputRef.current?.focus());
+      const keySnapshot = promptKey;
+
+      const proceedWithHelloCheck = () => {
+        if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+        if (typeof api.vault?.helloStatus !== 'function') {
+          window.requestAnimationFrame(() => masterInputRef.current?.focus());
+          return;
+        }
+        void api.vault
+          .helloStatus()
+          .then((status) => {
+            if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+            setHelloStatus(status ?? null);
+            if (
+              status?.available &&
+              status?.enabled &&
+              !switchedToPasswordRef.current &&
+              typeof api.vault?.unlockHello === 'function'
+            ) {
+              void attemptHelloUnlock(keySnapshot);
+            } else {
+              window.requestAnimationFrame(() => masterInputRef.current?.focus());
+            }
+          })
+          .catch(() => {
+            if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+            window.requestAnimationFrame(() => masterInputRef.current?.focus());
+          });
+      };
+
+      if (
+        !inlineAutofillPrompt.protectionMode &&
+        typeof api.vault?.getStatus === 'function'
+      ) {
+        void api.vault
+          .getStatus()
+          .then((st) => {
+            if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+            const mode = st?.protectionMode;
+            if (
+              mode === 'device-seamless' ||
+              mode === 'device-hello' ||
+              mode === 'master-password'
+            ) {
+              setFetchedProtectionMode(mode);
+              if (mode === 'device-seamless') {
+                return;
+              }
+            }
+            proceedWithHelloCheck();
+          })
+          .catch(() => {
+            proceedWithHelloCheck();
+          });
         return;
       }
 
-      const keySnapshot = promptKey;
-      void api.vault
-        .helloStatus()
-        .then((status) => {
-          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
-          setHelloStatus(status ?? null);
-          if (
-            status?.available &&
-            status?.enabled &&
-            !switchedToPasswordRef.current &&
-            typeof api.vault?.unlockHello === 'function'
-          ) {
-            void attemptHelloUnlock(keySnapshot);
-          } else {
-            window.requestAnimationFrame(() => masterInputRef.current?.focus());
-          }
-        })
-        .catch(() => {
-          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
-          window.requestAnimationFrame(() => masterInputRef.current?.focus());
-        });
+      proceedWithHelloCheck();
     }, [api, inlineAutofillPrompt, isFullScreen, promptKey, attemptHelloUnlock]);
 
     // Click-outside dismiss
@@ -301,6 +357,60 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
       [api, promptKey, runPostUnlockFlow, showToast, t]
     );
 
+    const handleStartSeamlessSetup = useCallback(async () => {
+      if (typeof api.vault?.setupMode !== 'function') return;
+      const keySnapshot = promptKey;
+      setBusy(true);
+      setUnlockError('');
+      try {
+        const res = await api.vault.setupMode({ mode: 'device-seamless' });
+        if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+        if (!res.ok) {
+          setUnlockError(res.error || t('common.actionFailed'));
+          return;
+        }
+        setFetchedProtectionMode('device-seamless');
+        showToast(t('vault.createdToast'), 'success');
+        await runPostUnlockFlow(keySnapshot);
+      } catch {
+        if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+        setUnlockError(t('common.actionFailed'));
+      } finally {
+        if (mountedRef.current && activePromptKeyRef.current === keySnapshot) {
+          setBusy(false);
+        }
+      }
+    }, [api, promptKey, runPostUnlockFlow, showToast, t]);
+
+    const handleUnlockDevice = useCallback(
+      async (recoveryKey?: string) => {
+        if (typeof api.vault?.unlockDevice !== 'function') return;
+        const keySnapshot = promptKey;
+        const isRecovery = recoveryKey !== undefined;
+        setBusy(true);
+        setUnlockError('');
+        try {
+          const ok = isRecovery
+            ? await api.vault.unlockDevice(recoveryKey)
+            : await api.vault.unlockDevice();
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          if (!ok) {
+            setUnlockError(isRecovery ? t('vault.recoveryKeyInvalid') : t('common.actionFailed'));
+            return;
+          }
+          await runPostUnlockFlow(keySnapshot);
+        } catch {
+          if (!mountedRef.current || activePromptKeyRef.current !== keySnapshot) return;
+          setUnlockError(isRecovery ? t('vault.recoveryKeyInvalid') : t('common.actionFailed'));
+        } finally {
+          if (mountedRef.current && activePromptKeyRef.current === keySnapshot) {
+            setBusy(false);
+          }
+        }
+      },
+      [api, promptKey, runPostUnlockFlow, t]
+    );
+
     const handleCopyTotp = useCallback(
       async (entryId: string) => {
         try {
@@ -309,7 +419,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
             showToast(t('common.actionFailed'), 'error');
             return;
           }
-          const copied = await clipboardAutoClear(totp.code, 30_000);
+          const copied = await clipboardAutoClear(totp.code, getClipboardTimeoutSecs() * 1000);
           if (!mountedRef.current) return;
           if (copied) {
             setCopiedTotpId(entryId);
@@ -330,21 +440,35 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
     );
 
     const handleGeneratePassword = useCallback(async () => {
+      const timeoutMs = getClipboardTimeoutSecs() * 1000;
       try {
+        if (typeof api.vault?.fillGeneratedPassword === 'function') {
+          const res = await api.vault.fillGeneratedPassword({ tabId: targetTabId });
+          if (res.ok) {
+            if (res.password) {
+              await clipboardAutoClear(res.password, timeoutMs);
+            }
+            showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
+            dismissInlineAutofillPrompt();
+            return;
+          }
+          showToast(t('common.actionFailed'), 'error');
+          return;
+        }
         const generated = await api.vault.generatePassword(20, {
           numbers: true,
           symbols: true,
         });
-        const copied = await clipboardAutoClear(generated, 30_000);
+        const copied = await clipboardAutoClear(generated, timeoutMs);
         if (copied) {
-          showToast(t('vault.generatedPreview'), 'shield');
+          showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
         } else {
           showToast(t('common.actionFailed'), 'error');
         }
       } catch {
         showToast(t('common.actionFailed'), 'error');
       }
-    }, [api, showToast, t]);
+    }, [api, targetTabId, dismissInlineAutofillPrompt, showToast, t]);
 
     const handleManageVault = useCallback(() => {
       dismissInlineAutofillPrompt();
@@ -446,6 +570,7 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
         {isEffectivelyLocked ? (
           <InlineUnlockView
             isSetup={isSetupMode}
+            protectionMode={effectiveProtectionMode}
             verifyingHello={verifyingHello}
             busy={busy}
             error={unlockError}
@@ -461,6 +586,16 @@ export const InlineAutofillBanner: React.FC<{ isFullScreen: boolean }> = React.m
               switchedToPasswordRef.current = false;
               void attemptHelloUnlock(promptKey);
             }}
+            onStartSeamlessSetup={
+              typeof api.vault?.setupMode === 'function'
+                ? () => void handleStartSeamlessSetup()
+                : undefined
+            }
+            onUnlockDevice={
+              typeof api.vault?.unlockDevice === 'function'
+                ? (recoveryKey?: string) => void handleUnlockDevice(recoveryKey)
+                : undefined
+            }
             onSubmitUnlock={(pw) => void handleSubmitUnlock(pw)}
             onSubmitSetup={(pw) => void handleSubmitSetup(pw)}
             onClearError={() => setUnlockError('')}

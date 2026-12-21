@@ -56,6 +56,7 @@ import type {
   VaultCard,
   VaultCardSummary,
   VaultEntry,
+  VaultProtectionMode,
   VaultStatus,
 } from '@shared/security-types';
 import { getHostname, hasUnsafeUrlScheme, isSafeNavigationUrl } from '../../utils/format';
@@ -148,6 +149,9 @@ export interface PreviewFallbackState {
   vaultInitialized: boolean;
   vaultUnlocked: boolean;
   vaultMasterPassword: string;
+  vaultProtectionMode: VaultProtectionMode;
+  vaultRecoveryKey: string;
+  vaultRequireVerifyOnReveal: boolean;
   vaultHelloEnabled: boolean;
   vaultHelloClearOnLock: boolean;
   vaultAutoLockMinutes: number;
@@ -534,6 +538,9 @@ export function createInitialPreviewState(): PreviewFallbackState {
     vaultInitialized: false,
     vaultUnlocked: false,
     vaultMasterPassword: '',
+    vaultProtectionMode: 'none',
+    vaultRecoveryKey: '',
+    vaultRequireVerifyOnReveal: false,
     vaultHelloEnabled: false,
     vaultHelloClearOnLock: false,
     vaultAutoLockMinutes: settings.vaultAutoLockMinutes ?? 15,
@@ -635,6 +642,13 @@ export function createInitialPreviewState(): PreviewFallbackState {
       autoLockMinutes: state.vaultAutoLockMinutes,
       helloAvailable: true,
       helloEnabled: state.vaultInitialized && state.vaultHelloEnabled,
+      protectionMode: state.vaultProtectionMode,
+      hasMasterPassword: state.vaultInitialized && state.vaultProtectionMode === 'master-password',
+      requireVerifyOnReveal: state.vaultRequireVerifyOnReveal,
+      cardsCount: state.vaultCards.length,
+      addressesCount: state.vaultAddresses.length,
+      passkeysCount: 0,
+      notesCount: state.vaultEntries.filter((e) => e.category === 'note').length,
     }),
     emitVaultStatus: () => {
       const status = state.getVaultStatusSnapshot();

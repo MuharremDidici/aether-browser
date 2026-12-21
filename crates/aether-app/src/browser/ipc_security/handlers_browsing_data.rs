@@ -255,6 +255,7 @@ impl BrowserEngine {
         let sync_data_dir = self.storage_lock().data_dir().to_path_buf();
         super::super::ipc_sync::wipe_sync_state(&sync_data_dir);
         super::super::ipc_vault::wipe_vault_hello_state(&sync_data_dir);
+        super::super::ipc_vault::wipe_vault_device_key_state(&sync_data_dir);
         crate::translator::clear_translation_cache();
         self.emit(
             "event:sync-status-updated",

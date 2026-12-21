@@ -76,6 +76,9 @@ impl BrowserEngine {
                             last_used_at: None,
                             totp_secret: cred.totp_secret,
                             password_updated_at: now,
+                            favorite: false,
+                            tags: Vec::new(),
+                            category: Some("login".to_string()),
                         })
                         .collect();
                     Some(vault.save_batch(entries))

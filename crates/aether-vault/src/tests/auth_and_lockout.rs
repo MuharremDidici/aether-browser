@@ -258,6 +258,76 @@ fn reset_vault_rejects_short_password_without_clearing_lockout_state() {
 }
 
 #[test]
+fn recovery_key_roundtrip_raw_setup_rekey_notes_and_reset_wipes_device_key() {
+    let dir = temp_dir("tier3-core");
+    let mut vault = PasswordVault::new(dir.clone());
+    let (raw_key, _, _) = PasswordVault::generate_random_key_and_kdf();
+
+    let rk = PasswordVault::format_recovery_key(&raw_key);
+    assert!(rk.starts_with("AETH-"));
+    let parsed = PasswordVault::parse_recovery_key(&rk).unwrap();
+    assert_eq!(*parsed, *raw_key);
+    assert_eq!(
+        *PasswordVault::parse_recovery_key(&rk.to_ascii_lowercase().replace('-', " ")).unwrap(),
+        *raw_key
+    );
+    assert!(PasswordVault::parse_recovery_key("AETH-BAD").is_err());
+    assert!(PasswordVault::parse_recovery_key(&format!("{rk}=")).is_err());
+
+    assert!(vault.setup_with_raw_key(&raw_key).unwrap());
+    assert!(vault.is_unlocked());
+
+    // Save note with empty origin/username/password + tagged/favorited login
+    let mut note = sample_entry("Wi-Fi Note", "", "", "");
+    note.category = Some("note".into());
+    note.notes = Some("Guest network passcode".into());
+    note.favorite = true;
+    note.tags = vec![" home ".into(), "Home".into(), "network".into()];
+    let saved_note = vault.save(note).unwrap();
+    assert_eq!(saved_note.category.as_deref(), Some("note"));
+    assert!(saved_note.favorite);
+    assert_eq!(saved_note.tags, vec!["home", "network"]);
+
+    let mut login = sample_entry("GitHub", "https://github.com", "octo", "X9!kL2#mQ8$vP4&wR7");
+    login.favorite = true;
+    login.tags = vec!["dev".into()];
+    let saved_login = vault.save(login).unwrap();
+
+    // Notes excluded from origin-filtered list, list_exact, and HIBP hashes
+    assert_eq!(vault.list(None).len(), 2);
+    assert!(vault.list(Some("https://github.com")).len() == 1);
+    assert_eq!(vault.list_exact("https://github.com").len(), 1);
+    let hashes = vault.entry_password_sha1_hashes().unwrap();
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(hashes[0].0, saved_login.id);
+    assert_eq!(vault.status().notes_count, Some(1));
+
+    // Re-key non-destructively preserves both login and note
+    let (new_key, _, kdf2) = PasswordVault::generate_random_key_and_kdf();
+    vault.rekey_to_new_key(new_key.clone(), kdf2).unwrap();
+    vault.lock();
+    assert!(!vault.unlock_with_derived_key(&raw_key).unwrap());
+    assert!(vault.unlock_with_derived_key(&new_key).unwrap());
+    assert_eq!(
+        vault.get(&saved_note.id).unwrap().notes.as_deref(),
+        Some("Guest network passcode")
+    );
+    assert_eq!(
+        vault.get(&saved_login.id).unwrap().password,
+        "X9!kL2#mQ8$vP4&wR7"
+    );
+
+    // reset_vault wipes vault.devicekey.json alongside vault.hello.json
+    let dk_path = dir.join("vault.devicekey.json");
+    fs::write(&dk_path, b"{\"version\":1}").unwrap();
+    assert!(dk_path.exists());
+    assert!(vault.reset_vault("BrandNewMaster#2026").unwrap());
+    assert!(!dk_path.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lockout_mac_requires_local_pepper_and_header_tag_rejecting_salt_only_forgery() {
     use sha2::{Digest, Sha256};
 

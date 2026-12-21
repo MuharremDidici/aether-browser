@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Edit2, Eye, EyeOff, FileText, Trash2 } from 'lucide-react';
+import { Check, Copy, Edit2, Eye, EyeOff, FileText, Star, Trash2, User } from 'lucide-react';
 import type { TotpCode, VaultEntrySummary } from '@shared/security-types';
 import { useI18n } from '../../i18n';
 import { formatTotpDisplay } from './vaultUtils';
@@ -16,7 +16,7 @@ const AVATAR_PALETTE = [
   '#475569',
 ];
 
-function getEntryAvatarColor(seed: string): string {
+export function getEntryAvatarColor(seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
@@ -24,7 +24,7 @@ function getEntryAvatarColor(seed: string): string {
   return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length] ?? '#2563EB';
 }
 
-function getEntryMonogram(title: string, origin: string): string {
+export function getEntryMonogram(title: string, origin: string): string {
   const clean = (title || origin || '?').trim();
   const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length >= 2) {
@@ -42,7 +42,9 @@ export interface VaultEntryCardProps {
   totpExpiresAtMs?: number;
   revealedPassword?: string;
   confirmingDelete: boolean;
+  healthSeverity?: 'none' | 'warning' | 'critical';
   onSelect?: (id: string) => void;
+  onToggleFavorite?: (entry: VaultEntrySummary) => void;
   onCopyUsername: (username: string) => Promise<boolean> | void;
   onCopyPassword: (id: string) => Promise<boolean> | void;
   onCopyTotp: (code: string) => Promise<boolean> | void;
@@ -62,7 +64,9 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   totpExpiresAtMs,
   revealedPassword,
   confirmingDelete,
+  healthSeverity = 'none',
   onSelect,
+  onToggleFavorite,
   onCopyUsername,
   onCopyPassword,
   onCopyTotp,
@@ -104,11 +108,11 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   const totpPeriod = totp?.period || 30;
   const effectiveTotpRemaining = totpRemainingSecs ?? totp?.remainingSecs ?? totpPeriod;
 
-  // Master-Detail left list row: calm 2-line scannable row (32x32 monogram + Title + Username + optional 2FA + hover Copy Password)
+  // Master-Detail left list row: stylized monogram + favorite + 2FA + health dot + hover quick-copy user & pass
   if (onSelect && !compact) {
     return (
       <div
-        className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-r-lg transition-[background-color,box-shadow] shadow-[var(--aether-shadow-rest)] ${
+        className={`group relative flex items-center gap-2 px-3 py-2.5 rounded-r-lg transition-[background-color,box-shadow] shadow-[var(--aether-shadow-rest)] ${
           selected
             ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
             : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -118,23 +122,36 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
           type="button"
           tabIndex={0}
           onClick={() => onSelect(entry.id)}
-          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+          className="flex-1 min-w-0 flex items-center gap-2.5 text-start cursor-pointer rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
         >
-          <div
-            aria-hidden="true"
-            className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold tracking-tight shrink-0"
-            style={{
-              backgroundColor: `${avatarColor}18`,
-              color: avatarColor,
-            }}
-          >
-            {monogram}
+          <div className="relative shrink-0">
+            <div
+              aria-hidden="true"
+              className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold tracking-tight"
+              style={{
+                backgroundColor: `${avatarColor}18`,
+                color: avatarColor,
+              }}
+            >
+              {monogram}
+            </div>
+            {healthSeverity !== 'none' && (
+              <span
+                aria-label={t('vault.filterIssues')}
+                className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--aether-tonal-surface-low)] ${
+                  healthSeverity === 'critical' ? 'bg-rose-500' : 'bg-amber-400'
+                }`}
+              />
+            )}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[13px] font-semibold text-chrome truncate">
                 {entry.title}
               </span>
+              {entry.favorite && (
+                <Star className="w-3 h-3 text-amber-400 fill-current shrink-0" aria-hidden="true" />
+              )}
               {entry.hasTotp && (
                 <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
                   {t('vault.totpBadge')}
@@ -147,50 +164,108 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
           </div>
         </button>
 
-        <button
-          type="button"
-          aria-label={`${t('common.copy')} ${t('vault.passBtn')}: ${entry.title}`}
-          title={`${t('common.copy')} ${t('vault.passBtn')}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            void Promise.resolve(onCopyPassword(entry.id)).then((ok) => {
-              if (ok !== false) flashCopied('pass');
-            });
-          }}
-          className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-[8px] text-[11px] font-medium transition-opacity ${
-            copiedField === 'pass'
-              ? 'opacity-100 bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
-          }`}
-        >
-          {copiedField === 'pass' ? (
-            <Check className="w-3 h-3" />
-          ) : (
-            <Copy className="w-3 h-3" />
+        <div className="shrink-0 flex items-center gap-1">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              aria-pressed={Boolean(entry.favorite)}
+              aria-label={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
+              title={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite(entry);
+              }}
+              className={`p-1 rounded-[6px] transition-opacity ${
+                entry.favorite
+                  ? 'opacity-100 text-amber-400 hover:bg-[var(--aether-warning-bg)]'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-chrome-muted hover:text-amber-400 hover:bg-[var(--aether-tonal-surface)]'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${entry.favorite ? 'fill-current' : ''}`} />
+            </button>
           )}
-          <span className="hidden sm:inline">{t('vault.passBtn')}</span>
-        </button>
+          {entry.username && (
+            <button
+              type="button"
+              aria-label={`${t('common.copy')} ${t('vault.userBtn')}: ${entry.title}`}
+              title={`${t('common.copy')} ${t('vault.userBtn')}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void Promise.resolve(onCopyUsername(entry.username)).then((ok) => {
+                  if (ok !== false) flashCopied('user');
+                });
+              }}
+              className={`p-1 rounded-[6px] text-[11px] font-medium transition-opacity ${
+                copiedField === 'user'
+                  ? 'opacity-100 bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
+              }`}
+            >
+              {copiedField === 'user' ? (
+                <Check className="w-3 h-3" />
+              ) : (
+                <User className="w-3 h-3" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`${t('common.copy')} ${t('vault.passBtn')}: ${entry.title}`}
+            title={`${t('common.copy')} ${t('vault.passBtn')}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              void Promise.resolve(onCopyPassword(entry.id)).then((ok) => {
+                if (ok !== false) flashCopied('pass');
+              });
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[8px] text-[11px] font-medium transition-opacity ${
+              copiedField === 'pass'
+                ? 'opacity-100 bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 bg-[var(--aether-tonal-surface)] text-chrome-secondary hover:text-chrome'
+            }`}
+          >
+            {copiedField === 'pass' ? (
+              <Check className="w-3 h-3" />
+            ) : (
+              <Copy className="w-3 h-3" />
+            )}
+            <span className="hidden sm:inline">{t('vault.passBtn')}</span>
+          </button>
+        </div>
       </div>
     );
   }
 
   const entrySummary = (
     <>
-      <div
-        aria-hidden="true"
-        className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold shrink-0 mt-0.5"
-        style={{
-          backgroundColor: `${avatarColor}18`,
-          color: avatarColor,
-        }}
-      >
-        {monogram}
+      <div className="relative shrink-0 mt-0.5">
+        <div
+          aria-hidden="true"
+          className="w-8 h-8 rounded-r-md flex items-center justify-center text-[11px] font-semibold"
+          style={{
+            backgroundColor: `${avatarColor}18`,
+            color: avatarColor,
+          }}
+        >
+          {monogram}
+        </div>
+        {healthSeverity !== 'none' && (
+          <span
+            aria-label={t('vault.filterIssues')}
+            className={`absolute -top-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--aether-tonal-surface-low)] ${
+              healthSeverity === 'critical' ? 'bg-rose-500' : 'bg-amber-400'
+            }`}
+          />
+        )}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <span className="text-[13.5px] font-semibold text-chrome truncate">
             {entry.title}
           </span>
+          {entry.favorite && (
+            <Star className="w-3 h-3 text-amber-400 fill-current shrink-0" aria-hidden="true" />
+          )}
           {entry.hasTotp && (
             <span className="px-1.5 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold shrink-0">
               {t('vault.totpBadge')}
@@ -224,7 +299,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
               type="button"
               tabIndex={0}
               onClick={() => onSelect(entry.id)}
-              className="w-full min-w-0 flex items-start gap-3 text-left cursor-pointer rounded-r-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
+              className="w-full min-w-0 flex items-start gap-3 text-start cursor-pointer rounded-r-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-tonal-indigo)]"
             >
               {entrySummary}
             </button>
@@ -232,13 +307,29 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             <div className="min-w-0 flex-1 flex items-start gap-3">{entrySummary}</div>
           )}
           {revealedPassword && (
-            <div className="mt-2 ml-11 px-3 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-[var(--aether-tonal-teal)] select-text break-all max-w-full">
+            <div className="mt-2 ms-11 px-3 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[12px] text-[var(--aether-tonal-teal)] select-text break-all max-w-full">
               {revealedPassword}
             </div>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1 shrink-0">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              aria-pressed={Boolean(entry.favorite)}
+              aria-label={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
+              title={entry.favorite ? t('vault.favoriteRemove') : t('vault.favoriteAdd')}
+              onClick={() => onToggleFavorite(entry)}
+              className={`p-1.5 rounded-r-md ${
+                entry.favorite
+                  ? 'text-amber-400 bg-[var(--aether-warning-bg)]'
+                  : 'text-chrome-muted hover:text-amber-400 hover:bg-[var(--aether-tonal-surface)]'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${entry.favorite ? 'fill-current' : ''}`} />
+            </button>
+          )}
           <button
             type="button"
             title={`${t('common.copy')} ${t('vault.userBtn')}`}
@@ -297,7 +388,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
             {revealedPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           </button>
           {confirmingDelete ? (
-            <div className="inline-flex items-center gap-1 ml-1">
+            <div className="inline-flex items-center gap-1 ms-1">
               <button
                 type="button"
                 onClick={() => void onConfirmDelete(entry.id)}

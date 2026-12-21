@@ -1,19 +1,46 @@
 export const MIN_MASTER_PASSWORD_LENGTH = 10;
 export const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
 export const NEVER_SAVE_CHANGED_EVENT = 'aether:vault-never-save-changed';
+export const CLIPBOARD_TIMEOUT_STORAGE_KEY = 'aether_vault_clipboard_secs';
+export const CLIPBOARD_TIMEOUT_OPTIONS = [15, 30, 60, 120] as const;
+export const DEFAULT_CLIPBOARD_TIMEOUT_SECS = 30;
 
 const VAULT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const BARE_HOST_RE =
+  /^(localhost|\[[0-9a-fA-F:]+\]|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+)(:\d{1,5})?(?:[/?#].*)?$/;
+const LOCALHOST_PORT_RE = /^localhost:\d{1,5}(?:[/?#].*)?$/i;
 
 /**
  * Validates and normalizes a vault entry origin to a strict `http:` or `https:` origin.
- * Returns `''` for empty input, canonical `parsed.origin` for valid HTTP(S) URLs, or `null` if invalid.
+ * Auto-prepends `https://` for bare domains (e.g. `github.com`), returns `''` for empty input,
+ * or `null` for unsafe schemes (`javascript:`, `data:`, `file:`, `vbscript:`, `about:`, `blob:`),
+ * control characters, or malformed hosts.
  */
 export function normalizeVaultOrigin(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (VAULT_CONTROL_CHAR_RE.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      candidate = trimmed;
+    } else if (LOCALHOST_PORT_RE.test(trimmed)) {
+      candidate = `http://${trimmed}`;
+    } else {
+      return null;
+    }
+  } else {
+    if (trimmed.startsWith('//') || !BARE_HOST_RE.test(trimmed)) {
+      return null;
+    }
+    candidate = `https://${trimmed}`;
+  }
+
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
       return null;
     }
@@ -21,6 +48,86 @@ export function normalizeVaultOrigin(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Returns a strict `http:` or `https:` URL string safe for opening in a browser tab,
+ * or `null` if invalid/unsafe.
+ */
+export function isSafeHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || VAULT_CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function loadClipboardTimeoutSecs(): number {
+  try {
+    const raw = localStorage.getItem(CLIPBOARD_TIMEOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_CLIPBOARD_TIMEOUT_SECS;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return DEFAULT_CLIPBOARD_TIMEOUT_SECS;
+    return Math.min(120, Math.max(15, Math.round(parsed)));
+  } catch {
+    return DEFAULT_CLIPBOARD_TIMEOUT_SECS;
+  }
+}
+
+export function saveClipboardTimeoutSecs(secs: number): number {
+  const clamped = Math.min(120, Math.max(15, Math.round(Number(secs) || DEFAULT_CLIPBOARD_TIMEOUT_SECS)));
+  try {
+    localStorage.setItem(CLIPBOARD_TIMEOUT_STORAGE_KEY, String(clamped));
+  } catch {
+    // ignore storage errors
+  }
+  return clamped;
+}
+
+export function getAgeDays(ts?: number | null, nowMs = Date.now()): number | null {
+  const ms = normalizeTimestampMs(ts);
+  if (!ms) return null;
+  const diff = Math.max(0, nowMs - ms);
+  return Math.floor(diff / 86_400_000);
+}
+
+export function formatRelativeDays(
+  ts: number | undefined | null,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  nowMs = Date.now()
+): string {
+  const days = getAgeDays(ts, nowMs);
+  if (days === null) return t('vault.metaNeverUsed');
+  if (days === 0) return t('vault.today');
+  return t('vault.daysAgo', { days });
+}
+
+export type CardBrandKey = 'visa' | 'mastercard' | 'amex' | 'discover' | 'generic';
+
+export function detectCardBrand(brand?: string | null): CardBrandKey {
+  const normalized = (brand ?? '').trim().toLowerCase();
+  if (normalized.includes('visa')) return 'visa';
+  if (normalized.includes('master')) return 'mastercard';
+  if (normalized.includes('amex') || normalized.includes('american')) return 'amex';
+  if (normalized.includes('discover')) return 'discover';
+  return 'generic';
+}
+
+export function estimatePassphraseEntropy(
+  wordCount: number,
+  includeNumber: boolean,
+  capitalize: boolean
+): number {
+  const count = Math.max(1, Math.round(wordCount));
+  // Conservative estimate assuming a ~2,048-word EFF-style dictionary (11 bits/word)
+  return count * 11 + (includeNumber ? 10 : 0) + (capitalize ? count : 0);
 }
 
 export function loadNeverSaveOrigins(): string[] {

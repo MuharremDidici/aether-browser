@@ -167,3 +167,319 @@ fn inline_autofill_context_validation_enforces_origin_and_privacy() {
         None
     );
 }
+
+#[test]
+fn device_seamless_setup_auto_unlock_and_tamper_rejection() {
+    use super::hello_workers::{
+        setup_mode_off_lock, unlock_device_off_lock, VaultSetupModeRequest,
+    };
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("aether-seamless-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault_path = dir.join("vault.enc.json");
+    let vault = Arc::new(Mutex::new(aether_vault::PasswordVault::new(
+        vault_path.clone(),
+    )));
+    let kdf_lock = Arc::new(Mutex::new(()));
+    let write_gen = Arc::new(AtomicU64::new(0));
+
+    let res = setup_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        15,
+        VaultSetupModeRequest {
+            mode: "device-seamless".into(),
+            master_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: false,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Unavailable,
+    );
+    assert!(res.ok);
+    assert_eq!(
+        res.status.protection_mode.as_deref(),
+        Some("device-seamless")
+    );
+    assert_eq!(res.status.has_master_password, Some(false));
+    assert!(res.status.unlocked);
+    assert_eq!(vault.lock().unwrap().auto_lock_minutes(), 0);
+
+    // Save an entry, lock manually, then re-open via unlock_device_off_lock
+    let saved = vault
+        .lock()
+        .unwrap()
+        .save(aether_core::models::VaultEntry {
+            id: String::new(),
+            title: "Example".into(),
+            origin: "https://example.com".into(),
+            username: "alice".into(),
+            password: "StrongPassword!123".into(),
+            notes: None,
+            created_at: 0,
+            updated_at: 0,
+            last_used_at: None,
+            totp_secret: None,
+            password_updated_at: 0,
+            favorite: true,
+            tags: vec!["work".into()],
+            category: Some("login".into()),
+        })
+        .unwrap();
+    vault.lock().unwrap().lock();
+    assert!(!vault.lock().unwrap().is_unlocked());
+
+    let (unlock_res, st) = unlock_device_off_lock(&vault, &kdf_lock, &write_gen, None);
+    assert_eq!(unlock_res, Ok(true));
+    assert!(st.unlocked);
+    assert_eq!(
+        vault.lock().unwrap().get(&saved.id).unwrap().password,
+        "StrongPassword!123"
+    );
+
+    // Plaintext password must never appear on disk
+    let raw_enc = std::fs::read_to_string(&vault_path).unwrap();
+    assert!(!raw_enc.contains("StrongPassword!123"));
+
+    // Tampered vault.devicekey.json must reject unlock
+    vault.lock().unwrap().lock();
+    let mut rec = crate::vault_hello::read_device_key_record(&dir).unwrap();
+    rec.sealed_key = "dpapi:v1:tampered".into();
+    std::fs::write(
+        crate::vault_hello::device_key_file_path(&dir),
+        serde_json::to_vec(&rec).unwrap(),
+    )
+    .unwrap();
+    let (bad_res, bad_st) = unlock_device_off_lock(&vault, &kdf_lock, &write_gen, None);
+    assert_eq!(bad_res, Ok(false));
+    assert!(!bad_st.unlocked);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
+    use super::hello_workers::{
+        export_passwords_with, setup_mode_off_lock, switch_mode_off_lock, unlock_device_off_lock,
+        VaultSetupModeRequest, VaultSwitchModeRequest,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("aether-modeswitch-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vault_path = dir.join("vault.enc.json");
+    let vault = Arc::new(Mutex::new(aether_vault::PasswordVault::new(
+        vault_path.clone(),
+    )));
+    let kdf_lock = Arc::new(Mutex::new(()));
+    let write_gen = Arc::new(AtomicU64::new(0));
+    let in_flight = Arc::new(AtomicBool::new(false));
+
+    // Start in device-seamless and store a login + a note
+    let setup = setup_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        15,
+        VaultSetupModeRequest {
+            mode: "device-seamless".into(),
+            master_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: true,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Verified,
+    );
+    assert!(setup.ok);
+    vault
+        .lock()
+        .unwrap()
+        .save(aether_core::models::VaultEntry {
+            id: String::new(),
+            title: "GitLab".into(),
+            origin: "https://gitlab.com".into(),
+            username: "dev@example.com".into(),
+            password: "GitLabSecret#2026".into(),
+            notes: Some("ssh backup".into()),
+            created_at: 0,
+            updated_at: 0,
+            last_used_at: None,
+            totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
+            password_updated_at: 0,
+            favorite: false,
+            tags: vec!["dev".into()],
+            category: Some("login".into()),
+        })
+        .unwrap();
+    vault
+        .lock()
+        .unwrap()
+        .save(aether_core::models::VaultEntry {
+            id: String::new(),
+            title: "Private Note".into(),
+            origin: String::new(),
+            username: String::new(),
+            password: String::new(),
+            notes: Some("Top secret note".into()),
+            created_at: 0,
+            updated_at: 0,
+            last_used_at: None,
+            totp_secret: None,
+            password_updated_at: 0,
+            favorite: true,
+            tags: Vec::new(),
+            category: Some("note".into()),
+        })
+        .unwrap();
+
+    // Export denied when requireVerifyOnReveal is true and verification fails (Windows)
+    #[cfg(target_os = "windows")]
+    {
+        let denied = export_passwords_with(&vault, "csv", || {
+            crate::vault_hello::HelloVerificationOutcome::Canceled
+        });
+        assert_eq!(denied["ok"], json!(false));
+    }
+
+    // Export CSV & JSON exclude notes and CSV round-trips via parse_passwords_import
+    let csv_out = export_passwords_with(&vault, "csv", || {
+        crate::vault_hello::HelloVerificationOutcome::Verified
+    });
+    assert_eq!(csv_out["ok"], json!(true));
+    assert_eq!(csv_out["count"], json!(1));
+    let csv_str = csv_out["content"].as_str().unwrap();
+    assert!(!csv_str.contains("Top secret note"));
+    let parsed_import = aether_core::importer::parse_passwords_import(csv_str).unwrap();
+    assert_eq!(parsed_import.len(), 1);
+    assert_eq!(parsed_import[0].origin, "https://gitlab.com");
+    assert_eq!(parsed_import[0].password, "GitLabSecret#2026");
+
+    // Formula injection neutralization check
+    assert_eq!(super::helpers::csv_escape_safe("=SUM(A1)"), "'=SUM(A1)");
+    assert_eq!(super::helpers::csv_escape_safe("+cmd"), "'+cmd");
+    assert_eq!(super::helpers::csv_escape_safe("-1"), "'-1");
+    assert_eq!(super::helpers::csv_escape_safe("@evil"), "'@evil");
+
+    let json_out = export_passwords_with(&vault, "json", || {
+        crate::vault_hello::HelloVerificationOutcome::Verified
+    });
+    assert_eq!(json_out["ok"], json!(true));
+    assert_eq!(json_out["count"], json!(1));
+
+    // Switch: device-seamless -> device-hello (wipes vault.devicekey.json, returns recoveryKey)
+    let to_hello = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-hello".into(),
+            current_password: String::new(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: None,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Verified,
+    );
+    assert!(to_hello.ok, "to_hello failed: {:?}", to_hello.error);
+    assert_eq!(
+        to_hello.status.protection_mode.as_deref(),
+        Some("device-hello")
+    );
+    assert!(!crate::vault_hello::device_key_file_path(&dir).exists());
+    let recovery_key = to_hello.recovery_key.expect("recoveryKey returned once");
+    assert!(recovery_key.starts_with("AETH-"));
+
+    // Lock and unlock with valid recovery key
+    vault.lock().unwrap().lock();
+    let (rk_ok, rk_st) =
+        unlock_device_off_lock(&vault, &kdf_lock, &write_gen, Some(recovery_key.clone()));
+    assert_eq!(rk_ok, Ok(true));
+    assert!(rk_st.unlocked);
+    assert_eq!(vault.lock().unwrap().list(None).len(), 2);
+
+    // Switch: device-hello -> master-password (wipes passwordless vault.hello.json)
+    let to_master = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "master-password".into(),
+            current_password: String::new(),
+            new_password: "NewMasterPassword#2026".into(),
+            enable_hello: false,
+            require_verify_on_reveal: None,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Unavailable,
+    );
+    assert!(to_master.ok, "to_master failed: {:?}", to_master.error);
+    assert_eq!(
+        to_master.status.protection_mode.as_deref(),
+        Some("master-password")
+    );
+    assert_eq!(to_master.status.has_master_password, Some(true));
+    assert!(!crate::vault_hello::hello_file_path(&dir).exists());
+
+    // Leaving master-password requires currentPassword
+    let bad_leave = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-seamless".into(),
+            current_password: "WrongPassword#123".into(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: None,
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Unavailable,
+    );
+    assert!(!bad_leave.ok);
+
+    // Valid switch: master-password -> device-seamless preserves all entries
+    let back_seamless = switch_mode_off_lock(
+        &vault,
+        &kdf_lock,
+        &write_gen,
+        &in_flight,
+        15,
+        VaultSwitchModeRequest {
+            target_mode: "device-seamless".into(),
+            current_password: "NewMasterPassword#2026".into(),
+            new_password: String::new(),
+            enable_hello: false,
+            require_verify_on_reveal: Some(false),
+        },
+        || crate::vault_hello::HelloVerificationOutcome::Unavailable,
+    );
+    assert!(
+        back_seamless.ok,
+        "back_seamless failed: {:?}",
+        back_seamless.error
+    );
+    assert_eq!(
+        back_seamless.status.protection_mode.as_deref(),
+        Some("device-seamless")
+    );
+    assert_eq!(vault.lock().unwrap().list(None).len(), 2);
+
+    // 5 failed recovery key attempts trigger shared lockout
+    vault.lock().unwrap().lock();
+    for _ in 0..5 {
+        let (res, _) =
+            unlock_device_off_lock(&vault, &kdf_lock, &write_gen, Some("AETH-BAD".into()));
+        assert_eq!(res, Ok(false));
+    }
+    let (locked_res, locked_st) = unlock_device_off_lock(&vault, &kdf_lock, &write_gen, None);
+    assert!(locked_res.is_err());
+    assert!(locked_st.locked_until.is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

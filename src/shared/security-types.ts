@@ -148,6 +148,10 @@ export interface ClearBrowsingDataOptions {
   partition?: string;
 }
 
+export type VaultProtectionMode = 'none' | 'device-seamless' | 'device-hello' | 'master-password';
+
+export type VaultEntryCategory = 'login' | 'note';
+
 export interface VaultEntry {
   id: string;
   title: string;
@@ -156,6 +160,9 @@ export interface VaultEntry {
   password: string;
   notes?: string;
   totpSecret?: string;
+  favorite?: boolean;
+  tags?: string[];
+  category?: VaultEntryCategory;
   createdAt: number;
   updatedAt: number;
   passwordUpdatedAt?: number;
@@ -220,6 +227,7 @@ export interface InlineAutofillRequest {
   kind: InlineAutofillKind;
   locked: boolean;
   initialized?: boolean;
+  protectionMode?: VaultProtectionMode;
   anchorRect?: InlineAutofillAnchorRect;
   entries?: VaultEntrySummary[];
   cards?: VaultCardSummary[];
@@ -262,6 +270,56 @@ export interface VaultStatus {
   lockedUntil?: number | null;
   helloAvailable?: boolean;
   helloEnabled?: boolean;
+  protectionMode?: VaultProtectionMode;
+  hasMasterPassword?: boolean;
+  requireVerifyOnReveal?: boolean;
+  cardsCount?: number;
+  addressesCount?: number;
+  passkeysCount?: number;
+  notesCount?: number;
+}
+
+export interface VaultSetupModePayload {
+  mode: Exclude<VaultProtectionMode, 'none'>;
+  masterPassword?: string;
+  enableHello?: boolean;
+  requireVerifyOnReveal?: boolean;
+}
+
+export interface VaultSwitchModePayload {
+  targetMode: Exclude<VaultProtectionMode, 'none'>;
+  currentPassword?: string;
+  newPassword?: string;
+  enableHello?: boolean;
+  requireVerifyOnReveal?: boolean;
+}
+
+export interface VaultModeActionResult {
+  ok: boolean;
+  status?: VaultStatus;
+  recoveryKey?: string;
+  error?: string;
+}
+
+export interface VaultImportResult {
+  ok: boolean;
+  imported: number;
+  skipped: number;
+  total: number;
+  error?: string;
+}
+
+export interface VaultExportResult {
+  ok: boolean;
+  content?: string;
+  count?: number;
+  error?: string;
+}
+
+export interface VaultFillGeneratedResult {
+  ok: boolean;
+  password?: string;
+  reason?: string;
 }
 
 export interface VaultPasswordPromptPayload {
@@ -275,6 +333,7 @@ export interface VaultPasswordPromptPayload {
   existingId?: string | null;
   vaultInitialized: boolean;
   vaultUnlocked: boolean;
+  protectionMode?: VaultProtectionMode;
 }
 
 export interface VaultAutofillStatePayload {
@@ -283,6 +342,7 @@ export interface VaultAutofillStatePayload {
   hasForm: boolean;
   locked: boolean;
   initialized: boolean;
+  protectionMode?: VaultProtectionMode;
   hasAnyEntries?: boolean;
   entries: VaultEntrySummary[];
   autoFilled?: boolean;
@@ -346,6 +406,11 @@ export interface PasswordGenOptions {
   uppercase?: boolean;
   lowercase?: boolean;
   excludeAmbiguous?: boolean;
+  mode?: 'random' | 'passphrase';
+  wordCount?: number;
+  separator?: string;
+  capitalize?: boolean;
+  includeNumber?: boolean;
 }
 
 export interface BlockedRequestEvent {

@@ -299,6 +299,9 @@ fn reload_vault_after_sync_locks_and_reloads_encrypted_vault_envelope() {
             last_used_at: None,
             totp_secret: None,
             password_updated_at: 200,
+            favorite: false,
+            tags: Vec::new(),
+            category: None,
         })
         .unwrap();
     let raw_envelope = std::fs::read_to_string(remote_dir.join("vault.enc.json")).unwrap();

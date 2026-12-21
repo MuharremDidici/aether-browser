@@ -1,6 +1,7 @@
 use super::helpers::{
-    enrich_hello_status_json, enriched_vault_status, should_apply_staged_unlock, vault_profile_dir,
-    wipe_vault_hello_state,
+    enrich_hello_status_json, enriched_vault_status, is_vault_device_seamless,
+    serialize_entries_export, should_apply_staged_unlock, vault_profile_dir,
+    wipe_vault_device_key_state, wipe_vault_hello_state, zeroize_vault_entry,
 };
 use crate::events::UserEvent;
 use aether_core::models::now_millis;
@@ -327,7 +328,9 @@ pub(super) fn run_vault_unlock_hello_worker(
                     unlock_res
                 }
                 Err(_) => {
-                    wipe_vault_hello_state(&profile_dir);
+                    if !crate::vault_hello::is_hello_passwordless(&profile_dir, Some(&salt_bytes)) {
+                        wipe_vault_hello_state(&profile_dir);
+                    }
                     staged.record_external_failed_attempt();
                     Ok(false)
                 }
@@ -428,4 +431,649 @@ pub(crate) fn rotate_master_password_off_lock(
         enriched_vault_status(&profile_dir, &guard)
     };
     (res, status)
+}
+
+pub(super) struct VaultSetupModeRequest {
+    pub(super) mode: String,
+    pub(super) master_password: String,
+    pub(super) enable_hello: bool,
+    pub(super) require_verify_on_reveal: bool,
+}
+
+pub(super) struct VaultSwitchModeRequest {
+    pub(super) target_mode: String,
+    pub(super) current_password: String,
+    pub(super) new_password: String,
+    pub(super) enable_hello: bool,
+    pub(super) require_verify_on_reveal: Option<bool>,
+}
+
+pub(crate) struct ModeActionOutcome {
+    pub(crate) ok: bool,
+    pub(crate) status: aether_core::models::VaultStatus,
+    pub(crate) recovery_key: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+impl ModeActionOutcome {
+    fn into_json(self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("ok".into(), json!(self.ok));
+        obj.insert("status".into(), json!(self.status));
+        if let Some(rk) = self.recovery_key {
+            obj.insert("recoveryKey".into(), json!(rk));
+        }
+        if let Some(err) = self.error {
+            obj.insert("error".into(), json!(err));
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+fn mode_err(status: aether_core::models::VaultStatus, msg: impl Into<String>) -> ModeActionOutcome {
+    ModeActionOutcome {
+        ok: false,
+        status,
+        recovery_key: None,
+        error: Some(msg.into()),
+    }
+}
+
+pub(super) fn run_vault_setup_mode_worker(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    configured_auto_lock: u32,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: String,
+    req: VaultSetupModeRequest,
+) {
+    let outcome = setup_mode_off_lock(
+        vault,
+        kdf_lock,
+        write_gen,
+        configured_auto_lock,
+        req,
+        || {
+            let os = crate::vault_hello::refresh_os_availability();
+            if !os.available {
+                crate::vault_hello::HelloVerificationOutcome::Unavailable
+            } else {
+                crate::vault_hello::request_os_verification(
+                    crate::vault_hello::localized_hello_prompt_message(),
+                )
+            }
+        },
+    );
+    if outcome.ok {
+        let _ = proxy.send_event(UserEvent::VaultStatusUpdated(outcome.status.clone()));
+    }
+    let _ = proxy.send_event(UserEvent::ResolveIpc {
+        id: ipc_id,
+        ok: true,
+        payload: outcome.into_json(),
+    });
+}
+
+pub(crate) fn setup_mode_off_lock(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    configured_auto_lock: u32,
+    mut req: VaultSetupModeRequest,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> ModeActionOutcome {
+    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (vault_path, start_gen, cur_status) = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let pd = vault_profile_dir(guard.vault_file_path());
+        (
+            guard.vault_file_path().to_path_buf(),
+            write_gen.load(Ordering::Acquire),
+            enriched_vault_status(&pd, &guard),
+        )
+    };
+    let profile_dir = vault_profile_dir(&vault_path);
+    if cur_status.initialized {
+        aether_vault::zeroize_string(&mut req.master_password);
+        return mode_err(
+            cur_status,
+            "Vault is already initialized. Unlock it or switch protection modes.",
+        );
+    }
+
+    let mut staged = aether_vault::PasswordVault::new(vault_path.clone());
+    let mut recovery_key: Option<String> = None;
+    let setup_res: Result<(), String> = (|| -> Result<(), String> {
+        match req.mode.as_str() {
+            crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS => {
+                let (raw_key, _, _) = aether_vault::PasswordVault::generate_random_key_and_kdf();
+                if !staged.setup_with_raw_key(&raw_key)? {
+                    return Err("Failed to initialize device-seamless vault.".to_string());
+                }
+                let salt = staged
+                    .kdf_salt()
+                    .ok_or_else(|| "Missing vault salt after setup.".to_string())?;
+                if let Err(err) = crate::vault_hello::seal_device_key(
+                    &profile_dir,
+                    &salt,
+                    &raw_key,
+                    req.require_verify_on_reveal,
+                ) {
+                    let _ = std::fs::remove_file(&vault_path);
+                    return Err(err);
+                }
+                staged.set_auto_lock_minutes(0);
+                Ok(())
+            }
+            crate::vault_hello::PROTECTION_MODE_DEVICE_HELLO => {
+                if verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+                    return Err("Windows Hello verification failed or is unavailable.".to_string());
+                }
+                let (raw_key, _, _) = aether_vault::PasswordVault::generate_random_key_and_kdf();
+                if !staged.setup_with_raw_key(&raw_key)? {
+                    return Err("Failed to initialize device-hello vault.".to_string());
+                }
+                let salt = staged
+                    .kdf_salt()
+                    .ok_or_else(|| "Missing vault salt after setup.".to_string())?;
+                if let Err(err) = crate::vault_hello::seal_hello_key_with_options(
+                    &profile_dir,
+                    &salt,
+                    &raw_key,
+                    false,
+                    true,
+                ) {
+                    let _ = std::fs::remove_file(&vault_path);
+                    return Err(err);
+                }
+                recovery_key = Some(aether_vault::PasswordVault::format_recovery_key(&raw_key));
+                staged.set_auto_lock_minutes(configured_auto_lock);
+                Ok(())
+            }
+            crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD => {
+                staged.set_auto_lock_minutes(configured_auto_lock);
+                let ok = staged.setup(&req.master_password)?;
+                aether_vault::zeroize_string(&mut req.master_password);
+                if !ok {
+                    return Err("Master password must be at least 10 characters.".to_string());
+                }
+                if req.enable_hello
+                    && verify_os() == crate::vault_hello::HelloVerificationOutcome::Verified
+                {
+                    if let (Some(salt), Some(key)) =
+                        (staged.kdf_salt(), staged.derived_key_for_hello())
+                    {
+                        let _ = crate::vault_hello::seal_hello_key_with_options(
+                            &profile_dir,
+                            &salt,
+                            &key,
+                            false,
+                            false,
+                        );
+                    }
+                }
+                Ok(())
+            }
+            _ => Err("Unsupported vault protection mode.".to_string()),
+        }
+    })();
+    aether_vault::zeroize_string(&mut req.master_password);
+    if let Err(err) = setup_res {
+        return mode_err(cur_status, err);
+    }
+
+    let status = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if write_gen.load(Ordering::Acquire) == start_gen && !guard.status().initialized {
+            *guard = staged;
+            write_gen.fetch_add(1, Ordering::AcqRel);
+        }
+        enriched_vault_status(&profile_dir, &guard)
+    };
+    ModeActionOutcome {
+        ok: true,
+        status,
+        recovery_key,
+        error: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_vault_switch_mode_worker(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pw_change_in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    configured_auto_lock: u32,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: String,
+    req: VaultSwitchModeRequest,
+) {
+    let outcome = switch_mode_off_lock(
+        vault,
+        kdf_lock,
+        write_gen,
+        pw_change_in_flight,
+        configured_auto_lock,
+        req,
+        || {
+            let os = crate::vault_hello::refresh_os_availability();
+            if !os.available {
+                crate::vault_hello::HelloVerificationOutcome::Unavailable
+            } else {
+                crate::vault_hello::request_os_verification(
+                    crate::vault_hello::localized_hello_prompt_message(),
+                )
+            }
+        },
+    );
+    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(outcome.status.clone()));
+    let _ = proxy.send_event(UserEvent::ResolveIpc {
+        id: ipc_id,
+        ok: true,
+        payload: outcome.into_json(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn switch_mode_off_lock(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pw_change_in_flight: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    configured_auto_lock: u32,
+    mut req: VaultSwitchModeRequest,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> ModeActionOutcome {
+    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (vault_path, current_mode, existing_key, existing_salt, cur_status) = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        pw_change_in_flight.store(true, Ordering::Release);
+        let pd = vault_profile_dir(guard.vault_file_path());
+        let st = enriched_vault_status(&pd, &guard);
+        let mode = st
+            .protection_mode
+            .clone()
+            .unwrap_or_else(|| crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD.to_string());
+        (
+            guard.vault_file_path().to_path_buf(),
+            mode,
+            guard.derived_key_for_hello(),
+            guard.kdf_salt(),
+            st,
+        )
+    };
+    let _in_flight_guard = PwChangeInFlightGuard(std::sync::Arc::clone(pw_change_in_flight));
+    let profile_dir = vault_profile_dir(&vault_path);
+
+    if !cur_status.initialized {
+        aether_vault::zeroize_string(&mut req.current_password);
+        aether_vault::zeroize_string(&mut req.new_password);
+        return mode_err(cur_status, "Vault is not initialized.");
+    }
+    let valid_target = matches!(
+        req.target_mode.as_str(),
+        crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
+            | crate::vault_hello::PROTECTION_MODE_DEVICE_HELLO
+            | crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD
+    );
+    if !valid_target {
+        aether_vault::zeroize_string(&mut req.current_password);
+        aether_vault::zeroize_string(&mut req.new_password);
+        return mode_err(cur_status, "Unsupported target protection mode.");
+    }
+
+    // Fast path: toggle requireVerifyOnReveal while staying in device-seamless mode.
+    if current_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
+        && req.target_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS
+    {
+        if let (Some(salt), Some(required)) =
+            (existing_salt.as_deref(), req.require_verify_on_reveal)
+        {
+            if let Err(err) =
+                crate::vault_hello::set_require_verify_on_reveal(&profile_dir, salt, required)
+            {
+                return mode_err(cur_status, err);
+            }
+        }
+        let status = {
+            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+            enriched_vault_status(&profile_dir, &guard)
+        };
+        return ModeActionOutcome {
+            ok: true,
+            status,
+            recovery_key: None,
+            error: None,
+        };
+    }
+
+    let mut staged = aether_vault::PasswordVault::new(vault_path.clone());
+    staged.set_auto_lock_minutes(0);
+
+    // Step 1: verify/unlock staged vault from current mode.
+    if current_mode == crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD {
+        let unlock_res = staged.unlock(&req.current_password);
+        aether_vault::zeroize_string(&mut req.current_password);
+        match unlock_res {
+            Ok(true) => {}
+            Ok(false) => {
+                let status = {
+                    let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                    if !guard.is_unlocked() {
+                        *guard = staged;
+                    }
+                    enriched_vault_status(&profile_dir, &guard)
+                };
+                aether_vault::zeroize_string(&mut req.new_password);
+                return mode_err(status, "Current master password is incorrect.");
+            }
+            Err(err) => {
+                let status = {
+                    let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                    if !guard.is_unlocked() {
+                        *guard = staged;
+                    }
+                    enriched_vault_status(&profile_dir, &guard)
+                };
+                aether_vault::zeroize_string(&mut req.new_password);
+                return mode_err(status, err);
+            }
+        }
+    } else {
+        aether_vault::zeroize_string(&mut req.current_password);
+        let unlocked_ok = if let Some(key) = existing_key {
+            matches!(staged.unlock_with_derived_key(&key), Ok(true))
+        } else if current_mode == crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS {
+            if let Some(salt) = staged.kdf_salt() {
+                match crate::vault_hello::unseal_device_key(&profile_dir, &salt) {
+                    Ok(key) => matches!(staged.unlock_with_derived_key(&key.0), Ok(true)),
+                    Err(_) => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !unlocked_ok {
+            aether_vault::zeroize_string(&mut req.new_password);
+            return mode_err(cur_status, "Please unlock your vault first.");
+        }
+    }
+
+    // Step 2: non-destructively re-key to target mode.
+    let mut recovery_key: Option<String> = None;
+    let switch_res: Result<(), String> = (|| -> Result<(), String> {
+        match req.target_mode.as_str() {
+            crate::vault_hello::PROTECTION_MODE_DEVICE_SEAMLESS => {
+                let (new_key, new_salt, new_kdf) =
+                    aether_vault::PasswordVault::generate_random_key_and_kdf();
+                let req_verify = req.require_verify_on_reveal.unwrap_or(false);
+                crate::vault_hello::seal_device_key(&profile_dir, &new_salt, &new_key, req_verify)?;
+                if let Err(err) = staged.rekey_to_new_key(new_key, new_kdf) {
+                    wipe_vault_device_key_state(&profile_dir);
+                    return Err(err);
+                }
+                wipe_vault_hello_state(&profile_dir);
+                staged.set_auto_lock_minutes(0);
+                Ok(())
+            }
+            crate::vault_hello::PROTECTION_MODE_DEVICE_HELLO => {
+                if verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+                    return Err("Windows Hello verification failed or is unavailable.".to_string());
+                }
+                let (new_key, new_salt, new_kdf) =
+                    aether_vault::PasswordVault::generate_random_key_and_kdf();
+                let hello_path = crate::vault_hello::hello_file_path(&profile_dir);
+                let prev_hello_bytes = std::fs::read(&hello_path).ok();
+                let rk = aether_vault::PasswordVault::format_recovery_key(&new_key);
+                crate::vault_hello::seal_hello_key_with_options(
+                    &profile_dir,
+                    &new_salt,
+                    &new_key,
+                    false,
+                    true,
+                )?;
+                if let Err(err) = staged.rekey_to_new_key(new_key, new_kdf) {
+                    if let Some(prev) = prev_hello_bytes {
+                        let _ = aether_core::storage::write_bytes_atomic(&hello_path, &prev);
+                    } else {
+                        wipe_vault_hello_state(&profile_dir);
+                    }
+                    return Err(err);
+                }
+                wipe_vault_device_key_state(&profile_dir);
+                recovery_key = Some(rk);
+                staged.set_auto_lock_minutes(configured_auto_lock);
+                Ok(())
+            }
+            crate::vault_hello::PROTECTION_MODE_MASTER_PASSWORD => {
+                let (new_key, new_kdf) =
+                    aether_vault::PasswordVault::derive_new_master_key(&req.new_password)?;
+                aether_vault::zeroize_string(&mut req.new_password);
+                let key_copy = crate::vault_hello::ZeroizedKey(*new_key);
+                staged.rekey_to_new_key(new_key, new_kdf)?;
+                let new_salt = staged.kdf_salt();
+                let mut sealed_hello = false;
+                if req.enable_hello
+                    && verify_os() == crate::vault_hello::HelloVerificationOutcome::Verified
+                {
+                    if let Some(salt) = new_salt.as_deref() {
+                        sealed_hello = crate::vault_hello::seal_hello_key_with_options(
+                            &profile_dir,
+                            salt,
+                            &key_copy.0,
+                            false,
+                            false,
+                        )
+                        .is_ok();
+                    }
+                }
+                drop(key_copy);
+                wipe_vault_device_key_state(&profile_dir);
+                if !sealed_hello {
+                    wipe_vault_hello_state(&profile_dir);
+                }
+                staged.set_auto_lock_minutes(configured_auto_lock);
+                Ok(())
+            }
+            _ => Err("Unsupported target protection mode.".to_string()),
+        }
+    })();
+    aether_vault::zeroize_string(&mut req.new_password);
+    if let Err(err) = switch_res {
+        return mode_err(cur_status, err);
+    }
+
+    let status = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = staged;
+        write_gen.fetch_add(1, Ordering::AcqRel);
+        pw_change_in_flight.store(false, Ordering::Release);
+        enriched_vault_status(&profile_dir, &guard)
+    };
+    ModeActionOutcome {
+        ok: true,
+        status,
+        recovery_key,
+        error: None,
+    }
+}
+
+pub(super) fn run_vault_unlock_device_worker(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: String,
+    recovery_key: Option<String>,
+) {
+    let (res, status) = unlock_device_off_lock(vault, kdf_lock, write_gen, recovery_key);
+    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+    match res {
+        Ok(ok) => {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!(ok),
+            });
+        }
+        Err(err) => {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: false,
+                payload: json!(err),
+            });
+        }
+    }
+}
+
+pub(crate) fn unlock_device_off_lock(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    kdf_lock: &std::sync::Arc<std::sync::Mutex<()>>,
+    write_gen: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    mut recovery_key: Option<String>,
+) -> (Result<bool, String>, aether_core::models::VaultStatus) {
+    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (vault_path, auto_lock_min, start_gen) = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.vault_file_path().to_path_buf(),
+            guard.auto_lock_minutes(),
+            write_gen.load(Ordering::Acquire),
+        )
+    };
+    let profile_dir = vault_profile_dir(&vault_path);
+    let mut staged = aether_vault::PasswordVault::new(vault_path);
+    staged.set_auto_lock_minutes(auto_lock_min);
+
+    if let Err(lockout_err) = staged.check_lockout_now() {
+        if let Some(ref mut rk) = recovery_key {
+            aether_vault::zeroize_string(rk);
+        }
+        let status = {
+            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+            enriched_vault_status(&profile_dir, &guard)
+        };
+        return (Err(lockout_err), status);
+    }
+
+    if !staged.status().initialized {
+        if let Some(ref mut rk) = recovery_key {
+            aether_vault::zeroize_string(rk);
+        }
+        let status = {
+            let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+            enriched_vault_status(&profile_dir, &guard)
+        };
+        return (Ok(false), status);
+    }
+
+    let is_seamless_path = recovery_key.is_none();
+    let res: Result<bool, String> = if let Some(ref mut rk) = recovery_key {
+        let parsed = aether_vault::PasswordVault::parse_recovery_key(rk);
+        aether_vault::zeroize_string(rk);
+        match parsed {
+            Ok(key) => staged.unlock_with_derived_key(&key),
+            Err(_) => {
+                staged.record_external_failed_attempt();
+                Ok(false)
+            }
+        }
+    } else if let Some(salt) = staged
+        .kdf_salt()
+        .filter(|s| crate::vault_hello::is_device_key_enrolled(&profile_dir, Some(s)))
+    {
+        match crate::vault_hello::unseal_device_key(&profile_dir, &salt) {
+            Ok(key) => staged.unlock_with_derived_key(&key.0),
+            Err(_) => {
+                staged.record_external_failed_attempt();
+                Ok(false)
+            }
+        }
+    } else {
+        Ok(false)
+    };
+
+    let status = {
+        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
+        if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
+            let effective_auto =
+                if is_seamless_path || is_vault_device_seamless(&profile_dir, &staged) {
+                    0
+                } else {
+                    guard.auto_lock_minutes()
+                };
+            staged.set_auto_lock_minutes(effective_auto);
+            *guard = staged;
+        }
+        enriched_vault_status(&profile_dir, &guard)
+    };
+    (res, status)
+}
+
+pub(super) fn run_vault_export_passwords_worker(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    ipc_id: String,
+    format: String,
+) {
+    let payload = export_passwords_with(vault, &format, || {
+        crate::vault_hello::request_os_verification(
+            crate::vault_hello::localized_hello_prompt_message(),
+        )
+    });
+    let _ = proxy.send_event(UserEvent::ResolveIpc {
+        id: ipc_id,
+        ok: true,
+        payload,
+    });
+}
+
+pub(crate) fn export_passwords_with(
+    vault: &std::sync::Arc<std::sync::Mutex<aether_vault::PasswordVault>>,
+    format: &str,
+    verify_os: impl FnOnce() -> crate::vault_hello::HelloVerificationOutcome,
+) -> serde_json::Value {
+    let (profile_dir, is_unlocked, need_verify) = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let pd = vault_profile_dir(guard.vault_file_path());
+        let need_v = cfg!(target_os = "windows")
+            && is_vault_device_seamless(&pd, &guard)
+            && crate::vault_hello::require_verify_on_reveal(&pd);
+        (pd, guard.is_unlocked(), need_v)
+    };
+    if !is_unlocked {
+        return json!({ "ok": false, "error": "Password vault is locked." });
+    }
+    if need_verify && verify_os() != crate::vault_hello::HelloVerificationOutcome::Verified {
+        return json!({ "ok": false, "error": "Identity verification required to export passwords." });
+    }
+    let _ = profile_dir;
+    let mut entries = {
+        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.is_unlocked() {
+            return json!({ "ok": false, "error": "Password vault is locked." });
+        }
+        guard
+            .list(None)
+            .into_iter()
+            .filter_map(|s| guard.get(&s.id))
+            .collect::<Vec<_>>()
+    };
+    let (mut content, count) = serialize_entries_export(&entries, format);
+    for e in &mut entries {
+        zeroize_vault_entry(e);
+    }
+    entries.clear();
+    let payload = json!({
+        "ok": true,
+        "content": content,
+        "count": count,
+    });
+    aether_vault::zeroize_string(&mut content);
+    payload
 }

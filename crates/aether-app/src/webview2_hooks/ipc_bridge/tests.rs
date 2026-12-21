@@ -120,7 +120,10 @@ fn selection_bridge_parser_validates_utf8_multibyte_request_id_and_langs() {
     }
 
     // Strict requestId validation & BCP-47 rejection.
-    assert_eq!(validate_selection_request_id("sel-01_AZ").as_deref(), Some("sel-01_AZ"));
+    assert_eq!(
+        validate_selection_request_id("sel-01_AZ").as_deref(),
+        Some("sel-01_AZ")
+    );
     assert!(validate_selection_request_id("").is_none());
     assert!(validate_selection_request_id("../evil").is_none());
     assert!(validate_selection_request_id("has space").is_none());

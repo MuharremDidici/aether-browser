@@ -423,6 +423,12 @@ pub struct VaultEntry {
     pub totp_secret: Option<String>,
     #[serde(default)]
     pub password_updated_at: u64,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 impl Drop for VaultEntry {
@@ -437,6 +443,13 @@ impl Drop for VaultEntry {
         }
         if let Some(ref mut totp) = self.totp_secret {
             zeroize_string_in_place(totp);
+        }
+        for tag in &mut self.tags {
+            zeroize_string_in_place(tag);
+        }
+        self.tags.clear();
+        if let Some(ref mut cat) = self.category {
+            zeroize_string_in_place(cat);
         }
     }
 }
@@ -458,6 +471,12 @@ pub struct VaultEntrySummary {
     pub has_totp: bool,
     #[serde(default)]
     pub password_updated_at: u64,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 impl From<&VaultEntry> for VaultEntrySummary {
@@ -477,6 +496,9 @@ impl From<&VaultEntry> for VaultEntrySummary {
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false),
             password_updated_at: e.password_updated_at,
+            favorite: e.favorite,
+            tags: e.tags.clone(),
+            category: e.category.clone(),
         }
     }
 }
@@ -680,6 +702,20 @@ pub struct VaultStatus {
     pub hello_available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_master_password: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_verify_on_reveal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addresses_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkeys_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

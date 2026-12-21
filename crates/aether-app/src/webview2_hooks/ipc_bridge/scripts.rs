@@ -12,7 +12,10 @@ fn post_tab_bridge_json<W: AsWebViewRef + ?Sized>(
         return false;
     };
     if let Some(obj) = payload.as_object_mut() {
-        obj.insert("__aetherToken".to_string(), serde_json::Value::String(token));
+        obj.insert(
+            "__aetherToken".to_string(),
+            serde_json::Value::String(token),
+        );
     }
     post_chrome_json(webview, &payload.to_string())
 }
@@ -261,6 +264,113 @@ fn fill_credentials_in_tab_impl<W: AsWebViewRef + ?Sized>(
   let changed = false;
   if (targetUser && USERNAME) changed = setNativeValue(targetUser, USERNAME) || changed;
   if (targetPass && PASSWORD) changed = setNativeValue(targetPass, PASSWORD) || changed;
+  return changed;
+}})()"#
+    );
+    let _ = webview.wv_eval(&script);
+}
+
+/// Injects a freshly generated password into the active/new-password input(s) (and confirm-password
+/// input if present in the same form) using React-compatible native value setter + `_valueTracker`
+/// reset + `input`/`change` events.
+pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(webview: &W, password: &str) {
+    let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into());
+    let script = format!(
+        r#"(() => {{
+  if (window !== window.top) return false;
+  const PASSWORD = {pass_json};
+  if (!PASSWORD) return false;
+  const isVisible = (el) => {{
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
+  const collectInputs = (root) => {{
+    const res = [];
+    const walk = (node) => {{
+      if (!node || !node.querySelectorAll) return;
+      const direct = node.querySelectorAll('input');
+      for (let i = 0; i < direct.length; i++) res.push(direct[i]);
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {{
+        if (all[i].shadowRoot) walk(all[i].shadowRoot);
+      }}
+    }};
+    walk(root || document);
+    return res;
+  }};
+  const setNativeValue = (el, val) => {{
+    if (!el || val == null) return false;
+    const strVal = String(val);
+    const prevVal = el.value;
+    const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (desc && typeof desc.set === 'function') {{
+      desc.set.call(el, strVal);
+    }} else {{
+      el.value = strVal;
+    }}
+    try {{
+      if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {{
+        el._valueTracker.setValue(prevVal === strVal ? '' : prevVal);
+      }}
+    }} catch (_) {{}}
+    try {{ el.__aetherAutofilledAt = Date.now(); }} catch (_) {{}}
+    try {{
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: strVal, inputType: 'insertText' }}));
+    }} catch (_) {{
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }}
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return true;
+  }};
+  const isConfirmLike = (el) => {{
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac === 'new-password') return true;
+    const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
+    return /(confirm|repeat|verify|retype|again|password2|pw2|pass2|tekrar|dogrula)/i.test(hint);
+  }};
+  const isCurrentPass = (el) => {{
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    return ac === 'current-password';
+  }};
+
+  const allPass = collectInputs(document).filter((el) => (el.type || '').toLowerCase() === 'password' && isVisible(el));
+  if (allPass.length === 0) return false;
+  const activeEl = document.activeElement;
+  const activeIsPass = activeEl && activeEl.tagName === 'INPUT' && (activeEl.type || '').toLowerCase() === 'password' && isVisible(activeEl);
+  const targets = new Set();
+
+  if (activeIsPass) {{
+    targets.add(activeEl);
+    const scope = activeEl.form ? collectInputs(activeEl.form).filter((el) => (el.type || '').toLowerCase() === 'password' && isVisible(el)) : allPass;
+    for (const el of scope) {{
+      if (el === activeEl || isCurrentPass(el)) continue;
+      if (isConfirmLike(el)) targets.add(el);
+    }}
+    if (targets.size === 1 && scope.length === 2 && !scope.some(isCurrentPass)) {{
+      for (const el of scope) targets.add(el);
+    }}
+  }} else {{
+    const newPass = allPass.filter((el) => (el.getAttribute('autocomplete') || '').toLowerCase() === 'new-password');
+    if (newPass.length > 0) {{
+      for (const el of newPass) targets.add(el);
+    }} else {{
+      const nonCurrent = allPass.filter((el) => !isCurrentPass(el));
+      const pool = nonCurrent.length > 0 ? nonCurrent : allPass;
+      if (pool.length <= 2) {{
+        for (const el of pool) targets.add(el);
+      }} else {{
+        targets.add(pool[0]);
+      }}
+    }}
+  }}
+
+  let changed = false;
+  for (const el of targets) {{
+    changed = setNativeValue(el, PASSWORD) || changed;
+  }}
   return changed;
 }})()"#
     );

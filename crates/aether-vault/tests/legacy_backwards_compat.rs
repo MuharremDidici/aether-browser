@@ -216,6 +216,9 @@ fn sample_entries() -> Vec<VaultEntry> {
             last_used_at: Some(1_796_900_000_000),
             totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
             password_updated_at: 1_796_000_000_000,
+            favorite: false,
+            tags: Vec::new(),
+            category: None,
         },
         VaultEntry {
             id: "entry-mail".into(),
@@ -229,6 +232,9 @@ fn sample_entries() -> Vec<VaultEntry> {
             last_used_at: None,
             totp_secret: None,
             password_updated_at: 1_796_100_000_000,
+            favorite: false,
+            tags: Vec::new(),
+            category: None,
         },
         VaultEntry {
             id: "entry-bank".into(),
@@ -242,6 +248,9 @@ fn sample_entries() -> Vec<VaultEntry> {
             last_used_at: None,
             totp_secret: Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into()),
             password_updated_at: 1_796_200_000_000,
+            favorite: false,
+            tags: Vec::new(),
+            category: None,
         },
     ]
 }
@@ -617,6 +626,9 @@ fn legacy_v1_vault_creates_v2bak_and_migrates_cleanly() {
         last_used_at: None,
         totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
         password_updated_at: 1000,
+        favorite: false,
+        tags: Vec::new(),
+        category: None,
     };
     let e_iv = [0x13u8; 12];
     let e_ct = cipher

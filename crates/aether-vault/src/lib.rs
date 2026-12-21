@@ -41,6 +41,7 @@ pub use aether_core::models::{
 use aether_core::net::PUBLIC_SUFFIXES;
 use aether_core::net::{host_matches_suffix, registrable_domain};
 
+pub use crypto::KdfMeta;
 use crypto::{
     build_persisted_vault_v4, persist_vault_atomic, zeroize_addresses_map, zeroize_cards_map,
     zeroize_entries_map, PersistedVaultFile, VaultSnapshotRef, KEY_LEN, VAULT_VERSION,
@@ -251,6 +252,38 @@ impl PasswordVault {
                 .map(|p| p.entries.len())
                 .unwrap_or(0)
         };
+        let cards_count = if unlocked {
+            session.cards.len()
+        } else {
+            self.persisted.as_ref().map(|p| p.cards.len()).unwrap_or(0)
+        };
+        let addresses_count = if unlocked {
+            session.addresses.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.addresses.len())
+                .unwrap_or(0)
+        };
+        let passkeys_count = if unlocked {
+            session.passkeys.len()
+        } else {
+            self.persisted
+                .as_ref()
+                .map(|p| p.passkeys.len())
+                .unwrap_or(0)
+        };
+        let notes_count = if unlocked {
+            Some(
+                session
+                    .entries
+                    .values()
+                    .filter(|e| e.category.as_deref() == Some("note"))
+                    .count(),
+            )
+        } else {
+            None
+        };
 
         VaultStatus {
             initialized: self.initialized,
@@ -262,6 +295,13 @@ impl PasswordVault {
             locked_until: self.locked_until_ms,
             hello_available: None,
             hello_enabled: None,
+            protection_mode: None,
+            has_master_password: None,
+            require_verify_on_reveal: None,
+            cards_count: Some(cards_count),
+            addresses_count: Some(addresses_count),
+            passkeys_count: Some(passkeys_count),
+            notes_count,
         }
     }
 

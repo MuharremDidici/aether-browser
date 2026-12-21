@@ -36,5 +36,8 @@ pub(crate) fn sample_entry(
         last_used_at: None,
         totp_secret: None,
         password_updated_at: 0,
+        favorite: false,
+        tags: Vec::new(),
+        category: None,
     }
 }

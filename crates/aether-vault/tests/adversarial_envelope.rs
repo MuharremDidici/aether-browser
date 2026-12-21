@@ -132,6 +132,9 @@ fn build_fast_v2_vault_json(password: &str) -> String {
         last_used_at: None,
         totp_secret: None,
         password_updated_at: 1_700_000_000_000,
+        favorite: false,
+        tags: Vec::new(),
+        category: None,
     };
     let entry2 = VaultEntry {
         id: "entry-beta".to_string(),
@@ -145,6 +148,9 @@ fn build_fast_v2_vault_json(password: &str) -> String {
         last_used_at: None,
         totp_secret: None,
         password_updated_at: 1_700_000_000_000,
+        favorite: false,
+        tags: Vec::new(),
+        category: None,
     };
 
     let mut entries = Vec::new();

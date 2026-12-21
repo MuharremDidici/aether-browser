@@ -1,8 +1,9 @@
 use super::super::{arg_str, BrowserEngine, PendingPasswordPrompt};
 use super::helpers::{
     classify_password_prompt, enriched_vault_status, extract_origin_strict, fill_address_in_tab,
-    fill_card_in_tab, should_auto_show_autofill_picker, validate_inline_autofill_request_context,
-    wipe_vault_hello_state, zeroize_existing_pairs, zeroize_pending_prompt, zeroize_vault_entry,
+    fill_card_in_tab, is_vault_device_seamless, should_auto_show_autofill_picker,
+    validate_inline_autofill_request_context, vault_protection_mode, wipe_vault_hello_state,
+    zeroize_existing_pairs, zeroize_pending_prompt, zeroize_vault_entry,
 };
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, VaultEntry};
@@ -23,15 +24,25 @@ impl BrowserEngine {
             .as_ref()
             .and_then(|tab| extract_origin_strict(&tab.url));
 
-        let (auto_locked, status, entries) = {
+        let profile_dir = self.runtime.data_dir.clone();
+        let (auto_locked, status, protection_mode, entries) = {
             let mut vault = self.try_vault_lock()?;
-            let locked_now = vault.check_auto_lock(now_millis());
+            let seamless = is_vault_device_seamless(&profile_dir, &vault);
+            if seamless && vault.auto_lock_minutes() != 0 {
+                vault.set_auto_lock_minutes(0);
+            }
+            let locked_now = if seamless {
+                false
+            } else {
+                vault.check_auto_lock(now_millis())
+            };
             let st = vault.status();
+            let mode = vault_protection_mode(&profile_dir, &vault);
             let list = match (st.unlocked, target_tab.as_ref(), origin.as_ref()) {
                 (true, Some(tab), Some(orig)) if !tab.is_private => vault.list(Some(orig)),
                 _ => Vec::new(),
             };
-            (locked_now, st, list)
+            (locked_now, st, mode, list)
         };
         if auto_locked {
             if let Some(p) = self.vault_ui.pending_password_prompt.take() {
@@ -52,6 +63,7 @@ impl BrowserEngine {
                 "entries": [],
                 "autoFilled": false,
                 "showPicker": false,
+                "protectionMode": protection_mode,
             }));
         };
 
@@ -66,6 +78,7 @@ impl BrowserEngine {
             "entries": entries,
             "autoFilled": false,
             "showPicker": false,
+            "protectionMode": protection_mode,
         }))
     }
 
@@ -99,7 +112,15 @@ impl BrowserEngine {
     pub fn check_vault_auto_lock(&mut self) -> bool {
         let profile_dir = self.runtime.data_dir.clone();
         let Some((locked_now, status)) = self.try_vault_lock().map(|mut vault| {
-            let locked = vault.check_auto_lock_monotonic();
+            let seamless = is_vault_device_seamless(&profile_dir, &vault);
+            if seamless && vault.auto_lock_minutes() != 0 {
+                vault.set_auto_lock_minutes(0);
+            }
+            let locked = if seamless {
+                false
+            } else {
+                vault.check_auto_lock_monotonic()
+            };
             if locked && crate::vault_hello::should_clear_on_lock(&profile_dir) {
                 wipe_vault_hello_state(&profile_dir);
             }
@@ -138,16 +159,28 @@ impl BrowserEngine {
             return;
         }
         self.vault_ui.password_form_tabs.insert(tab_id.clone());
-        let Some((auto_locked, status, entries)) = self.try_vault_lock().map(|mut vault| {
-            let locked_now = vault.check_auto_lock_monotonic();
-            let st = vault.status();
-            let list = if st.unlocked && !tab.is_private {
-                vault.list(Some(&origin))
-            } else {
-                Vec::new()
-            };
-            (locked_now, st, list)
-        }) else {
+        let profile_dir = self.runtime.data_dir.clone();
+        let Some((auto_locked, status, protection_mode, entries)) =
+            self.try_vault_lock().map(|mut vault| {
+                let seamless = is_vault_device_seamless(&profile_dir, &vault);
+                if seamless && vault.auto_lock_minutes() != 0 {
+                    vault.set_auto_lock_minutes(0);
+                }
+                let locked_now = if seamless {
+                    false
+                } else {
+                    vault.check_auto_lock_monotonic()
+                };
+                let st = vault.status();
+                let mode = vault_protection_mode(&profile_dir, &vault);
+                let list = if st.unlocked && !tab.is_private {
+                    vault.list(Some(&origin))
+                } else {
+                    Vec::new()
+                };
+                (locked_now, st, mode, list)
+            })
+        else {
             return;
         };
         if auto_locked {
@@ -178,6 +211,7 @@ impl BrowserEngine {
                     "entries": entries,
                     "autoFilled": false,
                     "showPicker": show_picker,
+                    "protectionMode": protection_mode,
                 }),
             );
         }
@@ -211,10 +245,20 @@ impl BrowserEngine {
             return;
         }
 
-        let (auto_locked, status, mut existing) = {
+        let profile_dir = self.runtime.data_dir.clone();
+        let (auto_locked, status, protection_mode, mut existing) = {
             let mut vault = self.vault_lock();
-            let locked_now = vault.check_auto_lock_monotonic();
+            let seamless = is_vault_device_seamless(&profile_dir, &vault);
+            if seamless && vault.auto_lock_minutes() != 0 {
+                vault.set_auto_lock_minutes(0);
+            }
+            let locked_now = if seamless {
+                false
+            } else {
+                vault.check_auto_lock_monotonic()
+            };
             let st = vault.status();
+            let mode = vault_protection_mode(&profile_dir, &vault);
             let pairs: Vec<(String, String, String)> = if st.unlocked {
                 vault
                     .list(Some(&origin))
@@ -232,7 +276,7 @@ impl BrowserEngine {
             } else {
                 Vec::new()
             };
-            (locked_now, st, pairs)
+            (locked_now, st, mode, pairs)
         };
         if auto_locked {
             if let Some(p) = self.vault_ui.pending_password_prompt.take() {
@@ -290,6 +334,7 @@ impl BrowserEngine {
                 "existingId": existing_id,
                 "vaultInitialized": status.initialized,
                 "vaultUnlocked": status.unlocked,
+                "protectionMode": protection_mode,
             }),
         );
     }
@@ -373,6 +418,9 @@ impl BrowserEngine {
                     last_used_at: ex.last_used_at,
                     totp_secret: ex.totp_secret.take(),
                     password_updated_at: now,
+                    favorite: ex.favorite,
+                    tags: std::mem::take(&mut ex.tags),
+                    category: ex.category.take(),
                 };
                 zeroize_vault_entry(&mut ex);
                 out
@@ -389,6 +437,9 @@ impl BrowserEngine {
                 last_used_at: None,
                 totp_secret: None,
                 password_updated_at: now,
+                favorite: false,
+                tags: Vec::new(),
+                category: Some("login".to_string()),
             },
         };
         zeroize_pending_prompt(prompt);
@@ -493,8 +544,10 @@ impl BrowserEngine {
                     None => pr,
                 },
             );
+        let profile_dir = self.runtime.data_dir.clone();
         let mut vault = self.vault_lock();
         let initialized = vault.status().initialized;
+        let protection_mode = vault_protection_mode(&profile_dir, &vault);
         let mut payload = if !vault.is_unlocked() {
             json!({
                 "tabId": tab_id,
@@ -502,6 +555,7 @@ impl BrowserEngine {
                 "kind": kind,
                 "locked": true,
                 "initialized": initialized,
+                "protectionMode": protection_mode,
                 "entries": [],
                 "cards": [],
                 "addresses": [],
@@ -517,6 +571,7 @@ impl BrowserEngine {
                         "kind": kind,
                         "locked": false,
                         "initialized": initialized,
+                        "protectionMode": protection_mode,
                         "entries": entries,
                     })
                 }
@@ -528,6 +583,7 @@ impl BrowserEngine {
                         "kind": kind,
                         "locked": false,
                         "initialized": initialized,
+                        "protectionMode": protection_mode,
                         "cards": cards,
                     })
                 }
@@ -539,6 +595,7 @@ impl BrowserEngine {
                         "kind": kind,
                         "locked": false,
                         "initialized": initialized,
+                        "protectionMode": protection_mode,
                         "addresses": addresses,
                     })
                 }

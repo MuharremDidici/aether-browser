@@ -70,6 +70,13 @@ fn security_audit_payload_reports_honest_runtime_flags() {
         locked_until: None,
         hello_available: Some(true),
         hello_enabled: Some(false),
+        protection_mode: None,
+        has_master_password: None,
+        require_verify_on_reveal: None,
+        cards_count: None,
+        addresses_count: None,
+        passkeys_count: None,
+        notes_count: None,
     };
 
     let payload = build_security_audit_payload_with(&cfg, vault_status, &dir, true, false);

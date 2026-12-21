@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type {
@@ -16,12 +16,20 @@ import {
 import { useVaultEntries, type VaultEntriesController } from './useVaultEntries';
 import { useVaultHealth, type VaultHealthController } from './useVaultHealth';
 import { useVaultSecrets, type VaultSecretsController } from './useVaultSecrets';
-import type { EntryFormDraft, ShowToastFn, TranslateFn, VaultView } from './vaultTypes';
+import type {
+  EntryFormDraft,
+  EntryQuickFilter,
+  EntrySortOption,
+  ShowToastFn,
+  TranslateFn,
+  VaultView,
+} from './vaultTypes';
 import { EMPTY_ENTRY_FORM } from './vaultTypes';
 
 export interface UseVaultStateParams {
   api: AetherAPI;
   compact: boolean;
+  view: VaultView;
   mountedRef: React.RefObject<boolean>;
   showToast: ShowToastFn;
   t: TranslateFn;
@@ -53,24 +61,38 @@ export interface VaultStateController {
   entries: VaultEntrySummary[];
   lockoutSecs: number;
   confirmDeleteId: string | null;
+  setConfirmDeleteId: React.Dispatch<React.SetStateAction<string | null>>;
   search: string;
   setSearch: React.Dispatch<React.SetStateAction<string>>;
+  quickFilter: EntryQuickFilter;
+  setQuickFilter: React.Dispatch<React.SetStateAction<EntryQuickFilter>>;
+  sortBy: EntrySortOption;
+  setSortBy: React.Dispatch<React.SetStateAction<EntrySortOption>>;
+  selectedTag: string | null;
+  setSelectedTag: React.Dispatch<React.SetStateAction<string | null>>;
   clearSearch: () => void;
   changeMasterOpen: boolean;
   setChangeMasterOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  importExportOpen: boolean;
+  setImportExportOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  healthSeverityMap: Record<string, 'none' | 'warning' | 'critical'>;
+  healthIssuesMap: Record<string, Array<'weak' | 'short' | 'reused' | 'old'>>;
   autofill: VaultAutofillItemsController;
   secrets: VaultSecretsController;
   healthState: VaultHealthController;
   auth: VaultAuthController;
   entriesCtrl: VaultEntriesController;
   openNewForm: () => void;
+  openNewNoteForm: () => void;
   loadVault: () => Promise<void>;
+  handleModeSwitched: (nextStatus: VaultStatus | undefined, recoveryKey?: string) => Promise<void>;
   applyVaultStatusEvent: (nextStatus: VaultStatus) => void;
 }
 
 export function useVaultState({
   api,
   compact,
+  view,
   mountedRef,
   showToast,
   t,
@@ -96,9 +118,13 @@ export function useVaultState({
   const [entries, setEntries] = useState<VaultEntrySummary[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [quickFilter, setQuickFilter] = useState<EntryQuickFilter>('all');
+  const [sortBy, setSortBy] = useState<EntrySortOption>('lastUsed');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [lockoutSecs, setLockoutSecs] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [changeMasterOpen, setChangeMasterOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
 
   const selectedEntryIdRef = useRef<string | null>(selectedEntryId);
   selectedEntryIdRef.current = selectedEntryId;
@@ -111,15 +137,26 @@ export function useVaultState({
   const authTransitioningRef = useRef(false);
   const loadVaultPromiseRef = useRef<Promise<void> | null>(null);
 
-  const clearSearch = useCallback(() => setSearch(''), []);
+  const clearSearch = useCallback(() => {
+    setSearch('');
+    setQuickFilter('all');
+    setSelectedTag(null);
+  }, []);
   const openEntriesView = useCallback(() => setView('entries'), [setView]);
+  const openNotesView = useCallback(() => setView('notes'), [setView]);
   const openCardsView = useCallback(() => setView('cards'), [setView]);
   const openAddressesView = useCallback(() => setView('addresses'), [setView]);
   const openNewForm = useCallback(() => {
     setActionError('');
-    setForm(EMPTY_ENTRY_FORM);
+    setForm({ ...EMPTY_ENTRY_FORM, category: 'login' });
     setShowForm(true);
     setView('entries');
+  }, [setForm, setShowForm, setView]);
+  const openNewNoteForm = useCallback(() => {
+    setActionError('');
+    setForm({ ...EMPTY_ENTRY_FORM, category: 'note' });
+    setShowForm(true);
+    setView('notes');
   }, [setForm, setShowForm, setView]);
 
   const applyGeneratedPassword = useCallback(
@@ -151,6 +188,31 @@ export function useVaultState({
 
   const healthState = useVaultHealth({ api, mountedRef, setActionError, tRef });
 
+  const { healthSeverityMap, healthIssuesMap, issueEntryIds } = useMemo(() => {
+    const severityMap: Record<string, 'none' | 'warning' | 'critical'> = {};
+    const issuesMap: Record<string, Array<'weak' | 'short' | 'reused' | 'old'>> = {};
+    const ids = new Set<string>();
+    const report = healthState.health;
+    if (!report) {
+      return { healthSeverityMap: severityMap, healthIssuesMap: issuesMap, issueEntryIds: ids };
+    }
+    const pushIssue = (id: string, kind: 'weak' | 'short' | 'reused' | 'old') => {
+      ids.add(id);
+      if (!issuesMap[id]) issuesMap[id] = [];
+      if (!issuesMap[id]!.includes(kind)) issuesMap[id]!.push(kind);
+      if (kind === 'weak') {
+        severityMap[id] = 'critical';
+      } else if (severityMap[id] !== 'critical') {
+        severityMap[id] = 'warning';
+      }
+    };
+    for (const id of report.weakIds ?? []) pushIssue(id, 'weak');
+    for (const id of report.shortIds ?? []) pushIssue(id, 'short');
+    for (const id of report.reusedIds ?? []) pushIssue(id, 'reused');
+    for (const id of report.oldIds ?? []) pushIssue(id, 'old');
+    return { healthSeverityMap: severityMap, healthIssuesMap: issuesMap, issueEntryIds: ids };
+  }, [healthState.health]);
+
   const wipeUnlockedState = useCallback(() => {
     void flushClipboardAutoClear();
     setEntries([]);
@@ -158,6 +220,7 @@ export function useVaultState({
     clearTotpState();
     setConfirmDeleteId(null);
     setChangeMasterOpen(false);
+    setImportExportOpen(false);
     autofill.resetAutofillItems();
     secrets.resetSecretsState();
     healthState.resetHealthState();
@@ -289,11 +352,29 @@ export function useVaultState({
     t,
   });
 
+  const handleModeSwitched = useCallback(
+    async (nextStatus: VaultStatus | undefined, recoveryKey?: string) => {
+      if (recoveryKey) {
+        auth.setPendingRecoveryKey(recoveryKey);
+      }
+      if (nextStatus) {
+        setStatus(nextStatus);
+      }
+      await loadVault();
+    },
+    [auth, loadVault]
+  );
+
   const entriesCtrl = useVaultEntries({
     api,
     compact,
+    view,
     entries,
     search,
+    quickFilter,
+    sortBy,
+    selectedTag,
+    issueEntryIds,
     selectedEntryId,
     setSelectedEntryId,
     showForm,
@@ -305,6 +386,7 @@ export function useVaultState({
     setConfirmDeleteId,
     closeForm,
     onOpenEntriesView: openEntriesView,
+    onOpenNotesView: openNotesView,
     loadVault,
     invalidateBreachReport: healthState.invalidateBreachReport,
     clearRevealedEntry: secrets.clearRevealedEntry,
@@ -337,18 +419,31 @@ export function useVaultState({
     entries,
     lockoutSecs,
     confirmDeleteId,
+    setConfirmDeleteId,
     search,
     setSearch,
+    quickFilter,
+    setQuickFilter,
+    sortBy,
+    setSortBy,
+    selectedTag,
+    setSelectedTag,
     clearSearch,
     changeMasterOpen,
     setChangeMasterOpen,
+    importExportOpen,
+    setImportExportOpen,
+    healthSeverityMap,
+    healthIssuesMap,
     autofill,
     secrets,
     healthState,
     auth,
     entriesCtrl,
     openNewForm,
+    openNewNoteForm,
     loadVault,
+    handleModeSwitched,
     applyVaultStatusEvent,
   };
 }

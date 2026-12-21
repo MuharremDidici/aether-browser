@@ -1,9 +1,22 @@
-import type { VaultAddress } from '@shared/security-types';
+import type { VaultAddress, VaultEntryCategory } from '@shared/security-types';
 import type { ToastTone } from '../../../store/types';
 
-export type VaultView = 'entries' | 'cards' | 'addresses' | 'health';
+export type VaultView =
+  | 'all'
+  | 'entries'
+  | 'favorites'
+  | 'notes'
+  | 'cards'
+  | 'addresses'
+  | 'passkeys'
+  | 'health'
+  | 'security';
 
-export type DetailCopyField = 'user' | 'pass' | 'totp';
+export type EntryQuickFilter = 'all' | 'favorites' | '2fa' | 'issues';
+
+export type EntrySortOption = 'lastUsed' | 'updated' | 'alpha';
+
+export type DetailCopyField = 'user' | 'pass' | 'totp' | 'notes';
 
 export type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -20,6 +33,9 @@ export interface EntryFormDraft {
   showFormPassword: boolean;
   notes: string;
   totpSecret: string;
+  category: VaultEntryCategory;
+  favorite: boolean;
+  tags: string[];
 }
 
 export const EMPTY_ENTRY_FORM: EntryFormDraft = {
@@ -31,6 +47,9 @@ export const EMPTY_ENTRY_FORM: EntryFormDraft = {
   showFormPassword: false,
   notes: '',
   totpSecret: '',
+  category: 'login',
+  favorite: false,
+  tags: [],
 };
 
 export function formatCardNumberDisplay(num: string): string {

@@ -100,7 +100,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
               className="flex-1 h-8 px-3 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <Wand2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{t('vault.inlineGeneratePassword')}</span>
+              <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
             </button>
           ) : (
             <button
@@ -196,7 +196,7 @@ export const InlinePickerList: React.FC<InlinePickerListProps> = ({
             className="inline-flex items-center gap-1.5 text-[11px] font-medium text-accent hover:underline rounded-r-sm px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <Wand2 className="w-3 h-3" aria-hidden="true" />
-            <span>{t('vault.inlineGeneratePassword')}</span>
+            <span>{t('vault.inlineGenerateAndFill')}</span>
           </button>
         </div>
       )}

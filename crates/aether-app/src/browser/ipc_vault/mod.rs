@@ -18,7 +18,7 @@ use serde_json::Value;
 pub(crate) use hello_workers::rotate_master_password_off_lock;
 #[cfg(test)]
 pub use helpers::{classify_password_prompt, should_auto_show_autofill_picker};
-pub use helpers::{extract_origin_strict, wipe_vault_hello_state};
+pub use helpers::{extract_origin_strict, wipe_vault_device_key_state, wipe_vault_hello_state};
 #[cfg(test)]
 pub(crate) use hibp::{parse_hibp_range_suffixes, run_hibp_breach_check_with_fetcher};
 
@@ -29,7 +29,10 @@ impl BrowserEngine {
     ) -> Option<IpcReply> {
         match msg.channel.as_str() {
             "vault:setup" => Some(self.handle_vault_setup_deferred(msg)),
+            "vault:setup-mode" => Some(self.handle_vault_setup_mode_deferred(msg)),
+            "vault:switch-mode" => Some(self.handle_vault_switch_mode_deferred(msg)),
             "vault:unlock" => Some(self.handle_vault_unlock_deferred(msg)),
+            "vault:unlock-device" => Some(self.handle_vault_unlock_device_deferred(msg)),
             "vault:change-master-password" => Some(self.handle_vault_change_password_deferred(msg)),
             "vault:hello-status" => Some(self.handle_vault_hello_status_deferred(msg)),
             "vault:hello-enable" => Some(self.handle_vault_hello_enable_deferred(msg)),
@@ -37,6 +40,7 @@ impl BrowserEngine {
                 Some(self.handle_vault_unlock_hello_deferred(msg))
             }
             "vault:check-breaches" => Some(self.handle_vault_check_breaches_deferred(msg)),
+            "vault:export-passwords" => Some(self.handle_vault_export_passwords_deferred(msg)),
             _ => None,
         }
     }

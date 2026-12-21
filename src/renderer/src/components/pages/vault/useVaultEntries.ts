@@ -3,14 +3,26 @@ import type React from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { VaultEntrySummary } from '@shared/security-types';
 import { useVirtualList, type UseVirtualListResult } from '../../../hooks/useVirtualList';
-import { normalizeVaultOrigin } from '../../vault/vaultUtils';
-import type { EntryFormDraft, ShowToastFn, TranslateFn } from './vaultTypes';
+import { normalizeTimestampMs, normalizeVaultOrigin } from '../../vault/vaultUtils';
+import type {
+  EntryFormDraft,
+  EntryQuickFilter,
+  EntrySortOption,
+  ShowToastFn,
+  TranslateFn,
+  VaultView,
+} from './vaultTypes';
 
 export interface UseVaultEntriesParams {
   api: AetherAPI;
   compact: boolean;
+  view: VaultView;
   entries: VaultEntrySummary[];
   search: string;
+  quickFilter: EntryQuickFilter;
+  sortBy: EntrySortOption;
+  selectedTag: string | null;
+  issueEntryIds: ReadonlySet<string>;
   selectedEntryId: string | null;
   setSelectedEntryId: React.Dispatch<React.SetStateAction<string | null>>;
   showForm: boolean;
@@ -22,6 +34,7 @@ export interface UseVaultEntriesParams {
   setConfirmDeleteId: React.Dispatch<React.SetStateAction<string | null>>;
   closeForm: () => void;
   onOpenEntriesView: () => void;
+  onOpenNotesView: () => void;
   loadVault: () => Promise<void>;
   invalidateBreachReport: () => void;
   clearRevealedEntry: (id: string) => void;
@@ -33,6 +46,9 @@ export interface UseVaultEntriesParams {
 }
 
 export interface VaultEntriesController {
+  loginEntries?: VaultEntrySummary[];
+  noteEntries?: VaultEntrySummary[];
+  availableTags?: string[];
   filtered: VaultEntrySummary[];
   selectedEntry: VaultEntrySummary | null;
   useMasterDetail: boolean;
@@ -40,6 +56,9 @@ export interface VaultEntriesController {
   masterVirtual: UseVirtualListResult<VaultEntrySummary>;
   activeTotpTargets: VaultEntrySummary[];
   openEditForm: (entryId: string) => Promise<void>;
+  handleDuplicateEntry?: (entryId: string) => Promise<void>;
+  handleToggleFavorite?: (entry: VaultEntrySummary) => Promise<void>;
+  handleRotatePassword?: (entryId: string) => Promise<void>;
   handleSaveEntry: (e: React.FormEvent) => Promise<void>;
   handleDeleteEntry: (id: string) => Promise<void>;
   handleSelectCard: (id: string) => void;
@@ -55,8 +74,13 @@ export interface VaultEntriesController {
 export function useVaultEntries({
   api,
   compact,
+  view,
   entries,
   search,
+  quickFilter,
+  sortBy,
+  selectedTag,
+  issueEntryIds,
   selectedEntryId,
   setSelectedEntryId,
   showForm,
@@ -68,6 +92,7 @@ export function useVaultEntries({
   setConfirmDeleteId,
   closeForm,
   onOpenEntriesView,
+  onOpenNotesView,
   loadVault,
   invalidateBreachReport,
   clearRevealedEntry,
@@ -77,12 +102,35 @@ export function useVaultEntries({
   showToastRef,
   tRef,
 }: UseVaultEntriesParams): VaultEntriesController {
+  const loginEntries = useMemo(
+    () => entries.filter((e) => e.category !== 'note'),
+    [entries]
+  );
+
+  const noteEntries = useMemo(
+    () => entries.filter((e) => e.category === 'note'),
+    [entries]
+  );
+
+  const availableTags = useMemo(() => {
+    const tagSet = new Set<string>();
+    const source = view === 'all' || view === 'favorites' ? entries : loginEntries;
+    for (const item of source) {
+      for (const tg of item.tags ?? []) {
+        const clean = tg.trim();
+        if (clean) tagSet.add(clean);
+      }
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+  }, [entries, loginEntries, view]);
+
   const openEditForm = useCallback(
     async (entryId: string) => {
       setActionError('');
       try {
         const full = await api.vault.get(entryId);
         if (!full) return;
+        const cat = full.category === 'note' ? 'note' : 'login';
         setSelectedEntryId(full.id);
         setForm({
           editId: full.id,
@@ -93,6 +141,105 @@ export function useVaultEntries({
           showFormPassword: false,
           notes: full.notes ?? '',
           totpSecret: full.totpSecret ?? '',
+          category: cat,
+          favorite: Boolean(full.favorite),
+          tags: full.tags ?? [],
+        });
+        setShowForm(true);
+        if (cat === 'note') {
+          onOpenNotesView();
+        } else {
+          onOpenEntriesView();
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('vault.editEntry'));
+      }
+    },
+    [api, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setSelectedEntryId, setShowForm, tRef]
+  );
+
+  const handleDuplicateEntry = useCallback(
+    async (entryId: string) => {
+      setActionError('');
+      try {
+        const full = await api.vault.get(entryId);
+        if (!full) return;
+        const cat = full.category === 'note' ? 'note' : 'login';
+        setForm({
+          editId: undefined,
+          title: `${full.title} (Copy)`,
+          origin: full.origin,
+          username: full.username,
+          password: full.password,
+          showFormPassword: false,
+          notes: full.notes ?? '',
+          totpSecret: full.totpSecret ?? '',
+          category: cat,
+          favorite: Boolean(full.favorite),
+          tags: full.tags ?? [],
+        });
+        setShowForm(true);
+        if (cat === 'note') onOpenNotesView();
+        else onOpenEntriesView();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('vault.duplicateEntry'));
+      }
+    },
+    [api, onOpenEntriesView, onOpenNotesView, setActionError, setForm, setShowForm, tRef]
+  );
+
+  const handleToggleFavorite = useCallback(
+    async (entry: VaultEntrySummary) => {
+      setActionError('');
+      try {
+        const full = await api.vault.get(entry.id);
+        if (!full) return;
+        await api.vault.save({
+          id: full.id,
+          title: full.title,
+          origin: full.origin,
+          username: full.username,
+          password: full.password,
+          notes: full.notes,
+          totpSecret: full.totpSecret,
+          category: full.category,
+          favorite: !full.favorite,
+          tags: full.tags,
+        });
+        await loadVault();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : tRef.current('common.actionFailed'));
+      }
+    },
+    [api, loadVault, setActionError, tRef]
+  );
+
+  const handleRotatePassword = useCallback(
+    async (entryId: string) => {
+      setActionError('');
+      try {
+        const full = await api.vault.get(entryId);
+        if (!full) return;
+        const freshPassword = await api.vault.generatePassword(20, {
+          length: 20,
+          uppercase: true,
+          lowercase: true,
+          numbers: true,
+          symbols: true,
+        });
+        setSelectedEntryId(full.id);
+        setForm({
+          editId: full.id,
+          title: full.title,
+          origin: full.origin,
+          username: full.username,
+          password: freshPassword,
+          showFormPassword: true,
+          notes: full.notes ?? '',
+          totpSecret: full.totpSecret ?? '',
+          category: full.category === 'note' ? 'note' : 'login',
+          favorite: Boolean(full.favorite),
+          tags: full.tags ?? [],
         });
         setShowForm(true);
         onOpenEntriesView();
@@ -107,36 +254,45 @@ export function useVaultEntries({
     async (e: React.FormEvent) => {
       e.preventDefault();
       const t = tRef.current;
+      const isNote = form.category === 'note';
       if (!form.title.trim()) {
         setActionError(t('vault.siteTitle'));
         return;
       }
-      if (!form.username.trim()) {
-        setActionError(t('vault.username'));
-        return;
+      if (!isNote) {
+        if (!form.username.trim()) {
+          setActionError(t('vault.username'));
+          return;
+        }
+        if (!form.password) {
+          setActionError(t('vault.password'));
+          return;
+        }
       }
-      if (!form.password) {
-        setActionError(t('vault.password'));
-        return;
-      }
-      const normalizedOrigin = normalizeVaultOrigin(form.origin);
+      const normalizedOrigin = isNote ? '' : normalizeVaultOrigin(form.origin);
       if (normalizedOrigin === null) {
         setActionError(t('vault.origin'));
         return;
       }
       setActionError('');
-      const cleanedTotp = /^otpauth:\/\//i.test(form.totpSecret.trim())
-        ? form.totpSecret.trim()
-        : form.totpSecret.trim().replace(/\s+/g, '');
+      const cleanedTotp = isNote
+        ? ''
+        : /^otpauth:\/\//i.test(form.totpSecret.trim())
+          ? form.totpSecret.trim()
+          : form.totpSecret.trim().replace(/\s+/g, '');
+      const cleanTags = form.tags.map((tg) => tg.trim()).filter(Boolean);
       try {
         await api.vault.save({
           id: form.editId,
           title: form.title.trim(),
           origin: normalizedOrigin,
-          username: form.username.trim(),
-          password: form.password,
+          username: isNote ? '' : form.username.trim(),
+          password: isNote ? '' : form.password,
           notes: form.notes.trim() || undefined,
           totpSecret: cleanedTotp || undefined,
+          category: isNote ? 'note' : 'login',
+          favorite: form.favorite,
+          tags: cleanTags.length > 0 ? cleanTags : undefined,
         });
         invalidateBreachReport();
         closeForm();
@@ -232,24 +388,61 @@ export function useVaultEntries({
     setConfirmDeleteId(null);
   }, [setConfirmDeleteId]);
 
+  const baseEntries = useMemo(() => {
+    if (view === 'all') return entries;
+    if (view === 'favorites') return entries.filter((e) => Boolean(e.favorite));
+    return loginEntries;
+  }, [entries, loginEntries, view]);
+
   const filtered = useMemo(() => {
+    let list = baseEntries;
+
+    if (quickFilter === 'favorites') {
+      list = list.filter((e) => Boolean(e.favorite));
+    } else if (quickFilter === '2fa') {
+      list = list.filter((e) => Boolean(e.hasTotp));
+    } else if (quickFilter === 'issues') {
+      list = list.filter((e) => e.category !== 'note' && issueEntryIds.has(e.id));
+    }
+
+    if (selectedTag) {
+      const target = selectedTag.toLowerCase();
+      list = list.filter((e) => (e.tags ?? []).some((tg) => tg.toLowerCase() === target));
+    }
+
     const q = search.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter(
-      (e) =>
-        e.title.toLowerCase().includes(q) ||
-        e.origin.toLowerCase().includes(q) ||
-        e.username.toLowerCase().includes(q) ||
-        (e.notes && e.notes.toLowerCase().includes(q))
-    );
-  }, [entries, search]);
+    if (q) {
+      list = list.filter(
+        (e) =>
+          e.title.toLowerCase().includes(q) ||
+          e.origin.toLowerCase().includes(q) ||
+          e.username.toLowerCase().includes(q) ||
+          (e.notes && e.notes.toLowerCase().includes(q)) ||
+          (e.tags && e.tags.some((tg) => tg.toLowerCase().includes(q)))
+      );
+    }
+
+    const sorted = [...list];
+    if (sortBy === 'alpha') {
+      sorted.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (sortBy === 'updated') {
+      sorted.sort((a, b) => normalizeTimestampMs(b.updatedAt) - normalizeTimestampMs(a.updatedAt));
+    } else {
+      sorted.sort((a, b) => {
+        const aUsed = normalizeTimestampMs(a.lastUsedAt ?? a.updatedAt);
+        const bUsed = normalizeTimestampMs(b.lastUsedAt ?? b.updatedAt);
+        return bUsed - aUsed;
+      });
+    }
+    return sorted;
+  }, [baseEntries, issueEntryIds, quickFilter, search, selectedTag, sortBy]);
 
   const selectedEntry = useMemo(() => {
     if (filtered.length === 0) return null;
     return filtered.find((e) => e.id === selectedEntryId) ?? filtered[0] ?? null;
   }, [filtered, selectedEntryId]);
 
-  const useMasterDetail = !compact && (entries.length > 0 || showForm);
+  const useMasterDetail = !compact && (baseEntries.length > 0 || showForm);
 
   const compactVirtual = useVirtualList<VaultEntrySummary>({
     items: filtered,
@@ -274,6 +467,9 @@ export function useVaultEntries({
   }, [useMasterDetail, masterVirtual.visibleItems, compactVirtual.visibleItems, selectedEntry]);
 
   return {
+    loginEntries,
+    noteEntries,
+    availableTags,
     filtered,
     selectedEntry,
     useMasterDetail,
@@ -281,6 +477,9 @@ export function useVaultEntries({
     masterVirtual,
     activeTotpTargets,
     openEditForm,
+    handleDuplicateEntry,
+    handleToggleFavorite,
+    handleRotatePassword,
     handleSaveEntry,
     handleDeleteEntry,
     handleSelectCard,

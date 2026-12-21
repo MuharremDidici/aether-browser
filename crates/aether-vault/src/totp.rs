@@ -269,22 +269,157 @@ pub(crate) fn generate_password_with_options(
     String::from_utf8(chars).unwrap_or_default()
 }
 
+// 544 clean, distinct, easy-to-type English words (EFF-style short wordlist, >= 512 entries).
+const PASSPHRASE_WORDS: &[&str] = &[
+    "acorn", "adapt", "agate", "agree", "ahead", "alder", "alert", "alike", "alive", "allow",
+    "aloft", "alpha", "amber", "amble", "ample", "anchor", "angel", "angle", "ankle", "apple",
+    "apron", "arbor", "arena", "armor", "aroma", "arrow", "aspen", "atlas", "attic", "audio",
+    "azure", "badge", "bagel", "baker", "bamboo", "banjo", "baron", "basic", "basin", "batch",
+    "beach", "beak", "beaver", "began", "beige", "belfry", "below", "bench", "berry", "bevel",
+    "birch", "bison", "blade", "bland", "blaze", "blend", "bless", "blimp", "blink", "bliss",
+    "block", "bloom", "blown", "board", "boast", "bonus", "booth", "bottle", "bound", "boxer",
+    "brace", "braid", "brain", "brake", "brand", "brass", "brave", "bread", "break", "breeze",
+    "brick", "bride", "brief", "brine", "bring", "brink", "brisk", "broad", "brook", "broom",
+    "brush", "buddy", "build", "bunch", "cabin", "cable", "cache", "cadet", "camel", "canal",
+    "candy", "canoe", "canyon", "caper", "cargo", "carve", "catch", "cedar", "cello", "chain",
+    "chair", "chalk", "charm", "chart", "chase", "cheek", "cheer", "chess", "chest", "chime",
+    "chirp", "chord", "chunk", "cider", "cigar", "cinch", "civic", "clamp", "clang", "clasp",
+    "class", "clean", "clear", "clerk", "click", "cliff", "climb", "cling", "cloak", "clock",
+    "cloud", "clover", "coach", "coast", "cobra", "cocoa", "comet", "comic", "coral", "cotton",
+    "couch", "cough", "count", "court", "cover", "craft", "crane", "crate", "crave", "creak",
+    "cream", "creek", "crest", "crisp", "crook", "cross", "crown", "crumb", "crush", "crust",
+    "cubic", "cupid", "curly", "curve", "cycle", "daddy", "daily", "dairy", "daisy", "dance",
+    "dandy", "darts", "datum", "debut", "decoy", "delta", "dense", "depot", "depth", "derby",
+    "desk", "digit", "diner", "disco", "ditch", "diver", "dizzy", "dodge", "donor", "donut",
+    "dozen", "draft", "drain", "drape", "draw", "dream", "dress", "drift", "drill", "drink",
+    "drive", "drove", "drums", "dunes", "dusky", "dusty", "dwarf", "eagle", "early", "earth",
+    "easel", "ebony", "echo", "edgy", "eight", "elbow", "elder", "elect", "elfin", "elite", "elm",
+    "ember", "emerge", "empty", "enact", "enjoy", "enter", "entry", "envoy", "epoch", "equal",
+    "equip", "erase", "error", "essay", "evoke", "exact", "exert", "exile", "extra", "fable",
+    "facet", "faint", "fairy", "faith", "fancy", "farm", "feast", "fence", "fern", "ferry",
+    "fetch", "fever", "fiber", "field", "fiery", "fifth", "fifty", "fig", "filet", "finch",
+    "first", "fizzy", "fjord", "flake", "flame", "flank", "flare", "flash", "flask", "fleet",
+    "flesh", "flick", "flint", "float", "flock", "flood", "floor", "flora", "floss", "flour",
+    "flow", "fluid", "fluke", "flute", "focal", "focus", "foggy", "folly", "forge", "forth",
+    "forty", "forum", "fossil", "found", "fox", "frail", "frame", "frank", "fresh", "frill",
+    "frisk", "front", "frost", "froth", "frown", "fruit", "fudge", "fully", "fungi", "funky",
+    "funny", "fuzzy", "gable", "gala", "gamma", "garden", "gasp", "gavel", "gecko", "gem", "genie",
+    "genre", "ghost", "giant", "giddy", "gift", "ginger", "gizmo", "glade", "glare", "glass",
+    "gleam", "glide", "glint", "globe", "gloom", "glory", "gloss", "glove", "glow", "gnat", "goal",
+    "goat", "goblin", "gold", "golf", "good", "goose", "gorge", "gown", "grace", "grade", "grain",
+    "grand", "grant", "grape", "graph", "grasp", "grass", "grate", "grave", "gravy", "gray",
+    "graze", "great", "green", "greet", "grid", "grief", "grill", "grime", "grin", "grind",
+    "gripe", "grit", "groove", "groom", "ground", "group", "grove", "grow", "growl", "gruel",
+    "grump", "guard", "guava", "guess", "guide", "guild", "guilt", "guise", "gulch", "gulf",
+    "gull", "gulp", "gumbo", "gummy", "gusto", "gusty", "habit", "halo", "handy", "happy",
+    "harbor", "hardy", "harp", "harsh", "haste", "hatch", "haven", "hawk", "hazel", "head", "heal",
+    "heap", "heart", "heath", "heavy", "hedge", "hefty", "helix", "hello", "help", "hemp", "herbs",
+    "hero", "hiker", "hill", "hinge", "hint", "hippo", "hitch", "hive", "hobby", "hoist", "hold",
+    "holly", "home", "honey", "hood", "hoof", "hook", "hoop", "horn", "horse", "host", "hotel",
+    "hound", "hour", "house", "hover", "howl", "humid", "humor", "humus", "hunch", "hurry", "husk",
+    "husky", "hydro", "hyena", "hymn", "icicle", "icing", "icon", "ideal", "idyll", "igloo",
+    "image", "imply", "index", "indie", "ink", "inlet", "inner", "input", "intro", "ionic", "iris",
+    "iron", "island", "item", "ivory", "ivy", "jade", "jaunt", "jazz", "jeans", "jelly", "jewel",
+    "jiffy", "jigsaw", "jingle", "jockey", "join", "jolly", "jolt", "joust", "jovial", "judge",
+    "juice", "juicy", "jumbo", "jump", "june", "jungle", "junior", "juniper", "juror", "karma",
+    "kayak", "kebab", "keel", "kelp", "kernel", "kettle", "khaki", "kick", "kilt", "kind", "king",
+    "kite", "kitten", "kiwi", "knack", "knead", "kneel", "knife", "knight", "knob", "knock",
+    "knot", "known", "koala", "label", "labor", "lace", "ladle", "lagoon", "lake", "lamb", "lamp",
+    "lance", "land", "lane", "lantern", "lapel", "lapse", "larch", "large", "lark", "laser",
+    "lasso", "latch", "later", "latex", "lathe", "laugh", "launch", "lava", "lawn", "layer",
+    "leaf", "leap", "learn", "leash", "ledge", "leek", "lemon", "lemur", "lens", "lentil",
+    "leopard", "level", "lever", "light", "lilac", "lily", "limb", "lime", "limit", "linen",
+    "liner", "link", "lion", "lisp", "list", "llama", "loaf", "lobby", "local", "locket", "lodge",
+    "loft", "logic", "logo", "loop", "loose", "lotus", "loud", "lounge", "loyal", "lucid", "lucky",
+    "lunar", "lunch", "lunge", "lupin", "lure", "lyric", "macro", "magic", "magma", "magnet",
+    "maize", "major", "maker", "mambo", "mango", "manor", "maple", "marble", "march", "marsh",
+    "mason", "match", "maverick", "meadow", "medal", "melon", "memo", "mend", "menu", "mercy",
+    "merge", "merit", "merry", "mesa", "mesh", "metal", "meter", "metro", "micro", "midge",
+    "might", "mild", "mile", "milk", "mill", "mime", "mimic", "mince", "mind", "miner", "mint",
+    "minx", "mirth", "mist", "misty", "mite", "mixer", "moat", "mocha", "modal", "model", "moist",
+    "molar", "mold", "mole", "money", "monk", "month", "mood", "moon", "moose", "mop", "moral",
+    "moss", "mossy", "moth", "motif", "motor", "motto", "mound", "mount", "mouse", "mouth", "move",
+    "movie", "mulch", "mule", "mural", "music", "musty", "mystic", "myth", "nacho", "nadir",
+    "naive", "nanny", "narrow", "nasal", "naval", "navel", "near", "neat", "neck", "nectar",
+    "need", "neon", "nerve", "nest", "nettle", "never", "news", "next", "nibble", "nice", "niche",
+    "nickel", "niece", "night", "nimble", "nine", "ninja", "noble", "node", "noise", "nomad",
+    "noodle", "north", "notch", "note", "novel", "nudge", "number", "nurse", "nutmeg", "nylon",
+    "oasis", "oats", "object", "ocean", "octave", "octet", "oddly", "offer", "office", "often",
+    "olive", "omega", "onion", "onset", "opal", "open", "opera", "optic", "orbit", "orchid",
+    "order", "organ", "origami", "oriole", "osprey", "otter", "ounce", "outer", "oval", "oven",
+    "over", "owl", "owner", "oxen", "oxide", "ozone", "pace", "pack", "paddle", "page", "paint",
+    "pair", "palace", "palm", "panda", "panel", "pansy", "pantry", "paper", "park", "parlor",
+    "parrot", "part", "party", "pass", "pasta", "paste", "patch", "path", "patio", "pause", "pave",
+    "peach", "peak", "pearl", "pebble", "pecan", "pedal", "peek", "peel", "pelican", "pencil",
+    "penny", "pepper", "perch", "peril", "perk", "perky", "petal", "petit", "pewter", "phase",
+    "phone", "photo", "piano", "pick", "picnic", "piece", "pier", "pigeon", "pike", "pillar",
+    "pillow", "pilot", "pinch", "pine", "ping", "pink", "pinto", "piper", "pivot", "pixel",
+    "pizza", "place", "plaid", "plain", "plan", "plane", "planet", "plank", "plant", "plate",
+    "play", "plaza", "plead", "pleat", "plight", "plod", "plot", "plow", "pluck", "plug", "plum",
+    "plume", "plump", "plunk", "plush", "pocket", "poem", "poet", "point", "poise", "poker",
+    "polar", "pole", "polish", "polka", "polo", "pond", "pony", "pool", "poplar", "poppy", "porch",
+    "pork", "port", "pose", "posh", "post", "pouch", "pound", "pour", "pout", "power", "prank",
+    "prawn", "prefix", "press", "price", "pride", "prime", "prince", "print", "prior", "prism",
+    "prize", "probe", "promo", "prone", "prong", "proof", "prop", "prose", "proud", "prove",
+    "prowl", "prune", "psalm", "puff", "pulp", "pulse", "puma", "pump", "punch", "pupil", "puppy",
+    "pure", "purge", "purse", "push", "puzzle", "pygmy", "quail", "quake", "qualm", "quark",
+    "quart", "quartz", "queen", "quell", "query", "quest", "quick", "quiet", "quill", "quilt",
+    "quirk", "quite", "quota", "quote",
+];
+
+/// Generates a cryptographically strong passphrase using `PASSPHRASE_WORDS` and `OsRng`
+/// rejection sampling. `word_count` is clamped to `3..=8`.
+pub(crate) fn generate_passphrase(
+    word_count: usize,
+    separator: &str,
+    capitalize: bool,
+    include_number: bool,
+) -> String {
+    let count = word_count.clamp(3, 8);
+    let mut words: Vec<String> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let base = PASSPHRASE_WORDS[random_index(PASSPHRASE_WORDS.len())];
+        if capitalize {
+            let mut chars = base.chars();
+            let mut s = String::with_capacity(base.len());
+            if let Some(first) = chars.next() {
+                s.push(first.to_ascii_uppercase());
+            }
+            s.push_str(chars.as_str());
+            words.push(s);
+        } else {
+            words.push(base.to_string());
+        }
+    }
+    if include_number {
+        let target_idx = random_index(count);
+        let digit = random_index(10);
+        words[target_idx].push((b'0' + digit as u8) as char);
+    }
+    let clean_sep: String = separator.chars().filter(|c| !c.is_control()).collect();
+    words.join(&clean_sep)
+}
+
 /// Analyzes password strength, reuse, age (>180d), and 2FA coverage across the vault entries.
 pub(crate) fn analyze_health_at(
     entries: &HashMap<String, VaultEntry>,
     is_unlocked: bool,
     now_ms: u64,
 ) -> VaultHealthReport {
-    if !is_unlocked || entries.is_empty() {
+    let login_entries: Vec<&VaultEntry> = entries
+        .values()
+        .filter(|e| e.category.as_deref() != Some("note"))
+        .collect();
+    if !is_unlocked || login_entries.is_empty() {
         return VaultHealthReport {
             score: if is_unlocked { 100 } else { 0 },
             ..VaultHealthReport::default()
         };
     }
 
-    let total = entries.len();
+    let total = login_entries.len();
     let mut pw_groups: HashMap<&str, Vec<&str>> = HashMap::new();
-    for entry in entries.values() {
+    for entry in &login_entries {
         pw_groups
             .entry(entry.password.as_str())
             .or_default()
@@ -299,7 +434,7 @@ pub(crate) fn analyze_health_at(
     let mut short_count = 0usize;
     let mut missing_totp_count = 0usize;
 
-    for entry in entries.values() {
+    for entry in &login_entries {
         let len = entry.password.chars().count();
         let is_short = len < 12;
         if is_short {
@@ -570,6 +705,68 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Encodes arbitrary bytes into uppercase unpadded RFC 4648 Base32.
+pub(crate) fn encode_base32_nopad(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::with_capacity((data.len() * 8).div_ceil(5));
+    let mut buffer: u32 = 0;
+    let mut bits_left: u32 = 0;
+    for &byte in data {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits_left += 8;
+        while bits_left >= 5 {
+            bits_left -= 5;
+            out.push(ALPHABET[((buffer >> bits_left) & 0x1f) as usize] as char);
+        }
+    }
+    if bits_left > 0 {
+        let idx = ((buffer << (5 - bits_left)) & 0x1f) as usize;
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+/// Strict RFC 4648 Base32 decoder for 32-byte recovery keys (`AETH-...`).
+/// Strips whitespace/dashes and optional leading `AETH` prefix, rejects padding (`=`),
+/// requires exact 52 Base32 chars (256 bits + 4 zero pad bits).
+pub(crate) fn decode_recovery_key_base32(input: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let mut cleaned = Zeroizing::new(String::with_capacity(input.len()));
+    for ch in input.chars() {
+        if !ch.is_ascii_whitespace() && ch != '-' {
+            cleaned.push(ch.to_ascii_uppercase());
+        }
+    }
+    let body = cleaned.strip_prefix("AETH").unwrap_or(cleaned.as_str());
+    if body.len() != 52 {
+        return Err("Invalid recovery key length".to_string());
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    let mut out_idx = 0usize;
+    let mut buffer: u32 = 0;
+    let mut bits_left: u32 = 0;
+    for ch in body.chars() {
+        let val = match ch {
+            'A'..='Z' => (ch as u32) - ('A' as u32),
+            '2'..='7' => (ch as u32) - ('2' as u32) + 26,
+            _ => return Err(format!("Invalid recovery key character: '{ch}'")),
+        };
+        buffer = (buffer << 5) | val;
+        bits_left += 5;
+        if bits_left >= 8 {
+            bits_left -= 8;
+            if out_idx >= 32 {
+                return Err("Recovery key exceeds 32 bytes".to_string());
+            }
+            out[out_idx] = ((buffer >> bits_left) & 0xff) as u8;
+            out_idx += 1;
+        }
+    }
+    if out_idx != 32 || bits_left != 4 || (buffer & ((1u32 << bits_left) - 1)) != 0 {
+        return Err("Invalid recovery key encoding".to_string());
+    }
+    Ok(out)
+}
+
 fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
@@ -798,5 +995,57 @@ mod tests {
         // Trailing padding '=' is stripped, while interior '=' is rejected
         assert_eq!(decode_base32("MZXW6===").unwrap(), b"foo");
         assert!(decode_base32("MZX=W6==").is_err());
+    }
+
+    #[test]
+    fn passphrase_generator_and_wordlist_quality_and_notes_excluded_from_health() {
+        use std::collections::HashSet;
+        assert!(
+            PASSPHRASE_WORDS.len() >= 512,
+            "expected >= 512 words, got {}",
+            PASSPHRASE_WORDS.len()
+        );
+        let unique: HashSet<&str> = PASSPHRASE_WORDS.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            PASSPHRASE_WORDS.len(),
+            "PASSPHRASE_WORDS must not contain duplicates"
+        );
+
+        let pp = generate_passphrase(5, "-", true, true);
+        let parts: Vec<&str> = pp.split('-').collect();
+        assert_eq!(parts.len(), 5);
+        assert!(pp.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(pp.chars().any(|c| c.is_ascii_digit()));
+        assert_eq!(
+            generate_passphrase(1, "_", false, false).split('_').count(),
+            3
+        );
+        assert_eq!(
+            generate_passphrase(99, ".", false, false)
+                .split('.')
+                .count(),
+            8
+        );
+
+        let dir = temp_dir("notes-health");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("StrongMaster#2026").unwrap();
+
+        let mut note = sample_entry("Recovery Notes", "", "", "");
+        note.category = Some("note".into());
+        note.notes = Some("secret recovery memo".into());
+        vault.save(note).unwrap();
+
+        let mut login = sample_entry("Strong", "https://c.example", "alice", "X9!kL2#mQ8$vP4&wR7");
+        login.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
+        vault.save(login).unwrap();
+
+        let report = vault.analyze_health();
+        assert_eq!(report.total_entries, 1);
+        assert_eq!(report.weak_count, 0);
+        assert_eq!(report.short_count, 0);
+        assert_eq!(report.score, 100);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

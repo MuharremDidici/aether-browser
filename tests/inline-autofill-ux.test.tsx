@@ -17,16 +17,21 @@ import { translateCached } from '../src/renderer/src/i18n/localeCache';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import {
   ApiContext,
+  AutofillOverlayContext,
+  OverlayCoreContext,
   SettingsCoreContext,
   TabsCoreContext,
   ToastActionsContext,
   VaultAutofillContext,
 } from '../src/renderer/src/store/contexts';
 import type {
+  AutofillOverlayContextValue,
+  OverlayCoreContextValue,
   SettingsCoreContextValue,
   TabsCoreContextValue,
   VaultAutofillContextValue,
 } from '../src/renderer/src/store/types';
+import { PasswordPopover } from '../src/renderer/src/components/popovers/PasswordPopover';
 import { InlineAutofillBanner } from '../src/renderer/src/components/shell/InlineAutofillBanner';
 import { computeInlineAnchorStyle } from '../src/renderer/src/components/shell/inline-autofill/anchorPosition';
 import { cancelClipboardAutoClear } from '../src/renderer/src/utils/clipboard';
@@ -607,6 +612,543 @@ describe('InlineAutofillBanner hybrid unlock & anchoring UX', () => {
         kind: 'address',
         itemId: 'addr-auto',
       });
+    });
+  });
+
+  it('8. Uninitialized vault in InlineAutofillBanner supports 1-click seamless setup and expandable master-password setup', async () => {
+    const api = createPreviewFallbackAPI();
+    const helloStatusSpy = vi.spyOn(api.vault, 'helloStatus');
+    const setupModeSpy = vi.spyOn(api.vault, 'setupMode').mockResolvedValue({
+      ok: true,
+      status: {
+        initialized: true,
+        unlocked: true,
+        entryCount: 0,
+        usesSafeStorage: true,
+        autoLockMinutes: 15,
+        protectionMode: 'device-seamless',
+      },
+    });
+    vi.spyOn(api.vault, 'getAutofillState').mockResolvedValue({
+      tabId: 'tab-1',
+      origin: 'https://login.example.com',
+      hasForm: true,
+      locked: false,
+      initialized: true,
+      protectionMode: 'device-seamless',
+      entries: [makeEntry({ id: 'e-seamless', username: 'seamless@example.com' })],
+    });
+    const triggerInlineAutofill = vi.fn(async (): Promise<InlineAutofillResult> => ({ ok: true }));
+    const showToast = vi.fn();
+
+    await act(async () => {
+      renderBanner({
+        api,
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://login.example.com',
+          kind: 'password',
+          locked: true,
+          initialized: false,
+        },
+        triggerInlineAutofill,
+        showToast,
+      });
+    });
+
+    expect(helloStatusSpy).not.toHaveBeenCalled();
+
+    const protectToggle = screen.getByRole('button', {
+      name: translateCached('en', 'vault.saveProtectOption'),
+    });
+    expect(protectToggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      fireEvent.click(protectToggle);
+    });
+    expect(protectToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByLabelText(translateCached('en', 'vault.masterPlaceholder'))).toBeTruthy();
+
+    const seamlessBtn = screen.getByRole('button', {
+      name: translateCached('en', 'vault.inlineStartSeamless'),
+    });
+    await act(async () => {
+      fireEvent.click(seamlessBtn);
+    });
+
+    await waitFor(() => {
+      expect(setupModeSpy).toHaveBeenCalledWith({ mode: 'device-seamless' });
+      expect(showToast).toHaveBeenCalledWith(translateCached('en', 'vault.createdToast'), 'success');
+      expect(triggerInlineAutofill).toHaveBeenCalledWith({
+        tabId: 'tab-1',
+        kind: 'password',
+        itemId: 'e-seamless',
+      });
+    });
+  });
+
+  it('9. Locked device-seamless vault offers 1-click unlockDevice without auto-triggering Windows Hello', async () => {
+    const api = createPreviewFallbackAPI();
+    const helloStatusSpy = vi.spyOn(api.vault, 'helloStatus');
+    const unlockHelloSpy = vi.spyOn(api.vault, 'unlockHello');
+    const unlockDeviceSpy = vi.spyOn(api.vault, 'unlockDevice').mockResolvedValue(true);
+    vi.spyOn(api.vault, 'getAutofillState').mockResolvedValue({
+      tabId: 'tab-1',
+      origin: 'https://login.example.com',
+      hasForm: true,
+      locked: false,
+      initialized: true,
+      protectionMode: 'device-seamless',
+      entries: [makeEntry({ id: 'e-dev', username: 'dev@example.com' })],
+    });
+    const triggerInlineAutofill = vi.fn(async (): Promise<InlineAutofillResult> => ({ ok: true }));
+
+    let first!: ReturnType<typeof renderBanner>;
+    await act(async () => {
+      first = renderBanner({
+        api,
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://login.example.com',
+          kind: 'password',
+          locked: true,
+          initialized: true,
+          protectionMode: 'device-seamless',
+        },
+        triggerInlineAutofill,
+      });
+    });
+
+    expect(helloStatusSpy).not.toHaveBeenCalled();
+    expect(unlockHelloSpy).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText(translateCached('en', 'vault.masterPlaceholder'))).toBeNull();
+
+    const unlockBtn = screen.getByRole('button', {
+      name: translateCached('en', 'vault.unlockDeviceBtn'),
+    });
+    await act(async () => {
+      fireEvent.click(unlockBtn);
+    });
+
+    await waitFor(() => {
+      expect(unlockDeviceSpy).toHaveBeenCalledWith();
+      expect(triggerInlineAutofill).toHaveBeenCalledWith({
+        tabId: 'tab-1',
+        kind: 'password',
+        itemId: 'e-dev',
+      });
+    });
+    first.unmount();
+
+    // Also verify getStatus() fallback detects device-seamless when prompt.protectionMode is omitted
+    const api2 = createPreviewFallbackAPI();
+    const hello2 = vi.spyOn(api2.vault, 'helloStatus');
+    const unlockHello2 = vi.spyOn(api2.vault, 'unlockHello');
+    vi.spyOn(api2.vault, 'getStatus').mockResolvedValue({
+      initialized: true,
+      unlocked: false,
+      entryCount: 1,
+      usesSafeStorage: true,
+      autoLockMinutes: 0,
+      protectionMode: 'device-seamless',
+    });
+
+    await act(async () => {
+      renderBanner({
+        api: api2,
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://login.example.com',
+          kind: 'password',
+          locked: true,
+          initialized: true,
+        },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: translateCached('en', 'vault.unlockDeviceBtn') })
+      ).toBeTruthy();
+    });
+    expect(hello2).not.toHaveBeenCalled();
+    expect(unlockHello2).not.toHaveBeenCalled();
+  });
+
+  it('10. Locked device-hello vault supports recovery key unlock and shows invalid key error on failure', async () => {
+    const api = createPreviewFallbackAPI();
+    vi.spyOn(api.vault, 'helloStatus').mockResolvedValue({
+      available: true,
+      enabled: true,
+    });
+    vi.spyOn(api.vault, 'unlockHello').mockResolvedValue(false);
+    const unlockDeviceSpy = vi
+      .spyOn(api.vault, 'unlockDevice')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    vi.spyOn(api.vault, 'getAutofillState').mockResolvedValue({
+      tabId: 'tab-1',
+      origin: 'https://login.example.com',
+      hasForm: true,
+      locked: false,
+      initialized: true,
+      protectionMode: 'device-hello',
+      entries: [makeEntry({ id: 'e-rec', username: 'recovery@example.com' })],
+    });
+    const triggerInlineAutofill = vi.fn(async (): Promise<InlineAutofillResult> => ({ ok: true }));
+
+    await act(async () => {
+      renderBanner({
+        api,
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://login.example.com',
+          kind: 'password',
+          locked: true,
+          initialized: true,
+          protectionMode: 'device-hello',
+        },
+        triggerInlineAutofill,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        translateCached('en', 'vault.helloFailedFallback')
+      );
+    });
+
+    const toggle = screen.getByRole('button', {
+      name: translateCached('en', 'vault.unlockRecoveryToggle'),
+    });
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    const recInput = screen.getByLabelText(translateCached('en', 'vault.recoveryKeyPlaceholder'));
+    await act(async () => {
+      fireEvent.change(recInput, { target: { value: 'AETH-BAD0-KEY0' } });
+      fireEvent.submit(recInput.closest('form')!);
+    });
+
+    await waitFor(() => {
+      expect(unlockDeviceSpy).toHaveBeenCalledWith('AETH-BAD0-KEY0');
+      expect(screen.getByRole('alert').textContent).toContain(
+        translateCached('en', 'vault.recoveryKeyInvalid')
+      );
+    });
+
+    await act(async () => {
+      fireEvent.change(recInput, { target: { value: 'AETH-GOOD-KEY1-2345' } });
+      fireEvent.submit(recInput.closest('form')!);
+    });
+
+    await waitFor(() => {
+      expect(unlockDeviceSpy).toHaveBeenCalledWith('AETH-GOOD-KEY1-2345');
+      expect(triggerInlineAutofill).toHaveBeenCalledWith({
+        tabId: 'tab-1',
+        kind: 'password',
+        itemId: 'e-rec',
+      });
+    });
+  });
+
+  it('11. Generate & Fill invokes api.vault.fillGeneratedPassword, copies with clamped timeout, and falls back when absent', async () => {
+    window.localStorage.setItem('aether_vault_clipboard_secs', '5');
+    const api = createPreviewFallbackAPI();
+    const fillGeneratedSpy = vi
+      .spyOn(api.vault, 'fillGeneratedPassword')
+      .mockResolvedValue({ ok: true, password: 'Gen#StrongPassword99!' });
+    const writeTextSpy = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextSpy, readText: vi.fn(async () => 'Gen#StrongPassword99!') },
+    });
+    const showToast = vi.fn();
+    const dismissInlineAutofillPrompt = vi.fn();
+
+    let first!: ReturnType<typeof renderBanner>;
+    await act(async () => {
+      first = renderBanner({
+        api,
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://signup.example.com',
+          kind: 'password',
+          locked: false,
+          entries: [],
+        },
+        showToast,
+        dismissInlineAutofillPrompt,
+      });
+    });
+
+    const genBtn = screen.getByRole('button', {
+      name: translateCached('en', 'vault.inlineGenerateAndFill'),
+    });
+    await act(async () => {
+      fireEvent.click(genBtn);
+    });
+
+    await waitFor(() => {
+      expect(fillGeneratedSpy).toHaveBeenCalledWith({ tabId: 'tab-1' });
+      expect(writeTextSpy).toHaveBeenCalledWith('Gen#StrongPassword99!');
+      expect(showToast).toHaveBeenCalledWith(
+        translateCached('en', 'vault.inlineFilledGeneratedToast'),
+        'shield'
+      );
+      expect(dismissInlineAutofillPrompt).toHaveBeenCalledTimes(1);
+    });
+    first.unmount();
+
+    // Fallback path when fillGeneratedPassword is not present on legacy mock API
+    const legacyApi = createPreviewFallbackAPI();
+    const genFallbackSpy = vi
+      .spyOn(legacyApi.vault, 'generatePassword')
+      .mockResolvedValue('Fallback#Pass2026!');
+    const legacyVault = {
+      ...legacyApi.vault,
+      fillGeneratedPassword: undefined as unknown as AetherAPI['vault']['fillGeneratedPassword'],
+    };
+    const showToast2 = vi.fn();
+
+    await act(async () => {
+      renderBanner({
+        api: { ...legacyApi, vault: legacyVault },
+        prompt: {
+          tabId: 'tab-1',
+          origin: 'https://signup.example.com',
+          kind: 'password',
+          locked: false,
+          entries: [makeEntry({ id: 'e-existing' })],
+        },
+        showToast: showToast2,
+      });
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'vault.inlineGenerateAndFill') })
+      );
+    });
+
+    await waitFor(() => {
+      expect(genFallbackSpy).toHaveBeenCalled();
+      expect(writeTextSpy).toHaveBeenCalledWith('Fallback#Pass2026!');
+      expect(showToast2).toHaveBeenCalledWith(
+        translateCached('en', 'vault.inlineFilledGeneratedToast'),
+        'shield'
+      );
+    });
+    window.localStorage.removeItem('aether_vault_clipboard_secs');
+  });
+
+  it('12. PasswordPopover supports 1-click instant save, device-seamless unlock, and Generate & Fill', async () => {
+    function renderPopover(opts: {
+      api: AetherAPI;
+      passwordPrompt?: AutofillOverlayContextValue['passwordPrompt'];
+      autofillState?: AutofillOverlayContextValue['autofillState'];
+      showToast?: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
+    }) {
+      const ws = makeWorkspace();
+      const tab = makeTab({ workspaceId: ws.id });
+      const tabsCore: TabsCoreContextValue = {
+        ready: true,
+        tabs: [tab],
+        workspaceTabs: [tab],
+        activeTabId: tab.id,
+        activeTab: tab,
+        tabGroups: [],
+        workspaces: [ws],
+        activeWorkspaceId: ws.id,
+        activeWorkspace: ws,
+        splitView: {
+          enabled: false,
+          leftTabId: null,
+          rightTabId: null,
+          activePane: 'left',
+          ratio: 0.5,
+          layout: 'cols-2',
+        },
+        uncleanShutdown: false,
+        dismissCrashBanner: () => {},
+        openInternalPage: vi.fn(async () => {}),
+        toggleReaderMode: async () => {},
+        closeTabsToRight: async () => 0,
+      };
+      const overlayCore: OverlayCoreContextValue = {
+        sidebarPanel: 'none',
+        setSidebarPanel: () => {},
+        toggleSidebarPanel: () => {},
+        verticalTabsCollapsed: false,
+        setVerticalTabsCollapsed: () => {},
+        activePopover: 'password',
+        setActivePopover: vi.fn(),
+        focusOmnibox: () => {},
+        commandPaletteOpen: false,
+        setCommandPaletteOpen: () => {},
+        findBarOpen: false,
+        setFindBarOpen: () => {},
+        clearDataModalOpen: false,
+        setClearDataModalOpen: () => {},
+        zenMode: false,
+        setZenMode: () => {},
+        visualSwitcherOpen: false,
+        setVisualSwitcherOpen: () => {},
+        qrModalOpen: false,
+        setQrModalOpen: () => {},
+        regionCaptureOpen: false,
+        setRegionCaptureOpen: () => {},
+        readerContent: null,
+        setReaderContent: () => {},
+        tabContextMenu: null,
+        setTabContextMenu: () => {},
+        hasOverlay: true,
+        closeAllOverlays: () => {},
+      };
+      const autofillOverlay: AutofillOverlayContextValue = {
+        passwordPrompt: opts.passwordPrompt ?? null,
+        setPasswordPrompt: vi.fn(),
+        autofillState: opts.autofillState ?? null,
+        setAutofillState: vi.fn(),
+        lastScreenshot: null,
+        setLastScreenshot: vi.fn(),
+      };
+      const settingsCore: SettingsCoreContextValue = {
+        settings: { ...DEFAULT_SETTINGS, language: 'en' },
+        accentId: 'indigo',
+        setAccentId: () => {},
+        customAccentHex: '',
+        setCustomAccentHex: () => {},
+        hydrated: true,
+      };
+      return render(
+        <ApiContext.Provider value={opts.api}>
+          <TabsCoreContext.Provider value={tabsCore}>
+            <OverlayCoreContext.Provider value={overlayCore}>
+              <AutofillOverlayContext.Provider value={autofillOverlay}>
+                <ToastActionsContext.Provider
+                  value={{ showToast: opts.showToast ?? vi.fn(), dismissToast: () => {} }}
+                >
+                  <SettingsCoreContext.Provider value={settingsCore}>
+                    <I18nProvider>
+                      <PasswordPopover />
+                    </I18nProvider>
+                  </SettingsCoreContext.Provider>
+                </ToastActionsContext.Provider>
+              </AutofillOverlayContext.Provider>
+            </OverlayCoreContext.Provider>
+          </TabsCoreContext.Provider>
+        </ApiContext.Provider>
+      );
+    }
+
+    // (a) Uninitialized save prompt -> 1-click Instant Save
+    const api1 = createPreviewFallbackAPI();
+    const setupModeSpy = vi.spyOn(api1.vault, 'setupMode').mockResolvedValue({ ok: true });
+    const commitSpy = vi
+      .spyOn(api1.vault, 'commitPrompt')
+      .mockResolvedValue({ ok: true, action: 'saved' });
+    const toast1 = vi.fn();
+
+    const first = renderPopover({
+      api: api1,
+      passwordPrompt: {
+        id: 'p-1',
+        tabId: 'tab-1',
+        origin: 'https://login.example.com',
+        title: 'Example',
+        username: 'alice@example.com',
+        passwordLength: 14,
+        mode: 'save',
+        vaultInitialized: false,
+        vaultUnlocked: false,
+      },
+      showToast: toast1,
+    });
+
+    expect(screen.getByText(translateCached('en', 'vault.saveInstantHint'))).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'vault.saveInstantBtn') })
+      );
+    });
+    await waitFor(() => {
+      expect(setupModeSpy).toHaveBeenCalledWith({ mode: 'device-seamless' });
+      expect(commitSpy).toHaveBeenCalledWith('p-1', 'alice@example.com', 'Example');
+      expect(toast1).toHaveBeenCalledWith(translateCached('en', 'vault.savedToast'), 'success');
+    });
+    first.unmount();
+
+    // (b) Locked device-seamless autofill popover -> 1-click unlockDevice
+    const api2 = createPreviewFallbackAPI();
+    const unlockDeviceSpy = vi.spyOn(api2.vault, 'unlockDevice').mockResolvedValue(true);
+    vi.spyOn(api2.vault, 'getAutofillState').mockResolvedValue({
+      tabId: 'tab-1',
+      origin: 'https://login.example.com',
+      hasForm: true,
+      locked: false,
+      initialized: true,
+      protectionMode: 'device-seamless',
+      entries: [makeEntry({ id: 'e-pop' })],
+    });
+    const fillTabSpy = vi.spyOn(api2.vault, 'fillTab').mockResolvedValue({ ok: true });
+
+    const second = renderPopover({
+      api: api2,
+      autofillState: {
+        tabId: 'tab-1',
+        origin: 'https://login.example.com',
+        hasForm: true,
+        locked: true,
+        initialized: true,
+        protectionMode: 'device-seamless',
+        entries: [],
+      },
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'vault.unlockDeviceBtn') })
+      );
+    });
+    await waitFor(() => {
+      expect(unlockDeviceSpy).toHaveBeenCalledWith();
+      expect(fillTabSpy).toHaveBeenCalledWith('tab-1', 'e-pop');
+    });
+    second.unmount();
+
+    // (c) Unlocked popover -> Generate & Fill calls fillGeneratedPassword
+    const api3 = createPreviewFallbackAPI();
+    const fillGenSpy = vi
+      .spyOn(api3.vault, 'fillGeneratedPassword')
+      .mockResolvedValue({ ok: true, password: 'PopGen#Password2026!' });
+    const toast3 = vi.fn();
+
+    renderPopover({
+      api: api3,
+      autofillState: {
+        tabId: 'tab-1',
+        origin: 'https://login.example.com',
+        hasForm: true,
+        locked: false,
+        initialized: true,
+        entries: [makeEntry({ id: 'e-open' })],
+      },
+      showToast: toast3,
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: translateCached('en', 'vault.inlineGenerateAndFill') })
+      );
+    });
+    await waitFor(() => {
+      expect(fillGenSpy).toHaveBeenCalledWith({ tabId: 'tab-1' });
+      expect(toast3).toHaveBeenCalledWith(
+        translateCached('en', 'vault.inlineFilledGeneratedToast'),
+        'shield'
+      );
     });
   });
 });

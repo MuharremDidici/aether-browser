@@ -61,7 +61,7 @@ pub(crate) struct PersistedVaultEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KdfMeta {
+pub struct KdfMeta {
     pub(crate) algorithm: String,
     pub(crate) salt: String,
     pub(crate) log_n: u8,
@@ -71,7 +71,7 @@ pub(crate) struct KdfMeta {
 }
 
 impl KdfMeta {
-    pub(crate) fn new_scrypt(salt: &[u8; SALT_LEN]) -> Self {
+    pub fn new_scrypt(salt: &[u8; SALT_LEN]) -> Self {
         Self {
             algorithm: "scrypt".to_string(),
             salt: B64.encode(salt),

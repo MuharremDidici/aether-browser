@@ -51,6 +51,194 @@ impl PasswordVault {
         self.initialize_fresh_vault(master_password)
     }
 
+    /// Initializes a brand-new encrypted vault with a caller-supplied 32-byte OS CSPRNG key
+    /// (used for `device-seamless` and `device-hello` passwordless protection modes).
+    /// Keeps a valid `KdfMeta::new_scrypt(&salt)` header so `validate_kdf_meta` stays intact.
+    pub fn setup_with_raw_key(&mut self, raw_key: &[u8; KEY_LEN]) -> Result<bool, String> {
+        if self.initialized || self.vault_file_path.exists() {
+            return Err(
+                "Vault is already initialized. Unlock it or call reset_vault() explicitly."
+                    .to_string(),
+            );
+        }
+        let salt = random_salt();
+        let key = Zeroizing::new(*raw_key);
+        let empty_entries = HashMap::new();
+        let empty_cards = HashMap::new();
+        let empty_addresses = HashMap::new();
+        let empty_passkeys = HashMap::new();
+        let empty_ssh_keys = HashMap::new();
+        let empty_api_secrets = HashMap::new();
+        let persisted = build_persisted_vault_v4(
+            VaultSnapshotRef {
+                entries: &empty_entries,
+                cards: &empty_cards,
+                addresses: &empty_addresses,
+                passkeys: &empty_passkeys,
+                ssh_keys: &empty_ssh_keys,
+                api_secrets: &empty_api_secrets,
+            },
+            &key,
+            KdfMeta::new_scrypt(&salt),
+        )?;
+
+        persist_vault_atomic(&self.vault_file_path, &persisted)?;
+
+        self.lock();
+        {
+            let mut session = self.session_lock();
+            session.derived_key = Some(key);
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+        }
+        self.initialized = true;
+        self.load_error = None;
+        self.failed_attempts = 0;
+        self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
+        self.clear_lockout_state();
+        self.persisted = Some(persisted);
+        Ok(true)
+    }
+
+    /// Generates a fresh 32-byte OS CSPRNG vault key and matching salt + valid `KdfMeta`.
+    pub fn generate_random_key_and_kdf() -> (Zeroizing<[u8; KEY_LEN]>, [u8; 32], KdfMeta) {
+        use rand::RngCore;
+        let mut raw_key = Zeroizing::new([0u8; KEY_LEN]);
+        rand::rngs::OsRng.fill_bytes(&mut *raw_key);
+        let salt = random_salt();
+        let kdf = KdfMeta::new_scrypt(&salt);
+        (raw_key, salt, kdf)
+    }
+
+    /// Derives a new vault key and fresh `KdfMeta` from a master password (min 10 chars).
+    /// Useful for deriving scrypt keys off `vault.lock()` before calling `rekey_to_new_key`.
+    pub fn derive_new_master_key(
+        master_password: &str,
+    ) -> Result<(Zeroizing<[u8; KEY_LEN]>, KdfMeta), String> {
+        if !Self::has_valid_master_password_length(master_password) {
+            return Err(format!(
+                "Master password must be at least {MIN_MASTER_PASSWORD_LEN} characters"
+            ));
+        }
+        let salt = random_salt();
+        let key = derive_key(master_password, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
+        Ok((key, KdfMeta::new_scrypt(&salt)))
+    }
+
+    /// Formats a 32-byte vault key as an RFC 4648 Base32 (no padding, uppercase, grouped in 4s)
+    /// recovery key with `AETH-` prefix (52 Base32 chars across 13 groups of 4).
+    pub fn format_recovery_key(key: &[u8; KEY_LEN]) -> String {
+        let encoded = Zeroizing::new(crate::totp::encode_base32_nopad(key));
+        let mut out = String::with_capacity(5 + encoded.len() + encoded.len() / 4);
+        out.push_str("AETH");
+        for chunk in encoded.as_bytes().chunks(4) {
+            out.push('-');
+            if let Ok(part) = std::str::from_utf8(chunk) {
+                out.push_str(part);
+            }
+        }
+        out
+    }
+
+    /// Parses a formatted `AETH-...` Base32 recovery key into its exact 32-byte vault key.
+    /// Rejects malformed characters, padding, wrong length, or non-zero trailing padding bits.
+    pub fn parse_recovery_key(input: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, String> {
+        crate::totp::decode_recovery_key_base32(input)
+    }
+
+    /// Non-destructively re-keys an unlocked vault to `new_key` and `new_kdf`.
+    /// Re-encrypts all v4 inner secrets (passkeys, SSH keys, API secrets), atomically persists
+    /// the re-encrypted envelope BEFORE mutating in-memory session/key, and zeroizes old secrets.
+    pub fn rekey_to_new_key(
+        &mut self,
+        new_key: Zeroizing<[u8; KEY_LEN]>,
+        new_kdf: KdfMeta,
+    ) -> Result<(), String> {
+        validate_kdf_meta(&new_kdf)?;
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+        let now_ms = now_millis();
+        let (mut old_key, mut temp_data) = {
+            let session = self.session_lock();
+            let old = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            (
+                Zeroizing::new(**old),
+                DecryptedVaultData {
+                    entries: session.entries.clone(),
+                    cards: session.cards.clone(),
+                    addresses: session.addresses.clone(),
+                    passkeys: session.passkeys.clone(),
+                    ssh_keys: session.ssh_keys.clone(),
+                    api_secrets: session.api_secrets.clone(),
+                },
+            )
+        };
+
+        let reenc_res = reencrypt_v4_inner_secrets(
+            &mut temp_data.passkeys,
+            &mut temp_data.ssh_keys,
+            &mut temp_data.api_secrets,
+            &old_key,
+            &new_key,
+        );
+        old_key.zeroize();
+        reenc_res?;
+
+        let new_persisted = build_persisted_vault_v4(
+            VaultSnapshotRef {
+                entries: &temp_data.entries,
+                cards: &temp_data.cards,
+                addresses: &temp_data.addresses,
+                passkeys: &temp_data.passkeys,
+                ssh_keys: &temp_data.ssh_keys,
+                api_secrets: &temp_data.api_secrets,
+            },
+            &new_key,
+            new_kdf,
+        )?;
+
+        // Persist atomically BEFORE mutating in-memory session/key.
+        persist_vault_atomic(&self.vault_file_path, &new_persisted)?;
+
+        self.persisted = Some(new_persisted);
+        self.initialized = true;
+        self.load_error = None;
+        {
+            let mut session = self.session_lock();
+            if let Some(mut old) = session.derived_key.take() {
+                old.zeroize();
+            }
+            session.derived_key = Some(new_key);
+            let mut old_pk = std::mem::replace(
+                &mut session.passkeys,
+                std::mem::take(&mut temp_data.passkeys),
+            );
+            let mut old_ssh = std::mem::replace(
+                &mut session.ssh_keys,
+                std::mem::take(&mut temp_data.ssh_keys),
+            );
+            let mut old_api = std::mem::replace(
+                &mut session.api_secrets,
+                std::mem::take(&mut temp_data.api_secrets),
+            );
+            zeroize_passkeys_map(&mut old_pk);
+            zeroize_ssh_keys_map(&mut old_ssh);
+            zeroize_api_secrets_map(&mut old_api);
+            session.last_activity_ms = now_ms;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+        }
+        Ok(())
+    }
+
     /// Explicitly wipes and re-initializes the vault with a new master password (min 10 chars).
     /// Returns `Ok(false)` if the new master password does not meet the minimum length policy.
     pub fn reset_vault(&mut self, new_master_password: &str) -> Result<bool, String> {
@@ -66,6 +254,7 @@ impl PasswordVault {
         self.clear_lockout_state();
         self.clear_lockout_pepper();
         self.clear_hello_state();
+        self.clear_device_key_state();
         self.initialize_fresh_vault(new_master_password)
     }
 

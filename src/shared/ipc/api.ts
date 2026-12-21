@@ -25,7 +25,10 @@ import type {
   TunnelConfig, TunnelMode, TunnelStatus, TunnelTestResult, VaultAddress,
   VaultAddressInput, VaultAutofillStatePayload, VaultBreachReport, VaultCard,
   VaultCardInput, VaultCardSummary, VaultCommitPromptResult, VaultEntry,
-  VaultEntrySummary, VaultHealthReport, VaultHelloStatus, VaultStatus,
+  VaultEntrySummary, VaultExportResult, VaultFillGeneratedResult,
+  VaultHealthReport, VaultHelloStatus, VaultImportResult,
+  VaultModeActionResult, VaultSetupModePayload, VaultStatus,
+  VaultSwitchModePayload,
 } from '../security-types';
 import type { AetherEventsAPI } from './events';
 import type { AiDraftConfig, CreateTabOptions } from './types';
@@ -293,7 +296,10 @@ export interface AetherAPI {
   vault: {
     getStatus(): Promise<VaultStatus>;
     setup(masterPassword: string): Promise<boolean>;
+    setupMode(payload: VaultSetupModePayload): Promise<VaultModeActionResult>;
+    switchMode(payload: VaultSwitchModePayload): Promise<VaultModeActionResult>;
     unlock(masterPassword: string): Promise<boolean>;
+    unlockDevice(recoveryKey?: string): Promise<boolean>;
     lock(): Promise<void>;
     setAutoLock(minutes: number): Promise<VaultStatus>;
     changeMasterPassword(
@@ -307,6 +313,13 @@ export interface AetherAPI {
     ): Promise<VaultEntrySummary>;
     delete(id: string): Promise<boolean>;
     generatePassword(length?: number, options?: PasswordGenOptions): Promise<string>;
+    fillGeneratedPassword(payload?: {
+      tabId?: string;
+      length?: number;
+      options?: PasswordGenOptions;
+    }): Promise<VaultFillGeneratedResult>;
+    importPasswords(content: string): Promise<VaultImportResult>;
+    exportPasswords(format?: 'csv' | 'json'): Promise<VaultExportResult>;
     getTotp(id: string): Promise<TotpCode | null>;
     getHealth(): Promise<VaultHealthReport>;
     checkBreaches(): Promise<VaultBreachReport>;

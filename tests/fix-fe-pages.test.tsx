@@ -640,9 +640,13 @@ describe('fe-pages fixes verification', () => {
     expect(screen.getByText('9')).toBeTruthy();
   });
 
-  it('6. VaultEntryForm validates strict http/https origin, VaultChangePasswordModal rejects same password and resets on close', () => {
-    expect(normalizeVaultOrigin('github.com')).toBeNull();
+  it('6. VaultEntryForm auto-prepends https:// for bare domains and blocks unsafe/invalid origins, VaultChangePasswordModal rejects same password and resets on close', () => {
+    expect(normalizeVaultOrigin('github.com')).toBe('https://github.com');
     expect(normalizeVaultOrigin('javascript:alert(1)')).toBeNull();
+    expect(normalizeVaultOrigin('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(normalizeVaultOrigin('file:///etc/passwd')).toBeNull();
+    expect(normalizeVaultOrigin('https://evil.com\u0000')).toBeNull();
+    expect(normalizeVaultOrigin('not a host')).toBeNull();
     expect(normalizeVaultOrigin('https://github.com/settings/profile')).toBe('https://github.com');
 
     const onSubmit = vi.fn();
@@ -651,7 +655,7 @@ describe('fe-pages fixes verification', () => {
       <TestWrapper>
         <VaultEntryForm
           title="GitHub"
-          origin="github.com"
+          origin="javascript:alert(1)"
           username="ada"
           password="strong-password"
           showFormPassword={false}

@@ -265,7 +265,26 @@ impl AppRuntime {
         let shield = Arc::new(SharedShield::new(initial_shield));
 
         let mut vault_inst = PasswordVault::new(data_dir.join("vault.enc.json"));
-        vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
+        let is_seamless = vault_inst.status().initialized
+            && vault_inst
+                .kdf_salt()
+                .is_some_and(|s| crate::vault_hello::is_device_key_enrolled(&data_dir, Some(&s)));
+        if is_seamless {
+            // Bypass idle auto-lock while in device-seamless mode (manual vault:lock still works).
+            vault_inst.set_auto_lock_minutes(0);
+            if let Some(salt) = vault_inst.kdf_salt() {
+                match crate::vault_hello::unseal_device_key(&data_dir, &salt) {
+                    Ok(key) => {
+                        let _ = vault_inst.unlock_with_derived_key(&key.0);
+                    }
+                    Err(err) => {
+                        eprintln!("[aether] device-seamless vault auto-unlock skipped: {err}");
+                    }
+                }
+            }
+        } else {
+            vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
+        }
         let vault = Arc::new(Mutex::new(vault_inst));
 
         let mut initial_boost_css = HashMap::new();

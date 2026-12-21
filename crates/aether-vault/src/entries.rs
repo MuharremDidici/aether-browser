@@ -30,7 +30,9 @@ impl PasswordVault {
             .values()
             .filter(|entry| match target {
                 None => true,
-                Some(t) => origins_match(&entry.origin, t),
+                Some(t) => {
+                    entry.category.as_deref() != Some("note") && origins_match(&entry.origin, t)
+                }
             })
             .map(VaultEntrySummary::from)
             .collect();
@@ -53,7 +55,10 @@ impl PasswordVault {
         let mut results: Vec<VaultEntrySummary> = session
             .entries
             .values()
-            .filter(|entry| origins_match_exact(&entry.origin, target))
+            .filter(|entry| {
+                entry.category.as_deref() != Some("note")
+                    && origins_match_exact(&entry.origin, target)
+            })
             .map(VaultEntrySummary::from)
             .collect();
         results.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
@@ -110,6 +115,31 @@ impl PasswordVault {
             entry.title = entry.title.trim().to_string();
             entry.origin = entry.origin.trim().to_string();
             entry.username = entry.username.trim().to_string();
+            entry.category = match entry
+                .category
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("note") => Some("note".to_string()),
+                Some("login") => Some("login".to_string()),
+                _ => None,
+            };
+            let mut seen_tags = HashSet::new();
+            let mut cleaned_tags = Vec::new();
+            for raw_tag in entry.tags.drain(..) {
+                let t = raw_tag.trim();
+                if !t.is_empty() && t.chars().count() <= 40 {
+                    let key = t.to_ascii_lowercase();
+                    if seen_tags.insert(key) {
+                        cleaned_tags.push(t.to_string());
+                        if cleaned_tags.len() >= 32 {
+                            break;
+                        }
+                    }
+                }
+            }
+            entry.tags = cleaned_tags;
             entry.updated_at = now;
 
             session.entries.clone()
@@ -212,6 +242,9 @@ impl PasswordVault {
         }
         let mut out = Vec::with_capacity(session.entries.len());
         for entry in session.entries.values() {
+            if entry.category.as_deref() == Some("note") || entry.password.is_empty() {
+                continue;
+            }
             let hex = sha1_upper_hex(entry.password.as_bytes());
             out.push((entry.id.clone(), entry.title.clone(), hex));
         }
@@ -341,6 +374,18 @@ impl PasswordVault {
             symbols,
             exclude_ambiguous,
         )
+    }
+
+    /// Generates a cryptographically strong passphrase using an embedded 512+ word list
+    /// with `OsRng` rejection sampling (`word_count` clamped to `3..=8`).
+    pub fn generate_passphrase(
+        &self,
+        word_count: usize,
+        separator: &str,
+        capitalize: bool,
+        include_number: bool,
+    ) -> String {
+        totp::generate_passphrase(word_count, separator, capitalize, include_number)
     }
 
     /// Analyzes password strength, reuse, age (>180d), and 2FA coverage across the unlocked vault.

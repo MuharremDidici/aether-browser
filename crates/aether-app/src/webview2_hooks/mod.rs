@@ -254,10 +254,11 @@ pub use extensions::{
     set_browser_extension_enabled_matching, BrowserExtensionInfo, ExtensionManifest,
 };
 pub use ipc_bridge::{
-    fill_credentials_in_tab, format_ipc_response_json, paste_text_in_tab, post_chrome_event,
-    post_chrome_json, send_selection_translation_result, send_selection_translation_start,
-    show_selection_translation, start_element_zapper, stop_element_zapper,
-    update_selection_toolbar_locale, update_selection_toolbar_theme, write_text_to_clipboard,
+    fill_credentials_in_tab, fill_generated_password_in_tab, format_ipc_response_json,
+    paste_text_in_tab, post_chrome_event, post_chrome_json, send_selection_translation_result,
+    send_selection_translation_start, show_selection_translation, start_element_zapper,
+    stop_element_zapper, update_selection_toolbar_locale, update_selection_toolbar_theme,
+    write_text_to_clipboard,
 };
 pub use navigation_gate::{
     build_aether_error_url, complete_oauth_popup, register_tab_workspace_id,

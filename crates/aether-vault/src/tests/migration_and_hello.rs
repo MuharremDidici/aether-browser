@@ -96,6 +96,9 @@ fn auto_migrates_legacy_v1_vault_to_v2_on_unlock() {
         last_used_at: None,
         totp_secret: None,
         password_updated_at: 1000,
+        favorite: false,
+        tags: Vec::new(),
+        category: None,
     };
     let entry_json = serde_json::to_vec(&entry).unwrap();
     let v1_persisted = PersistedVaultFile {

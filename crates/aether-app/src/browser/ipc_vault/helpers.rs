@@ -9,6 +9,189 @@ pub fn wipe_vault_hello_state(profile_dir: &Path) {
     crate::vault_hello::wipe_vault_hello_state(profile_dir);
 }
 
+/// Zeroizes and removes `vault.devicekey.json` from `profile_dir` (used on mode switch, reset,
+/// and `security:panic-burn`).
+pub fn wipe_vault_device_key_state(profile_dir: &Path) {
+    crate::vault_hello::wipe_device_key_state(profile_dir);
+}
+
+pub(super) fn is_vault_device_seamless(
+    profile_dir: &Path,
+    vault: &aether_vault::PasswordVault,
+) -> bool {
+    let salt = vault.kdf_salt();
+    crate::vault_hello::is_device_key_enrolled(profile_dir, salt.as_deref())
+}
+
+pub(super) fn vault_protection_mode(
+    profile_dir: &Path,
+    vault: &aether_vault::PasswordVault,
+) -> &'static str {
+    let st = vault.status();
+    let salt = vault.kdf_salt();
+    crate::vault_hello::determine_protection_mode(profile_dir, st.initialized, salt.as_deref())
+}
+
+pub(super) fn generate_secret_from_args(
+    vault: &aether_vault::PasswordVault,
+    first: Option<&Value>,
+    second: Option<&Value>,
+) -> String {
+    let (default_len, opts) = if let Some(obj) = first.and_then(|v| v.as_object()) {
+        (
+            obj.get("length").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
+            Value::Object(obj.clone()),
+        )
+    } else {
+        (
+            first.and_then(|v| v.as_u64()).unwrap_or(20) as usize,
+            second.cloned().unwrap_or_else(|| json!({})),
+        )
+    };
+    let nested_opts = opts.get("options").and_then(|v| v.as_object());
+    let eff = match nested_opts {
+        Some(map) => Value::Object(map.clone()),
+        None => opts,
+    };
+    let mode = eff
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("random")
+        .trim()
+        .to_ascii_lowercase();
+    if mode == "passphrase" {
+        let word_count = eff.get("wordCount").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+        let separator = eff.get("separator").and_then(|v| v.as_str()).unwrap_or("-");
+        let capitalize = eff
+            .get("capitalize")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let include_number = eff
+            .get("includeNumber")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        return vault.generate_passphrase(word_count, separator, capitalize, include_number);
+    }
+    let len = eff
+        .get("length")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(default_len);
+    let symbols = eff.get("symbols").and_then(|v| v.as_bool()).unwrap_or(true);
+    let numbers = eff.get("numbers").and_then(|v| v.as_bool()).unwrap_or(true);
+    let upper = eff
+        .get("uppercase")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let lower = eff
+        .get("lowercase")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let exclude_ambiguous = eff
+        .get("excludeAmbiguous")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    vault.generate_password_with_options(len, upper, lower, numbers, symbols, exclude_ambiguous)
+}
+
+/// Escapes a CSV cell per RFC 4180 and neutralizes spreadsheet formula injection
+/// (prefixes values starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`).
+pub(crate) fn csv_escape_safe(value: &str) -> String {
+    let needs_prefix = value
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'));
+    let safe = if needs_prefix {
+        let mut s = String::with_capacity(value.len() + 1);
+        s.push('\'');
+        s.push_str(value);
+        s
+    } else {
+        value.to_string()
+    };
+    if safe.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
+/// Serializes login (non-note) vault entries to RFC 4180 CSV or JSON array.
+pub(crate) fn serialize_entries_export(entries: &[VaultEntry], format: &str) -> (String, usize) {
+    let logins: Vec<&VaultEntry> = entries
+        .iter()
+        .filter(|e| e.category.as_deref() != Some("note"))
+        .collect();
+    let count = logins.len();
+    if format.eq_ignore_ascii_case("json") {
+        let items: Vec<Value> = logins
+            .iter()
+            .map(|e| {
+                json!({
+                    "name": e.title,
+                    "url": e.origin,
+                    "username": e.username,
+                    "password": e.password,
+                    "note": e.notes.as_deref().unwrap_or(""),
+                    "totp": e.totp_secret.as_deref().unwrap_or(""),
+                    "favorite": e.favorite,
+                    "tags": e.tags,
+                })
+            })
+            .collect();
+        let out = serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string());
+        (out, count)
+    } else {
+        let mut out = String::from("name,url,username,password,note,totp\r\n");
+        for e in logins {
+            out.push_str(&csv_escape_safe(&e.title));
+            out.push(',');
+            out.push_str(&csv_escape_safe(&e.origin));
+            out.push(',');
+            out.push_str(&csv_escape_safe(&e.username));
+            out.push(',');
+            out.push_str(&csv_escape_safe(&e.password));
+            out.push(',');
+            out.push_str(&csv_escape_safe(e.notes.as_deref().unwrap_or("")));
+            out.push(',');
+            out.push_str(&csv_escape_safe(e.totp_secret.as_deref().unwrap_or("")));
+            out.push_str("\r\n");
+        }
+        (out, count)
+    }
+}
+
+pub(super) fn zeroize_imported_credential(cred: &mut aether_core::models::ImportedCredential) {
+    aether_vault::zeroize_string(&mut cred.title);
+    aether_vault::zeroize_string(&mut cred.origin);
+    aether_vault::zeroize_string(&mut cred.username);
+    aether_vault::zeroize_string(&mut cred.password);
+    if let Some(ref mut notes) = cred.notes {
+        aether_vault::zeroize_string(notes);
+    }
+    if let Some(ref mut totp) = cred.totp_secret {
+        aether_vault::zeroize_string(totp);
+    }
+}
+
+pub(super) fn zeroize_vault_entry(entry: &mut VaultEntry) {
+    aether_vault::zeroize_string(&mut entry.username);
+    aether_vault::zeroize_string(&mut entry.password);
+    if let Some(ref mut notes) = entry.notes {
+        aether_vault::zeroize_string(notes);
+    }
+    if let Some(ref mut totp) = entry.totp_secret {
+        aether_vault::zeroize_string(totp);
+    }
+    for tag in &mut entry.tags {
+        aether_vault::zeroize_string(tag);
+    }
+    entry.tags.clear();
+    if let Some(ref mut cat) = entry.category {
+        aether_vault::zeroize_string(cat);
+    }
+}
+
 pub(super) fn vault_profile_dir(vault_file_path: &Path) -> std::path::PathBuf {
     vault_file_path
         .parent()
@@ -160,17 +343,6 @@ pub(super) fn fill_address_in_tab(wv: &TabWebView, addr: &VaultAddress) {
 }})()"#
     );
     let _ = wv.evaluate_script(&script);
-}
-
-pub(super) fn zeroize_vault_entry(entry: &mut VaultEntry) {
-    aether_vault::zeroize_string(&mut entry.username);
-    aether_vault::zeroize_string(&mut entry.password);
-    if let Some(ref mut notes) = entry.notes {
-        aether_vault::zeroize_string(notes);
-    }
-    if let Some(ref mut totp) = entry.totp_secret {
-        aether_vault::zeroize_string(totp);
-    }
 }
 
 pub(super) fn zeroize_existing_pairs(pairs: &mut Vec<(String, String, String)>) {

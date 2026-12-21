@@ -80,7 +80,15 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
         setVaultAddresses(Array.isArray(addresses) ? addresses : []);
       }),
       api.on.inlineAutofillRequested((req) => {
-        setInlineAutofillPrompt(req ?? null);
+        if (!req) {
+          setInlineAutofillPrompt(null);
+          return;
+        }
+        setInlineAutofillPrompt(
+          req.protectionMode !== undefined
+            ? { ...req, protectionMode: req.protectionMode }
+            : { ...req }
+        );
       }),
       api.on.dismissOverlays(() => {
         setInlineAutofillPrompt(null);

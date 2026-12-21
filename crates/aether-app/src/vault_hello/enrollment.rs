@@ -1,5 +1,9 @@
 //! `vault.hello.json` record parsing, TPM-CNG/DPAPI key sealing, wipe, and availability status.
 
+use super::device_key::{
+    is_device_key_enrolled, require_verify_on_reveal, PROTECTION_MODE_DEVICE_HELLO,
+    PROTECTION_MODE_DEVICE_SEAMLESS, PROTECTION_MODE_MASTER_PASSWORD, PROTECTION_MODE_NONE,
+};
 use super::{
     compute_dpapi_entropy, compute_tpm_key_name, hello_file_path, hex_encode, platform,
     sha256_bytes, HelloAvailability, HelloVerificationOutcome, TpmSealError, VaultHelloRecord,
@@ -60,8 +64,38 @@ pub fn is_hello_enrolled(profile_dir: &Path, vault_salt: Option<&[u8]>) -> bool 
     constant_time_eq(record.vault_salt_sha256.as_bytes(), expected.as_bytes())
 }
 
+pub fn is_hello_passwordless(profile_dir: &Path, vault_salt: Option<&[u8]>) -> bool {
+    let Some(record) = read_hello_record(profile_dir) else {
+        return false;
+    };
+    if !record.passwordless {
+        return false;
+    }
+    let Some(salt) = vault_salt else {
+        return false;
+    };
+    let expected = hex_encode(&sha256_bytes(salt));
+    constant_time_eq(record.vault_salt_sha256.as_bytes(), expected.as_bytes())
+}
+
+pub fn determine_protection_mode(
+    profile_dir: &Path,
+    initialized: bool,
+    vault_salt: Option<&[u8]>,
+) -> &'static str {
+    if !initialized {
+        PROTECTION_MODE_NONE
+    } else if is_device_key_enrolled(profile_dir, vault_salt) {
+        PROTECTION_MODE_DEVICE_SEAMLESS
+    } else if is_hello_passwordless(profile_dir, vault_salt) {
+        PROTECTION_MODE_DEVICE_HELLO
+    } else {
+        PROTECTION_MODE_MASTER_PASSWORD
+    }
+}
+
 pub fn should_clear_on_lock(profile_dir: &Path) -> bool {
-    read_hello_record(profile_dir).is_some_and(|r| r.clear_on_lock)
+    read_hello_record(profile_dir).is_some_and(|r| r.clear_on_lock && !r.passwordless)
 }
 
 pub(super) fn seal_hello_dpapi(
@@ -113,6 +147,16 @@ pub fn seal_hello_key(
     derived_key: &[u8; 32],
     clear_on_lock: bool,
 ) -> Result<(), String> {
+    seal_hello_key_with_options(profile_dir, vault_salt, derived_key, clear_on_lock, false)
+}
+
+pub fn seal_hello_key_with_options(
+    profile_dir: &Path,
+    vault_salt: &[u8],
+    derived_key: &[u8; 32],
+    clear_on_lock: bool,
+    passwordless: bool,
+) -> Result<(), String> {
     if vault_salt.len() < 16 {
         return Err("Vault salt is too short for Windows Hello binding".to_string());
     }
@@ -145,8 +189,9 @@ pub fn seal_hello_key(
         vault_salt_sha256: salt_hash_hex,
         sealed_key,
         created_at: now_millis(),
-        clear_on_lock,
+        clear_on_lock: if passwordless { false } else { clear_on_lock },
         protection: Some(protection),
+        passwordless,
     };
     let json_bytes = serde_json::to_vec_pretty(&record)
         .map_err(|e| format!("Failed to serialize vault.hello.json: {e}"))?;
@@ -348,11 +393,19 @@ pub fn enrich_vault_status(
     mut status: VaultStatus,
 ) -> VaultStatus {
     let cached = cached_os_availability();
+    let mode = determine_protection_mode(profile_dir, status.initialized, vault_salt);
     status.hello_available = cached.as_ref().map(|a| a.available);
     status.hello_enabled = Some(
         status.initialized
             && cached.as_ref().map(|a| a.available).unwrap_or(true)
             && is_hello_enrolled(profile_dir, vault_salt),
     );
+    status.protection_mode = Some(mode.to_string());
+    status.has_master_password = Some(mode == PROTECTION_MODE_MASTER_PASSWORD);
+    status.require_verify_on_reveal = Some(if mode == PROTECTION_MODE_DEVICE_SEAMLESS {
+        require_verify_on_reveal(profile_dir)
+    } else {
+        false
+    });
     status
 }

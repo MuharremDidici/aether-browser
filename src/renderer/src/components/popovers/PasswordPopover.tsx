@@ -2,23 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Check,
-  ChevronDown,
   Copy,
   Dices,
   ExternalLink,
-  Eye,
-  EyeOff,
-  Fingerprint,
   KeyRound,
   Loader2,
   Lock,
   Plus,
-  RefreshCw,
   ShieldCheck,
   User,
-  X,
+  Wand2,
 } from 'lucide-react';
-import type { VaultHelloStatus } from '@shared/security-types';
+import type { VaultProtectionMode } from '@shared/security-types';
 import {
   useApi,
   useAutofillOverlay,
@@ -29,7 +24,6 @@ import {
 import { useI18n } from '../../i18n';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { PasswordStrengthMeter } from '../vault/PasswordStrengthMeter';
 import {
   MIN_MASTER_PASSWORD_LENGTH,
   NEVER_SAVE_CHANGED_EVENT,
@@ -38,11 +32,18 @@ import {
   removeNeverSaveOrigin,
   scorePasswordStrength,
 } from '../vault/vaultUtils';
+import {
+  type ExtendedVaultHelloStatus,
+  GeneratedPasswordPreview,
+  HelloUnlockBlock,
+  MasterPasswordFields,
+  NeverSaveOriginsSection,
+  RecoveryUnlockBlock,
+  SeamlessSaveCard,
+  SeamlessUnlockCard,
+  getClipboardTimeoutSecs,
+} from './PasswordPopoverAuthViews';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
-
-type ExtendedVaultHelloStatus = VaultHelloStatus & {
-  hardwareBacked?: boolean;
-};
 
 export const PasswordPopover: React.FC = () => {
   const api = useApi();
@@ -59,14 +60,22 @@ export const PasswordPopover: React.FC = () => {
   const [showMaster, setShowMaster] = useState(false);
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [fillingGenerated, setFillingGenerated] = useState(false);
   const [generatedPreview, setGeneratedPreview] = useState('');
   const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [helloStatus, setHelloStatus] = useState<ExtendedVaultHelloStatus | null>(null);
   const [helloBusy, setHelloBusy] = useState(false);
+  const [liveProtectionMode, setLiveProtectionMode] = useState<VaultProtectionMode | undefined>(
+    undefined
+  );
+  const [showMasterSetup, setShowMasterSetup] = useState(false);
+  const [showRecoveryInput, setShowRecoveryInput] = useState(false);
+  const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const [showNeverSaveList, setShowNeverSaveList] = useState(false);
   const masterInputRef = useRef<HTMLInputElement>(null);
+  const recoveryInputRef = useRef<HTMLInputElement>(null);
   const totpTimerRef = useRef<number | null>(null);
   const masterStrength = useMemo(() => scorePasswordStrength(masterPass), [masterPass]);
 
@@ -84,10 +93,14 @@ export const PasswordPopover: React.FC = () => {
     setConfirmPass('');
     setShowMaster(false);
     setErrorMsg('');
+    setShowMasterSetup(false);
+    setShowRecoveryInput(false);
+    setRecoveryKeyInput('');
     if (!isOpen) {
       setGeneratedPreview('');
       setCopiedTotpId(null);
       setShowNeverSaveList(false);
+      setLiveProtectionMode(undefined);
     } else {
       setNeverSaveOrigins(loadNeverSaveOrigins());
     }
@@ -116,9 +129,17 @@ export const PasswordPopover: React.FC = () => {
     }
   }, [isOpen, passwordPrompt, api, setPasswordPrompt, setActivePopover]);
 
-  // Sync live vault status if the prompt arrived while locked and the vault was unlocked elsewhere.
+  // Sync live vault status & protection mode if the prompt or autofill state is locked.
   useEffect(() => {
-    if (!isOpen || !passwordPrompt || passwordPrompt.vaultUnlocked) {
+    const needsPromptStatus = Boolean(isOpen && passwordPrompt && !passwordPrompt.vaultUnlocked);
+    const needsAutofillStatus = Boolean(
+      isOpen &&
+        !passwordPrompt &&
+        autofillState?.initialized &&
+        autofillState?.locked &&
+        !autofillState?.protectionMode
+    );
+    if (!needsPromptStatus && !needsAutofillStatus) {
       return;
     }
     let cancelled = false;
@@ -127,13 +148,24 @@ export const PasswordPopover: React.FC = () => {
       .then((st) => {
         if (cancelled) return;
         if (
-          st.unlocked !== passwordPrompt.vaultUnlocked ||
-          st.initialized !== passwordPrompt.vaultInitialized
+          st.protectionMode === 'device-seamless' ||
+          st.protectionMode === 'device-hello' ||
+          st.protectionMode === 'master-password'
+        ) {
+          setLiveProtectionMode(st.protectionMode);
+        }
+        if (
+          needsPromptStatus &&
+          passwordPrompt &&
+          (st.unlocked !== passwordPrompt.vaultUnlocked ||
+            st.initialized !== passwordPrompt.vaultInitialized ||
+            (st.protectionMode && st.protectionMode !== passwordPrompt.protectionMode))
         ) {
           setPasswordPrompt({
             ...passwordPrompt,
             vaultUnlocked: st.unlocked,
             vaultInitialized: st.initialized,
+            ...(st.protectionMode ? { protectionMode: st.protectionMode } : {}),
           });
         }
       })
@@ -141,15 +173,27 @@ export const PasswordPopover: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isOpen, api, passwordPrompt, setPasswordPrompt]);
+  }, [isOpen, api, passwordPrompt, autofillState, setPasswordPrompt]);
 
+  const effectiveProtectionMode: VaultProtectionMode | undefined = passwordPrompt
+    ? (passwordPrompt.protectionMode ?? liveProtectionMode ?? autofillState?.protectionMode)
+    : (autofillState?.protectionMode ?? liveProtectionMode);
+  const canUseSetupMode = typeof api.vault.setupMode === 'function';
+  const isPromptUninitialized = Boolean(passwordPrompt && !passwordPrompt.vaultInitialized);
+  const isSeamlessSaveDefault = isPromptUninitialized && canUseSetupMode && !showMasterSetup;
   const isPromptLocked = Boolean(
     passwordPrompt && passwordPrompt.vaultInitialized && !passwordPrompt.vaultUnlocked
   );
   const isAutofillLocked = Boolean(
     !passwordPrompt && autofillState?.initialized && autofillState?.locked
   );
-  const needsHelloQuery = isOpen && (isPromptLocked || isAutofillLocked);
+  const isSeamlessLocked = Boolean(
+    (isPromptLocked || isAutofillLocked) && effectiveProtectionMode === 'device-seamless'
+  );
+  const isHelloOnlyLocked = Boolean(
+    (isPromptLocked || isAutofillLocked) && effectiveProtectionMode === 'device-hello'
+  );
+  const needsHelloQuery = isOpen && (isPromptLocked || isAutofillLocked) && !isSeamlessLocked;
 
   useEffect(() => {
     if (!needsHelloQuery) {
@@ -217,9 +261,62 @@ export const PasswordPopover: React.FC = () => {
     }
   };
 
+  const commitActivePrompt = async () => {
+    if (!passwordPrompt) return;
+    const res = await api.vault.commitPrompt(
+      passwordPrompt.id,
+      username.trim(),
+      passwordPrompt.title
+    );
+    setPasswordPrompt(null);
+    setActivePopover('none');
+    if (res.action === 'updated') {
+      showToast(t('vault.updatedToast'), 'success');
+    } else if (res.action === 'saved') {
+      showToast(t('vault.savedToast'), 'success');
+    } else if (res.action === 'unchanged') {
+      showToast(t('vault.savedToast'), 'info');
+    } else if (!res.ok) {
+      showToast(t('common.actionFailed'), 'error');
+    }
+    if (activeTabId) {
+      const st = await api.vault.getAutofillState(activeTabId).catch(() => null);
+      if (st) setAutofillState(st);
+    }
+  };
+
+  const handleInstantSave = async () => {
+    if (!passwordPrompt || busy || typeof api.vault.setupMode !== 'function') return;
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const setupRes = await api.vault.setupMode({ mode: 'device-seamless' });
+      if (!setupRes.ok) {
+        setErrorMsg(setupRes.error || t('common.actionFailed'));
+        return;
+      }
+      setLiveProtectionMode('device-seamless');
+      setPasswordPrompt({
+        ...passwordPrompt,
+        vaultUnlocked: true,
+        vaultInitialized: true,
+        protectionMode: 'device-seamless',
+      });
+      await commitActivePrompt();
+    } catch (err) {
+      setErrorMsg(err instanceof Error && err.message ? err.message : t('common.actionFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCommitPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!passwordPrompt || busy) return;
+    if (isSeamlessSaveDefault) {
+      await handleInstantSave();
+      return;
+    }
     setErrorMsg('');
     setBusy(true);
     try {
@@ -232,28 +329,66 @@ export const PasswordPopover: React.FC = () => {
           vaultInitialized: true,
         });
       }
-      const res = await api.vault.commitPrompt(
-        passwordPrompt.id,
-        username.trim(),
-        passwordPrompt.title
-      );
-      setPasswordPrompt(null);
-      setActivePopover('none');
-      if (res.action === 'updated') {
-        showToast(t('vault.updatedToast'), 'success');
-      } else if (res.action === 'saved') {
-        showToast(t('vault.savedToast'), 'success');
-      } else if (res.action === 'unchanged') {
-        showToast(t('vault.savedToast'), 'info');
-      } else if (!res.ok) {
-        showToast(t('common.actionFailed'), 'error');
-      }
-      if (activeTabId) {
-        const st = await api.vault.getAutofillState(activeTabId).catch(() => null);
-        if (st) setAutofillState(st);
-      }
+      await commitActivePrompt();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const completeAutofillAfterUnlock = async () => {
+    if (passwordPrompt) {
+      setPasswordPrompt({
+        ...passwordPrompt,
+        vaultUnlocked: true,
+        vaultInitialized: true,
+      });
+      return;
+    }
+    const st = await api.vault.getAutofillState(activeTabId ?? undefined);
+    setAutofillState(st);
+    const firstEntry = st.entries[0];
+    if (st.entries.length === 1 && firstEntry && activeTabId) {
+      const res = await api.vault.fillTab(activeTabId, firstEntry.id);
+      if (res.ok) {
+        showToast(t('vault.autofilledToast'), 'shield');
+        setActivePopover('none');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    } else if (st.entries.length === 0) {
+      showToast(t('vault.noSiteLogins'), 'info');
+    }
+  };
+
+  const handleUnlockDevice = async (recoveryKey?: string) => {
+    if (busy || helloBusy || typeof api.vault.unlockDevice !== 'function') return;
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const ok =
+        recoveryKey !== undefined
+          ? await api.vault.unlockDevice(recoveryKey)
+          : await api.vault.unlockDevice();
+      if (!ok) {
+        setErrorMsg(
+          recoveryKey !== undefined ? t('vault.recoveryKeyInvalid') : t('common.actionFailed')
+        );
+        if (recoveryKey !== undefined) {
+          recoveryInputRef.current?.focus();
+        }
+        return;
+      }
+      setRecoveryKeyInput('');
+      setShowRecoveryInput(false);
+      setMasterPass('');
+      setConfirmPass('');
+      await completeAutofillAfterUnlock();
+    } catch {
+      setErrorMsg(
+        recoveryKey !== undefined ? t('vault.recoveryKeyInvalid') : t('common.actionFailed')
+      );
     } finally {
       setBusy(false);
     }
@@ -272,28 +407,7 @@ export const PasswordPopover: React.FC = () => {
       }
       setMasterPass('');
       setConfirmPass('');
-      if (passwordPrompt) {
-        setPasswordPrompt({
-          ...passwordPrompt,
-          vaultUnlocked: true,
-          vaultInitialized: true,
-        });
-        return;
-      }
-      const st = await api.vault.getAutofillState(activeTabId ?? undefined);
-      setAutofillState(st);
-      const firstEntry = st.entries[0];
-      if (st.entries.length === 1 && firstEntry && activeTabId) {
-        const res = await api.vault.fillTab(activeTabId, firstEntry.id);
-        if (res.ok) {
-          showToast(t('vault.autofilledToast'), 'shield');
-          setActivePopover('none');
-        } else {
-          showToast(t('common.actionFailed'), 'error');
-        }
-      } else if (st.entries.length === 0) {
-        showToast(t('vault.noSiteLogins'), 'info');
-      }
+      await completeAutofillAfterUnlock();
     } catch (err) {
       setErrorMsg(
         err instanceof Error && err.message ? err.message : t('vault.helloFailedFallback')
@@ -370,7 +484,7 @@ export const PasswordPopover: React.FC = () => {
         showToast(t('common.actionFailed'), 'error');
         return;
       }
-      const copied = await clipboardAutoClear(code.code, 30_000);
+      const copied = await clipboardAutoClear(code.code, getClipboardTimeoutSecs() * 1000);
       if (!copied) {
         showToast(t('common.actionFailed'), 'error');
         return;
@@ -400,7 +514,7 @@ export const PasswordPopover: React.FC = () => {
         excludeAmbiguous: true,
       });
       setGeneratedPreview(generated);
-      const copied = await clipboardAutoClear(generated, 30_000);
+      const copied = await clipboardAutoClear(generated, getClipboardTimeoutSecs() * 1000);
       if (copied) {
         showToast(`${t('vault.generate')} · ${t('common.copied')}`, 'shield');
       } else {
@@ -413,11 +527,57 @@ export const PasswordPopover: React.FC = () => {
     }
   };
 
+  const handleGenerateAndFill = async () => {
+    if (fillingGenerated) return;
+    setFillingGenerated(true);
+    const timeoutMs = getClipboardTimeoutSecs() * 1000;
+    try {
+      if (typeof api.vault.fillGeneratedPassword === 'function') {
+        const res = await api.vault.fillGeneratedPassword({
+          tabId: activeTabId ?? undefined,
+        });
+        if (res.ok) {
+          if (res.password) {
+            setGeneratedPreview(res.password);
+            await clipboardAutoClear(res.password, timeoutMs);
+          }
+          showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
+        return;
+      }
+      const generated = await api.vault.generatePassword(20, {
+        length: 20,
+        uppercase: true,
+        lowercase: true,
+        numbers: true,
+        symbols: true,
+        excludeAmbiguous: true,
+      });
+      setGeneratedPreview(generated);
+      const copied = await clipboardAutoClear(generated, timeoutMs);
+      if (copied) {
+        showToast(t('vault.inlineFilledGeneratedToast'), 'shield');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setFillingGenerated(false);
+    }
+  };
+
   const maskLength = Math.min(Math.max(passwordPrompt?.passwordLength ?? 10, 6), 16);
   const maskedDots = '•'.repeat(maskLength);
   const needsMasterFocus =
-    (passwordPrompt && !passwordPrompt.vaultUnlocked) ||
-    (!passwordPrompt && Boolean(autofillState?.locked));
+    (passwordPrompt &&
+      !passwordPrompt.vaultUnlocked &&
+      !isSeamlessSaveDefault &&
+      !isSeamlessLocked &&
+      !isHelloOnlyLocked) ||
+    (!passwordPrompt && Boolean(autofillState?.locked) && !isSeamlessLocked && !isHelloOnlyLocked);
 
   const canUseHello = Boolean(helloStatus?.available && helloStatus?.enabled);
   const helloBadgeText =
@@ -427,34 +587,47 @@ export const PasswordPopover: React.FC = () => {
         : t('vault.helloDpapiBadge')
       : null;
 
-  const renderHelloUnlock = () => {
-    if (!canUseHello) return null;
-    return (
-      <div className="space-y-1.5">
-        <button
-          type="button"
-          disabled={busy || helloBusy}
-          onClick={() => void handleUnlockWithHello()}
-          className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45 shadow-[var(--aether-shadow-rest)]"
-        >
-          {helloBusy ? (
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-          ) : (
-            <Fingerprint className="w-4 h-4 shrink-0" />
-          )}
-          <span>{helloBusy ? t('vault.helloUnlocking') : t('vault.helloUnlockBtn')}</span>
-        </button>
-        {helloBadgeText && (
-          <div className="flex justify-center">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium">
-              <ShieldCheck className="w-3 h-3 shrink-0" />
-              <span>{helloBadgeText}</span>
-            </span>
-          </div>
-        )}
-      </div>
-    );
-  };
+  const renderHelloUnlock = () => (
+    <HelloUnlockBlock
+      canUseHello={canUseHello}
+      helloBadgeText={helloBadgeText}
+      busy={busy}
+      helloBusy={helloBusy}
+      onUnlockHello={() => void handleUnlockWithHello()}
+      t={t}
+    />
+  );
+
+  const renderRecoveryUnlock = () => (
+    <RecoveryUnlockBlock
+      available={typeof api.vault.unlockDevice === 'function'}
+      showRecoveryInput={showRecoveryInput}
+      recoveryKeyInput={recoveryKeyInput}
+      recoveryInputRef={recoveryInputRef}
+      busy={busy}
+      helloBusy={helloBusy}
+      onToggleRecovery={() => {
+        setShowRecoveryInput((v) => !v);
+        setErrorMsg('');
+      }}
+      onRecoveryKeyChange={(value) => {
+        setRecoveryKeyInput(value);
+        if (errorMsg) setErrorMsg('');
+      }}
+      onSubmitRecovery={(key) => void handleUnlockDevice(key)}
+      t={t}
+    />
+  );
+
+  const renderSeamlessUnlock = (isSavePrompt: boolean) => (
+    <SeamlessUnlockCard
+      isSavePrompt={isSavePrompt}
+      busy={busy}
+      helloBusy={helloBusy}
+      onUnlockDevice={() => void handleUnlockDevice()}
+      t={t}
+    />
+  );
 
   const titleText = passwordPrompt
     ? passwordPrompt.mode === 'update'
@@ -524,56 +697,65 @@ export const PasswordPopover: React.FC = () => {
                 </div>
               </div>
 
-              {!passwordPrompt.vaultUnlocked && (
-                <div className="p-2.5 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--aether-warning-fg)]">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {passwordPrompt.vaultInitialized
-                        ? t('vault.unlockToSave')
-                        : t('vault.setupToSave')}
-                    </span>
+              {!passwordPrompt.vaultUnlocked &&
+                (isPromptUninitialized && canUseSetupMode ? (
+                  <SeamlessSaveCard
+                    showMasterSetup={showMasterSetup}
+                    masterInputRef={masterInputRef}
+                    showMaster={showMaster}
+                    masterPass={masterPass}
+                    confirmPass={confirmPass}
+                    masterStrength={masterStrength}
+                    onToggleMasterSetup={() => {
+                      setShowMasterSetup((v) => !v);
+                      setErrorMsg('');
+                    }}
+                    onMasterPassChange={setMasterPass}
+                    onConfirmPassChange={setConfirmPass}
+                    onToggleShowMaster={() => setShowMaster((v) => !v)}
+                    t={t}
+                  />
+                ) : isSeamlessLocked ? (
+                  renderSeamlessUnlock(true)
+                ) : isHelloOnlyLocked ? (
+                  <div className="p-2.5 rounded-r-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-chrome-secondary">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t('vault.unlockToSave')}</span>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium shrink-0">
+                        {t('vault.modeHelloBadge')}
+                      </span>
+                    </div>
+                    {renderHelloUnlock()}
+                    {renderRecoveryUnlock()}
                   </div>
-                  {passwordPrompt.vaultInitialized && renderHelloUnlock()}
-                  <div className="relative flex items-center">
-                    <input
-                      ref={masterInputRef}
-                      type={showMaster ? 'text' : 'password'}
-                      autoFocus
-                      aria-label={t('vault.masterPassPlaceholder')}
-                      value={masterPass}
-                      onChange={(e) => setMasterPass(e.target.value)}
-                      placeholder={t('vault.masterPassPlaceholder')}
-                      className="aether-input w-full h-8 pl-2.5 pr-8 text-[12px]"
+                ) : (
+                  <div className="p-2.5 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--aether-warning-fg)]">
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {passwordPrompt.vaultInitialized
+                          ? t('vault.unlockToSave')
+                          : t('vault.setupToSave')}
+                      </span>
+                    </div>
+                    {passwordPrompt.vaultInitialized && renderHelloUnlock()}
+                    <MasterPasswordFields
+                      inputRef={masterInputRef}
+                      showMaster={showMaster}
+                      masterPass={masterPass}
+                      confirmPass={confirmPass}
+                      masterStrength={masterStrength}
+                      showConfirm={!passwordPrompt.vaultInitialized}
+                      onMasterPassChange={setMasterPass}
+                      onConfirmPassChange={setConfirmPass}
+                      onToggleShowMaster={() => setShowMaster((v) => !v)}
+                      t={t}
                     />
-                    <button
-                      type="button"
-                      aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
-                      onClick={() => setShowMaster((v) => !v)}
-                      className="absolute right-1.5 btn-ghost w-6 h-6"
-                    >
-                      {showMaster ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
                   </div>
-                  {!passwordPrompt.vaultInitialized && (
-                    <>
-                      <PasswordStrengthMeter
-                        length={masterPass.length}
-                        level={masterStrength.level}
-                        bits={masterStrength.bits}
-                      />
-                      <input
-                        type={showMaster ? 'text' : 'password'}
-                        aria-label={t('vault.confirmPlaceholder')}
-                        value={confirmPass}
-                        onChange={(e) => setConfirmPass(e.target.value)}
-                        placeholder={t('vault.confirmPlaceholder')}
-                        className="aether-input w-full h-8 px-2.5 text-[12px]"
-                      />
-                    </>
-                  )}
-                </div>
-              )}
+                ))}
 
               {errorMsg && (
                 <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
@@ -586,11 +768,19 @@ export const PasswordPopover: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  disabled={busy || helloBusy}
+                  disabled={busy || helloBusy || isSeamlessLocked || isHelloOnlyLocked}
                   className="inline-flex items-center justify-center gap-1.5 flex-1 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  {passwordPrompt.mode === 'update' ? t('vault.updateBtn') : t('vault.saveBtn')}
+                  {busy && isSeamlessSaveDefault ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  {isSeamlessSaveDefault
+                    ? t('vault.saveInstantBtn')
+                    : passwordPrompt.mode === 'update'
+                      ? t('vault.updateBtn')
+                      : t('vault.saveBtn')}
                 </button>
                 <button
                   type="button"
@@ -613,126 +803,159 @@ export const PasswordPopover: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {autofillState?.locked ? (
-              <form onSubmit={(e) => void handleUnlockAndFill(e)} className="space-y-2.5">
-                <p className="text-[11.5px] text-chrome-secondary leading-snug">
-                  {t('vault.lockedSiteHint')}
-                </p>
-                {autofillState.initialized && renderHelloUnlock()}
-                <div className="relative flex items-center">
-                  <input
-                    ref={masterInputRef}
-                    type={showMaster ? 'text' : 'password'}
-                    autoFocus
-                    aria-label={t('vault.masterPassPlaceholder')}
-                    value={masterPass}
-                    onChange={(e) => setMasterPass(e.target.value)}
-                    placeholder={t('vault.masterPassPlaceholder')}
-                    className="aether-input w-full h-9 py-1.5 pl-2.5 pr-8 text-[12px]"
-                  />
-                  <button
-                    type="button"
-                    aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
-                    onClick={() => setShowMaster((v) => !v)}
-                    className="absolute right-1.5 btn-ghost w-6 h-6"
-                  >
-                    {showMaster ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
+              isSeamlessLocked ? (
+                <div className="space-y-2.5">
+                  {renderSeamlessUnlock(false)}
+                  {errorMsg && (
+                    <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
+                      {errorMsg}
+                    </div>
+                  )}
                 </div>
-                {!autofillState.initialized && (
-                  <>
-                    <PasswordStrengthMeter
-                      length={masterPass.length}
-                      level={masterStrength.level}
-                      bits={masterStrength.bits}
-                    />
-                    <input
-                      type={showMaster ? 'text' : 'password'}
-                      aria-label={t('vault.confirmPlaceholder')}
-                      value={confirmPass}
-                      onChange={(e) => setConfirmPass(e.target.value)}
-                      placeholder={t('vault.confirmPlaceholder')}
-                      className="aether-input w-full h-9 py-1.5 px-2.5 text-[12px]"
-                    />
-                  </>
-                )}
-                {errorMsg && (
-                  <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
-                    {errorMsg}
+              ) : isHelloOnlyLocked ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11.5px] text-chrome-secondary leading-snug">
+                      {t('vault.lockedSiteHint')}
+                    </p>
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-medium shrink-0">
+                      {t('vault.modeHelloBadge')}
+                    </span>
                   </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={busy || helloBusy}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  {t('vault.unlockAndFill')}
-                </button>
-              </form>
+                  {renderHelloUnlock()}
+                  {renderRecoveryUnlock()}
+                  {errorMsg && (
+                    <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
+                      {errorMsg}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleUnlockAndFill(e)} className="space-y-2.5">
+                  <p className="text-[11.5px] text-chrome-secondary leading-snug">
+                    {t('vault.lockedSiteHint')}
+                  </p>
+                  {autofillState.initialized && renderHelloUnlock()}
+                  <MasterPasswordFields
+                    inputRef={masterInputRef}
+                    showMaster={showMaster}
+                    masterPass={masterPass}
+                    confirmPass={confirmPass}
+                    masterStrength={masterStrength}
+                    showConfirm={!autofillState.initialized}
+                    inputHeightClass="h-9"
+                    onMasterPassChange={setMasterPass}
+                    onConfirmPassChange={setConfirmPass}
+                    onToggleShowMaster={() => setShowMaster((v) => !v)}
+                    t={t}
+                  />
+                  {errorMsg && (
+                    <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
+                      {errorMsg}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy || helloBusy}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[12px] font-semibold hover:opacity-95 disabled:opacity-45"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {t('vault.unlockAndFill')}
+                  </button>
+                </form>
+              )
             ) : autofillState && autofillState.entries.length > 0 ? (
-              <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                {autofillState.entries.map((entry) => {
-                  const initial = (entry.username || entry.title || entry.origin || '?')
-                    .trim()
-                    .charAt(0)
-                    .toUpperCase();
-                  return (
-                    <div
-                      key={entry.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] transition-colors"
-                    >
-                      <div className="flex-1 min-w-0 flex items-center gap-2.5">
-                        <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-bold flex items-center justify-center shrink-0">
-                          {initial}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[12px] font-semibold truncate text-chrome">
-                            {entry.username || entry.title || entry.origin}
-                          </div>
-                          <div className="text-[11px] text-chrome-muted truncate">
-                            {entry.title && entry.title !== entry.username
-                              ? entry.title
-                              : entry.origin}
+              <div className="space-y-2">
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {autofillState.entries.map((entry) => {
+                    const initial = (entry.username || entry.title || entry.origin || '?')
+                      .trim()
+                      .charAt(0)
+                      .toUpperCase();
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] transition-colors"
+                      >
+                        <div className="flex-1 min-w-0 flex items-center gap-2.5">
+                          <span className="w-7 h-7 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11.5px] font-bold flex items-center justify-center shrink-0">
+                            {initial}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold truncate text-chrome">
+                              {entry.username || entry.title || entry.origin}
+                            </div>
+                            <div className="text-[11px] text-chrome-muted truncate">
+                              {entry.title && entry.title !== entry.username
+                                ? entry.title
+                                : entry.origin}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {entry.hasTotp && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {entry.hasTotp && (
+                            <button
+                              type="button"
+                              aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
+                              title={t('vault.copy2fa')}
+                              onClick={() => void handleCopyTotp(entry.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono font-semibold hover:opacity-90 transition-opacity"
+                            >
+                              {copiedTotpId === entry.id ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {t('vault.totpBadge')}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
-                            title={t('vault.copy2fa')}
-                            onClick={() => void handleCopyTotp(entry.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-[9px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-mono font-semibold hover:opacity-90 transition-opacity"
+                            onClick={() => void handleFillEntry(entry.id)}
+                            className="inline-flex items-center justify-center px-2.5 py-1 rounded-[9px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95"
                           >
-                            {copiedTotpId === entry.id ? (
-                              <Check className="w-3 h-3" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                            {t('vault.totpBadge')}
+                            {t('vault.fillBtn')}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleFillEntry(entry.id)}
-                          className="inline-flex items-center justify-center px-2.5 py-1 rounded-[9px] bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95"
-                        >
-                          {t('vault.fillBtn')}
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  disabled={fillingGenerated}
+                  onClick={() => void handleGenerateAndFill()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-[11.5px] font-medium text-accent shadow-[var(--aether-shadow-rest)] disabled:opacity-45 transition-colors"
+                >
+                  {fillingGenerated ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
+                </button>
               </div>
             ) : (
-              <div className="py-2 space-y-3 text-center">
+              <div className="py-2 space-y-2.5 text-center">
                 <div className="text-[12px] text-chrome-muted">{t('vault.noSiteLogins')}</div>
+                <button
+                  type="button"
+                  disabled={fillingGenerated}
+                  onClick={() => void handleGenerateAndFill()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-45"
+                >
+                  {fillingGenerated ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
+                </button>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
                     onClick={() => void openInternalPage('aether://vault?action=new')}
-                    className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95"
+                    className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px] rounded-r-md"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{t('vault.newEntry')}</span>
@@ -751,67 +974,21 @@ export const PasswordPopover: React.FC = () => {
             )}
 
             {generatedPreview && (
-              <div className="p-2.5 rounded-r-lg bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-teal)]/45 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--aether-tonal-teal)]">
-                  <span>{t('vault.generatedPreview')}</span>
-                  <button
-                    type="button"
-                    disabled={generating}
-                    aria-label={t('vault.regenerate')}
-                    title={t('vault.regenerate')}
-                    onClick={() => void handleQuickGenerate()}
-                    className="btn-ghost w-5 h-5"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-                <div className="font-mono text-[11.5px] text-chrome break-all select-all bg-[var(--aether-tonal-surface)] rounded-[9px] px-2.5 py-1.5">
-                  {generatedPreview}
-                </div>
-              </div>
+              <GeneratedPasswordPreview
+                value={generatedPreview}
+                generating={generating}
+                onRegenerate={() => void handleQuickGenerate()}
+                t={t}
+              />
             )}
 
-            {neverSaveOrigins.length > 0 && (
-              <div className="pt-1 border-t border-[var(--aether-border)]/60 space-y-1.5">
-                <button
-                  type="button"
-                  aria-expanded={showNeverSaveList}
-                  onClick={() => setShowNeverSaveList((v) => !v)}
-                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-chrome-muted hover:text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Ban className="w-3 h-3" />
-                    <span>
-                      {t('vault.neverSaveTitle')} ({neverSaveOrigins.length})
-                    </span>
-                  </span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform ${showNeverSaveList ? 'rotate-180' : ''}`}
-                  />
-                </button>
-                {showNeverSaveList && (
-                  <div className="max-h-28 overflow-y-auto space-y-1 px-1">
-                    {neverSaveOrigins.map((origin) => (
-                      <div
-                        key={origin}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-r-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] font-mono"
-                      >
-                        <span className="truncate">{origin}</span>
-                        <button
-                          type="button"
-                          aria-label={`${t('vault.neverSaveRemove')}: ${origin}`}
-                          title={t('vault.neverSaveRemove')}
-                          onClick={() => removeNeverSaveOrigin(origin)}
-                          className="p-0.5 rounded text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <NeverSaveOriginsSection
+              origins={neverSaveOrigins}
+              expanded={showNeverSaveList}
+              onToggle={() => setShowNeverSaveList((v) => !v)}
+              onRemove={removeNeverSaveOrigin}
+              t={t}
+            />
           </div>
         )}
       </div>

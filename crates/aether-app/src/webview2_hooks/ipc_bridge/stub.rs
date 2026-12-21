@@ -59,6 +59,7 @@ pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(
     _password: &str,
 ) {
 }
+pub fn fill_generated_password_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W, _password: &str) {}
 #[allow(dead_code)]
 pub fn fill_credentials_in_tab_if_empty<W: AsWebViewRef + ?Sized>(
     _webview: &W,

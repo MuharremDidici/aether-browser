@@ -44,9 +44,15 @@ import type {
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
+  VaultExportResult,
+  VaultFillGeneratedResult,
   VaultHealthReport,
   VaultHelloStatus,
+  VaultImportResult,
+  VaultModeActionResult,
+  VaultSetupModePayload,
   VaultStatus,
+  VaultSwitchModePayload,
 } from '@shared/security-types';
 import {
   logTransportDebug,
@@ -179,7 +185,16 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
     vault: {
       getStatus: () => invoke<VaultStatus>(IPC_INVOKE.VAULT_GET_STATUS),
       setup: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_SETUP, masterPassword),
+      setupMode: (payload: VaultSetupModePayload) =>
+        invoke<VaultModeActionResult>(IPC_INVOKE.VAULT_SETUP_MODE, payload),
+      switchMode: (payload: VaultSwitchModePayload) =>
+        invoke<VaultModeActionResult>(IPC_INVOKE.VAULT_SWITCH_MODE, payload),
       unlock: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK, masterPassword),
+      unlockDevice: (recoveryKey?: string) =>
+        invoke<boolean>(
+          IPC_INVOKE.VAULT_UNLOCK_DEVICE,
+          ...(recoveryKey !== undefined ? [recoveryKey] : [])
+        ),
       lock: () => invoke<void>(IPC_INVOKE.VAULT_LOCK),
       setAutoLock: (minutes: number) =>
         invoke<VaultStatus>(IPC_INVOKE.VAULT_SET_AUTO_LOCK, minutes),
@@ -196,6 +211,18 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE, id),
       generatePassword: (length?: number, options?: PasswordGenOptions) =>
         invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
+      fillGeneratedPassword: (payload?: {
+        tabId?: string;
+        length?: number;
+        options?: PasswordGenOptions;
+      }) => invoke<VaultFillGeneratedResult>(IPC_INVOKE.VAULT_FILL_GENERATED, payload ?? {}),
+      importPasswords: (content: string) =>
+        invoke<VaultImportResult>(IPC_INVOKE.VAULT_IMPORT_PASSWORDS, content),
+      exportPasswords: (format?: 'csv' | 'json') =>
+        invoke<VaultExportResult>(
+          IPC_INVOKE.VAULT_EXPORT_PASSWORDS,
+          ...(format !== undefined ? [format] : [])
+        ),
       getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
       getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
       checkBreaches: () => invoke<VaultBreachReport>(IPC_INVOKE.VAULT_CHECK_BREACHES),
