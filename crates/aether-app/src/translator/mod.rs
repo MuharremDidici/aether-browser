@@ -33,11 +33,8 @@ pub use net::{
 #[cfg(test)]
 pub use net::{set_active_proxy_url, validate_loopback_socket_addrs};
 #[cfg(test)]
-pub use translate::split_batch_translation;
-pub use translate::{
-    translate_batch_detailed, translate_batch_scoped, translate_single_detailed,
-    translate_single_scoped,
-};
+pub use translate::{split_batch_translation, translate_single_scoped};
+pub use translate::{translate_batch_detailed, translate_batch_scoped, translate_single_detailed};
 pub use types::{
     langs_match, normalize_lang_code, TranslateError, TranslateErrorCode, TranslatePageStatus,
     TranslateRenderMode, TranslateResult,

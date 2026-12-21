@@ -110,7 +110,10 @@ pub(super) fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), Transla
     }
 }
 
-fn sleep_cancellable(duration: Duration, cancel: Option<&AtomicBool>) -> Result<(), TranslateError> {
+fn sleep_cancellable(
+    duration: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), TranslateError> {
     let step = Duration::from_millis(25);
     let mut elapsed = Duration::ZERO;
     while elapsed < duration {
@@ -189,7 +192,7 @@ fn clean_detected_lang(raw: &str) -> Option<String> {
 /// Parses `translate_a/t?client=dict-chrome-ex` JSON responses for BOTH:
 /// - `sl=auto`: `[["translated", "en"], ...]`
 /// - explicit `sl`: `["translated", ...]`
-/// and validates exact element count alignment.
+///   and validates exact element count alignment.
 pub(crate) fn parse_clients5_response(
     body: &str,
     expected_len: usize,
@@ -235,7 +238,10 @@ pub(crate) fn parse_clients5_response(
                         "Malformed translation array element.",
                     )
                 })?;
-                let detected = pair.get(1).and_then(Value::as_str).and_then(clean_detected_lang);
+                let detected = pair
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .and_then(clean_detected_lang);
                 out.push((text.to_string(), detected));
             }
             Value::String(text) => {
@@ -283,7 +289,10 @@ pub(crate) fn parse_gtx_single_response(
             "Translation provider returned empty text.",
         ));
     }
-    let detected = json.get(2).and_then(Value::as_str).and_then(clean_detected_lang);
+    let detected = json
+        .get(2)
+        .and_then(Value::as_str)
+        .and_then(clean_detected_lang);
     Ok((out, detected))
 }
 
@@ -366,9 +375,7 @@ fn call_dict_chrome_batch(
 ) -> Result<Vec<(String, Option<String>)>, TranslateError> {
     let encoded_sl = encode_lang(source_lang);
     let encoded_tl = encode_lang(target_lang);
-    let mut endpoint = format!(
-        "{base_url}?client=dict-chrome-ex&sl={encoded_sl}&tl={encoded_tl}"
-    );
+    let mut endpoint = format!("{base_url}?client=dict-chrome-ex&sl={encoded_sl}&tl={encoded_tl}");
     if format_html {
         endpoint.push_str("&format=html");
     }
@@ -400,9 +407,7 @@ fn call_gtx_single(
 ) -> Result<(String, Option<String>), TranslateError> {
     let encoded_sl = encode_lang(source_lang);
     let encoded_tl = encode_lang(target_lang);
-    let endpoint = format!(
-        "{GTX_ENDPOINT}?client=gtx&sl={encoded_sl}&tl={encoded_tl}&dt=t&dt=ld"
-    );
+    let endpoint = format!("{GTX_ENDPOINT}?client=gtx&sl={encoded_sl}&tl={encoded_tl}&dt=t&dt=ld");
     let form_body = encode_repeated_q_form(&[text]);
     let resp = active_translate_agent()
         .post(&endpoint)
@@ -435,9 +440,8 @@ fn call_mymemory_single(
         source_lang
     };
     let pair = format!("{sl}|{target_lang}");
-    let mut url = url::Url::parse(MYMEMORY_ENDPOINT).map_err(|_| {
-        TranslateError::new(TranslateErrorCode::Unknown, "Invalid MyMemory URL.")
-    })?;
+    let mut url = url::Url::parse(MYMEMORY_ENDPOINT)
+        .map_err(|_| TranslateError::new(TranslateErrorCode::Unknown, "Invalid MyMemory URL."))?;
     url.query_pairs_mut()
         .append_pair("q", text)
         .append_pair("langpair", &pair);
@@ -452,16 +456,12 @@ fn call_mymemory_single(
     parse_mymemory_response(&body)
 }
 
-fn map_items(
-    raw: Vec<(String, Option<String>)>,
-    fallback_sl: &str,
-) -> Vec<ProviderItem> {
+fn map_items(raw: Vec<(String, Option<String>)>, fallback_sl: &str) -> Vec<ProviderItem> {
     raw.into_iter()
         .map(|(text, det)| ProviderItem {
             text,
-            detected_source_lang: det.or_else(|| {
-                (fallback_sl != "auto").then(|| fallback_sl.to_string())
-            }),
+            detected_source_lang: det
+                .or_else(|| (fallback_sl != "auto").then(|| fallback_sl.to_string())),
         })
         .collect()
 }
@@ -475,7 +475,13 @@ pub(super) fn translate_single_with_fallback(
 ) -> Result<ProviderOutcome, TranslateError> {
     check_cancelled(cancel)?;
     let primary_err = match with_retry(cancel, || {
-        call_dict_chrome_batch(CLIENTS5_ENDPOINT, &[text], source_lang, target_lang, format_html)
+        call_dict_chrome_batch(
+            CLIENTS5_ENDPOINT,
+            &[text],
+            source_lang,
+            target_lang,
+            format_html,
+        )
     }) {
         Ok(raw) => {
             return Ok(ProviderOutcome {
@@ -568,7 +574,13 @@ pub(super) fn translate_chunk_with_fallback(
 
     check_cancelled(cancel)?;
     let primary_err = match with_retry(cancel, || {
-        call_dict_chrome_batch(CLIENTS5_ENDPOINT, items, source_lang, target_lang, format_html)
+        call_dict_chrome_batch(
+            CLIENTS5_ENDPOINT,
+            items,
+            source_lang,
+            target_lang,
+            format_html,
+        )
     }) {
         Ok(raw) => {
             return Ok(ProviderOutcome {

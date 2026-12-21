@@ -7,6 +7,7 @@ use super::ai_stream::{
     parse_anthropic_sse_stream, parse_ollama_ndjson_stream, parse_openai_sse_stream,
     read_bounded_line, MAX_AI_STREAM_BYTES, MAX_AI_STREAM_LINE_BYTES,
 };
+use super::cache::{cache_get, cache_put, PROVIDER_GROUP_GOOGLE, PROVIDER_GROUP_MYMEMORY};
 use super::image_download::{
     create_unique_image_file, force_safe_image_filename, safe_raster_ext_for_content_type,
 };
@@ -15,7 +16,6 @@ use super::net::{
     translate_agent, validate_public_http_url, validate_public_http_url_with_proxy,
     LoopbackOnlyResolver, SsrfSafePublicResolver, PROXY_AGENT_CACHE,
 };
-use super::cache::{cache_get, cache_put, PROVIDER_GROUP_GOOGLE, PROVIDER_GROUP_MYMEMORY};
 use super::providers::{
     encode_repeated_q_form, format_translate_ureq_error, parse_clients5_response,
     parse_gtx_single_response, parse_mymemory_response,
@@ -596,7 +596,10 @@ fn bcp47_validation_normalizes_and_blocks_query_injection() {
     assert!(normalize_lang_code("auto", false).is_err());
     assert_eq!(normalize_lang_code("tr", false).unwrap(), "tr");
     assert_eq!(normalize_lang_code("zh-cn", false).unwrap(), "zh-CN");
-    assert_eq!(normalize_lang_code("zh-hant-tw", false).unwrap(), "zh-Hant-TW");
+    assert_eq!(
+        normalize_lang_code("zh-hant-tw", false).unwrap(),
+        "zh-Hant-TW"
+    );
     assert_eq!(normalize_lang_code("", true).unwrap(), "auto");
     assert!(normalize_lang_code("", false).is_err());
     assert!(normalize_lang_code("en&evil=1", false).is_err());
@@ -642,7 +645,8 @@ fn parses_clients5_auto_explicit_gtx_and_mymemory_and_classifies_errors() {
     );
 
     // gtx single extracts json[2] and rejects empty output
-    let gtx_ok = parse_gtx_single_response(r#"[[["Selam","Hello",null,null,1]],null,"en"]"#).unwrap();
+    let gtx_ok =
+        parse_gtx_single_response(r#"[[["Selam","Hello",null,null,1]],null,"en"]"#).unwrap();
     assert_eq!(gtx_ok, ("Selam".to_string(), Some("en".to_string())));
     assert_eq!(
         parse_gtx_single_response(r#"[[],null,"en"]"#)

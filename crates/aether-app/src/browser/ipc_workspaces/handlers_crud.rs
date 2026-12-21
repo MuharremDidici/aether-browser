@@ -148,7 +148,9 @@ impl BrowserEngine {
                         if tab.workspace_id == id {
                             if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
-                                webview2_hooks::update_selection_toolbar_theme(wv, &tab.id, &effective);
+                                webview2_hooks::update_selection_toolbar_theme(
+                                    wv, &tab.id, &effective,
+                                );
                             }
                         }
                     }
@@ -171,7 +173,9 @@ impl BrowserEngine {
                         if tab.workspace_id == ws_id {
                             if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
-                                webview2_hooks::update_selection_toolbar_theme(wv, &tab.id, &effective);
+                                webview2_hooks::update_selection_toolbar_theme(
+                                    wv, &tab.id, &effective,
+                                );
                             }
                         }
                     }

@@ -212,7 +212,8 @@ impl BrowserEngine {
             self.runtime
                 .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
             if prev.language != ipc_safe.language {
-                let next_locale = crate::locale_strings::LocaleStrings::for_language(&ipc_safe.language);
+                let next_locale =
+                    crate::locale_strings::LocaleStrings::for_language(&ipc_safe.language);
                 for (tid, wv) in &self.tab_state.tab_webviews {
                     webview2_hooks::update_selection_toolbar_locale(wv, tid, &next_locale);
                 }

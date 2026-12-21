@@ -410,16 +410,37 @@ fn translate_job_helpers_pack_chunks_by_tier_and_html_and_detect_same_language()
     use serde_json::json;
     use std::collections::HashMap;
 
-    assert!(base_url_eq("https://example.com/a#one", "https://example.com/a#two"));
-    assert!(!base_url_eq("https://example.com/a", "https://example.com/b"));
+    assert!(base_url_eq(
+        "https://example.com/a#one",
+        "https://example.com/a#two"
+    ));
+    assert!(!base_url_eq(
+        "https://example.com/a",
+        "https://example.com/b"
+    ));
     assert!(is_http_or_https("https://example.com"));
     assert!(!is_http_or_https("aether://newtab"));
     assert!(!is_http_or_https("about:blank"));
 
     let segs = vec![
-        PageTranslateSegment { id: 3, text: "Footer".into(), is_html: false, tier: 2 },
-        PageTranslateSegment { id: 2, text: "Read <a data-i=\"0\">docs</a>".into(), is_html: true, tier: 0 },
-        PageTranslateSegment { id: 1, text: "Hero".into(), is_html: false, tier: 0 },
+        PageTranslateSegment {
+            id: 3,
+            text: "Footer".into(),
+            is_html: false,
+            tier: 2,
+        },
+        PageTranslateSegment {
+            id: 2,
+            text: "Read <a data-i=\"0\">docs</a>".into(),
+            is_html: true,
+            tier: 0,
+        },
+        PageTranslateSegment {
+            id: 1,
+            text: "Hero".into(),
+            is_html: false,
+            tier: 0,
+        },
     ];
     let chunks = pack_segment_chunks(segs);
     assert_eq!(chunks.len(), 3);
@@ -432,11 +453,16 @@ fn translate_job_helpers_pack_chunks_by_tier_and_html_and_detect_same_language()
     let mut counts = HashMap::new();
     counts.insert("en".to_string(), 8);
     counts.insert("fr".to_string(), 2);
-    assert_eq!(is_same_language_majority(&counts, "en-US").as_deref(), Some("en"));
+    assert_eq!(
+        is_same_language_majority(&counts, "en-US").as_deref(),
+        Some("en")
+    );
     assert_eq!(is_same_language_majority(&counts, "tr"), None);
 
     let parsed = parse_page_translate_args(
-        &[json!({ "tabId": "t1", "targetLang": "de", "sourceLang": "en", "mode": "bilingual", "requestId": "req-7" })],
+        &[
+            json!({ "tabId": "t1", "targetLang": "de", "sourceLang": "en", "mode": "bilingual", "requestId": "req-7" }),
+        ],
         Some("fallback"),
     );
     assert_eq!(parsed.tab_id, "t1");

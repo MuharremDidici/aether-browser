@@ -120,7 +120,9 @@ pub fn translate_single_detailed(
     }
     let (bounded, truncated) = truncate_to_chars(trimmed, MAX_SINGLE_CHARS);
     let key_text = cache_key_text(&bounded, false);
-    if let Some((cached_text, cached_det)) = cache_get(PROVIDER_GROUP_GOOGLE, &norm_sl, &norm_tl, &key_text) {
+    if let Some((cached_text, cached_det)) =
+        cache_get(PROVIDER_GROUP_GOOGLE, &norm_sl, &norm_tl, &key_text)
+    {
         return Ok(TranslateResult {
             translated_text: cached_text,
             detected_source_lang: cached_det,
@@ -256,10 +258,14 @@ pub fn translate_batch_detailed(
     }
 
     let next_chunk = AtomicUsize::new(0);
-    let chunk_results: Mutex<Vec<(Vec<usize>, Result<super::providers::ProviderOutcome, TranslateError>)>> =
+    type TranslateChunkResult = (
+        Vec<usize>,
+        Result<super::providers::ProviderOutcome, TranslateError>,
+    );
+    let chunk_results: Mutex<Vec<TranslateChunkResult>> =
         Mutex::new(Vec::with_capacity(chunks.len()));
 
-    let worker_count = chunks.len().min(MAX_BATCH_WORKERS).max(1);
+    let worker_count = chunks.len().clamp(1, MAX_BATCH_WORKERS);
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {
@@ -272,13 +278,8 @@ pub fn translate_batch_detailed(
                 }
                 let u_list = &chunks[ci];
                 let refs: Vec<&str> = u_list.iter().map(|&ui| unique_order[ui].as_str()).collect();
-                let res = translate_chunk_with_fallback(
-                    &refs,
-                    &norm_sl,
-                    &norm_tl,
-                    format_html,
-                    cancel,
-                );
+                let res =
+                    translate_chunk_with_fallback(&refs, &norm_sl, &norm_tl, format_html, cancel);
                 if let Ok(mut guard) = chunk_results.lock() {
                     guard.push((u_list.clone(), res));
                 }
@@ -304,7 +305,7 @@ pub fn translate_batch_detailed(
         match res {
             Ok(outcome) => {
                 provider_used = outcome.provider;
-                for (ui, item_out) in u_list.into_iter().zip(outcome.items.into_iter()) {
+                for (ui, item_out) in u_list.into_iter().zip(outcome.items) {
                     let src_text = &unique_order[ui];
                     let key_text = cache_key_text(src_text, format_html);
                     cache_put(
@@ -364,6 +365,7 @@ pub fn translate_batch_detailed(
 }
 
 /// Translates a single text snippet. Blocked in Private mode to prevent page text egress.
+#[cfg(test)]
 pub fn translate_single_scoped(
     text: &str,
     target_lang: &str,

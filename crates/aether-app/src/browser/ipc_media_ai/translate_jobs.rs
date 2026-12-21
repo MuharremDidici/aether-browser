@@ -418,10 +418,8 @@ impl BrowserEngine {
                 }
             }
             if !job.initial_resolved && !job.ipc_id.is_empty() {
-                let err = TranslateError::new(
-                    TranslateErrorCode::Cancelled,
-                    "Translation cancelled.",
-                );
+                let err =
+                    TranslateError::new(TranslateErrorCode::Cancelled, "Translation cancelled.");
                 self.resolve_job_ipc(
                     &job.ipc_id,
                     build_page_error_result(
@@ -702,8 +700,7 @@ impl BrowserEngine {
                     j.first_error = Some(err.clone());
                     j.initial_resolved = true;
                     let ev = j.to_event_payload(&tab_id);
-                    let res =
-                        build_page_error_result(&err, &j.target_lang, j.mode, None, 0, 0, 0);
+                    let res = build_page_error_result(&err, &j.target_lang, j.mode, None, 0, 0, 0);
                     let ipc_id = j.ipc_id.clone();
                     self.emit("event:translate-state", ev);
                     self.resolve_job_ipc(&ipc_id, res);
@@ -713,10 +710,9 @@ impl BrowserEngine {
         };
 
         // Guard against navigation races that completed between DOM call and callback.
-        let url_mismatch = self
-            .translate_jobs
-            .get(&tab_id)
-            .is_some_and(|j| !extracted.doc_url.is_empty() && !base_url_eq(&j.tab_url, &extracted.doc_url));
+        let url_mismatch = self.translate_jobs.get(&tab_id).is_some_and(|j| {
+            !extracted.doc_url.is_empty() && !base_url_eq(&j.tab_url, &extracted.doc_url)
+        });
         if url_mismatch {
             self.cancel_page_translation(&tab_id, false, false);
             return;
@@ -815,7 +811,7 @@ impl BrowserEngine {
                     Ok(batch) => {
                         let mut apply_items = Vec::new();
                         let mut local_langs: HashMap<String, usize> = HashMap::new();
-                        for (seg, out) in chunk.segments.iter().zip(batch.items.into_iter()) {
+                        for (seg, out) in chunk.segments.iter().zip(batch.items) {
                             if out.ok {
                                 if let Some(ref det) = out.detected_source_lang {
                                     *local_langs.entry(det.clone()).or_insert(0) += 1;
@@ -862,7 +858,11 @@ impl BrowserEngine {
             // Tier 0 runs first so the visible viewport updates immediately and detects same-language pages.
             if !is_incremental && source_lang == "auto" && !tier0.is_empty() {
                 let first_chunk = &tier0[0];
-                let texts: Vec<String> = first_chunk.segments.iter().map(|s| s.text.clone()).collect();
+                let texts: Vec<String> = first_chunk
+                    .segments
+                    .iter()
+                    .map(|s| s.text.clone())
+                    .collect();
                 if let Ok(batch) = translator::translate_batch_detailed(
                     texts,
                     &source_lang,
@@ -874,7 +874,7 @@ impl BrowserEngine {
                 ) {
                     let mut local_langs: HashMap<String, usize> = HashMap::new();
                     let mut apply_items = Vec::new();
-                    for (seg, out) in first_chunk.segments.iter().zip(batch.items.into_iter()) {
+                    for (seg, out) in first_chunk.segments.iter().zip(batch.items) {
                         if out.ok {
                             if let Some(ref det) = out.detected_source_lang {
                                 *local_langs.entry(det.clone()).or_insert(0) += 1;
@@ -935,7 +935,7 @@ impl BrowserEngine {
             // Stream remaining Tier 1 & Tier 2 chunks with bounded concurrency (max 3 workers).
             if !rest.is_empty() && !cancel_flag.load(Ordering::Acquire) {
                 let next_idx = AtomicUsize::new(0);
-                let workers = rest.len().min(MAX_PARALLEL_CHUNK_WORKERS).max(1);
+                let workers = rest.len().clamp(1, MAX_PARALLEL_CHUNK_WORKERS);
                 std::thread::scope(|scope| {
                     for _ in 0..workers {
                         scope.spawn(|| loop {
@@ -1113,7 +1113,12 @@ impl BrowserEngine {
             if post_settle {
                 job.post_settle_scan_done = true;
             }
-            (ev_payload, ipc_payload, post_settle, Arc::clone(&job.cancel_flag))
+            (
+                ev_payload,
+                ipc_payload,
+                post_settle,
+                Arc::clone(&job.cancel_flag),
+            )
         };
         self.emit("event:translate-state", ev_payload);
 

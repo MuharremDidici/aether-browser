@@ -583,6 +583,7 @@ pub(crate) fn build_restore_script(secret: &str) -> String {
 }
 
 /// Runs the progressive XSS-safe DOM translation extractor asynchronously on the UI STA thread.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_page_segments_async<W: AsWebViewRef + ?Sized>(
     webview: &W,
     tab_id: String,
@@ -926,7 +927,8 @@ mod tests {
 
     #[test]
     fn generated_translate_scripts_have_zero_xss_sinks_and_no_window_globals() {
-        let extract = build_extract_segments_script("secret123", TranslateRenderMode::Bilingual, false);
+        let extract =
+            build_extract_segments_script("secret123", TranslateRenderMode::Bilingual, false);
         let apply = build_apply_chunk_script(
             "secret123",
             &[PageTranslateApplyItem {

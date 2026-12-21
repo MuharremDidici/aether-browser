@@ -10,7 +10,9 @@ use super::translate_jobs::{
     build_page_error_result, build_translate_state_event, parse_page_translate_args,
 };
 use crate::events::UserEvent;
-use crate::translator::{self, TranslateError, TranslateErrorCode, TranslatePageStatus, TranslateRenderMode};
+use crate::translator::{
+    self, TranslateError, TranslateErrorCode, TranslatePageStatus, TranslateRenderMode,
+};
 use crate::webview2_hooks;
 use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};

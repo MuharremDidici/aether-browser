@@ -111,6 +111,7 @@ pub use window_bounds::{
 pub(super) const COALESCE_WINDOW: Duration = Duration::from_millis(250);
 pub(super) const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 pub(super) const SELECTION_OPEN_COOLDOWN: Duration = Duration::from_millis(450);
+#[allow(dead_code)]
 pub(super) const MAX_SELECTION_TEXT_LEN: usize = 8192;
 pub const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";

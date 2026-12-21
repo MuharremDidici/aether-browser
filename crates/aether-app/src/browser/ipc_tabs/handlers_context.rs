@@ -108,7 +108,8 @@ pub(crate) fn should_deliver_selection_event(
     request_id: &str,
     current_tab_url: Option<&str>,
 ) -> bool {
-    let (Some((active_req, active_url)), Some(current_url)) = (active_entry, current_tab_url) else {
+    let (Some((active_req, active_url)), Some(current_url)) = (active_entry, current_tab_url)
+    else {
         return false;
     };
     active_req == request_id && current_url == active_url
@@ -118,13 +119,12 @@ impl BrowserEngine {
     fn selection_tab_privacy(&self, tab_id: &str) -> Option<(bool, bool, String)> {
         let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
         let storage = self.storage_lock();
-        let is_forgetful = forgetful::is_url_forgetful(
-            &tab.url,
-            &storage.settings_ref().shield.forgetful_domains,
-        );
+        let is_forgetful =
+            forgetful::is_url_forgetful(&tab.url, &storage.settings_ref().shield.forgetful_domains);
         Some((tab.is_private, is_forgetful, tab.url.clone()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn on_selection_translate_requested(
         &mut self,
         tab_id: String,
@@ -215,9 +215,11 @@ impl BrowserEngine {
                     if should_auto_swap {
                         if let Some(ref det) = res.detected_source_lang {
                             if langs_match(det, &effective_target) {
-                                if let Some(swap_target) =
-                                    compute_selection_auto_swap_target(det, &effective_target, &ui_lang)
-                                {
+                                if let Some(swap_target) = compute_selection_auto_swap_target(
+                                    det,
+                                    &effective_target,
+                                    &ui_lang,
+                                ) {
                                     let swapped = translator::translate_single_detailed(
                                         &trimmed,
                                         "auto",
@@ -868,10 +870,7 @@ mod tests {
             resolve_selection_target_lang(Some("ja"), Some("es"), "tr"),
             "ja"
         );
-        assert_eq!(
-            resolve_selection_target_lang(None, Some("es"), "tr"),
-            "es"
-        );
+        assert_eq!(resolve_selection_target_lang(None, Some("es"), "tr"), "es");
         assert_eq!(resolve_selection_target_lang(None, None, "tr-TR"), "tr-TR");
         assert_eq!(
             resolve_selection_target_lang(Some("bad;lang"), Some("de"), "en"),
