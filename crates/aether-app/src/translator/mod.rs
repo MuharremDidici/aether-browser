@@ -5,9 +5,12 @@
 mod ai_chat;
 mod ai_errors;
 mod ai_stream;
+mod cache;
 mod image_download;
 mod net;
+mod providers;
 mod translate;
+mod types;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +24,7 @@ pub use ai_chat::{
 pub use ai_stream::ai_chat_stream_cancellable;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use ai_stream::StreamingThinkFilter;
+pub use cache::clear_translation_cache;
 pub use image_download::download_image_to_dir;
 pub use net::{
     active_proxy_is_tor, active_proxy_url, build_proxy_ureq_agent, is_forbidden_ssrf_ip,
@@ -30,4 +34,11 @@ pub use net::{
 pub use net::{set_active_proxy_url, validate_loopback_socket_addrs};
 #[cfg(test)]
 pub use translate::split_batch_translation;
-pub use translate::{clear_translation_cache, translate_batch_scoped, translate_single_scoped};
+pub use translate::{
+    translate_batch_detailed, translate_batch_scoped, translate_single_detailed,
+    translate_single_scoped,
+};
+pub use types::{
+    langs_match, normalize_lang_code, TranslateError, TranslateErrorCode, TranslatePageStatus,
+    TranslateRenderMode, TranslateResult,
+};

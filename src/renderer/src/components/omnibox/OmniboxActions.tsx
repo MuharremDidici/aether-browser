@@ -7,6 +7,7 @@ import {
   KeyRound,
   Languages,
   Link2,
+  Loader2,
   Minus,
   Plus,
   QrCode,
@@ -19,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
-import type { Bookmark, Tab, Workspace } from '@shared/types';
+import type { Bookmark, Tab, TranslateStatePayload, Workspace } from '@shared/types';
 import {
   useApi,
   useAutofillOverlay,
@@ -39,6 +40,11 @@ import {
   resolveThemePolarity,
 } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
+import {
+  deriveTranslateStatus,
+  formatTranslateError,
+  getTranslateLanguageDisplayName,
+} from '../../utils/translate';
 
 const preventBlurMouseDown = (e: React.MouseEvent<HTMLElement>) => {
   if (e.button === 0) e.preventDefault();
@@ -96,6 +102,7 @@ interface OmniboxActionsProps {
   isWebPage: boolean;
   isBookmarked: boolean;
   isTranslated: boolean;
+  translateState?: TranslateStatePayload | null;
   hasActiveBoost: boolean;
   bookmarkPopoverOpen: boolean;
   bookmarkBtnRef?: React.RefObject<HTMLButtonElement | null>;
@@ -114,6 +121,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   isWebPage,
   isBookmarked,
   isTranslated,
+  translateState,
   hasActiveBoost,
   bookmarkPopoverOpen,
   bookmarkBtnRef,
@@ -197,8 +205,42 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       Boolean(autofillState?.hasForm));
 
   const showReaderInline = isWebPage && readerContent !== null;
+  const translateStatus = deriveTranslateStatus(translateState);
+  const effectiveTranslated =
+    isTranslated || translateStatus === 'translated' || translateStatus === 'partial';
   const showTranslateInline =
-    isWebPage && (isTranslated || activePopover === 'translate');
+    isWebPage &&
+    (effectiveTranslated ||
+      translateStatus === 'translating' ||
+      translateStatus === 'error' ||
+      activePopover === 'translate');
+  const translateLangCode = translateState?.targetLang?.trim() ?? '';
+  const translateLangBadge =
+    !compact &&
+    (translateStatus === 'translated' || translateStatus === 'partial') &&
+    translateLangCode
+      ? translateLangCode.split('-')[0]!.toUpperCase()
+      : '';
+  const translateTooltip =
+    translateStatus === 'translating'
+      ? translateState?.totalCount
+        ? t('translate.progress', {
+            count: translateState.count ?? 0,
+            total: translateState.totalCount,
+          })
+        : t('translate.translatingShort')
+      : translateStatus === 'error'
+        ? formatTranslateError(translateState?.errorCode, translateState?.error, t)
+        : translateStatus === 'partial'
+          ? t('translate.partialStatus', {
+              count: translateState?.count ?? 0,
+              total: translateState?.totalCount ?? translateState?.count ?? 0,
+            })
+          : effectiveTranslated && translateLangCode
+            ? t('translate.statusBadgeTitle', {
+                lang: getTranslateLanguageDisplayName(translateLangCode),
+              })
+            : t('toolbar.translate');
   const showBoostInline = isWebPage && (hasActiveBoost || activePopover === 'boost');
 
   return (
@@ -315,17 +357,35 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       {!compact && showTranslateInline && (
         <button
           type="button"
+          data-popover-trigger="translate"
           aria-label={t('toolbar.translate')}
           aria-expanded={activePopover === 'translate'}
-          title={t('toolbar.translate')}
+          title={translateTooltip}
           onMouseDown={preventBlurMouseDown}
           onClick={() => {
             if (activePopover !== 'translate') onBeforeActionOpen?.();
             setActivePopover(activePopover === 'translate' ? 'none' : 'translate');
           }}
-          className="flex items-center justify-center w-6 h-6 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] transition-colors shrink-0"
+          className={`flex items-center justify-center h-6 rounded-full transition-colors shrink-0 ${
+            translateLangBadge ? 'px-2 gap-1' : 'w-6'
+          } ${
+            translateStatus === 'error'
+              ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+              : translateStatus === 'partial'
+                ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
+                : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+          }`}
         >
-          <Languages className="w-3.5 h-3.5" />
+          {translateStatus === 'translating' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Languages className="w-3.5 h-3.5" />
+          )}
+          {translateLangBadge && (
+            <span className="font-mono text-[11px] font-semibold leading-none tabular-nums">
+              {translateLangBadge}
+            </span>
+          )}
         </button>
       )}
 
@@ -446,9 +506,24 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               }}
             />
             <PageActionItem
-              icon={<Languages className="w-3.5 h-3.5" />}
+              icon={
+                translateStatus === 'translating' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Languages className="w-3.5 h-3.5" />
+                )
+              }
               label={t('toolbar.translate')}
-              active={isTranslated}
+              badge={
+                translateStatus === 'translating'
+                  ? t('translate.translatingShort')
+                  : translateStatus === 'error'
+                    ? t('translate.errorTitle')
+                    : translateLangCode && effectiveTranslated
+                      ? translateLangCode.split('-')[0]!.toUpperCase()
+                      : undefined
+              }
+              active={effectiveTranslated}
               onClick={() => {
                 setPageActionsOpen(false);
                 setActivePopover('translate');
@@ -515,9 +590,10 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 const PageActionItem: React.FC<{
   icon: React.ReactNode;
   label: string;
+  badge?: string;
   active?: boolean;
   onClick: () => void;
-}> = ({ icon, label, active, onClick }) => (
+}> = ({ icon, label, badge, active, onClick }) => (
   <button
     type="button"
     onClick={onClick}
@@ -529,6 +605,11 @@ const PageActionItem: React.FC<{
   >
     <span className="shrink-0">{icon}</span>
     <span className="truncate flex-1">{label}</span>
+    {badge && (
+      <span className="font-mono text-[11px] opacity-80 shrink-0 truncate max-w-[84px]">
+        {badge}
+      </span>
+    )}
     {active && <Check className="w-3 h-3 shrink-0" />}
   </button>
 );

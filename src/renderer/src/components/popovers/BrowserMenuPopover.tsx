@@ -20,6 +20,7 @@ import {
   KeyRound,
   Languages,
   Layers,
+  Loader2,
   LogOut,
   Maximize2,
   Minus,
@@ -38,7 +39,8 @@ import {
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import { ProfilesContext } from '../../store/contexts';
+import { ProfilesContext, TranslateStatesContext } from '../../store/contexts';
+import { deriveTranslateStatus } from '../../utils/translate';
 import {
   useApi,
   useOverlayCore,
@@ -69,6 +71,7 @@ export const BrowserMenuPopover: React.FC = () => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const profilesCtx = useContext(ProfilesContext);
+  const translateStatesCtx = useContext(TranslateStatesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
   const { activeTab, activeTabId, openInternalPage, toggleReaderMode } = useTabsCore();
   const {
@@ -109,6 +112,19 @@ export const BrowserMenuPopover: React.FC = () => {
   const close = () => setActivePopover('none');
   const zoom = activeTab?.zoomFactor ?? 1;
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
+  const activeTranslateState = activeTabId
+    ? translateStatesCtx?.translateStates[activeTabId] ?? null
+    : null;
+  const translateStatus = deriveTranslateStatus(activeTranslateState);
+  const translateBadge =
+    translateStatus === 'translating'
+      ? t('translate.translatingShort')
+      : translateStatus === 'error'
+        ? t('translate.errorTitle')
+        : (translateStatus === 'translated' || translateStatus === 'partial') &&
+            activeTranslateState?.targetLang
+          ? activeTranslateState.targetLang.split('-')[0]!.toUpperCase()
+          : undefined;
   const profileName = activeProfile?.name || t('profiles.defaultBadge');
   const profileColor = activeProfile?.avatarColor || '#2563EB';
   const profileGlyph =
@@ -432,9 +448,16 @@ export const BrowserMenuPopover: React.FC = () => {
               }}
             />
             <MenuBtn
-              icon={<Languages className="w-4 h-4 text-accent" />}
+              icon={
+                translateStatus === 'translating' ? (
+                  <Loader2 className="w-4 h-4 text-[var(--aether-tonal-teal)] animate-spin" />
+                ) : (
+                  <Languages className="w-4 h-4 text-accent" />
+                )
+              }
               label={t('menu.translatePage')}
-              disabled={!isWebPage || !activeTabId}
+              badge={translateBadge}
+              disabled={!activeTabId}
               onClick={() => setActivePopover('translate')}
             />
             <MenuBtn
@@ -670,10 +693,11 @@ const MenuSection: React.FC<{ label: string; children: React.ReactNode }> = ({
 const MenuBtn: React.FC<{
   icon: React.ReactNode;
   label: string;
+  badge?: string;
   shortcut?: string;
   disabled?: boolean;
   onClick: () => void;
-}> = ({ icon, label, shortcut, disabled, onClick }) => (
+}> = ({ icon, label, badge, shortcut, disabled, onClick }) => (
   <button
     type="button"
     disabled={disabled}
@@ -682,6 +706,11 @@ const MenuBtn: React.FC<{
   >
     <span className="text-chrome-muted shrink-0">{icon}</span>
     <span className="flex-1 truncate text-[12px]">{label}</span>
+    {badge && (
+      <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-mono text-[11px] font-semibold shrink-0 max-w-[96px] truncate">
+        {badge}
+      </span>
+    )}
     {shortcut && <kbd className="aether-kbd shrink-0">{shortcut}</kbd>}
   </button>
 );

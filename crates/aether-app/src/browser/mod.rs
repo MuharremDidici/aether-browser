@@ -116,6 +116,7 @@ pub const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 
 pub use ipc_media_ai::AiPageContextRequest;
+use ipc_media_ai::TranslateJobState;
 
 #[derive(Debug, Clone, Default)]
 pub struct DraftAiConfig {
@@ -342,6 +343,14 @@ pub struct BrowserEngine {
     telemetry: TelemetryState,
     session: SessionAndUpdatesState,
 
+    // Translation job registry & selection-translate tracking (shared with Phase 2B).
+    pub(super) translate_jobs: HashMap<String, TranslateJobState>,
+    pub(super) translate_revisions: HashMap<String, u64>,
+    pub(super) translate_nav_epochs: HashMap<String, u64>,
+    pub(super) translate_scroll_timers: HashMap<String, Instant>,
+    pub(super) active_selection_req_id: HashMap<String, (String, String)>,
+    pub(super) last_selection_target_lang: Option<String>,
+
     // v4 feature & extension-sync fields.
     pub(super) synced_extension_profiles: HashSet<String>,
     pub(super) glance: Option<ipc_v4::GlanceState>,
@@ -425,6 +434,12 @@ impl BrowserEngine {
             sidebar: SidebarState::default(),
             telemetry,
             session,
+            translate_jobs: HashMap::new(),
+            translate_revisions: HashMap::new(),
+            translate_nav_epochs: HashMap::new(),
+            translate_scroll_timers: HashMap::new(),
+            active_selection_req_id: HashMap::new(),
+            last_selection_target_lang: None,
             synced_extension_profiles: HashSet::new(),
             glance: None,
             tab_folders: ipc_v4::load_tab_folders(&data_dir),

@@ -33,5 +33,7 @@ export type {
   DownloadState, FindInPageResult, HistoryEntry, ImportOptions, ImportResult,
   MediaSessionInfo, ProcessMetric, PwaManifestSummary, ReaderModeContent,
   ReadingListItem, ScreenshotClip, ScreenshotMode, ScreenshotResult, SystemMetrics,
-  TranslateStatePayload,
+  TranslateCancelResult, TranslateErrorCode, TranslatePageOptions, TranslatePageResult,
+  TranslatePageStatus, TranslateRenderMode, TranslateRestoreResult, TranslateStatePayload,
+  TranslateTextOptions, TranslateTextResult,
 } from './types/api';

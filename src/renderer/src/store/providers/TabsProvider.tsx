@@ -28,6 +28,7 @@ import {
   seedDownloadNotificationSets,
 } from '../../utils/downloads';
 import { isInternalUrl } from '../../utils/format';
+import { normalizeTranslateUrlForMatch } from '../../utils/translate';
 import { consumeInitialSnapshot } from '../bootSnapshot';
 import { useBootstrapCoordinator } from '../bootstrapCoordinator';
 import { reconcileTabsPreservingRefs } from '../tabSharing';
@@ -373,15 +374,21 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
           setTranslateStates((prev) => {
             const keys = Object.keys(prev);
             if (keys.length === 0) return prev;
-            const openIds = new Set(nextTabs.map((t) => t.id));
+            const openUrls = new Map(nextTabs.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)]));
             let changed = false;
             const next: Record<string, TranslateStatePayload> = {};
             for (const k of keys) {
-              if (openIds.has(k)) {
-                next[k] = prev[k]!;
-              } else {
+              const entry = prev[k];
+              const tabUrl = openUrls.get(k);
+              if (!entry || tabUrl === undefined) {
                 changed = true;
+                continue;
               }
+              if (entry.url && normalizeTranslateUrlForMatch(entry.url) !== tabUrl) {
+                changed = true;
+                continue;
+              }
+              next[k] = entry;
             }
             return changed ? next : prev;
           });
@@ -534,6 +541,9 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
     // Subscribe to push events BEFORE initiating async snapshot fetches so live updates are never lost
     const unsubs = [
       api.on.tabsUpdated((payload) => {
+        const prevTabsById = new Map(
+          tabsRef.current.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)])
+        );
         tabsEpochRef.current += 1;
         const nextTabs = reconcileTabsPreservingRefs(tabsRef.current, payload.tabs);
         tabsRef.current = nextTabs;
@@ -554,15 +564,27 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
         setTranslateStates((prev) => {
           const keys = Object.keys(prev);
           if (keys.length === 0) return prev;
-          const openIds = new Set(nextTabs.map((t) => t.id));
+          const openUrls = new Map(
+            nextTabs.map((t) => [t.id, normalizeTranslateUrlForMatch(t.url)])
+          );
           let changed = false;
           const next: Record<string, TranslateStatePayload> = {};
           for (const k of keys) {
-            if (openIds.has(k)) {
-              next[k] = prev[k]!;
-            } else {
+            const entry = prev[k];
+            const nextUrl = openUrls.get(k);
+            if (!entry || nextUrl === undefined) {
               changed = true;
+              continue;
             }
+            const prevUrl = prevTabsById.get(k);
+            const urlChanged =
+              (prevUrl !== undefined && prevUrl !== nextUrl) ||
+              (Boolean(entry.url) && normalizeTranslateUrlForMatch(entry.url) !== nextUrl);
+            if (urlChanged) {
+              changed = true;
+              continue;
+            }
+            next[k] = entry;
           }
           return changed ? next : prev;
         });
@@ -658,7 +680,27 @@ export const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode
       api.on.findInPageResult((r) => setFindResult(r)),
       api.on.translateState((payload) => {
         if (!payload?.tabId) return;
-        setTranslateStates((prev) => ({ ...prev, [payload.tabId]: payload }));
+        setTranslateStates((prev) => {
+          const existing = prev[payload.tabId];
+          if (
+            existing &&
+            typeof existing.revision === 'number' &&
+            typeof payload.revision === 'number' &&
+            payload.revision < existing.revision
+          ) {
+            return prev;
+          }
+          const tab = tabsRef.current.find((t) => t.id === payload.tabId);
+          if (
+            tab &&
+            payload.url &&
+            normalizeTranslateUrlForMatch(payload.url) !==
+              normalizeTranslateUrlForMatch(tab.url)
+          ) {
+            return prev;
+          }
+          return { ...prev, [payload.tabId]: payload };
+        });
       }),
       ...(api.on.foldersUpdated
         ? [

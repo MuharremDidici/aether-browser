@@ -151,6 +151,7 @@ impl BrowserEngine {
             true,
         );
         webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
+        self.on_tab_closed_cancel_translate(tab_id);
         if let Ok(mut sh) = self.shield.lock() {
             sh.prune_tab(tab_id);
         }

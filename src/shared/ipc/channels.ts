@@ -59,6 +59,8 @@ export const IPC_INVOKE = {
   TAB_TRANSLATE: 'tab:translate',
   TAB_TRANSLATE_IN_PLACE: 'tab:translate-in-place',
   TAB_TRANSLATE_RESTORE: 'tab:translate-restore',
+  TAB_TRANSLATE_CANCEL: 'tab:translate-cancel',
+  TAB_TRANSLATE_SET_MODE: 'tab:translate-set-mode',
   TRANSLATE_TEXT: 'translate:text',
   TAB_CONTEXT_ACTION: 'tab:context-action',
   TAB_APPLY_BOOST: 'tab:apply-boost',

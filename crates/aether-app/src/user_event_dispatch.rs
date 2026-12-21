@@ -540,10 +540,8 @@ fn handle_download_translation_and_vault_event(
             }
         }
         UserEvent::TranslateDomExtractFailed { tab_id, ipc_id } => {
-            if let Some(bw) = state
-                .windows
-                .values_mut()
-                .find(|bw| bw.engine.has_tab(&tab_id))
+            if let Some(bw) = find_ipc_or_tab_window(state, &ipc_id, &tab_id)
+                .and_then(|wid| state.windows.get_mut(&wid))
             {
                 bw.engine.on_translate_dom_extract_failed(tab_id, ipc_id);
             }
@@ -559,6 +557,89 @@ fn handle_download_translation_and_vault_event(
             {
                 bw.engine
                     .on_translate_batch_ready(tab_id, target_lang, ipc_id, translated);
+            }
+        }
+        UserEvent::PageTranslateExtracted {
+            tab_id,
+            job_id,
+            nav_epoch,
+            payload,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine
+                    .on_page_translate_extracted(tab_id, job_id, nav_epoch, payload);
+            }
+        }
+        UserEvent::PageTranslateChunkReady {
+            tab_id,
+            job_id,
+            nav_epoch,
+            items,
+            lang_counts,
+            provider,
+            translated_count,
+            failed_count,
+            first_error,
+            is_incremental,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_page_translate_chunk_ready(
+                    tab_id,
+                    job_id,
+                    nav_epoch,
+                    items,
+                    lang_counts,
+                    provider,
+                    translated_count,
+                    failed_count,
+                    first_error,
+                    is_incremental,
+                );
+            }
+        }
+        UserEvent::PageTranslateJobFinished {
+            tab_id,
+            job_id,
+            nav_epoch,
+            skipped_count,
+            is_incremental,
+            same_language_detected,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_page_translate_job_finished(
+                    tab_id,
+                    job_id,
+                    nav_epoch,
+                    skipped_count,
+                    is_incremental,
+                    same_language_detected,
+                );
+            }
+        }
+        UserEvent::PageTranslatePostSettleScan {
+            tab_id,
+            job_id,
+            nav_epoch,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine
+                    .on_page_translate_post_settle_scan(tab_id, job_id, nav_epoch);
             }
         }
         UserEvent::VaultStatusUpdated(status) => {

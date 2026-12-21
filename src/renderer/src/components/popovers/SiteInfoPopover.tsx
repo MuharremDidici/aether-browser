@@ -28,6 +28,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
+import { matchForgetfulDomain } from '../../utils/translate';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import {
@@ -83,12 +84,9 @@ export const SiteInfoPopover: React.FC = () => {
         .trim()
         .replace(/\.+$/, '')
         .toLowerCase();
-  const forgetfulList = (settings.shield.forgetfulDomains ?? []).map((d) =>
-    d.trim().replace(/\.+$/, '').toLowerCase()
-  );
-  const matchedForgetfulDomain =
-    forgetfulList.find((d) => d === domain) ??
-    forgetfulList.find((d) => Boolean(d) && domain.endsWith(`.${d}`));
+  const matchedForgetfulDomain = isInternal
+    ? null
+    : matchForgetfulDomain(origin || activeTab?.url || '', settings.shield.forgetfulDomains);
   const isForgetful = Boolean(domain && matchedForgetfulDomain);
 
   useEffect(() => {

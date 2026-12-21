@@ -211,6 +211,12 @@ impl BrowserEngine {
         {
             self.runtime
                 .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
+            if prev.language != ipc_safe.language {
+                let next_locale = crate::locale_strings::LocaleStrings::for_language(&ipc_safe.language);
+                for (tid, wv) in &self.tab_state.tab_webviews {
+                    webview2_hooks::update_selection_toolbar_locale(wv, tid, &next_locale);
+                }
+            }
         }
 
         let theme_changed = theme_or_schedule_changed(prev, ipc_safe);
@@ -228,6 +234,7 @@ impl BrowserEngine {
                     .unwrap_or(self.tab_state.active_workspace_id.as_str());
                 let effective = self.effective_theme_for_workspace(ws_id);
                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
+                webview2_hooks::update_selection_toolbar_theme(wv, tid, &effective);
             }
             let active_effective =
                 self.effective_theme_for_workspace(&self.tab_state.active_workspace_id);

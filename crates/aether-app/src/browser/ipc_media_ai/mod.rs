@@ -6,6 +6,7 @@ mod ai_workers;
 mod handlers_ai;
 mod handlers_media;
 mod media_helpers;
+mod translate_jobs;
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ pub(crate) use ai_core::validate_ollama_list_models_endpoint;
 pub use ai_workers::AiPageContextRequest;
 #[cfg(test)]
 pub(crate) use media_helpers::should_update_media_paused;
+pub(crate) use translate_jobs::TranslateJobState;
 
 impl BrowserEngine {
     pub(in crate::browser) fn handle_ipc_media_ai_deferred(
@@ -27,6 +29,8 @@ impl BrowserEngine {
     ) -> Option<IpcReply> {
         match msg.channel.as_str() {
             "tab:translate-in-place" => Some(self.handle_tab_translate_in_place_deferred(msg)),
+            "tab:translate-cancel" => Some(self.handle_tab_translate_cancel(msg)),
+            "tab:translate-set-mode" => Some(self.handle_tab_translate_set_mode(msg)),
             "translate:text" => Some(self.handle_translate_text_deferred(msg)),
             "ai:chat" => Some(self.handle_ai_chat_deferred(msg)),
             "ai:chat-stream" => Some(self.handle_ai_chat_stream_deferred(msg)),

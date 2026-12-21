@@ -69,7 +69,8 @@ export const Omnibox: React.FC<{
   const isWebPage = Boolean(activeTab && !activeTab.url.startsWith('aether://'));
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
-  const isTranslated = Boolean(activeTabId && translateStates[activeTabId]?.translated);
+  const activeTranslateState = activeTabId ? translateStates[activeTabId] ?? null : null;
+  const isTranslated = Boolean(activeTranslateState?.translated);
   const hasActiveBoost = useMemo(() => {
     if (!activeTab || !isWebPage) return false;
     try {
@@ -531,6 +532,7 @@ export const Omnibox: React.FC<{
             isWebPage={isWebPage}
             isBookmarked={isBookmarked}
             isTranslated={isTranslated}
+            translateState={activeTranslateState}
             hasActiveBoost={hasActiveBoost}
             bookmarkPopoverOpen={bookmarkPopoverOpen}
             bookmarkBtnRef={bookmarkBtnRef}

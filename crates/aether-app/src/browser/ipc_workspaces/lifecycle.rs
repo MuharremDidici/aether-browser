@@ -179,6 +179,7 @@ impl BrowserEngine {
             if let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) {
                 let effective = self.effective_theme_for_workspace(&tab.workspace_id);
                 webview2_hooks::set_preferred_color_scheme(wv, &effective);
+                webview2_hooks::update_selection_toolbar_theme(wv, &tab.id, &effective);
             }
         }
         self.sync_scheduled_themes_if_changed();

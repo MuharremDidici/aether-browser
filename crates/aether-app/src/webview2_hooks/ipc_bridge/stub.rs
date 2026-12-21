@@ -14,11 +14,43 @@ pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
     false
 }
 pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W) {}
-pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(_webview: &W, _translated: &str) {}
-#[allow(dead_code)]
+pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _tab_id: &str,
+    _translated: &str,
+) {
+}
+#[allow(clippy::too_many_arguments)]
+pub fn send_selection_translation_start<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _tab_id: &str,
+    _request_id: &str,
+    _source_text: &str,
+    _source_lang: &str,
+    _target_lang: &str,
+    _truncated: bool,
+    _origin: &str,
+) {
+}
+pub fn send_selection_translation_result<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _tab_id: &str,
+    _request_id: &str,
+    _result: &Result<crate::translator::TranslateResult, crate::translator::TranslateError>,
+    _target_lang: &str,
+    _truncated: bool,
+) {
+}
 pub fn update_selection_toolbar_locale<W: AsWebViewRef + ?Sized>(
     _webview: &W,
+    _tab_id: &str,
     _locale: &crate::app_runtime::LocaleStrings,
+) {
+}
+pub fn update_selection_toolbar_theme<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _tab_id: &str,
+    _theme: &str,
 ) {
 }
 pub fn fill_credentials_in_tab<W: AsWebViewRef + ?Sized>(

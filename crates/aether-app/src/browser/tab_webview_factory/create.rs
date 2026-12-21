@@ -220,6 +220,7 @@ impl BrowserEngine {
                 let settings = self.storage_lock().settings();
                 let tab_theme = self.effective_theme_for_workspace(&ws_id);
                 webview2_hooks::set_preferred_color_scheme(&wrapped, &tab_theme);
+                webview2_hooks::update_selection_toolbar_theme(&wrapped, tab_id, &tab_theme);
                 if is_muted {
                     webview2_hooks::set_webview_muted(&wrapped, true);
                 }

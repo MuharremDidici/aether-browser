@@ -15,7 +15,11 @@ use super::net::{
     translate_agent, validate_public_http_url, validate_public_http_url_with_proxy,
     LoopbackOnlyResolver, SsrfSafePublicResolver, PROXY_AGENT_CACHE,
 };
-use super::translate::{cache_get, cache_put};
+use super::cache::{cache_get, cache_put, PROVIDER_GROUP_GOOGLE, PROVIDER_GROUP_MYMEMORY};
+use super::providers::{
+    encode_repeated_q_form, format_translate_ureq_error, parse_clients5_response,
+    parse_gtx_single_response, parse_mymemory_response,
+};
 use super::*;
 use serde_json::json;
 use std::io::Write;
@@ -539,13 +543,191 @@ fn ai_chat_stream_cancellable_handles_ollama_400_think_fallback_over_loopback() 
 #[test]
 fn clear_translation_cache_purges_cached_entries() {
     clear_translation_cache();
-    cache_put("tr", "hello-cache-test", "merhaba".to_string());
+    cache_put(
+        PROVIDER_GROUP_GOOGLE,
+        "auto",
+        "tr",
+        "hello-cache-test",
+        "merhaba".to_string(),
+        Some("en".to_string()),
+    );
+    cache_put(
+        PROVIDER_GROUP_GOOGLE,
+        "en",
+        "tr",
+        "hello-cache-test",
+        "selam".to_string(),
+        Some("en".to_string()),
+    );
+    cache_put(
+        PROVIDER_GROUP_MYMEMORY,
+        "auto",
+        "tr",
+        "hello-cache-test",
+        "fallback".to_string(),
+        Some("en".to_string()),
+    );
     assert_eq!(
-        cache_get("tr", "hello-cache-test").as_deref(),
-        Some("merhaba")
+        cache_get(PROVIDER_GROUP_GOOGLE, "auto", "tr", "hello-cache-test"),
+        Some(("merhaba".to_string(), Some("en".to_string())))
+    );
+    assert_eq!(
+        cache_get(PROVIDER_GROUP_GOOGLE, "en", "tr", "hello-cache-test"),
+        Some(("selam".to_string(), Some("en".to_string())))
+    );
+    assert_eq!(
+        cache_get(PROVIDER_GROUP_GOOGLE, "de", "tr", "hello-cache-test"),
+        None
     );
     clear_translation_cache();
-    assert_eq!(cache_get("tr", "hello-cache-test"), None);
+    assert_eq!(
+        cache_get(PROVIDER_GROUP_GOOGLE, "auto", "tr", "hello-cache-test"),
+        None
+    );
+    assert_eq!(
+        cache_get(PROVIDER_GROUP_MYMEMORY, "auto", "tr", "hello-cache-test"),
+        None
+    );
+}
+
+#[test]
+fn bcp47_validation_normalizes_and_blocks_query_injection() {
+    assert_eq!(normalize_lang_code("auto", true).unwrap(), "auto");
+    assert!(normalize_lang_code("auto", false).is_err());
+    assert_eq!(normalize_lang_code("tr", false).unwrap(), "tr");
+    assert_eq!(normalize_lang_code("zh-cn", false).unwrap(), "zh-CN");
+    assert_eq!(normalize_lang_code("zh-hant-tw", false).unwrap(), "zh-Hant-TW");
+    assert_eq!(normalize_lang_code("", true).unwrap(), "auto");
+    assert!(normalize_lang_code("", false).is_err());
+    assert!(normalize_lang_code("en&evil=1", false).is_err());
+    assert!(normalize_lang_code("en#frag", false).is_err());
+    assert!(normalize_lang_code("en/../../etc", false).is_err());
+    assert!(normalize_lang_code("english-too-long-code", false).is_err());
+
+    assert!(langs_match("en-US", "en"));
+    assert!(langs_match("iw", "he"));
+    assert!(!langs_match("zh-CN", "zh-TW"));
+    assert!(!langs_match("en", "tr"));
+}
+
+#[test]
+fn parses_clients5_auto_explicit_gtx_and_mymemory_and_classifies_errors() {
+    // sl=auto shape: [["translated", "en"], ...]
+    let auto_parsed = parse_clients5_response(r#"[["Merhaba","en"],["Dünya","en"]]"#, 2).unwrap();
+    assert_eq!(
+        auto_parsed,
+        vec![
+            ("Merhaba".to_string(), Some("en".to_string())),
+            ("Dünya".to_string(), Some("en".to_string()))
+        ]
+    );
+    // explicit sl shape: ["translated", ...]
+    let explicit_parsed = parse_clients5_response(r#"["Merhaba","Dünya"]"#, 2).unwrap();
+    assert_eq!(
+        explicit_parsed,
+        vec![("Merhaba".to_string(), None), ("Dünya".to_string(), None)]
+    );
+    // mismatch, HTML challenge, invalid JSON rejected
+    assert_eq!(
+        parse_clients5_response(r#"[["only-one","en"]]"#, 2)
+            .unwrap_err()
+            .code,
+        TranslateErrorCode::ParseError
+    );
+    assert_eq!(
+        parse_clients5_response("<html>sorry</html>", 1)
+            .unwrap_err()
+            .code,
+        TranslateErrorCode::RateLimited
+    );
+
+    // gtx single extracts json[2] and rejects empty output
+    let gtx_ok = parse_gtx_single_response(r#"[[["Selam","Hello",null,null,1]],null,"en"]"#).unwrap();
+    assert_eq!(gtx_ok, ("Selam".to_string(), Some("en".to_string())));
+    assert_eq!(
+        parse_gtx_single_response(r#"[[],null,"en"]"#)
+            .unwrap_err()
+            .code,
+        TranslateErrorCode::ParseError
+    );
+
+    // MyMemory enforces responseStatus == 200 and !quotaFinished
+    let mm_ok = parse_mymemory_response(
+        r#"{"responseData":{"translatedText":"Merhaba","detectedLanguage":"en"},"quotaFinished":false,"responseStatus":200}"#,
+    )
+    .unwrap();
+    assert_eq!(mm_ok, ("Merhaba".to_string(), Some("en".to_string())));
+    assert_eq!(
+        parse_mymemory_response(
+            r#"{"responseData":{"translatedText":""},"quotaFinished":true,"responseStatus":200}"#,
+        )
+        .unwrap_err()
+        .code,
+        TranslateErrorCode::RateLimited
+    );
+
+    // Repeated-q form encoding escapes special chars properly
+    let form = encode_repeated_q_form(&["Hello world", "a&b=c", ""]);
+    assert_eq!(form, "q=Hello+world&q=a%26b%3Dc&q=");
+
+    // Dedicated translation error mapping never says "AI request failed" and classifies 302 as rate-limited
+    let resp_302 = ureq::Response::new(302, "Found", "").unwrap();
+    let err_302 = format_translate_ureq_error(
+        "https://clients5.google.com/translate_a/t?q=secret",
+        ureq::Error::Status(302, resp_302),
+    );
+    assert_eq!(err_302.code, TranslateErrorCode::RateLimited);
+    assert!(!err_302.message.contains("AI request"));
+    assert!(!err_302.message.contains("secret"));
+
+    let resp_429 = ureq::Response::new(429, "Too Many Requests", "").unwrap();
+    let err_429 = format_translate_ureq_error(
+        "https://clients5.google.com/translate_a/t",
+        ureq::Error::Status(429, resp_429),
+    );
+    assert_eq!(err_429.code, TranslateErrorCode::RateLimited);
+}
+
+#[test]
+fn detailed_translate_blocks_private_forgetful_and_cancel_and_serializes_kebab_codes() {
+    let priv_err = translate_single_detailed("Hello", "auto", "tr", true, false, None).unwrap_err();
+    assert_eq!(priv_err.code, TranslateErrorCode::BlockedPrivate);
+    assert!(priv_err.message.contains("Private mode"));
+
+    let forg_err = translate_single_detailed("Hello", "auto", "tr", false, true, None).unwrap_err();
+    assert_eq!(forg_err.code, TranslateErrorCode::BlockedForgetful);
+
+    let batch_forg =
+        translate_batch_detailed(vec!["Hello".into()], "auto", "tr", false, true, false, None)
+            .unwrap_err();
+    assert_eq!(batch_forg.code, TranslateErrorCode::BlockedForgetful);
+
+    let cancel = AtomicBool::new(true);
+    let cancel_err =
+        translate_single_detailed("Hello", "auto", "tr", false, false, Some(&cancel)).unwrap_err();
+    assert_eq!(cancel_err.code, TranslateErrorCode::Cancelled);
+
+    let json_code = serde_json::to_string(&TranslateErrorCode::RateLimited).unwrap();
+    assert_eq!(json_code, "\"rate-limited\"");
+    assert_eq!(
+        serde_json::to_string(&TranslateErrorCode::BlockedForgetful).unwrap(),
+        "\"blocked-forgetful\""
+    );
+    assert_eq!(
+        serde_json::to_string(&TranslateErrorCode::EmptyPage).unwrap(),
+        "\"empty-page\""
+    );
+}
+
+#[test]
+fn is_translatable_segment_allows_single_cjk_and_skips_noise() {
+    assert!(types::is_translatable_segment("猫"));
+    assert!(types::is_translatable_segment("Hello"));
+    assert!(!types::is_translatable_segment("a"));
+    assert!(!types::is_translatable_segment("12345"));
+    assert!(!types::is_translatable_segment("https://example.com/path"));
+    assert!(!types::is_translatable_segment("user@example.com"));
+    assert!(!types::is_translatable_segment("..."));
 }
 
 #[test]

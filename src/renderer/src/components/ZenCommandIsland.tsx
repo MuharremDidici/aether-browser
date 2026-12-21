@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,7 +8,9 @@ import {
   ChevronRight,
   Columns2,
   GripVertical,
+  Languages,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Pause,
   Pin,
@@ -33,6 +35,8 @@ import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { TranslateStatesContext } from '../store/contexts';
+import { deriveTranslateStatus, isTranslatableWebUrl } from '../utils/translate';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 
 export const ZenCommandIsland: React.FC = React.memo(() => {
@@ -58,6 +62,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
   } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const translateStatesCtx = useContext(TranslateStatesContext);
 
   const [expanded, setExpanded] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -127,6 +132,11 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
   const isVerticalLayout = settings.tabLayout === 'vertical';
   const splitViewShowing = isSplitViewShowingForTab(splitView, activeTab?.id ?? activeTabId);
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const activeTranslateState = activeTabId
+    ? translateStatesCtx?.translateStates[activeTabId] ?? null
+    : null;
+  const translateStatus = deriveTranslateStatus(activeTranslateState);
+  const isTranslateWebPage = isTranslatableWebUrl(activeTab?.url);
 
   if (!zenMode) return null;
 
@@ -338,6 +348,33 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] ${splitViewShowing ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''}`}
             >
               <Columns2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-popover-trigger="translate"
+              aria-label={t('toolbar.translate')}
+              aria-expanded={activePopover === 'translate'}
+              title={t('toolbar.translate')}
+              disabled={!isTranslateWebPage && activePopover !== 'translate'}
+              onClick={() =>
+                setActivePopover(activePopover === 'translate' ? 'none' : 'translate')
+              }
+              className={`btn-ghost w-7 h-7 rounded-lg hover:bg-[var(--aether-tonal-surface-high)] disabled:opacity-40 ${
+                translateStatus === 'error'
+                  ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                  : activePopover === 'translate' ||
+                      translateStatus === 'translating' ||
+                      translateStatus === 'translated' ||
+                      translateStatus === 'partial'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    : ''
+              }`}
+            >
+              {translateStatus === 'translating' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Languages className="w-3.5 h-3.5" />
+              )}
             </button>
             <button
               type="button"

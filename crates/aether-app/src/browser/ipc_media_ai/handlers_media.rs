@@ -6,8 +6,11 @@ use super::media_helpers::{
     build_google_translate_url, parse_media_control_args, parse_tab_and_lang_args, plan_redock_pip,
     should_update_media_paused,
 };
+use super::translate_jobs::{
+    build_page_error_result, build_translate_state_event, parse_page_translate_args,
+};
 use crate::events::UserEvent;
-use crate::translator;
+use crate::translator::{self, TranslateError, TranslateErrorCode, TranslatePageStatus, TranslateRenderMode};
 use crate::webview2_hooks;
 use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
@@ -44,7 +47,7 @@ impl BrowserEngine {
 
     pub fn on_selection_translation_ready(&self, tab_id: &str, translated: &str) {
         if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
-            webview2_hooks::show_selection_translation(wv, translated);
+            webview2_hooks::show_selection_translation(wv, tab_id, translated);
         }
     }
 
@@ -134,139 +137,273 @@ impl BrowserEngine {
             }
             return;
         }
-        if ipc_id.is_empty() {
-            let target_lang = self.storage_lock().settings_ref().language.clone();
-            self.emit(
-                "event:translate-state",
-                json!({
-                    "tabId": tab_id,
-                    "translated": false,
-                    "targetLang": target_lang,
-                    "count": 0,
-                    "error": "Failed to extract page content for translation",
-                }),
-            );
-            return;
+        let target_lang = self.default_translate_lang();
+        let tab_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let err = TranslateError::new(
+            TranslateErrorCode::ParseError,
+            "Failed to extract page content for translation",
+        );
+        let rev = self.next_translate_revision(&tab_id);
+        self.emit(
+            "event:translate-state",
+            build_translate_state_event(
+                &tab_id,
+                false,
+                &target_lang,
+                "auto",
+                None,
+                TranslateRenderMode::Replace,
+                TranslatePageStatus::Error,
+                0,
+                0,
+                0,
+                None,
+                Some(&err),
+                &tab_url,
+                "",
+                rev,
+            ),
+        );
+        if !ipc_id.is_empty() {
+            let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: build_page_error_result(
+                    &err,
+                    &target_lang,
+                    TranslateRenderMode::Replace,
+                    None,
+                    0,
+                    0,
+                    0,
+                ),
+            });
         }
-        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-            id: ipc_id,
-            ok: true,
-            payload: json!({ "ok": false, "count": 0 }),
-        });
     }
 
     pub fn on_translate_batch_ready(
-        &self,
+        &mut self,
         tab_id: String,
         target_lang: String,
         ipc_id: String,
         translated: Result<Vec<String>, String>,
     ) {
+        let rev = self.next_translate_revision(&tab_id);
+        let tab_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
         match translated {
             Ok(items) => {
                 let count = items.len();
-                if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
-                    webview2_hooks::apply_translated_nodes(wv, &items);
-                }
                 self.emit(
                     "event:translate-state",
-                    json!({
-                        "tabId": tab_id,
-                        "translated": true,
-                        "targetLang": target_lang,
-                        "count": count,
-                    }),
+                    build_translate_state_event(
+                        &tab_id,
+                        count > 0,
+                        &target_lang,
+                        "auto",
+                        None,
+                        TranslateRenderMode::Replace,
+                        if count > 0 {
+                            TranslatePageStatus::Translated
+                        } else {
+                            TranslatePageStatus::Error
+                        },
+                        count,
+                        count,
+                        0,
+                        Some("google-free"),
+                        None,
+                        &tab_url,
+                        "",
+                        rev,
+                    ),
                 );
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!({ "ok": true, "count": count }),
-                });
-            }
-            Err(err) => {
-                if ipc_id.is_empty() {
-                    self.emit(
-                        "event:translate-state",
-                        json!({
-                            "tabId": tab_id,
-                            "translated": false,
-                            "targetLang": target_lang,
-                            "count": 0,
-                            "error": err,
-                        }),
-                    );
-                } else {
+                if !ipc_id.is_empty() {
                     let _ = self.proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
-                        payload: json!({ "ok": false, "error": err }),
+                        payload: json!({
+                            "ok": count > 0,
+                            "status": if count > 0 { "translated" } else { "error" },
+                            "count": count,
+                            "totalCount": count,
+                            "targetLang": target_lang,
+                        }),
+                    });
+                }
+            }
+            Err(err_msg) => {
+                let err = TranslateError::new(TranslateErrorCode::Network, err_msg);
+                self.emit(
+                    "event:translate-state",
+                    build_translate_state_event(
+                        &tab_id,
+                        false,
+                        &target_lang,
+                        "auto",
+                        None,
+                        TranslateRenderMode::Replace,
+                        TranslatePageStatus::Error,
+                        0,
+                        0,
+                        0,
+                        None,
+                        Some(&err),
+                        &tab_url,
+                        "",
+                        rev,
+                    ),
+                );
+                if !ipc_id.is_empty() {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: build_page_error_result(
+                            &err,
+                            &target_lang,
+                            TranslateRenderMode::Replace,
+                            None,
+                            0,
+                            0,
+                            0,
+                        ),
                     });
                 }
             }
         }
     }
 
-    pub(super) fn handle_tab_translate_in_place_deferred(&self, msg: &IpcMessage) -> IpcReply {
-        let (id, target_lang) =
-            parse_tab_and_lang_args(&msg.args, self.tab_state.active_tab_id.as_deref(), true);
-        if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
-            webview2_hooks::extract_translatable_nodes_async(
-                wv,
-                id,
-                target_lang,
-                msg.id.clone(),
-                self.proxy.clone(),
-            );
-            return IpcReply::Deferred;
-        }
-        IpcReply::Immediate(msg.id.clone(), true, json!({ "ok": false, "count": 0 }))
+    pub(super) fn handle_tab_translate_in_place_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        let parsed = parse_page_translate_args(&msg.args, self.tab_state.active_tab_id.as_deref());
+        self.start_page_translation(
+            parsed.tab_id,
+            parsed.target_lang,
+            parsed.source_lang,
+            parsed.mode,
+            parsed.request_id,
+            msg.id.clone(),
+        )
     }
 
     pub(super) fn handle_translate_text_deferred(&self, msg: &IpcMessage) -> IpcReply {
-        let (text, target_lang) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
-            (
-                obj.get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                obj.get("targetLang")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tr")
-                    .to_string(),
-            )
-        } else {
-            (
-                arg_str(&msg.args, 0),
-                msg.args
-                    .get(1)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tr")
-                    .to_string(),
-            )
-        };
+        let default_lang = self.default_translate_lang();
+        let (text, raw_target_lang, source_lang, requested_tab_id) =
+            if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                (
+                    obj.get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    obj.get("targetLang")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| default_lang.clone()),
+                    obj.get("sourceLang")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("auto")
+                        .to_string(),
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                )
+            } else {
+                let opt_obj = msg.args.get(2).and_then(|v| v.as_object());
+                (
+                    arg_str(&msg.args, 0),
+                    msg.args
+                        .get(1)
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| default_lang.clone()),
+                    opt_obj
+                        .and_then(|o| o.get("sourceLang"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("auto")
+                        .to_string(),
+                    opt_obj
+                        .and_then(|o| o.get("tabId"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                )
+            };
         let forgetful_domains = self
             .storage_lock()
             .settings_ref()
             .shield
             .forgetful_domains
             .clone();
-        let is_private = self
-            .tab_state
-            .active_tab_id
+        let scoped_tab_id = requested_tab_id
             .as_deref()
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|t| {
-                t.is_private
-                    || super::super::forgetful::is_url_forgetful(&t.url, &forgetful_domains)
-            })
-            .unwrap_or(false);
+            .or(self.tab_state.active_tab_id.as_deref());
+        let (is_private, is_forgetful) = match scoped_tab_id {
+            Some(id) => match self.tabs.iter().find(|t| t.id == id) {
+                Some(t) => (
+                    t.is_private,
+                    super::super::forgetful::is_url_forgetful(&t.url, &forgetful_domains),
+                ),
+                None if requested_tab_id.is_some() => {
+                    return IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!({
+                            "ok": false,
+                            "errorCode": TranslateErrorCode::Cancelled.as_str(),
+                            "error": "Target tab is no longer open.",
+                            "targetLang": raw_target_lang,
+                        }),
+                    );
+                }
+                None => (false, false),
+            },
+            None => (false, false),
+        };
         let proxy = self.proxy.clone();
         let ipc_id = msg.id.clone();
         std::thread::spawn(move || {
-            let payload = match translator::translate_single_scoped(&text, &target_lang, is_private)
-            {
-                Ok(translated) => json!({ "ok": true, "translatedText": translated }),
-                Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
+            let payload = match translator::translate_single_detailed(
+                &text,
+                &source_lang,
+                &raw_target_lang,
+                is_private,
+                is_forgetful,
+                None,
+            ) {
+                Ok(res) => json!({
+                    "ok": true,
+                    "translatedText": res.translated_text,
+                    "detectedSourceLang": res.detected_source_lang,
+                    "targetLang": res.target_lang,
+                    "provider": res.provider,
+                    "cached": res.cached,
+                    "truncated": res.truncated,
+                }),
+                Err(err) => json!({
+                    "ok": false,
+                    "errorCode": err.code.as_str(),
+                    "error": err.message,
+                    "targetLang": raw_target_lang,
+                }),
             };
             let _ = proxy.send_event(UserEvent::ResolveIpc {
                 id: ipc_id,
@@ -373,7 +510,7 @@ impl BrowserEngine {
         }
     }
 
-    pub(super) fn handle_tab_translate_restore(&self, args: &[Value]) -> Value {
+    pub(super) fn handle_tab_translate_restore(&mut self, args: &[Value]) -> Value {
         let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
             obj.get("tabId")
                 .and_then(|v| v.as_str())
@@ -387,17 +524,33 @@ impl BrowserEngine {
                 .or_else(|| self.tab_state.active_tab_id.clone())
                 .unwrap_or_default()
         };
-        if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
-            webview2_hooks::restore_translated_nodes(wv);
-        }
+        self.cancel_page_translation(&id, false, true);
+        let rev = self.next_translate_revision(&id);
+        let tab_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
         self.emit(
             "event:translate-state",
-            json!({
-                "tabId": id,
-                "translated": false,
-                "targetLang": "",
-                "count": 0,
-            }),
+            build_translate_state_event(
+                &id,
+                false,
+                "",
+                "auto",
+                None,
+                TranslateRenderMode::Replace,
+                TranslatePageStatus::Idle,
+                0,
+                0,
+                0,
+                None,
+                None,
+                &tab_url,
+                "",
+                rev,
+            ),
         );
         json!({ "ok": true })
     }
@@ -407,8 +560,13 @@ impl BrowserEngine {
         args: &[Value],
         window: &Window,
     ) -> Result<Value, String> {
-        let (id, target_lang) =
-            parse_tab_and_lang_args(args, self.tab_state.active_tab_id.as_deref(), false);
+        let default_lang = self.default_translate_lang();
+        let (id, target_lang) = parse_tab_and_lang_args(
+            args,
+            self.tab_state.active_tab_id.as_deref(),
+            false,
+            &default_lang,
+        );
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
             let forgetful_domains = self
                 .storage_lock()

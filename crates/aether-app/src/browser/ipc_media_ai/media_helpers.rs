@@ -5,6 +5,7 @@ pub(super) fn parse_tab_and_lang_args(
     args: &[Value],
     active_tab_id: Option<&str>,
     fallback_pos0_to_active: bool,
+    default_lang: &str,
 ) -> (String, String) {
     if let Some(obj) = args.first().and_then(|v| v.as_object()) {
         (
@@ -15,7 +16,9 @@ pub(super) fn parse_tab_and_lang_args(
                 .unwrap_or_default(),
             obj.get("targetLang")
                 .and_then(|v| v.as_str())
-                .unwrap_or("tr")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_lang)
                 .to_string(),
         )
     } else {
@@ -32,7 +35,9 @@ pub(super) fn parse_tab_and_lang_args(
         let lang = args
             .get(1)
             .and_then(|v| v.as_str())
-            .unwrap_or("tr")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_lang)
             .to_string();
         (id, lang)
     }

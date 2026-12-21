@@ -1,5 +1,7 @@
 use super::super::AsWebViewRef;
+use super::PageTranslateApplyItem;
 use crate::events::UserEvent;
+use crate::translator::TranslateRenderMode;
 use aether_core::models::ScreenshotClip;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -46,6 +48,39 @@ pub fn capture_region_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(
 {
     callback(None);
 }
+#[allow(clippy::too_many_arguments)]
+pub fn extract_page_segments_async<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    tab_id: String,
+    job_id: String,
+    nav_epoch: u64,
+    _secret: String,
+    _mode: TranslateRenderMode,
+    _incremental: bool,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let _ = proxy.send_event(UserEvent::PageTranslateExtracted {
+        tab_id,
+        job_id,
+        nav_epoch,
+        payload: Err("Page translation is only supported on Windows".to_string()),
+    });
+}
+pub fn apply_translated_chunk<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _secret: &str,
+    _items: &[PageTranslateApplyItem],
+    _mode: TranslateRenderMode,
+) {
+}
+pub fn set_page_translate_mode<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    _secret: &str,
+    _mode: TranslateRenderMode,
+) {
+}
+pub fn restore_page_translation<W: AsWebViewRef + ?Sized>(_webview: &W, _secret: &str) {}
+#[allow(clippy::too_many_arguments)]
 pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
     _webview: &W,
     tab_id: String,
@@ -55,8 +90,6 @@ pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
 ) {
     let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
 }
-pub fn apply_translated_nodes<W: AsWebViewRef + ?Sized>(_webview: &W, _translations: &[String]) {}
-pub fn restore_translated_nodes<W: AsWebViewRef + ?Sized>(_webview: &W) {}
 #[allow(dead_code)]
 pub fn print_to_pdf_with_done<W: AsWebViewRef + ?Sized, F>(
     _webview: &W,

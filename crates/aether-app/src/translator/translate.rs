@@ -1,57 +1,70 @@
-//! In-memory LRU translation cache and Google Translate single/batch client.
+//! Public translation APIs with privacy enforcement, deduplication, caching, and bounded concurrency.
 
-use super::ai_errors::format_ureq_error;
-use super::net::active_translate_agent;
-use serde_json::Value;
+use super::cache::{cache_get, cache_put, PROVIDER_GROUP_GOOGLE};
+use super::providers::{
+    check_cancelled, translate_chunk_with_fallback, translate_single_with_fallback,
+    PROVIDER_GOOGLE_FREE,
+};
+use super::types::{
+    is_translatable_segment, normalize_lang_code, TranslateBatchItem, TranslateBatchResult,
+    TranslateError, TranslateErrorCode, TranslateResult,
+};
 use std::collections::HashMap;
-use std::io::Read;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
-const MAX_CACHE_ENTRIES: usize = 4000;
-const BATCH_CHAR_LIMIT: usize = 1800;
-const BATCH_DELIM: &str = "\n⟪AETHER_77⟫\n";
+const BATCH_CHAR_LIMIT: usize = 2400;
+const BATCH_MAX_ITEMS: usize = 40;
+const MAX_BATCH_WORKERS: usize = 3;
+const MAX_SINGLE_CHARS: usize = 12_000;
+
 const PRIVATE_TRANSLATION_BLOCKED_ERR: &str =
     "External translation is disabled in Private mode to prevent page text from leaving your device.";
+const FORGETFUL_TRANSLATION_BLOCKED_ERR: &str =
+    "External translation is disabled on Forgetful domains to prevent page text from leaving your device.";
 
-static CACHE_CLOCK: AtomicU64 = AtomicU64::new(1);
+fn check_privacy(is_private: bool, is_forgetful: bool) -> Result<(), TranslateError> {
+    if is_private {
+        return Err(TranslateError::new(
+            TranslateErrorCode::BlockedPrivate,
+            PRIVATE_TRANSLATION_BLOCKED_ERR,
+        ));
+    }
+    if is_forgetful {
+        return Err(TranslateError::new(
+            TranslateErrorCode::BlockedForgetful,
+            FORGETFUL_TRANSLATION_BLOCKED_ERR,
+        ));
+    }
+    Ok(())
+}
 
-type TranslationCacheMap = HashMap<(String, String), (String, u64)>;
-
-// Maps (target_lang, source_text) -> (translated_text, last_used_tick) for LRU half-eviction
-static TRANSLATION_CACHE: LazyLock<Mutex<TranslationCacheMap>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Clears all cached translations from the in-memory LRU translation cache.
-pub fn clear_translation_cache() {
-    if let Ok(mut map) = TRANSLATION_CACHE.lock() {
-        map.clear();
+fn cache_key_text(text: &str, format_html: bool) -> String {
+    if format_html {
+        format!("\0html\0{text}")
+    } else {
+        text.to_string()
     }
 }
 
-pub(super) fn cache_get(lang: &str, text: &str) -> Option<String> {
-    let mut map = TRANSLATION_CACHE.lock().ok()?;
-    let entry = map.get_mut(&(lang.to_string(), text.to_string()))?;
-    entry.1 = CACHE_CLOCK.fetch_add(1, Ordering::Relaxed);
-    Some(entry.0.clone())
-}
-
-pub(super) fn cache_put(lang: &str, text: &str, translated: String) {
-    if let Ok(mut map) = TRANSLATION_CACHE.lock() {
-        if map.len() >= MAX_CACHE_ENTRIES {
-            // Half-evict the oldest entries by LRU touch counter (no sudden full-cache cliff)
-            let mut ticks: Vec<u64> = map.values().map(|(_, t)| *t).collect();
-            ticks.sort_unstable();
-            let cutoff = ticks.get(ticks.len() / 2).copied().unwrap_or(u64::MAX);
-            map.retain(|_, (_, t)| *t > cutoff);
-        }
-        let tick = CACHE_CLOCK.fetch_add(1, Ordering::Relaxed);
-        map.insert((lang.to_string(), text.to_string()), (translated, tick));
+fn truncate_to_chars(text: &str, max_chars: usize) -> (String, bool) {
+    let mut iter = text.char_indices();
+    if let Some((byte_idx, _)) = iter.nth(max_chars) {
+        (text[..byte_idx].to_string(), true)
+    } else {
+        (text.to_string(), false)
     }
 }
 
-/// Splits a batch-translated string back into individual segments, tolerating whitespace or
-/// bracket variations inserted by translation backends around `AETHER_77`.
+fn majority_detected_lang(counts: &HashMap<String, usize>) -> Option<String> {
+    counts
+        .iter()
+        .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
+        .map(|(lang, _)| lang.clone())
+}
+
+/// Legacy compatibility helper retained for existing unit tests.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn split_batch_translation(blob: &str, expected_count: usize) -> Option<Vec<String>> {
     if expected_count == 0 {
         return Some(Vec::new());
@@ -60,8 +73,6 @@ pub fn split_batch_translation(blob: &str, expected_count: usize) -> Option<Vec<
     if exact.len() == expected_count {
         return Some(exact.into_iter().map(|s| s.trim().to_string()).collect());
     }
-
-    // Fallback: tolerate spaces inside delimiter, e.g. `⟪ AETHER_77 ⟫` or `<<AETHER_77>>` or `AETHER_77`
     let mut parts = Vec::new();
     let mut rest = blob;
     while let Some(pos) = rest.find("AETHER_77") {
@@ -82,51 +93,274 @@ pub fn split_batch_translation(blob: &str, expected_count: usize) -> Option<Vec<
     }
 }
 
-/// Sends text via POST form body (avoids 414 URI Too Long and URL/proxy query logging).
-fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String> {
-    let encoded_tl: String = url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
-    let endpoint = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={encoded_tl}&dt=t"
-    );
-
-    let response = active_translate_agent()
-        .post(&endpoint)
-        .set(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+/// Translates a single text snippet with structured result metadata and explicit error codes.
+/// Strictly blocks egress in Private Mode and on Forgetful Domains.
+pub fn translate_single_detailed(
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    is_private: bool,
+    is_forgetful: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<TranslateResult, TranslateError> {
+    check_privacy(is_private, is_forgetful)?;
+    check_cancelled(cancel)?;
+    let norm_sl = normalize_lang_code(source_lang, true)?;
+    let norm_tl = normalize_lang_code(target_lang, false)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(TranslateResult {
+            translated_text: text.to_string(),
+            detected_source_lang: (norm_sl != "auto").then_some(norm_sl),
+            target_lang: norm_tl,
+            provider: "none".to_string(),
+            cached: false,
+            truncated: false,
+        });
+    }
+    let (bounded, truncated) = truncate_to_chars(trimmed, MAX_SINGLE_CHARS);
+    let key_text = cache_key_text(&bounded, false);
+    if let Some((cached_text, cached_det)) = cache_get(PROVIDER_GROUP_GOOGLE, &norm_sl, &norm_tl, &key_text) {
+        return Ok(TranslateResult {
+            translated_text: cached_text,
+            detected_source_lang: cached_det,
+            target_lang: norm_tl,
+            provider: PROVIDER_GOOGLE_FREE.to_string(),
+            cached: true,
+            truncated,
+        });
+    }
+    let outcome = translate_single_with_fallback(&bounded, &norm_sl, &norm_tl, false, cancel)?;
+    let first = outcome.items.into_iter().next().ok_or_else(|| {
+        TranslateError::new(
+            TranslateErrorCode::ParseError,
+            "Translation provider returned no result.",
         )
-        .set("X-Aether-No-Lan", "1")
-        .send_form(&[("q", text)])
-        .map_err(|e| {
-            format!(
-                "Translation request failed: {}",
-                format_ureq_error(&endpoint, e)
-            )
-        })?;
+    })?;
+    cache_put(
+        outcome.provider_group,
+        &norm_sl,
+        &norm_tl,
+        &key_text,
+        first.text.clone(),
+        first.detected_source_lang.clone(),
+    );
+    Ok(TranslateResult {
+        translated_text: first.text,
+        detected_source_lang: first.detected_source_lang,
+        target_lang: norm_tl,
+        provider: outcome.provider.to_string(),
+        cached: false,
+        truncated,
+    })
+}
 
-    let mut body = String::new();
-    response
-        .into_reader()
-        .take(512 * 1024)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Failed reading translation response: {e}"))?;
+/// Translates a batch of segments using native repeated-`q` arrays, intra-batch deduplication,
+/// LRU caching, and bounded concurrent chunk workers while preserving partial successes.
+pub fn translate_batch_detailed(
+    texts: Vec<String>,
+    source_lang: &str,
+    target_lang: &str,
+    is_private: bool,
+    is_forgetful: bool,
+    format_html: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<TranslateBatchResult, TranslateError> {
+    check_privacy(is_private, is_forgetful)?;
+    check_cancelled(cancel)?;
+    let norm_sl = normalize_lang_code(source_lang, true)?;
+    let norm_tl = normalize_lang_code(target_lang, false)?;
 
-    let json: Value =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid translation JSON: {e}"))?;
+    let mut items: Vec<TranslateBatchItem> = texts
+        .iter()
+        .map(|orig| TranslateBatchItem {
+            translated_text: orig.clone(),
+            detected_source_lang: None,
+            ok: false,
+            error: None,
+        })
+        .collect();
 
-    let mut out = String::new();
-    if let Some(sentences) = json.get(0).and_then(|v| v.as_array()) {
-        for seg in sentences {
-            if let Some(piece) = seg.get(0).and_then(|v| v.as_str()) {
-                out.push_str(piece);
+    if texts.is_empty() {
+        return Ok(TranslateBatchResult {
+            items,
+            detected_source_lang: (norm_sl != "auto").then_some(norm_sl),
+            provider: PROVIDER_GOOGLE_FREE.to_string(),
+            translated_count: 0,
+            failed_count: 0,
+            skipped_count: 0,
+            first_error: None,
+        });
+    }
+
+    let mut unique_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut unique_order: Vec<String> = Vec::new();
+    let mut skipped_count = 0usize;
+    let mut translated_count = 0usize;
+    let mut lang_counts: HashMap<String, usize> = HashMap::new();
+
+    for (idx, raw) in texts.iter().enumerate() {
+        let trimmed = raw.trim();
+        if !format_html && !is_translatable_segment(trimmed) {
+            items[idx].ok = true;
+            skipped_count += 1;
+            continue;
+        }
+        if format_html && trimmed.is_empty() {
+            items[idx].ok = true;
+            skipped_count += 1;
+            continue;
+        }
+        let key_text = cache_key_text(trimmed, format_html);
+        if let Some((cached_text, cached_det)) =
+            cache_get(PROVIDER_GROUP_GOOGLE, &norm_sl, &norm_tl, &key_text)
+        {
+            if let Some(ref det) = cached_det {
+                *lang_counts.entry(det.clone()).or_insert(0) += 1;
+            }
+            items[idx] = TranslateBatchItem {
+                translated_text: cached_text,
+                detected_source_lang: cached_det,
+                ok: true,
+                error: None,
+            };
+            translated_count += 1;
+            continue;
+        }
+        unique_indices
+            .entry(trimmed.to_string())
+            .and_modify(|v| v.push(idx))
+            .or_insert_with(|| {
+                unique_order.push(trimmed.to_string());
+                vec![idx]
+            });
+    }
+
+    // Pack deduplicated strings into bounded POST chunks.
+    let mut chunks: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_chars = 0usize;
+    for (u_idx, text) in unique_order.iter().enumerate() {
+        let len = text.chars().count();
+        if !current.is_empty()
+            && (current.len() >= BATCH_MAX_ITEMS || current_chars + len > BATCH_CHAR_LIMIT)
+        {
+            chunks.push(std::mem::take(&mut current));
+            current_chars = 0;
+        }
+        current.push(u_idx);
+        current_chars += len;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    let next_chunk = AtomicUsize::new(0);
+    let chunk_results: Mutex<Vec<(Vec<usize>, Result<super::providers::ProviderOutcome, TranslateError>)>> =
+        Mutex::new(Vec::with_capacity(chunks.len()));
+
+    let worker_count = chunks.len().min(MAX_BATCH_WORKERS).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                    break;
+                }
+                let ci = next_chunk.fetch_add(1, Ordering::AcqRel);
+                if ci >= chunks.len() {
+                    break;
+                }
+                let u_list = &chunks[ci];
+                let refs: Vec<&str> = u_list.iter().map(|&ui| unique_order[ui].as_str()).collect();
+                let res = translate_chunk_with_fallback(
+                    &refs,
+                    &norm_sl,
+                    &norm_tl,
+                    format_html,
+                    cancel,
+                );
+                if let Ok(mut guard) = chunk_results.lock() {
+                    guard.push((u_list.clone(), res));
+                }
+            });
+        }
+    });
+
+    if !chunks.is_empty() && cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(TranslateError::new(
+            TranslateErrorCode::Cancelled,
+            "Translation cancelled.",
+        ));
+    }
+
+    let mut failed_count = 0usize;
+    let mut first_error: Option<TranslateError> = None;
+    let mut provider_used: &'static str = PROVIDER_GOOGLE_FREE;
+
+    let completed = chunk_results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner());
+    for (u_list, res) in completed {
+        match res {
+            Ok(outcome) => {
+                provider_used = outcome.provider;
+                for (ui, item_out) in u_list.into_iter().zip(outcome.items.into_iter()) {
+                    let src_text = &unique_order[ui];
+                    let key_text = cache_key_text(src_text, format_html);
+                    cache_put(
+                        outcome.provider_group,
+                        &norm_sl,
+                        &norm_tl,
+                        &key_text,
+                        item_out.text.clone(),
+                        item_out.detected_source_lang.clone(),
+                    );
+                    if let Some(ref det) = item_out.detected_source_lang {
+                        *lang_counts.entry(det.clone()).or_insert(0) += 1;
+                    }
+                    if let Some(orig_positions) = unique_indices.get(src_text) {
+                        for &pos in orig_positions {
+                            items[pos] = TranslateBatchItem {
+                                translated_text: item_out.text.clone(),
+                                detected_source_lang: item_out.detected_source_lang.clone(),
+                                ok: true,
+                                error: None,
+                            };
+                            translated_count += 1;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err.clone());
+                }
+                for ui in u_list {
+                    let src_text = &unique_order[ui];
+                    if let Some(orig_positions) = unique_indices.get(src_text) {
+                        for &pos in orig_positions {
+                            items[pos].ok = false;
+                            items[pos].error = Some(err.clone());
+                            failed_count += 1;
+                        }
+                    }
+                }
             }
         }
     }
-    if out.is_empty() {
-        Ok(text.to_string())
-    } else {
-        Ok(out)
-    }
+
+    let detected_source_lang =
+        majority_detected_lang(&lang_counts).or_else(|| (norm_sl != "auto").then_some(norm_sl));
+
+    Ok(TranslateBatchResult {
+        items,
+        detected_source_lang,
+        provider: provider_used.to_string(),
+        translated_count,
+        failed_count,
+        skipped_count,
+        first_error,
+    })
 }
 
 /// Translates a single text snippet. Blocked in Private mode to prevent page text egress.
@@ -138,20 +372,15 @@ pub fn translate_single_scoped(
     if is_private {
         return Err(PRIVATE_TRANSLATION_BLOCKED_ERR.into());
     }
-    let trimmed = text.trim();
-    if trimmed.is_empty() || target_lang.trim().is_empty() {
+    if text.trim().is_empty() || target_lang.trim().is_empty() {
         return Ok(text.to_string());
     }
-    if let Some(cached) = cache_get(target_lang, trimmed) {
-        return Ok(cached);
-    }
-    let translated = call_google_translate(trimmed, target_lang)?;
-    cache_put(target_lang, trimmed, translated.clone());
-    Ok(translated)
+    translate_single_detailed(text, "auto", target_lang, false, false, None)
+        .map(|res| res.translated_text)
+        .map_err(|err| err.message)
 }
 
-/// Translates a batch of DOM text strings in order, batching up to ~1800 chars per POST request.
-/// Blocked in Private mode to prevent page text egress.
+/// Translates a batch of DOM text strings in order. Blocked in Private mode to prevent page text egress.
 pub fn translate_batch_scoped(
     texts: Vec<String>,
     target_lang: &str,
@@ -163,84 +392,18 @@ pub fn translate_batch_scoped(
     if texts.is_empty() || target_lang.trim().is_empty() {
         return Ok(texts);
     }
-
-    let mut results = vec![String::new(); texts.len()];
-    let mut pending_indices: Vec<usize> = Vec::new();
-
-    for (idx, text) in texts.iter().enumerate() {
-        let trimmed = text.trim();
-        if trimmed.len() < 2 {
-            results[idx] = text.clone();
-            continue;
-        }
-        if let Some(cached) = cache_get(target_lang, trimmed) {
-            results[idx] = cached;
-            continue;
-        }
-        pending_indices.push(idx);
+    let batch = translate_batch_detailed(texts, "auto", target_lang, false, false, false, None)
+        .map_err(|err| err.message)?;
+    if batch.translated_count == 0 && batch.failed_count > 0 {
+        let msg = batch
+            .first_error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "Translation batch failed".to_string());
+        return Err(msg);
     }
-
-    let mut chunk_indices: Vec<usize> = Vec::new();
-    let mut chunk_chars = 0usize;
-
-    let flush_chunk = |indices: &[usize], results: &mut [String]| -> Result<(), String> {
-        if indices.is_empty() {
-            return Ok(());
-        }
-        if indices.len() == 1 {
-            let i = indices[0];
-            let translated = translate_single_scoped(&texts[i], target_lang, is_private)?;
-            results[i] = translated;
-            return Ok(());
-        }
-
-        let joined = indices
-            .iter()
-            .map(|&i| texts[i].trim())
-            .collect::<Vec<_>>()
-            .join(BATCH_DELIM);
-
-        let translated_blob = call_google_translate(&joined, target_lang)?;
-
-        if let Some(parts) = split_batch_translation(&translated_blob, indices.len()) {
-            for (&i, clean) in indices.iter().zip(parts) {
-                cache_put(target_lang, texts[i].trim(), clean.clone());
-                results[i] = clean;
-            }
-        } else {
-            let mut failed_count = 0usize;
-            let mut last_err: Option<String> = None;
-            for &i in indices {
-                match translate_single_scoped(&texts[i], target_lang, is_private) {
-                    Ok(single) => results[i] = single,
-                    Err(err) => {
-                        failed_count += 1;
-                        last_err = Some(err);
-                    }
-                }
-            }
-            if failed_count > 0 {
-                return Err(format!(
-                    "Batch translation fallback failed for {failed_count}/{} segments: {}",
-                    indices.len(),
-                    last_err.unwrap_or_else(|| "unknown error".into())
-                ));
-            }
-        }
-        Ok(())
-    };
-
-    for idx in pending_indices {
-        let len = texts[idx].trim().len() + BATCH_DELIM.len();
-        if !chunk_indices.is_empty() && chunk_chars + len > BATCH_CHAR_LIMIT {
-            flush_chunk(&chunk_indices, &mut results)?;
-            chunk_indices.clear();
-            chunk_chars = 0;
-        }
-        chunk_indices.push(idx);
-        chunk_chars += len;
-    }
-    flush_chunk(&chunk_indices, &mut results)?;
-
-    Ok(results)
+    Ok(batch
+        .items
+        .into_iter()
+        .map(|item| item.translated_text)
+        .collect())
 }

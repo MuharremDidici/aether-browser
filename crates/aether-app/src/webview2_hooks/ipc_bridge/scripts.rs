@@ -1,32 +1,128 @@
 use super::super::AsWebViewRef;
 use super::bridge::post_chrome_json;
 use crate::app_runtime::LocaleStrings;
+use crate::translator::{TranslateError, TranslateResult};
 
-pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(webview: &W, translated: &str) {
+fn post_tab_bridge_json<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: &str,
+    mut payload: serde_json::Value,
+) -> bool {
+    let Some(token) = super::bridge::get_tab_bridge_token(tab_id) else {
+        return false;
+    };
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("__aetherToken".to_string(), serde_json::Value::String(token));
+    }
+    post_chrome_json(webview, &payload.to_string())
+}
+
+pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: &str,
+    translated: &str,
+) {
     let payload = serde_json::json!({
         "__aetherBridge": "selection-translation",
         "text": translated,
-    })
-    .to_string();
-    let _ = post_chrome_json(webview, &payload);
+    });
+    let _ = post_tab_bridge_json(webview, tab_id, payload);
 }
 
-#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn send_selection_translation_start<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: &str,
+    request_id: &str,
+    source_text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    truncated: bool,
+    origin: &str,
+) {
+    let payload = serde_json::json!({
+        "__aetherBridge": "selection-translation-start",
+        "requestId": request_id,
+        "sourceText": source_text,
+        "sourceLang": source_lang,
+        "targetLang": target_lang,
+        "truncated": truncated,
+        "origin": origin,
+    });
+    let _ = post_tab_bridge_json(webview, tab_id, payload);
+}
+
+pub fn send_selection_translation_result<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: &str,
+    request_id: &str,
+    result: &Result<TranslateResult, TranslateError>,
+    target_lang: &str,
+    truncated: bool,
+) {
+    let payload = match result {
+        Ok(res) => serde_json::json!({
+            "__aetherBridge": "selection-translation-result",
+            "requestId": request_id,
+            "ok": true,
+            "translatedText": res.translated_text,
+            "detectedSourceLang": res.detected_source_lang,
+            "targetLang": res.target_lang,
+            "provider": res.provider,
+            "cached": res.cached,
+            "truncated": truncated || res.truncated,
+            "errorCode": serde_json::Value::Null,
+            "errorMessage": serde_json::Value::Null,
+        }),
+        Err(err) => serde_json::json!({
+            "__aetherBridge": "selection-translation-result",
+            "requestId": request_id,
+            "ok": false,
+            "translatedText": serde_json::Value::Null,
+            "detectedSourceLang": serde_json::Value::Null,
+            "targetLang": target_lang,
+            "provider": serde_json::Value::Null,
+            "cached": false,
+            "truncated": truncated,
+            "errorCode": err.code.as_str(),
+            "errorMessage": err.message,
+        }),
+    };
+    let _ = post_tab_bridge_json(webview, tab_id, payload);
+}
+
 pub fn update_selection_toolbar_locale<W: AsWebViewRef + ?Sized>(
     webview: &W,
+    tab_id: &str,
     locale: &LocaleStrings,
 ) {
     let payload = serde_json::json!({
         "__aetherBridge": "selection-labels",
-        "labels": {
-            "copy": locale.mini_copy,
-            "search": locale.mini_search,
-            "open": locale.mini_open,
-            "translate": locale.mini_translate,
-        },
-    })
-    .to_string();
-    let _ = post_chrome_json(webview, &payload);
+        "dir": locale.dir,
+        "locale": locale.lang,
+        "labels": locale.selection_labels_json(),
+    });
+    let _ = post_tab_bridge_json(webview, tab_id, payload);
+}
+
+pub(crate) fn map_selection_theme_scheme(theme: &str) -> &'static str {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" | "paper" => "light",
+        "dark" | "midnight" | "nord" | "rose-pine" | "forest" => "dark",
+        _ => "auto",
+    }
+}
+
+pub fn update_selection_toolbar_theme<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: &str,
+    theme: &str,
+) {
+    let payload = serde_json::json!({
+        "__aetherBridge": "selection-theme",
+        "scheme": map_selection_theme_scheme(theme),
+    });
+    let _ = post_tab_bridge_json(webview, tab_id, payload);
 }
 
 /// Injects saved credentials into the active page's visible login form (top frame only),
@@ -185,205 +281,24 @@ pub(super) fn build_password_manager_js(token: &str) -> String {
         .replace("\"__AETHER_TOKEN_JSON__\"", &token_literal)
 }
 
-/// Builds the Floating Selection Mini-Toolbar script with a closure-scoped per-tab CSPRNG
-/// authentication token (NEVER exposed on `window`, preventing untrusted page JS from spoofing
-/// `window.chrome.webview.postMessage`!).
+const SELECTION_TOOLBAR_JS_TEMPLATE: &str = include_str!("../scripts/selection_toolbar.js");
+
+/// Builds the Floating Selection Mini-Toolbar & Pinned Translation Card script with a
+/// closure-scoped per-tab CSPRNG authentication token (NEVER exposed on `window`, preventing
+/// untrusted page JS from spoofing `window.chrome.webview.postMessage`!).
 pub(super) fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleStrings) -> String {
     let token_literal =
         serde_json::to_string(&format!("\"{token}\"")).unwrap_or_else(|_| "\"\\\"\\\"\"".into());
-    let labels_json = serde_json::json!({
-        "copy": locale.mini_copy,
-        "search": locale.mini_search,
-        "open": locale.mini_open,
-        "translate": locale.mini_translate,
-    })
-    .to_string();
-    format!(
-        r#"(() => {{
-  if (window !== window.top) return;
-  let selectionLabels = {labels_json};
-  const TOKEN_JSON = {token_literal};
-  const wvBridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
-  const postMsg = wvBridge && wvBridge.postMessage
-    ? wvBridge.postMessage.bind(wvBridge)
-    : null;
-  const jsonStringify = JSON.stringify;
-  const strFn = String;
-  const strSlice = String.prototype.slice;
-  let host = null, shadow = null, transBox = null, lastText = '';
-
-  const sendAuthenticated = (action, text) => {{
-    if (!postMsg || !TOKEN_JSON || !text) return;
-    if (action !== 'copy' && action !== 'search' && action !== 'open' && action !== 'translate') return;
-    const safeText = strSlice.call(strFn(text), 0, 8192);
-    const encodedText = jsonStringify(safeText);
-    if (typeof encodedText !== 'string') return;
-    postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherSelection":"' + action + '","text":' + encodedText + '}}');
-  }};
-
-  const removePill = () => {{
-    if (host && host.parentNode) host.parentNode.removeChild(host);
-    host = null; shadow = null; transBox = null;
-  }};
-
-  const showSelectionTranslation = (translated) => {{
-    if (!transBox) {{
-      showPill();
-    }}
-    if (transBox) {{
-      transBox.style.display = 'block';
-      transBox.textContent = translated || '';
-      return;
-    }}
-    removePill();
-    host = document.createElement('div');
-    host.style.cssText = 'position:fixed;z-index:2147483647;top:16px;right:16px;pointer-events:none;';
-    shadow = host.attachShadow({{ mode: 'closed' }});
-    const wrap = document.createElement('div');
-    wrap.style.cssText = 'pointer-events:auto;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:12px;background:#12151f;color:#c7d2fe;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:8px 10px;max-width:340px;line-height:1.4;user-select:text;';
-    wrap.textContent = translated || '';
-    shadow.appendChild(wrap);
-    document.documentElement.appendChild(host);
-  }};
-
-  if (wvBridge && wvBridge.addEventListener) {{
-    wvBridge.addEventListener('message', (ev) => {{
-      if (!ev || ev.isTrusted === false) return;
-      const d = ev.data;
-      if (!d || typeof d !== 'object') return;
-      if (d.__aetherBridge === 'selection-translation') {{
-        showSelectionTranslation(typeof d.text === 'string' ? d.text : '');
-      }} else if (d.__aetherBridge === 'selection-labels' && d.labels && typeof d.labels === 'object') {{
-        selectionLabels = {{
-          copy: typeof d.labels.copy === 'string' ? d.labels.copy : selectionLabels.copy,
-          search: typeof d.labels.search === 'string' ? d.labels.search : selectionLabels.search,
-          open: typeof d.labels.open === 'string' ? d.labels.open : selectionLabels.open,
-          translate: typeof d.labels.translate === 'string' ? d.labels.translate : selectionLabels.translate,
-        }};
-      }}
-    }});
-  }}
-
-  const looksLikeUrl = (s) => /^(https?:\/\/\S+|[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?)$/i.test(s.trim());
-  const deepActiveElement = () => {{
-    let el = document.activeElement;
-    while (el && el.shadowRoot && el.shadowRoot.activeElement) {{
-      el = el.shadowRoot.activeElement;
-    }}
-    return el;
-  }};
-  const isEditableTarget = (node) => {{
-    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
-    if (!el) return false;
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable) return true;
-    return Boolean(el.closest && el.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]'));
-  }};
-
-  const showPill = () => {{
-    if (document.fullscreenElement || document.webkitFullscreenElement) {{
-      removePill(); return;
-    }}
-    if (isEditableTarget(deepActiveElement())) {{
-      removePill(); return;
-    }}
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {{ removePill(); return; }}
-    if (isEditableTarget(sel.anchorNode) || isEditableTarget(sel.focusNode)) {{
-      removePill(); return;
-    }}
-    const text = sel.toString().trim();
-    if (text.length < 2 || text.length > 500) {{ removePill(); return; }}
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) {{ removePill(); return; }}
-
-    lastText = text;
-    removePill();
-
-    host = document.createElement('div');
-    host.style.cssText = 'position:fixed;z-index:2147483647;top:0;left:0;pointer-events:none;';
-    shadow = host.attachShadow({{ mode: 'closed' }});
-
-    const rawTop = rect.top > 52 ? rect.top - 42 : rect.bottom + 8;
-    const top = Math.max(8, Math.min(window.innerHeight - 52, rawTop));
-    const left = Math.max(8, Math.min(window.innerWidth - 280, rect.left + rect.width / 2 - 115));
-
-    const wrap = document.createElement('div');
-    wrap.style.cssText = `position:fixed;top:${{Math.round(top)}}px;left:${{Math.round(left)}}px;pointer-events:auto;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:12px;background:#12151f;color:#e5e7eb;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:4px;display:flex;flex-direction:column;gap:4px;max-width:340px;`;
-
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;align-items:center;gap:2px;';
-
-    const mkBtn = (label, onClick) => {{
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      b.style.cssText = 'background:transparent;color:#e5e7eb;border:none;border-radius:7px;padding:5px 9px;cursor:pointer;font-size:12px;font-weight:500;white-space:nowrap;';
-      b.onmouseenter = () => {{ b.style.background = 'rgba(255,255,255,0.1)'; }};
-      b.onmouseleave = () => {{ b.style.background = 'transparent'; }};
-      b.onmousedown = (e) => {{ e.preventDefault(); e.stopPropagation(); onClick(b); }};
-      return b;
-    }};
-
-    const L = selectionLabels || {{ copy: 'Copy', search: 'Search', open: 'Open', translate: 'Translate' }};
-    row.appendChild(mkBtn(L.copy || 'Copy', (b) => {{
-      try {{ navigator.clipboard.writeText(lastText); }} catch (_) {{}}
-      sendAuthenticated('copy', lastText);
-      b.textContent = '✓';
-      setTimeout(removePill, 450);
-    }}));
-
-    row.appendChild(mkBtn(L.search || 'Search', () => {{
-      sendAuthenticated('search', lastText);
-      removePill();
-    }}));
-
-    if (looksLikeUrl(lastText)) {{
-      row.appendChild(mkBtn(L.open || 'Open', () => {{
-        sendAuthenticated('open', lastText);
-        removePill();
-      }}));
-    }}
-
-    row.appendChild(mkBtn(L.translate || 'Translate', () => {{
-      if (transBox) {{
-        transBox.style.display = 'block';
-        transBox.textContent = '...';
-      }}
-      sendAuthenticated('translate', lastText);
-    }}));
-
-    transBox = document.createElement('div');
-    transBox.style.cssText = 'display:none;padding:6px 8px;border-top:1px solid rgba(255,255,255,0.1);color:#c7d2fe;font-size:12px;line-height:1.4;max-height:140px;overflow:auto;user-select:text;';
-
-    wrap.appendChild(row);
-    wrap.appendChild(transBox);
-    shadow.appendChild(wrap);
-    document.documentElement.appendChild(host);
-  }};
-
-  let timer = null;
-  const schedule = () => {{ clearTimeout(timer); timer = setTimeout(showPill, 80); }};
-  document.addEventListener('mouseup', schedule, true);
-  document.addEventListener('keyup', (e) => {{
-    if (e.key === 'Escape') {{ removePill(); return; }}
-    if (e.shiftKey) schedule();
-  }}, true);
-  document.addEventListener('copy', () => {{ setTimeout(removePill, 150); }}, true);
-  document.addEventListener('selectionchange', () => {{
-    if (!host) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) removePill();
-  }}, true);
-  document.addEventListener('mousedown', (e) => {{ if (host && e.target !== host) removePill(); }}, true);
-  document.addEventListener('fullscreenchange', () => {{
-    if (document.fullscreenElement || document.webkitFullscreenElement) removePill();
-  }}, true);
-  document.addEventListener('webkitfullscreenchange', () => {{
-    if (document.fullscreenElement || document.webkitFullscreenElement) removePill();
-  }}, true);
-  document.addEventListener('scroll', removePill, true);
-}})();"#
-    )
+    let labels_json = locale.selection_labels_json().to_string();
+    let dir_literal = serde_json::to_string(locale.dir).unwrap_or_else(|_| "\"ltr\"".into());
+    let locale_literal = serde_json::to_string(&locale.lang).unwrap_or_else(|_| "\"en\"".into());
+    SELECTION_TOOLBAR_JS_TEMPLATE
+        .replace("\r\n", "\n")
+        .trim_end()
+        .replace("\"__AETHER_TOKEN_JSON__\"", &token_literal)
+        .replace("__AETHER_SELECTION_LABELS_JSON__", &labels_json)
+        .replace("\"__AETHER_UI_DIR__\"", &dir_literal)
+        .replace("\"__AETHER_UI_LOCALE__\"", &locale_literal)
 }
 
 /// Builds a lightweight top-frame monitor for Picture-in-Picture state (`isPip`)

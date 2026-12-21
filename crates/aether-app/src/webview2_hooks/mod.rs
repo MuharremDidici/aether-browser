@@ -227,10 +227,11 @@ impl<T: AsWebViewRef + ?Sized> AsWebViewRef for std::sync::Arc<T> {
 pub use accelerators::{register_tab_window_id, set_shortcut_recording, ShortcutMap};
 pub use capture::capture_tab_preview_png;
 pub use cdp::{
-    apply_network_throttle_cdp, apply_translated_nodes, clear_origin_storage_cdp,
-    clear_origin_storage_cdp_with_done, extract_reader_content_async,
+    apply_network_throttle_cdp, apply_translated_chunk, clear_origin_storage_cdp,
+    clear_origin_storage_cdp_with_done, extract_page_segments_async, extract_reader_content_async,
     extract_translatable_nodes_async, find_in_page, parse_png_dimensions, print_to_pdf_async,
-    restore_translated_nodes, stop_find,
+    restore_page_translation, set_page_translate_mode, stop_find, PageTranslateApplyItem,
+    PageTranslateExtractPayload, PageTranslateSegment,
 };
 pub use cutouts::{
     apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,
@@ -254,8 +255,9 @@ pub use extensions::{
 };
 pub use ipc_bridge::{
     fill_credentials_in_tab, format_ipc_response_json, paste_text_in_tab, post_chrome_event,
-    post_chrome_json, show_selection_translation, start_element_zapper, stop_element_zapper,
-    write_text_to_clipboard,
+    post_chrome_json, send_selection_translation_result, send_selection_translation_start,
+    show_selection_translation, start_element_zapper, stop_element_zapper,
+    update_selection_toolbar_locale, update_selection_toolbar_theme, write_text_to_clipboard,
 };
 pub use navigation_gate::{
     build_aether_error_url, complete_oauth_popup, register_tab_workspace_id,

@@ -219,8 +219,9 @@ pub(super) fn ai_public_tags_agent() -> &'static ureq::Agent {
 }
 
 pub(super) fn active_translate_agent() -> ureq::Agent {
+    let timeout_secs = if active_proxy_is_tor() { 28 } else { 12 };
     match active_proxy_url() {
-        Some(p) => build_proxy_ureq_agent(Some(&p), 12, 0),
+        Some(p) => build_proxy_ureq_agent(Some(&p), timeout_secs, 0),
         None => translate_agent().clone(),
     }
 }

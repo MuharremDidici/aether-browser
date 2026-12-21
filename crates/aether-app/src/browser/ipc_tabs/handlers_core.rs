@@ -189,15 +189,7 @@ impl BrowserEngine {
             self.sync_telemetry_active();
             self.emit_tabs_now();
             if base_url_changed {
-                self.emit(
-                    "event:translate-state",
-                    json!({
-                        "tabId": tab_id,
-                        "translated": false,
-                        "targetLang": "",
-                        "count": 0,
-                    }),
-                );
+                self.on_tab_navigated_reset_translate(tab_id, &url);
             }
             if self.tab_state.active_tab_id.as_deref() == Some(tab_id) {
                 self.emit("event:status-bar-text", json!({ "text": "" }));
@@ -214,6 +206,7 @@ impl BrowserEngine {
                 self.persist_session();
             }
         }
+        self.maybe_rescan_translated_tab_on_scroll(tab_id);
     }
 
     pub fn on_tab_loading_changed(&mut self, tab_id: &str, loading: bool, window: &Window) {
@@ -275,6 +268,20 @@ impl BrowserEngine {
             }
         }
         if !loading {
+            if let Some(ws_id) = self
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| t.workspace_id.clone())
+            {
+                let effective_theme = self.effective_theme_for_workspace(&ws_id);
+                let lang = self.storage_lock().settings_ref().language.clone();
+                let locale = crate::locale_strings::LocaleStrings::for_language(&lang);
+                if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+                    webview2_hooks::update_selection_toolbar_theme(wv, tab_id, &effective_theme);
+                    webview2_hooks::update_selection_toolbar_locale(wv, tab_id, &locale);
+                }
+            }
             self.refresh_tab_pid_cache();
             self.warm_spare_tab_if_idle(window);
         }

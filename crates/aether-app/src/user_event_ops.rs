@@ -128,6 +128,73 @@ fn handle_tab_content_and_vault_event(
                     .on_selection_translation_ready(&tab_id, &translated);
             }
         }
+        UserEvent::SelectionTranslateRequested {
+            tab_id,
+            request_id,
+            text,
+            source_lang,
+            target_lang,
+            origin,
+            truncated,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_selection_translate_requested(
+                    tab_id,
+                    request_id,
+                    text,
+                    source_lang,
+                    target_lang,
+                    origin,
+                    truncated,
+                );
+            }
+        }
+        UserEvent::SelectionTranslationStarted {
+            tab_id,
+            request_id,
+            source_text,
+            source_lang,
+            target_lang,
+            truncated,
+            origin,
+        } => {
+            if let Some(bw) = state.windows.values().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_selection_translation_started(
+                    &tab_id,
+                    &request_id,
+                    &source_text,
+                    &source_lang,
+                    &target_lang,
+                    truncated,
+                    &origin,
+                );
+            }
+        }
+        UserEvent::SelectionTranslationResult {
+            tab_id,
+            request_id,
+            result,
+            target_lang,
+            truncated,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_selection_translation_result(
+                    &tab_id,
+                    &request_id,
+                    &result,
+                    &target_lang,
+                    truncated,
+                );
+            }
+        }
         UserEvent::PasswordFormSubmitted {
             tab_id,
             origin,

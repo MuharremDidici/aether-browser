@@ -7,6 +7,8 @@ import type {
   Tab,
   TabFolder,
   TabPinTier,
+  TranslateRenderMode,
+  TranslateTextOptions,
 } from '@shared/types';
 import { stripTrackingParamsLocal } from '../nativeTransport';
 import {
@@ -359,13 +361,37 @@ export function createTabsDomain(state: PreviewFallbackState): PreviewTabsDomain
     },
     async translate(_tabId: string, _targetLang: string) {},
     async translateInPlace() {
-      return { ok: false, count: 0 };
+      return {
+        ok: false,
+        status: 'error' as const,
+        count: 0,
+        errorCode: 'preview-unavailable' as const,
+      };
     },
     async translateRestore() {
       return { ok: true };
     },
-    async translateText(text: string, _targetLang: string) {
-      return { ok: true, translatedText: text };
+    async translateCancel() {
+      return { ok: true, cancelled: false };
+    },
+    async translateSetMode(_tabId: string, mode: TranslateRenderMode) {
+      return {
+        ok: false,
+        mode,
+        errorCode: 'preview-unavailable' as const,
+      };
+    },
+    async translateText(text: string, targetLang: string, options?: TranslateTextOptions) {
+      return {
+        ok: true,
+        translatedText: text,
+        targetLang,
+        detectedSourceLang: options?.sourceLang && options.sourceLang !== 'auto'
+          ? options.sourceLang
+          : undefined,
+        provider: 'preview',
+        cached: false,
+      };
     },
     async contextAction(_tabId: string, action: string, payload?: string) {
       if (

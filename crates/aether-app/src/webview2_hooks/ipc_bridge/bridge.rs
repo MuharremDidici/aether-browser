@@ -1,6 +1,9 @@
 use super::super::AsWebViewRef;
 use super::scripts::build_combined_page_bridge_js;
-use super::{parse_inline_autofill_request, verify_webmessage_origin, verify_webmessage_token};
+use super::{
+    parse_inline_autofill_request, parse_selection_bridge_message, verify_webmessage_origin,
+    verify_webmessage_token, SelectionBridgeAction,
+};
 use crate::app_runtime::LocaleStrings;
 use crate::events::UserEvent;
 use serde_json::Value;
@@ -11,8 +14,6 @@ use tao::window::WindowId;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
 use windows::core::{HSTRING, PWSTR};
-
-const MAX_SELECTION_TEXT_LEN: usize = 8192;
 
 static TAB_BRIDGE_TOKENS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -109,21 +110,46 @@ pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
                     });
                     return Ok(());
                 }
-                if let Some(action) = val.get("__aetherSelection").and_then(|v| v.as_str()) {
-                    if !matches!(action, "copy" | "search" | "open" | "translate") {
-                        return Ok(());
-                    }
-                    let text = val
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    if !text.is_empty() && text.len() <= MAX_SELECTION_TEXT_LEN {
-                        let _ = proxy.send_event(UserEvent::SelectionToolbarAction {
-                            tab_id: tab_id_msg.clone(),
-                            action: action.to_string(),
-                            text: text.to_string(),
-                        });
+                if let Some(sel_action) = parse_selection_bridge_message(&val) {
+                    match sel_action {
+                        SelectionBridgeAction::Simple { action, text } => {
+                            let _ = proxy.send_event(UserEvent::SelectionToolbarAction {
+                                tab_id: tab_id_msg.clone(),
+                                action,
+                                text,
+                            });
+                        }
+                        SelectionBridgeAction::Translate {
+                            request_id,
+                            text,
+                            source_lang,
+                            target_lang,
+                            truncated,
+                        } => {
+                            let _ = proxy.send_event(UserEvent::SelectionTranslateRequested {
+                                tab_id: tab_id_msg.clone(),
+                                request_id,
+                                text,
+                                source_lang,
+                                target_lang,
+                                origin: "toolbar".to_string(),
+                                truncated,
+                            });
+                        }
+                        SelectionBridgeAction::TranslatePage => {
+                            let _ = proxy.send_event(UserEvent::NativeContextAction {
+                                tab_id: tab_id_msg.clone(),
+                                action: "translate-page".to_string(),
+                                payload: String::new(),
+                            });
+                        }
+                        SelectionBridgeAction::SetTargetLang { target_lang } => {
+                            let _ = proxy.send_event(UserEvent::SelectionToolbarAction {
+                                tab_id: tab_id_msg.clone(),
+                                action: "set-target-lang".to_string(),
+                                text: target_lang,
+                            });
+                        }
                     }
                 } else if let Some(pass_kind) = val.get("__aetherPassword").and_then(|v| v.as_str())
                 {

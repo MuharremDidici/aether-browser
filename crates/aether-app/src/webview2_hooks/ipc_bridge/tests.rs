@@ -31,14 +31,148 @@ fn bounded_utf16_nul_slice_stops_at_global_size_without_nul_terminator() {
 }
 
 #[test]
-fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_toast_translation() {
+fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_card_translation() {
     let js = build_selection_mini_toolbar_js("tok123", &LocaleStrings::for_language("en"));
     assert!(js.contains("document.fullscreenElement || document.webkitFullscreenElement"));
     assert!(js.contains("fullscreenchange"));
     assert!(js.contains("deepActiveElement"));
     assert!(js.contains("isEditableTarget(sel.anchorNode) || isEditableTarget(sel.focusNode)"));
-    assert!(js.contains("window.innerHeight - 52"));
-    assert!(js.contains("if (!transBox) {\n      showPill();\n    }"));
+    assert!(js.contains("attachShadow({ mode: 'closed' })"));
+    assert!(js.contains("all: initial !important;"));
+    assert!(js.contains("position: fixed !important;"));
+    assert!(js.contains("z-index: 2147483647 !important;"));
+    assert!(js.contains("showPopover"));
+    assert!(!js.contains("ev.isTrusted !== true"));
+    assert!(!js.contains("ev.isTrusted === false"));
+    assert!(js.contains("d.__aetherToken !== tokenVal"));
+    assert!(js.contains("selection-translation-start"));
+    assert!(js.contains("selection-translation-result"));
+    assert!(js.contains("selection-theme"));
+    assert!(js.contains("v.localService !== true"));
+    assert!(js.contains("window.visualViewport"));
+    assert!(js.contains("translate-page"));
+    assert!(js.contains("set-target-lang"));
+    assert!(js.contains("showSelectionTranslation"));
+    assert!(!js.contains("document.addEventListener('scroll', removePill, true)"));
+    assert!(!js.contains("navigator.clipboard.writeText"));
+    for forbidden in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "DOMParser",
+        "new Function",
+    ] {
+        assert!(
+            !js.contains(forbidden),
+            "forbidden DOM sink {forbidden} in selection toolbar JS"
+        );
+    }
+}
+
+#[test]
+fn selection_bridge_parser_validates_utf8_multibyte_request_id_and_langs() {
+    use super::scripts::map_selection_theme_scheme;
+    use super::{
+        parse_selection_bridge_message, validate_selection_request_id, SelectionBridgeAction,
+    };
+
+    // Multi-byte Turkish/Arabic/CJK selection exceeding 8192 UTF-8 bytes must pass!
+    let cjk_4000: String = std::iter::repeat_n('漢', 4000).collect();
+    assert!(cjk_4000.len() > 8192);
+    assert_eq!(
+        parse_selection_bridge_message(&json!({
+            "__aetherSelection": "translate",
+            "requestId": "sel-abc_123",
+            "text": cjk_4000,
+            "sourceLang": "auto",
+            "targetLang": "tr",
+        })),
+        Some(SelectionBridgeAction::Translate {
+            request_id: "sel-abc_123".to_string(),
+            text: cjk_4000,
+            source_lang: "auto".to_string(),
+            target_lang: Some("tr".to_string()),
+            truncated: false,
+        })
+    );
+
+    // >5000 chars truncates cleanly and flags `truncated: true`.
+    let long_ascii: String = std::iter::repeat_n('a', 5200).collect();
+    match parse_selection_bridge_message(&json!({
+        "__aetherSelection": "translate",
+        "requestId": "req-long",
+        "text": long_ascii,
+    })) {
+        Some(SelectionBridgeAction::Translate {
+            text,
+            truncated,
+            source_lang,
+            target_lang,
+            ..
+        }) => {
+            assert_eq!(text.chars().count(), 5000);
+            assert!(truncated);
+            assert_eq!(source_lang, "auto");
+            assert_eq!(target_lang, None);
+        }
+        other => panic!("expected truncated Translate action, got {other:?}"),
+    }
+
+    // Strict requestId validation & BCP-47 rejection.
+    assert_eq!(validate_selection_request_id("sel-01_AZ").as_deref(), Some("sel-01_AZ"));
+    assert!(validate_selection_request_id("").is_none());
+    assert!(validate_selection_request_id("../evil").is_none());
+    assert!(validate_selection_request_id("has space").is_none());
+    assert!(validate_selection_request_id(&"a".repeat(65)).is_none());
+
+    assert!(parse_selection_bridge_message(&json!({
+        "__aetherSelection": "translate",
+        "text": "hello",
+        "targetLang": "en&evil=1",
+    }))
+    .is_none());
+    assert!(parse_selection_bridge_message(&json!({
+        "__aetherSelection": "translate",
+        "text": "hello",
+        "targetLang": "auto",
+    }))
+    .is_none());
+    assert_eq!(
+        parse_selection_bridge_message(&json!({ "__aetherSelection": "translate-page" })),
+        Some(SelectionBridgeAction::TranslatePage)
+    );
+    assert_eq!(
+        parse_selection_bridge_message(&json!({
+            "__aetherSelection": "set-target-lang",
+            "targetLang": "zh-cn",
+        })),
+        Some(SelectionBridgeAction::SetTargetLang {
+            target_lang: "zh-CN".to_string(),
+        })
+    );
+    assert!(parse_selection_bridge_message(&json!({
+        "__aetherSelection": "unknown-action",
+        "text": "hello",
+    }))
+    .is_none());
+
+    assert_eq!(map_selection_theme_scheme("light"), "light");
+    assert_eq!(map_selection_theme_scheme("paper"), "light");
+    assert_eq!(map_selection_theme_scheme("dark"), "dark");
+    assert_eq!(map_selection_theme_scheme("midnight"), "dark");
+    assert_eq!(map_selection_theme_scheme("nord"), "dark");
+    assert_eq!(map_selection_theme_scheme("rose-pine"), "dark");
+    assert_eq!(map_selection_theme_scheme("forest"), "dark");
+    assert_eq!(map_selection_theme_scheme("system"), "auto");
+}
+
+#[test]
+fn selection_toolbar_rtl_locale_injects_direction_and_labels() {
+    let js = build_selection_mini_toolbar_js("tok-rtl", &LocaleStrings::for_language("ar"));
+    assert!(js.contains("let uiDir = \"rtl\";"));
+    assert!(js.contains("let uiLocale = \"ar\";"));
+    assert!(js.contains("ترجمة"));
 }
 
 #[test]

@@ -383,8 +383,26 @@ pub(super) unsafe fn attach_context_menu_handler(
 
 #[cfg(target_os = "windows")]
 #[inline]
+fn cap_context_selection_text(raw: String) -> String {
+    // Allow slightly more than MAX_SELECTION_CHARS so downstream normalization
+    // accurately detects truncation without cloning huge selections into IPC events.
+    const CAP: usize = 5005;
+    if raw.chars().nth(CAP).is_none() {
+        raw
+    } else {
+        raw.chars().take(CAP).collect()
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[inline]
 fn non_empty_context_uri_take(raw: String, trim_check: bool) -> Option<String> {
-    non_empty_context_value(raw, trim_check)
+    let val = non_empty_context_value(raw, trim_check)?;
+    if trim_check {
+        Some(cap_context_selection_text(val))
+    } else {
+        Some(val)
+    }
 }
 
 #[cfg(test)]

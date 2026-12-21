@@ -13,7 +13,48 @@ mod tests;
 mod translate_reader;
 
 use aether_core::models::ScreenshotClip;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+/// A translatable page segment extracted from the live DOM (including open Shadow DOM & attrs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTranslateSegment {
+    pub id: u32,
+    pub text: String,
+    #[serde(default)]
+    pub is_html: bool,
+    #[serde(default)]
+    pub tier: u8,
+}
+
+/// Structured result returned by the page DOM translation extractor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTranslateExtractPayload {
+    #[serde(default)]
+    pub segments: Vec<PageTranslateSegment>,
+    #[serde(default)]
+    pub skipped_count: usize,
+    #[serde(default)]
+    pub total_candidates: usize,
+    #[serde(default)]
+    pub page_lang: Option<String>,
+    #[serde(default)]
+    pub doc_url: String,
+    #[serde(default)]
+    pub controller_ready: bool,
+}
+
+/// A translated segment pushed incrementally into the page controller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageTranslateApplyItem {
+    pub id: u32,
+    pub text: String,
+    #[serde(default)]
+    pub is_html: bool,
+}
 
 /// Extracts `(width, height)` from a PNG IHDR chunk (bytes 16..24).
 pub fn parse_png_dimensions(png_bytes: &[u8]) -> Option<(u32, u32)> {
@@ -88,15 +129,15 @@ pub use control::{
 pub use find::{find_in_page, stop_find};
 #[cfg(target_os = "windows")]
 pub use translate_reader::{
-    apply_translated_nodes, extract_reader_content_async, extract_translatable_nodes_async,
-    restore_translated_nodes,
+    apply_translated_chunk, extract_page_segments_async, extract_reader_content_async,
+    extract_translatable_nodes_async, restore_page_translation, set_page_translate_mode,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
-    apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_raw_cdp,
+    apply_network_throttle_cdp, apply_translated_chunk, capture_fullpage_screenshot_raw_cdp,
     capture_region_screenshot_raw_cdp, capture_screenshot_async_opt, clear_origin_storage_cdp,
-    clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_reader_content_async,
-    extract_translatable_nodes_async, find_in_page, print_to_pdf_async, restore_translated_nodes,
-    stop_find,
+    clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_page_segments_async,
+    extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
+    print_to_pdf_async, restore_page_translation, set_page_translate_mode, stop_find,
 };

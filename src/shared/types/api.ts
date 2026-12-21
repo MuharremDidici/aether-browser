@@ -128,11 +128,99 @@ export interface ReadingListItem {
   isRead: boolean;
 }
 
+export type TranslateRenderMode = 'replace' | 'bilingual';
+
+export type TranslatePageStatus =
+  | 'idle'
+  | 'translating'
+  | 'translated'
+  | 'partial'
+  | 'error'
+  | 'cancelled';
+
+export type TranslateErrorCode =
+  | 'blocked-private'
+  | 'blocked-forgetful'
+  | 'unsupported-url'
+  | 'same-language'
+  | 'network'
+  | 'rate-limited'
+  | 'timeout'
+  | 'parse-error'
+  | 'empty-page'
+  | 'too-large'
+  | 'cancelled'
+  | 'preview-unavailable'
+  | 'unknown';
+
 export interface TranslateStatePayload {
   tabId: string;
   translated: boolean;
   targetLang: string;
+  sourceLang?: string;
+  detectedSourceLang?: string;
+  mode?: TranslateRenderMode;
+  status?: TranslatePageStatus;
   count?: number;
+  totalCount?: number;
+  skippedCount?: number;
+  provider?: string;
+  errorCode?: TranslateErrorCode;
+  error?: string;
+  url?: string;
+  requestId?: string;
+  revision?: number;
+}
+
+export interface TranslatePageOptions {
+  mode?: TranslateRenderMode;
+  sourceLang?: string;
+  requestId?: string;
+}
+
+export interface TranslatePageResult {
+  ok: boolean;
+  status?: TranslatePageStatus;
+  count?: number;
+  totalCount?: number;
+  skippedCount?: number;
+  detectedSourceLang?: string;
+  targetLang?: string;
+  mode?: TranslateRenderMode;
+  provider?: string;
+  errorCode?: TranslateErrorCode;
+  error?: string;
+}
+
+export interface TranslateRestoreResult {
+  ok: boolean;
+  errorCode?: TranslateErrorCode;
+  error?: string;
+}
+
+export interface TranslateCancelResult {
+  ok: boolean;
+  cancelled?: boolean;
+  errorCode?: TranslateErrorCode;
+  error?: string;
+}
+
+export interface TranslateTextOptions {
+  sourceLang?: string;
+  tabId?: string;
+  requestId?: string;
+}
+
+export interface TranslateTextResult {
+  ok?: boolean;
+  translatedText?: string;
+  detectedSourceLang?: string;
+  targetLang?: string;
+  provider?: string;
+  cached?: boolean;
+  truncated?: boolean;
+  errorCode?: TranslateErrorCode;
+  error?: string;
 }
 
 export interface DetectedBrowser {

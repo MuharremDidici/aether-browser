@@ -14,6 +14,113 @@ mod zapper;
 use super::AsWebViewRef;
 use serde_json::{json, Value};
 
+/// Unified selection bridge bounds (UTF-8 bytes accommodate multi-byte TR/AR/FA/HE/CJK scripts
+/// up to `MAX_SELECTION_CHARS` Unicode scalar values without silent drops).
+pub(crate) const MAX_SELECTION_CHARS: usize = 5000;
+pub(crate) const MAX_SELECTION_BYTES: usize = 32_768;
+
+/// Validated action parsed from an authenticated `__aetherSelection` WebMessage payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelectionBridgeAction {
+    Simple {
+        action: String,
+        text: String,
+    },
+    Translate {
+        request_id: String,
+        text: String,
+        source_lang: String,
+        target_lang: Option<String>,
+        truncated: bool,
+    },
+    TranslatePage,
+    SetTargetLang {
+        target_lang: String,
+    },
+}
+
+/// Validates a selection translation request ID (`1..=64` ASCII `[A-Za-z0-9_-]`).
+pub(crate) fn validate_selection_request_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Validates and parses an authenticated `__aetherSelection` payload, enforcing unified
+/// char & UTF-8 byte caps, allowlisted actions, bounded `requestId`, and BCP-47 language codes.
+pub(crate) fn parse_selection_bridge_message(val: &Value) -> Option<SelectionBridgeAction> {
+    let action = val.get("__aetherSelection").and_then(Value::as_str)?;
+    match action {
+        "copy" | "search" | "open" => {
+            let raw = val.get("text").and_then(Value::as_str)?.trim();
+            if raw.is_empty() || raw.len() > MAX_SELECTION_BYTES {
+                return None;
+            }
+            if raw.chars().count() > MAX_SELECTION_CHARS {
+                return None;
+            }
+            Some(SelectionBridgeAction::Simple {
+                action: action.to_string(),
+                text: raw.to_string(),
+            })
+        }
+        "translate" => {
+            let raw = val.get("text").and_then(Value::as_str)?.trim();
+            if raw.is_empty() || raw.len() > MAX_SELECTION_BYTES {
+                return None;
+            }
+            let char_count = raw.chars().count();
+            let (text, truncated) = if char_count > MAX_SELECTION_CHARS {
+                (
+                    raw.chars().take(MAX_SELECTION_CHARS).collect::<String>(),
+                    true,
+                )
+            } else {
+                (raw.to_string(), false)
+            };
+            let request_id = val
+                .get("requestId")
+                .and_then(Value::as_str)
+                .and_then(validate_selection_request_id)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let source_lang = match val.get("sourceLang").and_then(Value::as_str) {
+                Some(raw_sl) if !raw_sl.trim().is_empty() => {
+                    crate::translator::normalize_lang_code(raw_sl, true).ok()?
+                }
+                _ => "auto".to_string(),
+            };
+            let target_lang = match val.get("targetLang").and_then(Value::as_str) {
+                Some(raw_tl) if !raw_tl.trim().is_empty() => {
+                    Some(crate::translator::normalize_lang_code(raw_tl, false).ok()?)
+                }
+                _ => None,
+            };
+            Some(SelectionBridgeAction::Translate {
+                request_id,
+                text,
+                source_lang,
+                target_lang,
+                truncated,
+            })
+        }
+        "translate-page" => Some(SelectionBridgeAction::TranslatePage),
+        "set-target-lang" => {
+            let raw_tl = val.get("targetLang").and_then(Value::as_str)?;
+            let target_lang = crate::translator::normalize_lang_code(raw_tl, false).ok()?;
+            Some(SelectionBridgeAction::SetTargetLang { target_lang })
+        }
+        _ => None,
+    }
+}
+
 /// Validates that a WebMessage's authoritative `args.Source()` URL is an `http://` or `https://`
 /// document whose canonical origin exactly matches the payload's claimed `origin`, returning the
 /// authoritative canonical origin (never blindly trusting JSON `origin`).
@@ -159,12 +266,17 @@ pub use bridge::{cleanup_tab_bridge_token, post_chrome_json};
 #[cfg(target_os = "windows")]
 pub use clipboard::{clear_clipboard_if_matches, paste_text_in_tab, write_text_to_clipboard};
 #[cfg(target_os = "windows")]
-pub use scripts::{fill_credentials_in_tab, show_selection_translation};
+pub use scripts::{
+    fill_credentials_in_tab, send_selection_translation_result, send_selection_translation_start,
+    show_selection_translation, update_selection_toolbar_locale, update_selection_toolbar_theme,
+};
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
     cleanup_tab_bridge_token, clear_clipboard_if_matches, fill_credentials_in_tab,
-    paste_text_in_tab, post_chrome_json, show_selection_translation, start_element_zapper,
-    stop_element_zapper, write_text_to_clipboard,
+    paste_text_in_tab, post_chrome_json, send_selection_translation_result,
+    send_selection_translation_start, show_selection_translation, start_element_zapper,
+    stop_element_zapper, update_selection_toolbar_locale, update_selection_toolbar_theme,
+    write_text_to_clipboard,
 };
 #[cfg(target_os = "windows")]
 pub use zapper::{start_element_zapper, stop_element_zapper};

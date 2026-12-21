@@ -22,6 +22,7 @@ import {
   PictureInPicture2,
   Pin,
   QrCode,
+  RotateCcw,
   Search,
   Settings,
   StickyNote,
@@ -43,6 +44,12 @@ import type {
 } from '@shared/types';
 import type { ActivePopover } from '../../store/types';
 import { THEME_DEFINITIONS } from '../../utils/theme';
+import {
+  formatTranslateError,
+  getTranslateLanguageDisplayName,
+  isTranslatableWebUrl,
+  loadPreferredTranslateLang,
+} from '../../utils/translate';
 import type { PaletteAction } from './types';
 
 export interface BuildNavigationActionsParams {
@@ -336,21 +343,113 @@ export function buildNavigationPaletteActions(p: BuildNavigationActionsParams): 
             },
           },
           {
-            id: 'cmd-translate',
-            label: `${t('menu.translatePage')} (${lang.toUpperCase()})`,
+            id: 'cmd-translate-open',
+            label: t('translate.openTranslator'),
             category: cmdCat,
-            icon: <Languages className="w-4 h-4" />,
-            run: async () => {
-              if (!activeTabId) return;
-              const res = await api.tabs.translateInPlace(activeTabId, lang);
-              showToast(
-                res.ok
-                  ? `${t('menu.translatePage')} (${lang.toUpperCase()})`
-                  : t('common.actionFailed'),
-                res.ok ? 'success' : 'error'
-              );
-            },
+            icon: <Languages className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+            run: () => setActivePopover('translate'),
           },
+          ...(isTranslatableWebUrl(activeTab.url)
+            ? [
+                {
+                  id: 'cmd-translate',
+                  label: `${t('menu.translatePage')} (${loadPreferredTranslateLang(lang).toUpperCase()})`,
+                  category: cmdCat,
+                  icon: <Languages className="w-4 h-4" />,
+                  run: async () => {
+                    if (!activeTabId) return;
+                    const target = loadPreferredTranslateLang(lang);
+                    try {
+                      const res = await api.tabs.translateInPlace(activeTabId, target);
+                      if (!res || res.ok === false || res.status === 'error') {
+                        showToast(formatTranslateError(res?.errorCode, res?.error, t), 'error');
+                        return;
+                      }
+                      showToast(
+                        t('ctx.translatePageTo', {
+                          lang: getTranslateLanguageDisplayName(target),
+                        }),
+                        'success'
+                      );
+                    } catch (err) {
+                      showToast(
+                        formatTranslateError(
+                          'unknown',
+                          err instanceof Error ? err.message : undefined,
+                          t
+                        ),
+                        'error'
+                      );
+                    }
+                  },
+                },
+                {
+                  id: 'cmd-translate-bilingual',
+                  label: `${t('menu.translatePage')}: ${t('translate.modeBilingual')}`,
+                  category: cmdCat,
+                  icon: <Languages className="w-4 h-4 text-accent" />,
+                  run: async () => {
+                    if (!activeTabId) return;
+                    const target = loadPreferredTranslateLang(lang);
+                    try {
+                      const res = api.tabs.translateSetMode
+                        ? await api.tabs.translateSetMode(activeTabId, 'bilingual')
+                        : await api.tabs.translateInPlace(activeTabId, target, {
+                            mode: 'bilingual',
+                          });
+                      if (!res || res.ok === false || res.status === 'error') {
+                        const fallback = await api.tabs.translateInPlace(activeTabId, target, {
+                          mode: 'bilingual',
+                        });
+                        if (!fallback || fallback.ok === false || fallback.status === 'error') {
+                          showToast(
+                            formatTranslateError(fallback?.errorCode, fallback?.error, t),
+                            'error'
+                          );
+                          return;
+                        }
+                      }
+                      showToast(t('translate.modeBilingual'), 'success');
+                    } catch (err) {
+                      showToast(
+                        formatTranslateError(
+                          'unknown',
+                          err instanceof Error ? err.message : undefined,
+                          t
+                        ),
+                        'error'
+                      );
+                    }
+                  },
+                },
+                {
+                  id: 'cmd-translate-restore',
+                  label: t('translate.showOriginal'),
+                  category: cmdCat,
+                  icon: <RotateCcw className="w-4 h-4" />,
+                  run: async () => {
+                    if (!activeTabId) return;
+                    try {
+                      const res = await api.tabs.translateRestore(activeTabId);
+                      if (res && res.ok === false) {
+                        showToast(formatTranslateError(res.errorCode, res.error, t), 'error');
+                        return;
+                      }
+                      showToast(t('translate.showOriginal'), 'info');
+                    } catch (err) {
+                      showToast(
+                        formatTranslateError(
+                          'unknown',
+                          err instanceof Error ? err.message : undefined,
+                          t
+                        ),
+                        'error'
+                      );
+                    }
+                  },
+                },
+              ]
+            : []),
         ]
       : []),
     {

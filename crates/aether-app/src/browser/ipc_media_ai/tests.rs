@@ -398,3 +398,55 @@ fn redock_pip_plan_identifies_workspace_switch_and_missing_tab() {
     assert_eq!(plan_redock_pip(&tabs, "ws-a", "missing"), None);
     assert_eq!(plan_redock_pip(&tabs, "ws-a", ""), None);
 }
+
+#[test]
+fn translate_job_helpers_pack_chunks_by_tier_and_html_and_detect_same_language() {
+    use super::translate_jobs::{
+        base_url_eq, is_http_or_https, is_same_language_majority, pack_segment_chunks,
+        parse_page_translate_args,
+    };
+    use crate::translator::TranslateRenderMode;
+    use crate::webview2_hooks::PageTranslateSegment;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    assert!(base_url_eq("https://example.com/a#one", "https://example.com/a#two"));
+    assert!(!base_url_eq("https://example.com/a", "https://example.com/b"));
+    assert!(is_http_or_https("https://example.com"));
+    assert!(!is_http_or_https("aether://newtab"));
+    assert!(!is_http_or_https("about:blank"));
+
+    let segs = vec![
+        PageTranslateSegment { id: 3, text: "Footer".into(), is_html: false, tier: 2 },
+        PageTranslateSegment { id: 2, text: "Read <a data-i=\"0\">docs</a>".into(), is_html: true, tier: 0 },
+        PageTranslateSegment { id: 1, text: "Hero".into(), is_html: false, tier: 0 },
+    ];
+    let chunks = pack_segment_chunks(segs);
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].tier, 0);
+    assert!(!chunks[0].is_html);
+    assert_eq!(chunks[1].tier, 0);
+    assert!(chunks[1].is_html);
+    assert_eq!(chunks[2].tier, 2);
+
+    let mut counts = HashMap::new();
+    counts.insert("en".to_string(), 8);
+    counts.insert("fr".to_string(), 2);
+    assert_eq!(is_same_language_majority(&counts, "en-US").as_deref(), Some("en"));
+    assert_eq!(is_same_language_majority(&counts, "tr"), None);
+
+    let parsed = parse_page_translate_args(
+        &[json!({ "tabId": "t1", "targetLang": "de", "sourceLang": "en", "mode": "bilingual", "requestId": "req-7" })],
+        Some("fallback"),
+    );
+    assert_eq!(parsed.tab_id, "t1");
+    assert_eq!(parsed.target_lang.as_deref(), Some("de"));
+    assert_eq!(parsed.source_lang.as_deref(), Some("en"));
+    assert_eq!(parsed.mode, Some(TranslateRenderMode::Bilingual));
+    assert_eq!(parsed.request_id.as_deref(), Some("req-7"));
+
+    let pos = parse_page_translate_args(&[json!("t2"), json!("fr")], Some("fallback"));
+    assert_eq!(pos.tab_id, "t2");
+    assert_eq!(pos.target_lang.as_deref(), Some("fr"));
+    assert_eq!(pos.mode, None);
+}

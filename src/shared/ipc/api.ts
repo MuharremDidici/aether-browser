@@ -11,7 +11,9 @@ import type {
   SessionSnapshot, SidebarAppState, SiteBoostConfig, SpaceRouteTestResult,
   SpaceRoutingRule, SplitLayoutPreset, SplitPaneSlot, SplitViewState,
   SyncPairingResult, SyncTier, SystemMetrics, Tab, TabFolder, TabGroup, TabGroupColor,
-  TabPinTier, ThemeMode, VaultPasskeySummary, VaultSshKeySummary, WindowState,
+  TabPinTier, ThemeMode, TranslateCancelResult, TranslatePageOptions, TranslatePageResult,
+  TranslateRenderMode, TranslateRestoreResult, TranslateTextOptions, TranslateTextResult,
+  VaultPasskeySummary, VaultSshKeySummary, WindowState,
   Workspace, WorkspaceUpdate,
 } from '../types';
 import type {
@@ -98,12 +100,22 @@ export interface AetherAPI {
     moveToWorkspace(tabId: string, workspaceId: string): Promise<void>;
     togglePip(tabId: string): Promise<{ ok: boolean; error?: string }>;
     translate(tabId: string, targetLang: string): Promise<void>;
-    translateInPlace(tabId: string, targetLang: string): Promise<{ ok: boolean; count?: number }>;
-    translateRestore(tabId: string): Promise<{ ok: boolean }>;
+    translateInPlace(
+      tabId: string,
+      targetLang: string,
+      options?: TranslatePageOptions
+    ): Promise<TranslatePageResult>;
+    translateRestore(tabId: string): Promise<TranslateRestoreResult>;
+    translateCancel?(tabId: string, requestId?: string): Promise<TranslateCancelResult>;
+    translateSetMode?(
+      tabId: string,
+      mode: TranslateRenderMode
+    ): Promise<TranslatePageResult>;
     translateText(
       text: string,
-      targetLang: string
-    ): Promise<{ ok?: boolean; translatedText?: string }>;
+      targetLang: string,
+      options?: TranslateTextOptions
+    ): Promise<TranslateTextResult>;
     contextAction(
       tabId: string,
       action: string,

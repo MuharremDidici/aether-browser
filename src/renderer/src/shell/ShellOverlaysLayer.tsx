@@ -91,9 +91,10 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
       <div ref={overlayRegionRef} className="contents">
         <div id="aether-floating-layer" className="contents" />
         <Suspense fallback={null}>
-          {/* CommandPalette and TabSearchPopover remain accessible in F11 Fullscreen */}
+          {/* CommandPalette, TabSearchPopover and TranslatePopover remain accessible in F11 Fullscreen */}
           {commandPaletteOpen && <CommandPalette />}
           {activePopover === 'tab-search' && <TabSearchPopover />}
+          {activePopover === 'translate' && <TranslatePopover />}
 
           {!isFullScreen && (
             <>
@@ -103,7 +104,6 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
               {activePopover === 'tunnel' && <TunnelPopover />}
               {activePopover === 'workspace' && <WorkspacePopover />}
               {activePopover === 'menu' && <BrowserMenuPopover />}
-              {activePopover === 'translate' && <TranslatePopover />}
               {activePopover === 'boost' && <BoostPopover />}
               {activePopover === 'focus-timer' && <FocusTimerPopover />}
               {activePopover === 'media' && <MediaHubPopover />}

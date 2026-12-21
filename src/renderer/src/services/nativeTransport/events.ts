@@ -87,7 +87,12 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
       subscribe<{ text: string; tabId?: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
     dismissOverlays: (cb) =>
       subscribe<{ keepPersistent?: boolean } | void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
-    translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
+    translateState: (cb) =>
+      subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, (raw) => {
+        if (isRecord(raw) && isString(raw.tabId) && raw.tabId.trim()) {
+          cb(raw as unknown as TranslateStatePayload);
+        }
+      }),
     vaultStatus: (cb) => subscribe<VaultStatus>(IPC_EVENTS.VAULT_STATUS, cb),
     vaultPasswordPrompt: (cb) =>
       subscribe<VaultPasswordPromptPayload | null>(IPC_EVENTS.VAULT_PASSWORD_PROMPT, cb),

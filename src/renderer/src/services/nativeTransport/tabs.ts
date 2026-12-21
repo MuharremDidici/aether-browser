@@ -28,6 +28,12 @@ import type {
   TabGroupColor,
   TabPinTier,
   ThemeMode,
+  TranslateErrorCode,
+  TranslatePageOptions,
+  TranslatePageResult,
+  TranslatePageStatus,
+  TranslateRenderMode,
+  TranslateTextOptions,
   Workspace,
   WorkspaceUpdate,
 } from '@shared/types';
@@ -163,28 +169,129 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
       },
       translate: (tabId: string, targetLang: string) =>
         invoke<void>(IPC_INVOKE.TAB_TRANSLATE, tabId, targetLang),
-      translateInPlace: async (tabId: string, targetLang: string) => {
-        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_IN_PLACE, {
+      translateInPlace: async (
+        tabId: string,
+        targetLang: string,
+        options?: TranslatePageOptions
+      ): Promise<TranslatePageResult> => {
+        const payload = {
           tabId,
           targetLang,
-        });
+          ...(options?.sourceLang ? { sourceLang: options.sourceLang } : {}),
+          ...(options?.mode ? { mode: options.mode } : {}),
+          ...(options?.requestId ? { requestId: options.requestId } : {}),
+        };
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_IN_PLACE, payload);
         if (isRecord(raw)) {
+          const errorCode = asOptionalString(raw.errorCode) as TranslateErrorCode | undefined;
+          const error = asOptionalString(raw.error);
+          const status = asOptionalString(raw.status) as TranslatePageStatus | undefined;
+          const mode = asOptionalString(raw.mode) as TranslateRenderMode | undefined;
+          const detectedSourceLang = asOptionalString(raw.detectedSourceLang);
+          const resolvedTargetLang = asOptionalString(raw.targetLang);
+          const provider = asOptionalString(raw.provider);
+          const count = asOptionalNumber(raw.count);
+          const totalCount = asOptionalNumber(raw.totalCount);
+          const skippedCount = asOptionalNumber(raw.skippedCount);
           return {
-            ok: Boolean(raw.ok ?? true),
-            count: asOptionalNumber(raw.count),
+            ok: raw.ok !== false && status !== 'error',
+            ...(status !== undefined ? { status } : {}),
+            ...(count !== undefined ? { count } : {}),
+            ...(totalCount !== undefined ? { totalCount } : {}),
+            ...(skippedCount !== undefined ? { skippedCount } : {}),
+            ...(detectedSourceLang !== undefined ? { detectedSourceLang } : {}),
+            ...(resolvedTargetLang !== undefined ? { targetLang: resolvedTargetLang } : {}),
+            ...(mode !== undefined ? { mode } : {}),
+            ...(provider !== undefined ? { provider } : {}),
+            ...(errorCode !== undefined ? { errorCode } : {}),
+            ...(error !== undefined ? { error } : {}),
           };
         }
         return normalizeOkResult(raw);
       },
       translateRestore: async (tabId: string) => {
         const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_RESTORE, { tabId });
+        if (isRecord(raw)) {
+          const errorCode = asOptionalString(raw.errorCode) as TranslateErrorCode | undefined;
+          const error = asOptionalString(raw.error);
+          return {
+            ok: Boolean(raw.ok ?? true),
+            ...(errorCode !== undefined ? { errorCode } : {}),
+            ...(error !== undefined ? { error } : {}),
+          };
+        }
         return normalizeOkResult(raw);
       },
-      translateText: (text: string, targetLang: string) =>
-        invoke<{ ok?: boolean; translatedText?: string }>(IPC_INVOKE.TRANSLATE_TEXT, {
+      translateCancel: async (tabId: string, requestId?: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_CANCEL, {
+          tabId,
+          ...(requestId ? { requestId } : {}),
+        });
+        if (isRecord(raw)) {
+          const errorCode = asOptionalString(raw.errorCode) as TranslateErrorCode | undefined;
+          const error = asOptionalString(raw.error);
+          return {
+            ok: Boolean(raw.ok ?? true),
+            ...(isBoolean(raw.cancelled) ? { cancelled: raw.cancelled } : {}),
+            ...(errorCode !== undefined ? { errorCode } : {}),
+            ...(error !== undefined ? { error } : {}),
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      translateSetMode: async (tabId: string, mode: TranslateRenderMode) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_SET_MODE, {
+          tabId,
+          mode,
+        });
+        if (isRecord(raw)) {
+          const errorCode = asOptionalString(raw.errorCode) as TranslateErrorCode | undefined;
+          const error = asOptionalString(raw.error);
+          const status = asOptionalString(raw.status) as TranslatePageStatus | undefined;
+          const resolvedMode = asOptionalString(raw.mode) as TranslateRenderMode | undefined;
+          return {
+            ok: Boolean(raw.ok ?? true),
+            ...(status !== undefined ? { status } : {}),
+            ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
+            ...(errorCode !== undefined ? { errorCode } : {}),
+            ...(error !== undefined ? { error } : {}),
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      translateText: async (
+        text: string,
+        targetLang: string,
+        options?: TranslateTextOptions
+      ) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TRANSLATE_TEXT, {
           text,
           targetLang,
-        }),
+          ...(options?.sourceLang ? { sourceLang: options.sourceLang } : {}),
+          ...(options?.tabId ? { tabId: options.tabId } : {}),
+          ...(options?.requestId ? { requestId: options.requestId } : {}),
+        });
+        if (isRecord(raw)) {
+          const translatedText = asOptionalString(raw.translatedText);
+          const detectedSourceLang = asOptionalString(raw.detectedSourceLang);
+          const resolvedTargetLang = asOptionalString(raw.targetLang);
+          const provider = asOptionalString(raw.provider);
+          const errorCode = asOptionalString(raw.errorCode) as TranslateErrorCode | undefined;
+          const error = asOptionalString(raw.error);
+          return {
+            ok: isBoolean(raw.ok) ? raw.ok : !error && !errorCode,
+            ...(translatedText !== undefined ? { translatedText } : {}),
+            ...(detectedSourceLang !== undefined ? { detectedSourceLang } : {}),
+            ...(resolvedTargetLang !== undefined ? { targetLang: resolvedTargetLang } : {}),
+            ...(provider !== undefined ? { provider } : {}),
+            ...(isBoolean(raw.cached) ? { cached: raw.cached } : {}),
+            ...(isBoolean(raw.truncated) ? { truncated: raw.truncated } : {}),
+            ...(errorCode !== undefined ? { errorCode } : {}),
+            ...(error !== undefined ? { error } : {}),
+          };
+        }
+        return { ok: false, errorCode: 'parse-error' as TranslateErrorCode };
+      },
       contextAction: async (tabId: string, action: string, payload?: string) => {
         const raw = await invoke<unknown>(IPC_INVOKE.TAB_CONTEXT_ACTION, {
           tabId,
