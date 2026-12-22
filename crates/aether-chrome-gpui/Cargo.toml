@@ -1,6 +1,6 @@
 [package]
 name = "aether-chrome-gpui"
-version = "4.4.0"
+version = "4.4.1"
 edition = "2024"
 license = "MIT"
 description = "Native GPUI outer browser chrome (DX11/DirectWrite on Windows), declarative mod.json + OKLCH Studio theme engine, Spaces v2, 0px compact mode, and WebViewHostSlot docking."
