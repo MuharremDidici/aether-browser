@@ -16,6 +16,8 @@ import type {
 } from '@shared/types';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import { resolveEffectiveShortcuts } from '../src/shared/shortcuts';
+import { App } from '../src/renderer/src/App';
+import * as aetherClient from '../src/renderer/src/services/aetherClient';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import {
   ApiContext,
@@ -1033,5 +1035,186 @@ describe('Stage 2B UI Chrome & Spaces v2', () => {
       switchBtn?.click();
     });
     expect(switchWsSpy).toHaveBeenCalledWith('ws-open');
+  });
+
+  it('8. Spatial auto-hide sidebar carves persistent trigger cutout while hidden and interactive sidebar cutout when revealed', async () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8');
+    // Single stable verticalRegionRef wraps both auto-hide trigger and revealed sidebar
+    const regionIdx = appSrc.indexOf('<div ref={verticalRegionRef} className="contents">');
+    expect(regionIdx).toBeGreaterThan(-1);
+    const triggerIdx = appSrc.indexOf('data-compact-autohide-trigger="true"');
+    const panelIdx = appSrc.indexOf('data-compact-autohide="true"');
+    expect(triggerIdx).toBeGreaterThan(regionIdx);
+    expect(panelIdx).toBeGreaterThan(triggerIdx);
+
+    const dismissHandlers = new Set<(payload?: { keepPersistent?: boolean }) => void>();
+    const base = createPreviewFallbackAPI();
+    const setOverlayCutouts = vi.fn<AetherAPI['window']['setOverlayCutouts']>(async () => {});
+    const liveTab = makeTab({
+      id: 'tab-live-kick',
+      url: 'https://kick.com/example',
+      title: 'Kick Live',
+    });
+    const autoHideSettings = makeSettings({
+      tabLayout: 'vertical',
+      chromeStyle: 'spatial',
+      sidebarAutoHide: true,
+      framedCanvas: true,
+      onboardingCompleted: true,
+    });
+    const api: AetherAPI = {
+      ...base,
+      app: {
+        ...base.app,
+        getSnapshot: vi.fn(async () => ({
+          tabs: [liveTab],
+          activeTabId: liveTab.id,
+          tabGroups: [],
+          workspaces: [makeWorkspace({ id: 'ws-1', name: 'Personal' })],
+          activeWorkspaceId: 'ws-1',
+          splitView: {
+            enabled: false,
+            leftTabId: null,
+            rightTabId: null,
+            ratio: 0.5,
+            activePane: 'left' as const,
+          },
+          settings: autoHideSettings,
+          windowState: {
+            isMaximized: false,
+            isMinimized: false,
+            isFullScreen: false,
+            isFocused: true,
+            width: 1280,
+            height: 800,
+          },
+          shieldStats: { ...DEFAULT_SHIELD_STATS },
+          bookmarks: [],
+          downloads: [],
+          boosts: {},
+          uncleanShutdown: false,
+        })),
+      },
+      settings: {
+        ...base.settings,
+        get: vi.fn(async () => autoHideSettings),
+      },
+      window: {
+        ...base.window,
+        setOverlayCutouts,
+      },
+      on: {
+        ...base.on,
+        dismissOverlays: (cb) => {
+          dismissHandlers.add(cb);
+          return () => {
+            dismissHandlers.delete(cb);
+          };
+        },
+      },
+    };
+    vi.spyOn(aetherClient, 'getAetherAPI').mockReturnValue(api);
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.compactAutohideTrigger === 'true') {
+        return { left: 0, top: 8, width: 6, height: 784, right: 6, bottom: 792, x: 0, y: 8, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.dataset?.compactAutohide === 'true') {
+        return { left: 0, top: 8, width: 252, height: 784, right: 252, bottom: 792, x: 0, y: 8, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.tagName === 'MAIN' || this.closest('main')) {
+        return { left: 8, top: 44, width: 1264, height: 748, right: 1272, bottom: 792, x: 8, y: 44, toJSON: () => ({}) } as DOMRect;
+      }
+      return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root: Root = createRoot(host);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 80));
+    });
+
+    // Hidden state: trigger is persistent non-interactive cutout; sidebar panel is suppressed
+    const trigger = host.querySelector<HTMLButtonElement>('[data-compact-autohide-trigger="true"]');
+    const panel = host.querySelector<HTMLDivElement>('[data-compact-autohide="true"]');
+    expect(trigger).not.toBeNull();
+    expect(panel).not.toBeNull();
+    expect(trigger?.dataset.aetherCutout).toBe('true');
+    expect(trigger?.dataset.aetherCutoutPersistent).toBe('true');
+    expect(trigger?.dataset.cutoutInteractive).toBeUndefined();
+    expect(panel?.dataset.aetherCutoutSuppress).toBe('true');
+    expect(panel?.dataset.aetherCutout).toBeUndefined();
+
+    // Flush sync check for resting trigger cutout
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const lastHiddenCall = setOverlayCutouts.mock.calls.at(-1);
+    expect(lastHiddenCall).toBeDefined();
+    expect(lastHiddenCall![0]).toEqual([
+      { x: 0, y: 8, width: 6, height: 784, radius: 0, persistent: true, kind: 'persistent' },
+    ]);
+    expect(lastHiddenCall![1]).toBe(false);
+
+    // Hovering left-edge trigger reveals sidebar with interactive cutout and drops suppress
+    await act(async () => {
+      trigger!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(panel?.dataset.compactAutohideOpen).toBe('true');
+    expect(panel?.dataset.aetherCutout).toBe('true');
+    expect(panel?.dataset.cutoutInteractive).toBe('true');
+    expect(panel?.dataset.aetherCutoutSuppress).toBeUndefined();
+
+    const lastRevealedCall = setOverlayCutouts.mock.calls.at(-1);
+    expect(lastRevealedCall).toBeDefined();
+    expect(lastRevealedCall![0]).toEqual([
+      expect.objectContaining({ x: 0, y: 8, width: 252, height: 784 }),
+    ]);
+    expect(lastRevealedCall![1]).toBe(true);
+    expect(lastRevealedCall![2]).toBe(true);
+
+    // Mouse leave collapses sidebar when no popover/context menu is open
+    await act(async () => {
+      panel!.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(panel?.dataset.compactAutohideOpen).toBe('false');
+    expect(panel?.dataset.aetherCutoutSuppress).toBe('true');
+
+    // Re-open sidebar, open workspace popover -> mouse leave must KEEP sidebar open
+    const triggerAgain = host.querySelector<HTMLButtonElement>('[data-compact-autohide-trigger="true"]');
+    expect(triggerAgain).not.toBeNull();
+    await act(async () => {
+      triggerAgain!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    const wsBtn = host.querySelector<HTMLButtonElement>('[data-popover-trigger="workspace"]');
+    expect(wsBtn).not.toBeNull();
+    await act(async () => {
+      wsBtn!.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await act(async () => {
+      panel!.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(panel?.dataset.compactAutohideOpen).toBe('true');
+
+    // Clicking live WebView2 triggers dismissOverlays -> collapses sidebar
+    expect(dismissHandlers.size).toBeGreaterThan(0);
+    await act(async () => {
+      for (const cb of dismissHandlers) cb({ keepPersistent: true });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(panel?.dataset.compactAutohideOpen).toBe('false');
   });
 });

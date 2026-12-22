@@ -139,6 +139,13 @@ const BrowserShell: React.FC = () => {
     }
   }, [autoHideActive]);
 
+  useEffect(() => {
+    if (!autoHideActive) return;
+    return api.on.dismissOverlays(() => {
+      setAutoHideRevealed(false);
+    });
+  }, [api, autoHideActive]);
+
   const isActiveWorkspaceLocked = Boolean(
     activeWorkspace?.lockedByBiometric ||
       (activeWorkspaceId && lockedWorkspaceIds.includes(activeWorkspaceId))
@@ -427,13 +434,14 @@ const BrowserShell: React.FC = () => {
       qrModalOpen ||
       regionCaptureOpen ||
       Boolean(glance?.open) ||
-      tabContextMenu !== null);
+      tabContextMenu !== null ||
+      (autoHideActive && autoHideRevealed));
 
   const showOnboarding = Boolean(hydrated && settings.onboardingCompleted === false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     window.dispatchEvent(new Event('aether:sync-insets'));
-    window.dispatchEvent(new Event('aether:sync-cutouts'));
+    window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
   }, [autoHideActive, autoHideRevealed, isActiveWorkspaceLocked, isSplitShowing, splitView.layout]);
 
   return (
@@ -473,6 +481,7 @@ const BrowserShell: React.FC = () => {
         splitViewRatio={splitView.ratio}
         glanceOpen={Boolean(glance?.open)}
         sidebarAutoHide={autoHideActive}
+        sidebarAutoHideRevealed={autoHideActive && autoHideRevealed}
         isFullScreen={isFullScreen}
         viewportRef={viewportRef}
         viewportEl={viewportEl}
@@ -488,46 +497,54 @@ const BrowserShell: React.FC = () => {
           useVerticalAura && useFramedCanvas ? 'p-2 gap-2' : ''
         }`}
       >
-        {useVerticalAura &&
-          (autoHideActive ? (
-            <>
-              {!autoHideRevealed && (
-                <button
-                  type="button"
-                  data-compact-autohide-trigger="true"
-                  data-aether-cutout="true"
-                  data-cutout-interactive="true"
-                  aria-label={t('tabs.expandVertical')}
-                  onMouseEnter={() => setAutoHideRevealed(true)}
-                  onFocus={() => setAutoHideRevealed(true)}
-                  onClick={() => setAutoHideRevealed(true)}
-                  className="fixed top-2 bottom-2 start-0 w-[6px] z-30 bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
-                />
-              )}
-              <div
-                ref={verticalRegionRef}
-                data-compact-autohide="true"
-                data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
-                data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
-                onMouseLeave={() => setAutoHideRevealed(false)}
-                className={`fixed top-2 bottom-2 start-2 z-40 flex transition-opacity duration-150 ${
-                  autoHideRevealed
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 pointer-events-none'
-                }`}
-              >
-                <Suspense fallback={null}>
-                  <VerticalTabBar />
-                </Suspense>
-              </div>
-            </>
-          ) : (
-            <div ref={verticalRegionRef} className="contents">
+        {useVerticalAura && (
+          <div ref={verticalRegionRef} className="contents">
+            {autoHideActive ? (
+              <>
+                {!autoHideRevealed && (
+                  <button
+                    type="button"
+                    data-compact-autohide-trigger="true"
+                    data-aether-cutout="true"
+                    data-aether-cutout-persistent="true"
+                    aria-label={t('tabs.expandVertical')}
+                    onMouseEnter={() => setAutoHideRevealed(true)}
+                    onFocus={() => setAutoHideRevealed(true)}
+                    onClick={() => setAutoHideRevealed(true)}
+                    className="fixed top-2 bottom-2 start-0 w-[6px] z-30 bg-transparent border-0 p-0 focus-visible:w-2 focus-visible:bg-accent/50 focus-visible:outline-none"
+                  />
+                )}
+                <div
+                  data-compact-autohide="true"
+                  data-compact-autohide-open={autoHideRevealed ? 'true' : 'false'}
+                  data-aether-cutout={autoHideRevealed ? 'true' : undefined}
+                  data-cutout-interactive={autoHideRevealed ? 'true' : undefined}
+                  data-aether-cutout-suppress={!autoHideRevealed ? 'true' : undefined}
+                  onMouseLeave={() => {
+                    if (activePopover === 'none' && tabContextMenu === null) {
+                      setAutoHideRevealed(false);
+                    }
+                  }}
+                  className={`fixed start-0 z-40 flex rounded-xl transition-opacity duration-150 ${
+                    useFramedCanvas ? 'top-2 bottom-2 ps-2' : 'top-1 bottom-1 ps-1'
+                  } ${
+                    autoHideRevealed
+                      ? 'opacity-100 pointer-events-auto'
+                      : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <Suspense fallback={null}>
+                    <VerticalTabBar />
+                  </Suspense>
+                </div>
+              </>
+            ) : (
               <Suspense fallback={null}>
                 <VerticalTabBar />
               </Suspense>
-            </div>
-          ))}
+            )}
+          </div>
+        )}
         <div
           className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden ${
             useVerticalAura && useFramedCanvas ? 'gap-1.5' : ''

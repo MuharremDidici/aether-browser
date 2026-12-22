@@ -35,6 +35,7 @@ export interface OverlayCutoutSyncProps {
   splitViewRatio: number;
   glanceOpen?: boolean;
   sidebarAutoHide?: boolean;
+  sidebarAutoHideRevealed?: boolean;
   isFullScreen: boolean;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   viewportEl: HTMLDivElement | null;
@@ -62,6 +63,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     splitViewRatio,
     glanceOpen = false,
     sidebarAutoHide = false,
+    sidebarAutoHideRevealed = false,
     isFullScreen: isFullScreenProp,
     viewportRef,
     viewportEl,
@@ -167,7 +169,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         }
         if (verticalRegionRef.current && !observedMoRoots.has(verticalRegionRef.current)) {
           observedMoRoots.add(verticalRegionRef.current);
-          mo.observe(verticalRegionRef.current, { childList: true, subtree: true });
+          mo.observe(verticalRegionRef.current, overlayRootObserveOptions);
         }
       };
 
@@ -381,6 +383,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       splitViewEnabled,
       glanceOpen,
       sidebarAutoHide,
+      sidebarAutoHideRevealed,
       isFullScreenProp,
     ]);
 
@@ -405,6 +408,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       splitViewRatio,
       glanceOpen,
       sidebarAutoHide,
+      sidebarAutoHideRevealed,
       isFullScreenProp,
       viewportEl,
     ]);
