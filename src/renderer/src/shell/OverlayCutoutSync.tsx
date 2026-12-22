@@ -112,6 +112,14 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         }
       };
 
+      const syncCutoutsNow = () => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        syncCutouts();
+      };
+
       const ro =
         typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
       const mo = new MutationObserver(scheduleSync);
@@ -332,6 +340,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 
       window.addEventListener('resize', scheduleSync);
       window.addEventListener('aether:sync-cutouts', scheduleSync);
+      window.addEventListener('aether:sync-cutouts-now', syncCutoutsNow);
       document.addEventListener('visibilitychange', scheduleSync);
       return () => {
         if (rafId) window.cancelAnimationFrame(rafId);
@@ -345,6 +354,7 @@ export const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         observedCutoutAttrs.clear();
         window.removeEventListener('resize', scheduleSync);
         window.removeEventListener('aether:sync-cutouts', scheduleSync);
+        window.removeEventListener('aether:sync-cutouts-now', syncCutoutsNow);
         document.removeEventListener('visibilitychange', scheduleSync);
       };
     }, [

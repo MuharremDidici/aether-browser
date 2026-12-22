@@ -9,6 +9,7 @@ use aether_core::models::ProcessMetric;
 use aether_core::models::{
     now_millis, EcoMode, EcoPolicy, ResourceLimiterConfig, Tab, INTERNAL_PROTOCOL,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tao::window::Window;
@@ -42,6 +43,29 @@ pub(super) fn select_bg_gc_targets(tabs: &[Tab], visible_tab_ids: &[String]) -> 
         })
         .map(|t| t.id.clone())
         .collect()
+}
+
+/// Records a WebView's low-memory usage target without breaking `should_force_hide_webview`:
+/// mutates existing entries in place, and when recording `low_memory = true` for a missing entry
+/// on a verified non-visible background tab, invokes `hide_webview` (`set_visible(false)`) first.
+pub(super) fn record_low_memory_for_hidden_tab(
+    tab_visual_state: &mut HashMap<String, WebViewVisualState>,
+    tab_id: &str,
+    low_memory: bool,
+    mut hide_webview: impl FnMut(),
+) {
+    if let Some(entry) = tab_visual_state.get_mut(tab_id) {
+        entry.low_memory = low_memory;
+    } else if low_memory {
+        hide_webview();
+        tab_visual_state.insert(
+            tab_id.to_string(),
+            WebViewVisualState {
+                visible: false,
+                low_memory: true,
+            },
+        );
+    }
 }
 
 pub(super) fn should_schedule_bg_trim(now_ms: u64, last_trim_ms: u64) -> bool {
@@ -254,20 +278,21 @@ impl BrowserEngine {
                         .map(|m| m.is_pip)
                         .unwrap_or(false);
                 let target_low = low_bg && !is_vis && !is_protected;
-                let prev = self
+                let prev_low = self
                     .tab_state
                     .tab_visual_state
                     .get(&tid)
-                    .copied()
-                    .unwrap_or_default();
-                if prev.low_memory != target_low
+                    .map(|s| s.low_memory)
+                    .unwrap_or(false);
+                if prev_low != target_low
                     && webview2_hooks::set_memory_usage_target_low(wv, target_low)
                 {
-                    self.tab_state.tab_visual_state.insert(
-                        tid,
-                        WebViewVisualState {
-                            visible: prev.visible,
-                            low_memory: target_low,
+                    record_low_memory_for_hidden_tab(
+                        &mut self.tab_state.tab_visual_state,
+                        &tid,
+                        target_low,
+                        || {
+                            let _ = wv.set_visible(false);
                         },
                     );
                 }
@@ -381,14 +406,14 @@ impl BrowserEngine {
                 if !already_suspended {
                     if let Some(wv) = self.tab_state.tab_webviews.get(&id) {
                         if webview2_hooks::set_memory_usage_target_low(wv, true) {
-                            let entry =
-                                self.tab_state.tab_visual_state.entry(id.clone()).or_insert(
-                                    WebViewVisualState {
-                                        visible: false,
-                                        low_memory: true,
-                                    },
-                                );
-                            entry.low_memory = true;
+                            record_low_memory_for_hidden_tab(
+                                &mut self.tab_state.tab_visual_state,
+                                &id,
+                                true,
+                                || {
+                                    let _ = wv.set_visible(false);
+                                },
+                            );
                         }
                         self.tab_state
                             .pending_suspend_tabs
@@ -494,13 +519,14 @@ impl BrowserEngine {
                 if policy.memory_usage_target_low
                     && webview2_hooks::set_memory_usage_target_low(wv, true)
                 {
-                    let entry = self.tab_state.tab_visual_state.entry(id.clone()).or_insert(
-                        WebViewVisualState {
-                            visible: false,
-                            low_memory: true,
+                    record_low_memory_for_hidden_tab(
+                        &mut self.tab_state.tab_visual_state,
+                        &id,
+                        true,
+                        || {
+                            let _ = wv.set_visible(false);
                         },
                     );
-                    entry.low_memory = true;
                 }
                 self.tab_state
                     .pending_suspend_tabs
@@ -828,5 +854,54 @@ mod tests {
         assert!(!is_tab_eligible_for_delayed_suspend(
             &bg_ready, &visible, false, true, now, &balanced
         ));
+    }
+
+    #[test]
+    fn record_low_memory_never_fabricates_hidden_state_without_hiding_webview() {
+        use super::{record_low_memory_for_hidden_tab, WebViewVisualState};
+        use std::collections::HashMap;
+
+        let mut states = HashMap::new();
+        let mut hide_calls = 0usize;
+
+        // Missing entry + low_memory=false does not insert a synthetic visible:false record.
+        record_low_memory_for_hidden_tab(&mut states, "missing-normal", false, || {
+            hide_calls += 1;
+        });
+        assert!(!states.contains_key("missing-normal"));
+        assert_eq!(hide_calls, 0);
+
+        // Missing entry + low_memory=true explicitly hides first, then records visible:false.
+        record_low_memory_for_hidden_tab(&mut states, "missing-bg", true, || {
+            hide_calls += 1;
+        });
+        assert_eq!(hide_calls, 1);
+        assert_eq!(
+            states.get("missing-bg"),
+            Some(&WebViewVisualState {
+                visible: false,
+                low_memory: true,
+            })
+        );
+
+        // Existing entry is mutated in place without re-invoking hide or clobbering `visible`.
+        states.insert(
+            "existing".to_string(),
+            WebViewVisualState {
+                visible: true,
+                low_memory: false,
+            },
+        );
+        record_low_memory_for_hidden_tab(&mut states, "existing", true, || {
+            hide_calls += 1;
+        });
+        assert_eq!(hide_calls, 1);
+        assert_eq!(
+            states.get("existing"),
+            Some(&WebViewVisualState {
+                visible: true,
+                low_memory: true,
+            })
+        );
     }
 }

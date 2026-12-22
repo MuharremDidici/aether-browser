@@ -41,6 +41,7 @@ export type VerticalUnpinnedEntry =
       key: string;
       group: TabGroup;
       tabs: Tab[];
+      previewTabs?: Tab[];
       totalCount: number;
       collapsed: boolean;
     }
@@ -60,9 +61,16 @@ export function buildVerticalUnpinnedEntries(
 ): VerticalUnpinnedEntry[] {
   const entries: VerticalUnpinnedEntry[] = [];
   const groupCounts = new Map<string, number>();
+  const groupPreviews = new Map<string, Tab[]>();
   for (const tab of unpinnedTabs) {
     if (tab.groupId && groupMap.has(tab.groupId)) {
       groupCounts.set(tab.groupId, (groupCounts.get(tab.groupId) ?? 0) + 1);
+      const preview = groupPreviews.get(tab.groupId);
+      if (!preview) {
+        groupPreviews.set(tab.groupId, [tab]);
+      } else if (preview.length < 3) {
+        preview.push(tab);
+      }
     }
   }
   const seenCollapsedGroups = new Set<string>();
@@ -89,6 +97,7 @@ export function buildVerticalUnpinnedEntries(
             key: `v-grp-${grp.id}-${i}`,
             group: grp,
             tabs: segmentTabs,
+            previewTabs: groupPreviews.get(grp.id) ?? segmentTabs.slice(0, 3),
             totalCount,
             collapsed: true,
           });
@@ -179,4 +188,6 @@ export interface VerticalTabRowSharedProps {
   onPointerDownTab: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   onHoverStart: (tab: Tab, rect: DOMRect) => void;
   onHoverEnd: (tabId: string) => void;
+  onCreateTabInGroup?: (groupId: string) => void;
+  onSplitWithTab?: (tabId: string) => void;
 }

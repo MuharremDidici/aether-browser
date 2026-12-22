@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import {
   Columns2,
-  Globe,
   Kanban,
   Layers,
   LayoutGrid,
@@ -15,12 +14,19 @@ import {
   X,
 } from 'lucide-react';
 import type { Tab, TabGroupColor } from '@shared/types';
-import { AetherMonogram } from './chrome/AetherMonogram';
+import { SiteFavicon } from './chrome/SiteFavicon';
 import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { formatKB, fuzzyMatch, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
-import { getContrastTextColor, getGroupColorHex } from '../utils/theme';
+import {
+  formatKB,
+  fuzzyMatch,
+  getDisplayTabTitle,
+  getHostname,
+  isInternalUrl,
+  isSafeChromeImageSrc,
+} from '../utils/format';
+import { getGroupColorHex } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 
 const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
@@ -67,50 +73,6 @@ const SwitcherCardThumbnail: React.FC<{
   );
 };
 
-const SwitcherCardIcon: React.FC<{
-  url: string;
-  title: string;
-  favicon?: string;
-  wsColor: string;
-}> = ({ url, title, favicon, wsColor }) => {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-  }, [favicon]);
-
-  const host = getHostname(url);
-
-  if (isInternalUrl(url)) {
-    return (
-      <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-        <AetherMonogram size={16} />
-      </div>
-    );
-  }
-
-  if (isSafeChromeImageSrc(favicon) && !failed) {
-    return (
-      <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-chrome-surface border border-chrome shrink-0">
-        <img
-          src={favicon}
-          alt=""
-          className="w-4 h-4 rounded-sm object-contain"
-          onError={() => setFailed(true)}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className="flex items-center justify-center w-8 h-8 rounded-xl text-[12px] font-bold shrink-0"
-      style={{ backgroundColor: wsColor, color: getContrastTextColor(wsColor) }}
-    >
-      {(title || host || 'A').charAt(0).toUpperCase() || <Globe className="w-4 h-4" />}
-    </div>
-  );
-};
-
 const AUTO_GROUP_PALETTE: TabGroupColor[] = [
   'cyan',
   'indigo',
@@ -151,14 +113,21 @@ export const VisualTabSwitcher: React.FC = () => {
     const q = filterQuery.trim();
     if (!q) return base;
     return base
-      .map((tab) => ({
-        tab,
-        score: Math.max(fuzzyMatch(q, tab.title || ''), fuzzyMatch(q, tab.url) * 0.8),
-      }))
+      .map((tab) => {
+        const displayTitle = getDisplayTabTitle(tab, t);
+        return {
+          tab,
+          score: Math.max(
+            fuzzyMatch(q, displayTitle),
+            fuzzyMatch(q, tab.title || ''),
+            fuzzyMatch(q, tab.url) * 0.8
+          ),
+        };
+      })
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((x) => x.tab);
-  }, [tabs, scopeFilter, filterQuery]);
+  }, [tabs, scopeFilter, filterQuery, t]);
 
   const filteredTabsRef = useRef(filteredTabs);
   filteredTabsRef.current = filteredTabs;
@@ -181,6 +150,14 @@ export const VisualTabSwitcher: React.FC = () => {
     }
     return 1;
   }, []);
+
+  useLayoutEffect(() => {
+    if (!visualSwitcherOpen || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
+    return () => {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
+  }, [visualSwitcherOpen]);
 
   useEffect(() => {
     if (!visualSwitcherOpen) {
@@ -380,7 +357,7 @@ export const VisualTabSwitcher: React.FC = () => {
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-modal flex items-center justify-center p-6 bg-black/45"
+      className="fixed inset-0 z-modal flex items-center justify-center p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setVisualSwitcherOpen(false);
       }}
@@ -392,15 +369,15 @@ export const VisualTabSwitcher: React.FC = () => {
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[82vh] flex flex-col rounded-r-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
+        className="aether-pop-in w-full max-w-[1080px] max-h-[82vh] flex flex-col rounded-2xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-b border-chrome shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-2.5 border-b border-chrome shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0 min-w-0">
             <Layers className="w-4 h-4 text-accent shrink-0" />
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold truncate">{t('tabsBoard.title')}</div>
-              <div className="text-[11px] text-chrome-muted tabular-nums truncate">
+              <div className="text-[14px] font-semibold leading-tight">{t('tabsBoard.title')}</div>
+              <div className="text-[11px] text-chrome-muted tabular-nums whitespace-nowrap">
                 {t('tabsBoard.summary', {
                   total: String(filteredTabs.length),
                   groups: String(boardColumns.length),
@@ -410,7 +387,7 @@ export const VisualTabSwitcher: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 max-w-xs flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome focus-within:border-accent">
+          <div className="flex-1 min-w-[140px] max-w-[240px] flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome focus-within:border-accent">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               ref={searchInputRef}
@@ -483,7 +460,7 @@ export const VisualTabSwitcher: React.FC = () => {
                   showToast(t('common.actionFailed'), 'error');
                 }
               }}
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold transition-opacity"
+              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] hover:opacity-90 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-opacity"
             >
               <Moon className="w-3 h-3" />
               <span>{t('tabsBoard.sleepIdle')}</span>
@@ -493,7 +470,7 @@ export const VisualTabSwitcher: React.FC = () => {
               type="button"
               disabled={groupingBusy}
               onClick={() => void handleAutoGroup()}
-              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] hover:opacity-95 disabled:opacity-60 text-[11px] font-semibold transition-opacity"
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] hover:opacity-95 disabled:opacity-60 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-opacity"
             >
               <Wand2 className="w-3 h-3" />
               <span>{t('tabsBoard.autoGroup')}</span>
@@ -503,7 +480,7 @@ export const VisualTabSwitcher: React.FC = () => {
               type="button"
               aria-label={t('common.close')}
               onClick={() => setVisualSwitcherOpen(false)}
-              className="btn-ghost w-7 h-7"
+              className="btn-ghost w-7 h-7 shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -590,7 +567,13 @@ export const VisualTabSwitcher: React.FC = () => {
                   col.tabs.find((item) => item.id === activeTabId) ?? col.tabs[0];
                 const compactTabs = col.tabs.filter((item) => item.id !== featuredTab?.id);
                 if (!featuredTab) return null;
+                const featuredTitle = getDisplayTabTitle(featuredTab, t);
                 const featuredHost = getHostname(featuredTab.url);
+                const featuredMemory = featuredTab.isHibernated
+                  ? t('tabs.hibernated')
+                  : featuredTab.memoryKB > 0
+                    ? formatKB(featuredTab.memoryKB)
+                    : null;
                 const selectedBoardTabId =
                   filteredTabs[selectedIdx]?.id ?? activeTabId ?? filteredTabs[0]?.id ?? null;
                 const featuredSelected = featuredTab.id === selectedBoardTabId;
@@ -632,19 +615,20 @@ export const VisualTabSwitcher: React.FC = () => {
                       >
                         <SwitcherCardThumbnail
                           thumbnailUrl={featuredTab.thumbnailUrl}
-                          title={featuredTab.title || featuredTab.url}
+                          title={featuredTitle}
                         />
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <SwitcherCardIcon
+                            <SiteFavicon
                               url={featuredTab.url}
-                              title={featuredTab.title}
-                              favicon={featuredTab.favicon}
-                              wsColor={col.colorHex}
+                              title={featuredTitle}
+                              src={featuredTab.favicon}
+                              size="md"
+                              framed
                             />
                             <div className="min-w-0">
                               <div className="text-[12.5px] font-semibold text-chrome truncate">
-                                {featuredTab.title || featuredTab.url}
+                                {featuredTitle}
                               </div>
                               <div className="font-mono text-[11px] text-chrome-muted truncate">
                                 {featuredHost || featuredTab.url}
@@ -668,11 +652,7 @@ export const VisualTabSwitcher: React.FC = () => {
                       </button>
 
                       <div className="flex items-center justify-between pt-1.5 border-t border-chrome text-[11px] text-chrome-muted">
-                        <span className="font-mono tabular-nums">
-                          {featuredTab.isHibernated
-                            ? t('tabs.hibernated')
-                            : formatKB(featuredTab.memoryKB)}
-                        </span>
+                        <span className="font-mono tabular-nums">{featuredMemory ?? ''}</span>
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
@@ -748,7 +728,13 @@ export const VisualTabSwitcher: React.FC = () => {
                     {compactTabs.length > 0 && (
                       <div className="flex flex-col gap-1.5">
                         {compactTabs.map((tab) => {
+                          const displayTitle = getDisplayTabTitle(tab, t);
                           const host = getHostname(tab.url);
+                          const compactMemory = tab.isHibernated
+                            ? t('tabsBoard.sleepingLabel')
+                            : tab.memoryKB > 0
+                              ? formatKB(tab.memoryKB)
+                              : null;
                           const rowSelected = tab.id === selectedBoardTabId;
                           return (
                             <div
@@ -765,21 +751,20 @@ export const VisualTabSwitcher: React.FC = () => {
                                 onClick={() => void activateTabById(tab.id, tab.workspaceId)}
                                 className="flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
                               >
-                                <SwitcherCardIcon
+                                <SiteFavicon
                                   url={tab.url}
-                                  title={tab.title}
-                                  favicon={tab.favicon}
-                                  wsColor={col.colorHex}
+                                  title={displayTitle}
+                                  src={tab.favicon}
+                                  size="md"
+                                  framed
                                 />
                                 <div className="min-w-0">
                                   <div className="text-[12px] font-medium text-chrome truncate">
-                                    {tab.title || tab.url}
+                                    {displayTitle}
                                   </div>
                                   <div className="font-mono text-[11px] text-chrome-muted truncate">
-                                    {host || tab.url} ·{' '}
-                                    {tab.isHibernated
-                                      ? t('tabsBoard.sleepingLabel')
-                                      : formatKB(tab.memoryKB)}
+                                    {host || tab.url}
+                                    {compactMemory ? ` · ${compactMemory}` : ''}
                                   </div>
                                 </div>
                               </button>
@@ -821,7 +806,14 @@ export const VisualTabSwitcher: React.FC = () => {
               const ws = workspaces.find((w) => w.id === tab.workspaceId);
               const wsColor = ws ? getGroupColorHex(ws.color) : '#6366f1';
               const selected = idx === selectedIdx;
+              const displayTitle = getDisplayTabTitle(tab, t);
               const host = getHostname(tab.url);
+              const hasMemory = tab.isHibernated || tab.memoryKB > 0;
+              const gridMemory = tab.isHibernated
+                ? t('tabs.hibernated')
+                : tab.memoryKB > 0
+                  ? formatKB(tab.memoryKB)
+                  : null;
               const memPct = Math.min(100, Math.max(4, Math.round((tab.memoryKB / (512 * 1024)) * 100)));
 
               return (
@@ -852,15 +844,16 @@ export const VisualTabSwitcher: React.FC = () => {
                     className="w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-lg"
                   >
                     <div className="flex items-start gap-2.5 pt-0.5">
-                      <SwitcherCardIcon
+                      <SiteFavicon
                         url={tab.url}
-                        title={tab.title}
-                        favicon={tab.favicon}
-                        wsColor={wsColor}
+                        title={displayTitle}
+                        src={tab.favicon}
+                        size="md"
+                        framed
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-semibold truncate">
-                          {tab.title || tab.url}
+                          {displayTitle}
                         </div>
                         <div className="text-[11px] text-chrome-muted truncate">
                           {host || tab.url}
@@ -887,32 +880,36 @@ export const VisualTabSwitcher: React.FC = () => {
 
                     <SwitcherCardThumbnail
                       thumbnailUrl={tab.thumbnailUrl}
-                      title={tab.title || tab.url}
+                      title={displayTitle}
                     />
 
                     {/* Memory footprint micro-bar */}
-                    <div className="mt-3 space-y-1.5">
-                      <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
-                        <div
-                          className="h-full w-full rounded-full origin-left transition-transform duration-150"
-                          style={{
-                            transform: `scaleX(${(tab.isHibernated ? 4 : memPct) / 100})`,
-                            backgroundColor: wsColor,
-                            opacity: tab.isHibernated ? 0.35 : 0.85,
-                          }}
-                        />
+                    {hasMemory && (
+                      <div className="mt-3 space-y-1.5">
+                        <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
+                          <div
+                            className="h-full w-full rounded-full origin-left transition-transform duration-150"
+                            style={{
+                              transform: `scaleX(${(tab.isHibernated ? 4 : memPct) / 100})`,
+                              backgroundColor: wsColor,
+                              opacity: tab.isHibernated ? 0.35 : 0.85,
+                            }}
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </button>
 
                   <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-[11px] text-chrome-muted gap-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: wsColor }} />
                       <span className="truncate">{getLocalizedWorkspaceName(ws, t)}</span>
-                      <span>·</span>
-                      <span className="tabular-nums shrink-0">
-                        {tab.isHibernated ? t('tabs.hibernated') : formatKB(tab.memoryKB)}
-                      </span>
+                      {gridMemory && (
+                        <>
+                          <span>·</span>
+                          <span className="tabular-nums shrink-0">{gridMemory}</span>
+                        </>
+                      )}
                     </div>
 
                     {selected && (

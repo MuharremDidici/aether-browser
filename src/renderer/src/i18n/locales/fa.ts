@@ -1820,6 +1820,8 @@ const fa: TranslationDictionary = {
   "vault.copyCardCvc": "کپی CVC",
   "vault.copyCardholder": "کپی نام",
   "vault.cardExpires": "انقضا",
+  "quickLinks.pinActive": "سنجاق کردن سایت فعال",
+  "quickLinks.urlPlaceholder": "example.com یا https://...",
 };
 
 export default fa;

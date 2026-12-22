@@ -80,6 +80,36 @@ pub(crate) fn should_hide_chrome_for_fullscreen_mpo(
     is_fullscreen && !overlay_visible && cutout_count == 0
 }
 
+/// Returns `true` when hiding a tab WebView must invoke `set_visible(false)`.
+/// Unknown state (`None` — e.g. newly created or reparented tabs not yet recorded)
+/// MUST always force-hide so background WebViews can never linger behind split panes.
+pub(crate) fn should_force_hide_webview(prev: Option<WebViewVisualState>) -> bool {
+    prev.map(|s| s.visible).unwrap_or(true)
+}
+
+/// Splits `pane_ids` into panes assigned layout bounds and any overflow panes that must be hidden.
+pub(crate) fn split_visible_and_overflow_ids(
+    pane_ids: &[String],
+    max_panes: usize,
+) -> (&[String], &[String]) {
+    pane_ids.split_at(pane_ids.len().min(max_panes))
+}
+
+/// Converts a logical rect to physical pixels using edge rounding so adjacent split panes
+/// and divider tracks share exact integer pixel boundaries across 100%/125%/150% DPI.
+pub(crate) fn logical_rect_to_phys_bounds(
+    rect: aether_core::layout::Rect,
+    scale: f64,
+) -> (i32, i32, i32, i32) {
+    let px = (rect.x as f64 * scale).round() as i32;
+    let py = (rect.y as f64 * scale).round() as i32;
+    let right_px = (rect.x.saturating_add(rect.width) as f64 * scale).round() as i32;
+    let bottom_px = (rect.y.saturating_add(rect.height) as f64 * scale).round() as i32;
+    let pw = right_px.saturating_sub(px).max(1);
+    let ph = bottom_px.saturating_sub(py).max(1);
+    (px, py, pw, ph)
+}
+
 /// Minimum interval between `event:window-state-updated` emissions during live resize drags
 /// (maximize/fullscreen/focus state transitions bypass throttling immediately).
 pub(crate) const WINDOW_STATE_RESIZE_THROTTLE: Duration = Duration::from_millis(100);
@@ -307,7 +337,12 @@ impl BrowserEngine {
                 self.is_ui_rtl(),
             );
             let pane_ids = self.split_pane_tab_ids();
-            for (tab_id, rect) in pane_ids.iter().zip(bounds_n.panes.iter()) {
+            let (shown_pane_ids, overflow_pane_ids) =
+                split_visible_and_overflow_ids(&pane_ids, bounds_n.panes.len());
+            for overflow_id in overflow_pane_ids {
+                self.hide_tab_webview(overflow_id, low_mem_bg);
+            }
+            for (tab_id, rect) in shown_pane_ids.iter().zip(bounds_n.panes.iter()) {
                 self.show_tab_at_logical(tab_id, *rect, eff_scale);
             }
         } else if let Some(active_id) = self.tab_state.active_tab_id.clone() {
@@ -347,15 +382,11 @@ impl BrowserEngine {
 
     fn hide_tab_webview(&mut self, id: &str, low_mem_bg: bool) {
         if let Some(wv) = self.tab_state.tab_webviews.get(id) {
-            let prev = self
-                .tab_state
-                .tab_visual_state
-                .get(id)
-                .copied()
-                .unwrap_or_default();
-            if prev.visible {
+            let prev_opt = self.tab_state.tab_visual_state.get(id).copied();
+            if should_force_hide_webview(prev_opt) {
                 let _ = wv.set_visible(false);
             }
+            let prev = prev_opt.unwrap_or_default();
             let next_low = if low_mem_bg && !prev.low_memory {
                 webview2_hooks::set_memory_usage_target_low(wv, true);
                 true
@@ -374,13 +405,11 @@ impl BrowserEngine {
 
     fn show_tab_at_logical(&mut self, tab_id: &str, rect: aether_core::layout::Rect, scale: f64) {
         if rect.width <= 0 || rect.height <= 0 {
+            self.hide_tab_webview(tab_id, false);
             return;
         }
         set_tab_logical_bounds(tab_id, rect);
-        let px = (rect.x as f64 * scale).round() as i32;
-        let py = (rect.y as f64 * scale).round() as i32;
-        let pw = (rect.width as f64 * scale).round().max(1.0) as i32;
-        let ph = (rect.height as f64 * scale).round().max(1.0) as i32;
+        let (px, py, pw, ph) = logical_rect_to_phys_bounds(rect, scale);
         self.show_tab_at_phys(tab_id, px, py, pw, ph, scale);
     }
 
@@ -844,5 +873,70 @@ mod tests {
             CHROME_LAYOUT_CACHE.with(|map| map.borrow().get(&key).copied()),
             None
         );
+    }
+
+    #[test]
+    fn unknown_visual_state_forces_hide_to_prevent_split_bleed() {
+        use super::{
+            should_force_hide_webview, split_visible_and_overflow_ids, WebViewVisualState,
+        };
+
+        assert!(should_force_hide_webview(None));
+        assert!(should_force_hide_webview(Some(WebViewVisualState {
+            visible: true,
+            low_memory: false,
+        })));
+        assert!(!should_force_hide_webview(Some(WebViewVisualState {
+            visible: false,
+            low_memory: false,
+        })));
+        assert!(!should_force_hide_webview(Some(WebViewVisualState {
+            visible: false,
+            low_memory: true,
+        })));
+
+        let pane_ids = vec!["left".to_string(), "right".to_string(), "extra".to_string()];
+        let (shown, overflow) = split_visible_and_overflow_ids(&pane_ids, 2);
+        assert_eq!(shown, &["left".to_string(), "right".to_string()]);
+        assert_eq!(overflow, &["extra".to_string()]);
+
+        let (shown_all, overflow_empty) = split_visible_and_overflow_ids(&pane_ids[..2], 2);
+        assert_eq!(shown_all, &["left".to_string(), "right".to_string()]);
+        assert!(overflow_empty.is_empty());
+    }
+
+    #[test]
+    fn split_edge_rounding_aligns_panes_and_divider_across_dpi_scales() {
+        use super::logical_rect_to_phys_bounds;
+        use aether_core::models::{ChromeLayoutInsets, SplitLayoutPreset};
+        use aether_shell_native::compute_split_bounds_n;
+        use aether_shell_native::layout::SPLIT_DIVIDER_WIDTH;
+
+        let insets = ChromeLayoutInsets {
+            top: 80,
+            left: 241,
+            right: 0,
+            bottom: 0,
+            sidebar_stage_rect: None,
+        };
+        let bounds = compute_split_bounds_n(
+            1240,
+            800,
+            insets,
+            SplitLayoutPreset::Cols2,
+            0.5,
+            0.66,
+            0.5,
+            SPLIT_DIVIDER_WIDTH as i32,
+            false,
+        );
+        for scale in [1.0, 1.25, 1.5] {
+            let (p0x, _, p0w, _) = logical_rect_to_phys_bounds(bounds.panes[0], scale);
+            let (d0x, _, d0w, _) = logical_rect_to_phys_bounds(bounds.dividers[0], scale);
+            let (p1x, _, p1w, _) = logical_rect_to_phys_bounds(bounds.panes[1], scale);
+            assert_eq!(p0x + p0w, d0x, "left pane must meet divider at {scale}x");
+            assert_eq!(d0x + d0w, p1x, "divider must meet right pane at {scale}x");
+            assert!(p1w > 0 && d0w >= SPLIT_DIVIDER_WIDTH as i32);
+        }
     }
 }

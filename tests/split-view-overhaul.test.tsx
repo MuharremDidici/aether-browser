@@ -21,6 +21,7 @@ import type {
 } from '../src/renderer/src/store/types';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { SplitViewBar } from '../src/renderer/src/components/SplitViewBar';
+import { SplitViewStage } from '../src/renderer/src/shell/SplitViewStage';
 import {
   buildReplacedPaneSlots,
   isSplitViewShowingForTab,
@@ -302,5 +303,119 @@ describe('Split View Overhaul (Visibility, Per-Pane Picker & Swap)', () => {
       { tabId: 't4', workspaceId: 'ws-default' },
     ]);
     expect(activateSpy).toHaveBeenLastCalledWith('t4');
+  });
+
+  it('renders opaque split backdrops and dividers in both 2-col and multi-pane modes', () => {
+    const t1 = makeTab({ id: 't1', title: 'YouTube', url: 'https://youtube.com' });
+    const t2 = makeTab({ id: 't2', title: 'Stitch', url: 'https://stitch.withgoogle.com' });
+    const t3 = makeTab({ id: 't3', title: 'Docs', url: 'https://docs.example' });
+    const api = createPreviewFallbackAPI();
+    const settingsValue: SettingsCoreContextValue = {
+      settings: { ...DEFAULT_SETTINGS, personaPreset: 'ai-studio', aiPosture: 'assist' } as BrowserSettings,
+      accentId: 'indigo',
+      setAccentId: () => {},
+      customAccentHex: '#6366f1',
+      setCustomAccentHex: () => {},
+    };
+    const viewportRef = { current: null as HTMLDivElement | null };
+
+    const renderStage = (splitView: SplitViewState, slots: Array<{ paneIndex: number; tab: Tab | null }>) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <ApiContext.Provider value={api}>
+            <SettingsCoreContext.Provider value={settingsValue}>
+              <CapabilityGate>
+                <I18nProvider>
+                  <SplitViewStage
+                    edgeToEdge={false}
+                    useFramedCanvas={true}
+                    isPrivateMode={false}
+                    isFullScreen={false}
+                    isSplitActive={true}
+                    splitView={splitView}
+                    splitPaneSlots={slots}
+                    activeTab={t1}
+                    leftSplitTab={t1}
+                    rightSplitTab={t2}
+                    showInternalPage={false}
+                    readerContent={null}
+                    viewportRef={viewportRef}
+                    bindViewportRef={(node) => {
+                      viewportRef.current = node;
+                    }}
+                  />
+                </I18nProvider>
+              </CapabilityGate>
+            </SettingsCoreContext.Provider>
+          </ApiContext.Provider>
+        );
+      });
+      cleanups.push(() => {
+        act(() => root.unmount());
+        container.remove();
+      });
+      return container;
+    };
+
+    const twoCol = renderStage(
+      {
+        enabled: true,
+        leftTabId: 't1',
+        rightTabId: 't2',
+        activePane: 'left',
+        ratio: 0.5,
+        layout: 'cols-2',
+        panes: [
+          { tabId: 't1', workspaceId: 'ws-default' },
+          { tabId: 't2', workspaceId: 'ws-default' },
+        ],
+      },
+      [
+        { paneIndex: 0, tab: t1 },
+        { paneIndex: 1, tab: t2 },
+      ]
+    );
+    const mainTwoCol = twoCol.querySelector('main');
+    expect(mainTwoCol?.getAttribute('data-aether-split-backdrop')).toBe('true');
+    expect(mainTwoCol?.className).toContain('bg-[var(--aether-bg)]');
+    const twoColGutter = twoCol.querySelector('[data-split-gutter="cols-2"]');
+    expect(twoColGutter).not.toBeNull();
+    expect(twoColGutter?.className).toContain('bg-[var(--aether-bg)]');
+    expect(twoColGutter?.className).not.toContain('bg-chrome-bg/80');
+    expect(twoColGutter?.className).not.toContain('hover:bg-accent/25');
+    expect(twoColGutter?.className).not.toContain('focus-visible:bg-accent/35');
+
+    const threeCol = renderStage(
+      {
+        enabled: true,
+        leftTabId: 't1',
+        rightTabId: 't2',
+        activePane: 'left',
+        ratio: 0.33,
+        secondaryRatio: 0.66,
+        layout: 'cols-3',
+        panes: [
+          { tabId: 't1', workspaceId: 'ws-default' },
+          { tabId: 't2', workspaceId: 'ws-default' },
+          { tabId: 't3', workspaceId: 'ws-default' },
+        ],
+      },
+      [
+        { paneIndex: 0, tab: t1 },
+        { paneIndex: 1, tab: t2 },
+        { paneIndex: 2, tab: t3 },
+      ]
+    );
+    const multiGutters = threeCol.querySelectorAll('[data-split-gutter]');
+    expect(multiGutters.length).toBe(2);
+    for (const gutter of Array.from(multiGutters)) {
+      expect(gutter.className).toContain('bg-[var(--aether-bg)]');
+      expect(gutter.className).not.toContain('bg-chrome-bg/80');
+      expect(gutter.className).not.toContain('hover:bg-accent/25');
+      expect(gutter.className).not.toContain('focus-visible:bg-accent/35');
+    }
   });
 });

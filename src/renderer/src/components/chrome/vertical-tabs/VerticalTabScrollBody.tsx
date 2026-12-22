@@ -1,13 +1,17 @@
 import React from 'react';
-import { Layers, Plus } from 'lucide-react';
+import { Layers, Plus, Search } from 'lucide-react';
 import type { SplitViewState, Tab, TabGroup, Workspace } from '@shared/types';
 import type { TabFolderTreeNode } from '../../../store/tabIslands';
 import { useI18n } from '../../../i18n';
 import { PinnedTabsGrid } from './PinnedTabsGrid';
 import type { VerticalTabRowSharedProps, VerticalUnpinnedEntry } from './types';
-import { handleVerticalTabListKeyDown } from './useVerticalTabListState';
+import {
+  handleVerticalTabListKeyDown,
+  type PairedSplitTabs,
+} from './useVerticalTabListState';
 import { VerticalFoldersSection } from './VerticalFoldersSection';
 import { VerticalPairedSplitCard } from './VerticalPairedSplitCard';
+import { VerticalQuickLinks } from './VerticalQuickLinks';
 import { VerticalTodayArchive } from './VerticalTodayArchive';
 import { VerticalUnpinnedList } from './VerticalUnpinnedList';
 
@@ -19,9 +23,8 @@ interface VerticalTabScrollBodyProps {
   autoTabIslands: boolean;
   ungroupedDomains: string[];
   onRegroupAllIslands: () => void;
-  tabs: Tab[];
   filteredTabs: Tab[];
-  baseTabCount: number;
+  todayTabCount: number;
   essentialsTabs: Tab[];
   pinnedTabs: Tab[];
   pinnedIds: string[];
@@ -33,9 +36,11 @@ interface VerticalTabScrollBodyProps {
   verticalUnpinnedEntries: VerticalUnpinnedEntry[];
   visibleUnpinnedIds: string[];
   collapsedDomains: Record<string, boolean>;
+  pairedSplitTabs: PairedSplitTabs | null;
   splitView: SplitViewState;
   activeWorkspace: Workspace | null;
   activeWorkspaceId: string;
+  activeTab?: Tab | null;
   activeTabId: string | null;
   isNarrowWidth: boolean;
   shared: VerticalTabRowSharedProps;
@@ -54,9 +59,8 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
     autoTabIslands,
     ungroupedDomains,
     onRegroupAllIslands,
-    tabs,
     filteredTabs,
-    baseTabCount,
+    todayTabCount,
     essentialsTabs,
     pinnedTabs,
     pinnedIds,
@@ -68,9 +72,11 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
     verticalUnpinnedEntries,
     visibleUnpinnedIds,
     collapsedDomains,
+    pairedSplitTabs,
     splitView,
     activeWorkspace,
     activeWorkspaceId,
+    activeTab = null,
     activeTabId,
     isNarrowWidth,
     shared,
@@ -84,9 +90,9 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
     return (
       <div
         ref={listRef}
-        className={`relative flex-1 overflow-y-auto py-2.5 space-y-1.5 rounded-lg transition-colors ${
-          verticalTabsCollapsed ? 'px-1' : 'px-2'
-        } ${externalDropPreview.active ? 'ring-2 ring-inset ring-accent bg-accent-soft/50' : ''}`}
+        className={`relative flex-1 min-h-0 overflow-y-auto py-2 space-y-2 transition-colors ${
+          verticalTabsCollapsed ? 'px-1.5' : isNarrowWidth ? 'px-1.5' : 'px-2'
+        } ${externalDropPreview.active ? 'ring-2 ring-inset ring-accent bg-accent-soft rounded-xl' : ''}`}
       >
         {externalDropPreview.active && (
           <div
@@ -98,39 +104,30 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
           />
         )}
         {filter.trim() && filteredTabs.length === 0 && (
-          <div className="px-2 py-6 text-center text-[11px] text-chrome-muted">
-            {t('tabs.noFilterMatches')}
+          <div className="mx-0.5 px-3 py-6 rounded-xl bg-[color-mix(in_srgb,var(--aether-tonal-surface)_60%,transparent)] border border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] flex flex-col items-center gap-1.5 text-center text-[11.5px] text-chrome-muted">
+            <Search className="w-4 h-4 opacity-70" strokeWidth={1.75} />
+            <span>{t('tabs.noFilterMatches')}</span>
           </div>
         )}
         {autoTabIslands && ungroupedDomains.length > 0 && !verticalTabsCollapsed && (
-          <div className="flex justify-end px-1">
+          <div className="flex justify-end px-0.5">
             <button
               type="button"
               onClick={onRegroupAllIslands}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-accent hover:bg-accent-soft transition-colors"
             >
-              <Layers className="w-3 h-3" />
+              <Layers className="w-3 h-3" strokeWidth={1.75} />
               <span>{t('islands.regroupAll')}</span>
             </button>
           </div>
         )}
 
-        {!verticalTabsCollapsed && (
-          <>
-            <VerticalPairedSplitCard
-              tabs={tabs}
-              splitView={splitView}
-              activeWorkspaceId={activeWorkspaceId}
-              activeTabId={activeTabId}
-            />
-            <VerticalTodayArchive
-              essentialsAndTodayEnabled={essentialsAndTodayEnabled}
-              todayAutoArchiveHours={todayAutoArchiveHours}
-              activeWorkspaceId={activeWorkspaceId}
-              baseTabCount={baseTabCount}
-            />
-          </>
-        )}
+        <VerticalQuickLinks
+          activeTab={activeTab}
+          verticalTabsCollapsed={verticalTabsCollapsed}
+          isNarrowWidth={isNarrowWidth}
+          ecoReducedMotion={shared.ecoReducedMotion}
+        />
 
         <div
           role="tablist"
@@ -153,8 +150,32 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
             filteredTabs={filteredTabs}
             activeWorkspace={activeWorkspace}
             activeWorkspaceId={activeWorkspaceId}
+            isNarrowWidth={isNarrowWidth}
             shared={shared}
           />
+          {!verticalTabsCollapsed && (
+            <VerticalTodayArchive
+              essentialsAndTodayEnabled={essentialsAndTodayEnabled}
+              todayAutoArchiveHours={todayAutoArchiveHours}
+              activeWorkspaceId={activeWorkspaceId}
+              todayTabCount={todayTabCount}
+              activeTab={activeTab}
+            />
+          )}
+          {!verticalTabsCollapsed && (
+            <VerticalPairedSplitCard
+              pairedSplitTabs={pairedSplitTabs}
+              splitView={splitView}
+              activeTabId={activeTabId}
+              focusableTabId={shared.focusableTabId}
+              isNarrowWidth={isNarrowWidth}
+              ecoReducedMotion={shared.ecoReducedMotion}
+              onActivateTab={shared.onActivate}
+              onContextMenuTab={shared.onContextMenu}
+              onHoverStart={shared.onHoverStart}
+              onHoverEnd={shared.onHoverEnd}
+            />
+          )}
           <VerticalUnpinnedList
             entries={verticalUnpinnedEntries}
             visibleUnpinnedIds={visibleUnpinnedIds}
@@ -169,18 +190,18 @@ export const VerticalTabScrollBody: React.FC<VerticalTabScrollBodyProps> = React
         <button
           type="button"
           onClick={() => void onNewTab()}
-          className={`flex items-center gap-2.5 h-9 rounded-xl text-[12px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors ${
+          className={`flex items-center gap-2 h-[33px] rounded-[10px] border border-dashed border-[color-mix(in_srgb,var(--aether-border-strong)_42%,transparent)] text-[12px] font-medium text-chrome-muted hover:text-chrome hover:bg-[color-mix(in_srgb,var(--aether-tonal-surface-high)_62%,transparent)] hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
             verticalTabsCollapsed ? 'justify-center w-9 mx-auto' : 'w-full px-2.5'
           }`}
           title={`${t('tabs.newTab')} (Ctrl+T)`}
         >
-          <Plus className="w-4 h-4 shrink-0" />
+          <Plus className="w-3.5 h-3.5 shrink-0 opacity-80" strokeWidth={1.75} />
           {!verticalTabsCollapsed && (
             <>
               <span className="truncate">{t('tabs.newTab')}</span>
-              <span className="ml-auto font-mono text-[11px] text-chrome-muted bg-[var(--aether-tonal-surface)] px-1.5 py-0.5 rounded shrink-0">
-                Ctrl+T
-              </span>
+              {!isNarrowWidth && (
+                <kbd className="aether-kbd ms-auto shrink-0 opacity-75">Ctrl+T</kbd>
+              )}
             </>
           )}
         </button>

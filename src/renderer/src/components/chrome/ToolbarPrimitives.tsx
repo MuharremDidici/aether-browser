@@ -39,16 +39,16 @@ import { shouldReduceMotionForEco } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 
 export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): React.ReactNode {
-  if (icon === 'briefcase') return <Briefcase className={className} />;
-  if (icon === 'shield') return <Shield className={className} />;
-  if (icon === 'book-open') return <BookOpen className={className} />;
-  if (icon === 'layers') return <Layers className={className} />;
-  if (icon === 'code') return <Code2 className={className} />;
-  if (icon === 'home') return <Home className={className} />;
-  if (icon === 'sparkles') return <Compass className={className} />;
-  if (icon === 'music') return <Music className={className} />;
-  if (icon === 'gamepad') return <Gamepad2 className={className} />;
-  return <Globe className={className} />;
+  if (icon === 'briefcase') return <Briefcase className={className} strokeWidth={1.75} />;
+  if (icon === 'shield') return <Shield className={className} strokeWidth={1.75} />;
+  if (icon === 'book-open') return <BookOpen className={className} strokeWidth={1.75} />;
+  if (icon === 'layers') return <Layers className={className} strokeWidth={1.75} />;
+  if (icon === 'code') return <Code2 className={className} strokeWidth={1.75} />;
+  if (icon === 'home') return <Home className={className} strokeWidth={1.75} />;
+  if (icon === 'sparkles') return <Compass className={className} strokeWidth={1.75} />;
+  if (icon === 'music') return <Music className={className} strokeWidth={1.75} />;
+  if (icon === 'gamepad') return <Gamepad2 className={className} strokeWidth={1.75} />;
+  return <Globe className={className} strokeWidth={1.75} />;
 }
 
 export const FocusTimerPill: React.FC = () => {
@@ -504,7 +504,7 @@ const PinnedExtensionActionButton: React.FC<{
         aria-expanded={menuOpen}
         title={`${ext.name} · ${ext.enabled ? t('extensions.enabled') : t('extensions.disabled')}`}
         onClick={() => setMenuOpen((v) => !v)}
-        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-r-md shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
+        className={`app-no-drag btn-ghost relative w-7 h-7 rounded-md shrink-0 hover:bg-[var(--aether-tonal-surface-high)] ${
           menuOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : ''
         } ${!ext.enabled || isPrivateMode ? 'opacity-50' : ''}`}
       >
@@ -599,7 +599,7 @@ export const ToolbarExtensionStrip: React.FC<{ isPrivateMode: boolean }> = React
         role="group"
         aria-label={t('extensions.toolbarGroup', { count: extensionsCtx.extensions.length })}
         data-aether-extensions-strip="true"
-        className="app-no-drag flex items-center gap-0.5 px-1 border-e border-chrome/60 me-0.5 shrink-0"
+        className="app-no-drag flex items-center gap-0.5 px-1 border-e border-chrome me-0.5 shrink-0"
       >
         {pinned.map((ext) => (
           <PinnedExtensionActionButton

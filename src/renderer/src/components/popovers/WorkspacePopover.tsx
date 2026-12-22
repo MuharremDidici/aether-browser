@@ -349,7 +349,7 @@ export const WorkspacePopover: React.FC = () => {
             setTabMode(nextMode);
             e.currentTarget.querySelector<HTMLButtonElement>(`#aether-ws-tab-${nextMode}`)?.focus();
           }}
-          className="grid grid-cols-2 gap-1 p-1 rounded-r-lg bg-[var(--aether-tonal-surface-high)]"
+          className="flex items-stretch gap-1 p-1 rounded-r-lg bg-[var(--aether-tonal-surface-high)]"
         >
           <button
             id="aether-ws-tab-workspaces"
@@ -359,13 +359,16 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'workspaces'}
             aria-controls="aether-ws-tabpanel-workspaces"
             onClick={() => setTabMode('workspaces')}
-            className={`py-1.5 px-2.5 rounded-r-md text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
+            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-r-md text-[11.5px] font-semibold leading-tight text-center transition-colors ${
               tabMode === 'workspaces'
                 ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
-            {t('containers.title')} ({workspaces.length})
+            <span className="min-w-0 break-words">{t('containers.title')}</span>
+            <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-chrome-muted">
+              ({workspaces.length})
+            </span>
           </button>
           <button
             id="aether-ws-tab-sessions"
@@ -375,13 +378,16 @@ export const WorkspacePopover: React.FC = () => {
             aria-selected={tabMode === 'sessions'}
             aria-controls="aether-ws-tabpanel-sessions"
             onClick={() => setTabMode('sessions')}
-            className={`py-1.5 px-2.5 rounded-r-md text-[11.5px] font-semibold transition-colors whitespace-nowrap font-mono tabular-nums ${
+            className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-r-md text-[11.5px] font-semibold leading-tight text-center transition-colors ${
               tabMode === 'sessions'
                 ? 'bg-tonal-tile text-chrome shadow-[var(--aether-shadow-rest)]'
                 : 'text-chrome-muted hover:text-chrome'
             }`}
           >
-            {t('sessions.title')} ({sessions.length})
+            <span className="min-w-0 break-words">{t('sessions.title')}</span>
+            <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-chrome-muted">
+              ({sessions.length})
+            </span>
           </button>
         </div>
 
@@ -475,7 +481,7 @@ export const WorkspacePopover: React.FC = () => {
               />
             )}
 
-            <div className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-surface)]/75 space-y-1.5">
+            <div className="p-2.5 rounded-r-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-chrome">{t('spaces.stripScopeLabel')}</span>
                 <div
@@ -513,7 +519,7 @@ export const WorkspacePopover: React.FC = () => {
             </div>
 
             {activeWorkspace && (
-              <div className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-surface)]/75 space-y-2">
+              <div className="p-2.5 rounded-r-lg bg-[color-mix(in_srgb,var(--aether-tonal-surface)_75%,transparent)] space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome">
                     <Network className="w-3.5 h-3.5 text-accent shrink-0" />
@@ -536,7 +542,7 @@ export const WorkspacePopover: React.FC = () => {
                     ))}
                   </select>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-chrome/60">
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
                   <button
                     type="button"
                     aria-pressed={Boolean(activeWorkspace.lockedByBiometric)}

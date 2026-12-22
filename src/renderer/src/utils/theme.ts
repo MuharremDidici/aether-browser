@@ -927,24 +927,18 @@ export function applyThemeToDocument(
       ? '#000000'
       : '#ffffff'
     : getContrastTextColor(tonalPrimary);
-  const tonalSecondary = computeAccessibleAccentText(
-    shiftHueHex(resolvedAccentHex, -24),
-    darkPolarity,
-    surfaceHex,
-    minContrast,
-    elevatedHex
-  );
-  const tonalSecondarySoft = mixHex(
-    tonalSecondary,
-    surfaceHex,
-    darkPolarity ? (highContrast ? 0.78 : 0.76) : highContrast ? 0.88 : 0.84
-  );
-  const tonalOnSecondarySoft = computeAccessibleAccentText(
-    tonalSecondary,
-    darkPolarity,
-    tonalSecondarySoft,
-    minContrast
-  );
+  // Keep semantic `--aether-tonal-teal` cool teal/slate-teal across light/paper/dark
+  // (avoid shifting warm accents -24° into rust-brown); preserve private-mode plum.
+  let semanticTealSeed = highContrast ? '#00574e' : '#0f766e';
+  if (effectivePrivate) semanticTealSeed = highContrast ? '#a5b4fc' : '#c4b5fd';
+  else if (effective === 'rose-pine') semanticTealSeed = '#9ccfd8';
+  else if (effective === 'forest') semanticTealSeed = '#5eead4';
+  else if (darkPolarity) semanticTealSeed = highContrast ? '#5eead4' : '#4fd1c5';
+  else if (effective === 'paper') semanticTealSeed = highContrast ? '#00574e' : '#0b655e';
+  const tonalSecondary = computeAccessibleAccentText(semanticTealSeed, darkPolarity, surfaceHex, minContrast, elevatedHex);
+  const softMix = darkPolarity ? (highContrast ? 0.78 : 0.80) : highContrast ? 0.88 : 0.86;
+  const tonalSecondarySoft = effectivePrivate ? (highContrast ? '#241b45' : '#312548') : mixHex(tonalSecondary, surfaceHex, softMix);
+  const tonalOnSecondarySoft = effectivePrivate ? '#ede9fe' : computeAccessibleAccentText(tonalSecondary, darkPolarity, tonalSecondarySoft, minContrast);
 
   const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.15) : 0.1;
   const ringAlpha = darkPolarity ? 0.34 : 0.26;

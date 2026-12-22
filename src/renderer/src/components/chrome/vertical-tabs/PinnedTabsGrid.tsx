@@ -26,8 +26,8 @@ export const PinnedTabsGrid: React.FC<PinnedTabsGridProps> = React.memo(
     const { t } = useI18n();
     const { verticalTabsCollapsed, dragState, isUnifiedStrip } = shared;
     const gridClass = verticalTabsCollapsed
-      ? 'space-y-1.5'
-      : `grid grid-cols-4 ${isNarrowWidth ? 'gap-1' : 'gap-1.5'}`;
+      ? 'space-y-1'
+      : `grid ${isNarrowWidth ? 'grid-cols-3 gap-1.5' : 'grid-cols-4 gap-1.5'}`;
 
     const getDropIndicator = (tabId: string): 'before' | 'after' | null => {
       if (!dragState || dragState.isDetaching || dragState.dropTarget?.targetTabId !== tabId) {
@@ -39,10 +39,16 @@ export const PinnedTabsGrid: React.FC<PinnedTabsGridProps> = React.memo(
     return (
       <>
         {essentialsTabs.length > 0 && (
-          <div data-section="essentials" className="space-y-1 pb-2 border-b border-chrome">
+          <div
+            data-section="essentials"
+            className="space-y-1.5 pb-2 border-b border-[color-mix(in_srgb,var(--aether-border)_72%,transparent)]"
+          >
             {!verticalTabsCollapsed && (
-              <div className="px-1.5 text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
-                {t('spaces.essentials')}
+              <div className="flex items-center justify-between px-1">
+                <span className="aether-sidebar-eyebrow">{t('spaces.essentials')}</span>
+                <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+                  {essentialsTabs.length}
+                </span>
               </div>
             )}
             <div className={gridClass}>
@@ -67,10 +73,16 @@ export const PinnedTabsGrid: React.FC<PinnedTabsGridProps> = React.memo(
         )}
 
         {pinnedTabs.length > 0 && (
-          <div data-section="workspace-pinned" className="space-y-1 pb-2 border-b border-chrome">
+          <div
+            data-section="workspace-pinned"
+            className="space-y-1.5 pb-2 border-b border-[color-mix(in_srgb,var(--aether-border)_72%,transparent)]"
+          >
             {!verticalTabsCollapsed && essentialsAndTodayEnabled && (
-              <div className="px-1.5 text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
-                {t('spaces.pinned')}
+              <div className="flex items-center justify-between px-1">
+                <span className="aether-sidebar-eyebrow">{t('spaces.pinned')}</span>
+                <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+                  {pinnedTabs.length}
+                </span>
               </div>
             )}
             <div className={gridClass}>

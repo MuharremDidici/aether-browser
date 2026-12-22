@@ -282,7 +282,8 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
 
     return (
       <main
-        className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-chrome-bg ${
+        data-aether-split-backdrop={isSplitActive ? 'true' : undefined}
+        className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-[var(--aether-bg)] ${
           edgeToEdge
             ? ''
             : useFramedCanvas
@@ -296,8 +297,11 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
       >
         <div
           ref={bindViewportRef}
+          data-aether-split-backdrop={isSplitActive ? 'true' : undefined}
           style={{ '--split-ratio': String(splitRatio) } as React.CSSProperties}
-          className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
+          className={`relative flex-1 min-w-0 w-full h-full overflow-hidden ${
+            isSplitActive ? 'bg-[var(--aether-bg)]' : ''
+          }`}
         >
           {isActiveWorkspaceLocked ? (
             <div data-aether-internal-root="true" className="relative w-full h-full overflow-hidden">
@@ -411,6 +415,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
               <div
                 role="separator"
                 tabIndex={0}
+                data-split-gutter="cols-2"
                 aria-orientation="vertical"
                 aria-label={t('split.dragToResize')}
                 aria-valuenow={Math.round(splitRatio * 100)}
@@ -561,12 +566,16 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                   window.addEventListener('pointercancel', onCancel, true);
                   window.addEventListener('blur', onCancel);
                 }}
-                className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors"
+                className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors"
                 style={{
                   left: 'calc((100% - 6px) * var(--split-ratio))',
                 }}
               >
-                <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-transparent group-hover:bg-accent/25 group-focus-visible:bg-accent/35 transition-colors"
+                />
+                <span className="relative w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
               </div>
             ) : (
               multiPaneGeometry?.gutters.map((gutter) => {
@@ -689,15 +698,19 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       window.addEventListener('blur', onCancel);
                     }}
                     style={gutter.style}
-                    className={`group absolute z-20 flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors ${
+                    className={`group absolute z-20 flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors ${
                       isVerticalGutter ? 'cursor-col-resize' : 'cursor-row-resize'
                     }`}
                   >
                     <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-transparent group-hover:bg-accent/25 group-focus-visible:bg-accent/35 transition-colors"
+                    />
+                    <span
                       className={
                         isVerticalGutter
-                          ? 'w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors'
-                          : 'h-[2px] w-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors'
+                          ? 'relative w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors'
+                          : 'relative h-[2px] w-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors'
                       }
                     />
                   </div>

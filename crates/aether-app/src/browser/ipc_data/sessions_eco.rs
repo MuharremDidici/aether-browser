@@ -1,7 +1,7 @@
 //! Session snapshots, crash recovery, performance/memory trimming, eco mode, and resource limiter IPC.
 
 use super::super::ipc_router::{arg_str, merge_json_object_patch, require_bool};
-use super::super::{BrowserEngine, IpcMessage, IpcReply, WebViewVisualState};
+use super::super::{BrowserEngine, IpcMessage, IpcReply};
 use crate::events::UserEvent;
 use crate::limiter;
 use crate::webview2_hooks;
@@ -189,16 +189,16 @@ impl BrowserEngine {
                     .map(|m| m.is_pip)
                     .unwrap_or(false);
             if !visible.contains(tid) && !is_protected {
-                let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
-                let entry = self
-                    .tab_state
-                    .tab_visual_state
-                    .entry(tid.clone())
-                    .or_insert(WebViewVisualState {
-                        visible: false,
-                        low_memory: true,
-                    });
-                entry.low_memory = true;
+                if webview2_hooks::set_memory_usage_target_low(wv, true) {
+                    super::super::tab_suspension::record_low_memory_for_hidden_tab(
+                        &mut self.tab_state.tab_visual_state,
+                        tid,
+                        true,
+                        || {
+                            let _ = wv.set_visible(false);
+                        },
+                    );
+                }
                 if !is_suspended {
                     webview2_hooks::cdp::collect_garbage_cdp(wv);
                 }

@@ -18,6 +18,15 @@ export interface TabCandidateRect {
   right?: number;
   top?: number;
   bottom?: number;
+  groupId?: string | null;
+}
+
+interface GroupDropZoneRect {
+  groupId: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
 }
 
 export interface TabDropTarget {
@@ -37,6 +46,7 @@ export interface ActiveTabDragState {
   targetIndex: number;
   isDetaching: boolean;
   dropTarget: TabDropTarget | null;
+  hoveredGroupId?: string | null;
   is2DGrid?: boolean;
   gridSlotOffsets?: Record<string, { dx: number; dy: number }>;
 }
@@ -282,6 +292,11 @@ interface UseTabDragOptions {
   stripRef: React.RefObject<HTMLElement | null>;
   totalWindowTabCount: number;
   onReorder: (fromId: string, toId: string, placeAfter: boolean) => void | Promise<void>;
+  onDropOnGroup?: (
+    tabId: string,
+    groupId: string | null,
+    dropTarget: TabDropTarget | null
+  ) => void | Promise<void>;
   onDetachToWindow: (
     tabId: string,
     pos: { screenX: number; screenY: number }
@@ -295,6 +310,7 @@ export function useTabDrag({
   stripRef,
   totalWindowTabCount,
   onReorder,
+  onDropOnGroup,
   onDetachToWindow,
   onStartWindowDrag,
   onDragHoverChange,
@@ -307,6 +323,8 @@ export function useTabDrag({
   totalCountRef.current = totalWindowTabCount;
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
+  const onDropOnGroupRef = useRef(onDropOnGroup);
+  onDropOnGroupRef.current = onDropOnGroup;
   const onDetachRef = useRef(onDetachToWindow);
   onDetachRef.current = onDetachToWindow;
   const onStartWindowDragRef = useRef(onStartWindowDrag);
@@ -357,8 +375,11 @@ export function useTabDrag({
       let lastHoverSentAt = 0;
       let lastDetaching = false;
       let baselineCandidates: TabCandidateRect[] | null = null;
+      let baselineGroupZones: GroupDropZoneRect[] | null = null;
       let baselineScrollOffset = initialScrollOffset;
       let baselineTabCount = totalCountRef.current;
+      let lastTargetGroupId: string | null = null;
+      let lastDirectUngroupedHit = false;
 
       const getElementTransformOffset = (el: HTMLElement): { tx: number; ty: number } => {
         if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
@@ -399,6 +420,13 @@ export function useTabDrag({
           const start = orientation === 'horizontal' ? left : top;
           const end = orientation === 'horizontal' ? right : bottom;
           if (end - start <= 0) return;
+          const groupAncestor = el.closest<HTMLElement>('[data-group-drop-id]');
+          const resolvedGroupId =
+            (groupAncestor && container.contains(groupAncestor)
+              ? groupAncestor.dataset.groupDropId
+              : null) ||
+            el.dataset.tabGroupId ||
+            null;
           list.push({
             tabId: tid,
             isPinned: el.dataset.tabPinned === 'true',
@@ -408,14 +436,64 @@ export function useTabDrag({
             right,
             top,
             bottom,
+            groupId: resolvedGroupId,
           });
         });
         return list;
       };
 
+      const collectGroupZones = (): GroupDropZoneRect[] => {
+        const container = stripRef.current;
+        if (!container) return [];
+        const nodes = container.querySelectorAll<HTMLElement>('[data-group-drop-id]');
+        const zones: GroupDropZoneRect[] = [];
+        nodes.forEach((el) => {
+          const gid = el.dataset.groupDropId;
+          if (!gid) return;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return;
+          const { tx, ty } = getElementTransformOffset(el);
+          zones.push({
+            groupId: gid,
+            left: r.left - tx,
+            right: r.right - tx,
+            top: r.top - ty,
+            bottom: r.bottom - ty,
+          });
+        });
+        return zones;
+      };
+
+      const getAdjustedGroupZones = (scrollDelta: number): GroupDropZoneRect[] => {
+        if (baselineGroupZones !== null && totalCountRef.current !== baselineTabCount) {
+          baselineGroupZones = null;
+        }
+        let effectiveScrollDelta = scrollDelta;
+        if (!baselineGroupZones) {
+          baselineGroupZones = collectGroupZones();
+          effectiveScrollDelta = 0;
+        }
+        const base = baselineGroupZones;
+        if (effectiveScrollDelta === 0) return base;
+        return base.map((z) =>
+          orientation === 'horizontal'
+            ? {
+                ...z,
+                left: z.left - effectiveScrollDelta,
+                right: z.right - effectiveScrollDelta,
+              }
+            : {
+                ...z,
+                top: z.top - effectiveScrollDelta,
+                bottom: z.bottom - effectiveScrollDelta,
+              }
+        );
+      };
+
       const getAdjustedCandidates = (scrollDelta: number): TabCandidateRect[] => {
         if (baselineCandidates !== null && totalCountRef.current !== baselineTabCount) {
           baselineCandidates = null;
+          baselineGroupZones = null;
         }
         let effectiveScrollDelta = scrollDelta;
         if (!baselineCandidates) {
@@ -426,6 +504,7 @@ export function useTabDrag({
               : stripRef.current.scrollTop
             : 0;
           baselineCandidates = collectCandidates();
+          baselineGroupZones = collectGroupZones();
           effectiveScrollDelta = 0;
         }
         const base = baselineCandidates;
@@ -497,7 +576,21 @@ export function useTabDrag({
         const pointerScrollDelta = currentScrollOffset - initialScrollOffset;
 
         const candidates = isDetaching ? [] : getAdjustedCandidates(baselineDelta);
-        const dropTarget = isDetaching
+        const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
+        const is2DGrid = is2DGridLayout(matching);
+        const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
+
+        const groupZones =
+          isDetaching || tab.isPinned ? [] : getAdjustedGroupZones(baselineDelta);
+        const hitZone =
+          !isDetaching && !tab.isPinned
+            ? groupZones.find(
+                (z) => cx >= z.left && cx <= z.right && cy >= z.top && cy <= z.bottom
+              ) ?? null
+            : null;
+        const hoveredGroupId = hitZone?.groupId ?? null;
+
+        const rawDropTarget = isDetaching
           ? null
           : resolveTabDropTarget({
               pointerPos: orientation === 'horizontal' ? cx : cy,
@@ -508,9 +601,66 @@ export function useTabDrag({
               draggedIsPinned: tab.isPinned,
             });
 
-        const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
-        const is2DGrid = is2DGridLayout(matching);
-        const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
+        let dropTarget: TabDropTarget | null = rawDropTarget;
+        if (!isDetaching && !tab.isPinned && hoveredGroupId !== null) {
+          const groupMembers = matching.filter((c) => c.groupId === hoveredGroupId);
+          if (groupMembers.length === 0) {
+            // Collapsed group drop: suppress unrelated sibling reorder indicators
+            dropTarget = null;
+          } else {
+            const rawTargetCand = rawDropTarget
+              ? matching.find((c) => c.tabId === rawDropTarget.targetTabId)
+              : undefined;
+            if (rawTargetCand?.groupId !== hoveredGroupId) {
+              const pointerPos = orientation === 'horizontal' ? cx : cy;
+              const firstMember = groupMembers[0]!;
+              const lastMember = groupMembers[groupMembers.length - 1]!;
+              const firstMid = (firstMember.start + firstMember.end) / 2;
+              const lastMid = (lastMember.start + lastMember.end) / 2;
+              let snapped: TabDropTarget | null = null;
+              if (pointerPos <= firstMid) {
+                snapped = { targetTabId: firstMember.tabId, placeAfter: false };
+              } else if (pointerPos >= lastMid) {
+                snapped = { targetTabId: lastMember.tabId, placeAfter: true };
+              }
+              if (snapped && snapped.targetTabId === tab.id) {
+                snapped = null;
+              } else if (snapped && draggedIndex !== -1) {
+                const si = matching.findIndex((c) => c.tabId === snapped!.targetTabId);
+                if (
+                  (si === draggedIndex - 1 && snapped.placeAfter) ||
+                  (si === draggedIndex + 1 && !snapped.placeAfter)
+                ) {
+                  snapped = null;
+                }
+              }
+              dropTarget = snapped;
+            }
+          }
+        }
+
+        const resolvedTargetCand = dropTarget
+          ? matching.find((c) => c.tabId === dropTarget!.targetTabId)
+          : undefined;
+        lastTargetGroupId = resolvedTargetCand?.groupId ?? null;
+        lastDirectUngroupedHit =
+          !isDetaching &&
+          !tab.isPinned &&
+          hoveredGroupId === null &&
+          matching.some(
+            (c) =>
+              c.tabId !== tab.id &&
+              !c.groupId &&
+              typeof c.left === 'number' &&
+              typeof c.right === 'number' &&
+              typeof c.top === 'number' &&
+              typeof c.bottom === 'number' &&
+              cx >= c.left &&
+              cx <= c.right &&
+              cy >= c.top &&
+              cy <= c.bottom
+          );
+
         let targetIndex = draggedIndex;
         if (dropTarget && draggedIndex !== -1) {
           const hoveredIdx = matching.findIndex((c) => c.tabId === dropTarget.targetTabId);
@@ -574,6 +724,7 @@ export function useTabDrag({
           targetIndex,
           isDetaching,
           dropTarget,
+          hoveredGroupId,
           is2DGrid,
           gridSlotOffsets,
         };
@@ -610,6 +761,9 @@ export function useTabDrag({
         lastDetaching = false;
         lastHoverSentAt = 0;
         baselineCandidates = null;
+        baselineGroupZones = null;
+        lastTargetGroupId = null;
+        lastDirectUngroupedHit = false;
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
@@ -690,6 +844,7 @@ export function useTabDrag({
             : 0;
           baselineTabCount = totalCountRef.current;
           baselineCandidates = collectCandidates();
+          baselineGroupZones = collectGroupZones();
           try {
             sourceEl.setPointerCapture?.(pointerId);
           } catch {
@@ -776,6 +931,8 @@ export function useTabDrag({
         }
         const wasActive = active;
         const finalState = latestState;
+        const finalTargetGroupId = lastTargetGroupId;
+        const finalDirectUngroupedHit = lastDirectUngroupedHit;
         cleanup();
         if (!wasActive || !finalState) return;
         if (finalState.isDetaching && totalCountRef.current > 1) {
@@ -783,6 +940,39 @@ export function useTabDrag({
             screenX: Math.round(ev.screenX),
             screenY: Math.round(ev.screenY),
           });
+        } else if (!tab.isPinned && onDropOnGroupRef.current) {
+          const hoveredGroupId = finalState.hoveredGroupId ?? null;
+          const currentGroupId = tab.groupId ?? null;
+          const hasDropTarget = Boolean(
+            finalState.dropTarget && finalState.dropTarget.targetTabId !== tab.id
+          );
+          if (hoveredGroupId !== null && hoveredGroupId !== currentGroupId) {
+            void onDropOnGroupRef.current(
+              tab.id,
+              hoveredGroupId,
+              hasDropTarget ? finalState.dropTarget : null
+            );
+          } else if (hoveredGroupId === null && currentGroupId !== null) {
+            if (hasDropTarget && finalState.dropTarget) {
+              if (finalTargetGroupId === null) {
+                void onDropOnGroupRef.current(tab.id, null, finalState.dropTarget);
+              } else {
+                void onReorderRef.current(
+                  tab.id,
+                  finalState.dropTarget.targetTabId,
+                  finalState.dropTarget.placeAfter
+                );
+              }
+            } else if (finalDirectUngroupedHit) {
+              void onDropOnGroupRef.current(tab.id, null, null);
+            }
+          } else if (hasDropTarget && finalState.dropTarget) {
+            void onReorderRef.current(
+              tab.id,
+              finalState.dropTarget.targetTabId,
+              finalState.dropTarget.placeAfter
+            );
+          }
         } else if (finalState.dropTarget && finalState.dropTarget.targetTabId !== tab.id) {
           void onReorderRef.current(
             tab.id,

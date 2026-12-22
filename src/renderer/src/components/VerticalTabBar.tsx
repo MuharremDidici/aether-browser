@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { MoreHorizontal, Search, X } from 'lucide-react';
 import type { Tab, TabGroup } from '@shared/types';
 import {
   useApi,
@@ -8,16 +8,13 @@ import {
   useOverlayCore,
   useSettingsCore,
   useTabsCore,
+  useToast,
 } from '../store/useBrowserStore';
 import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { useTabDrag } from '../hooks/useTabDrag';
+import { useTabDrag, type TabDropTarget } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
-import {
-  getGroupColorHex,
-  normalizeHexColor,
-  shouldReduceMotionForEco,
-} from '../utils/theme';
+import { shouldReduceMotionForEco } from '../utils/theme';
 import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import {
   DEFAULT_VERTICAL_WIDTH,
@@ -31,16 +28,12 @@ import { useVerticalTabListState } from './chrome/vertical-tabs/useVerticalTabLi
 import { useVerticalTabResize } from './chrome/vertical-tabs/useVerticalTabResize';
 import { VerticalNavButtons } from './chrome/vertical-tabs/VerticalNavButtons';
 import { VerticalNowPlayingCard } from './chrome/vertical-tabs/VerticalNowPlayingCard';
-import {
-  VerticalRailFooter,
-  VerticalRailShieldStrip,
-} from './chrome/vertical-tabs/VerticalRailFooter';
+import { VerticalRailFooter } from './chrome/vertical-tabs/VerticalRailFooter';
 import { VerticalTabScrollBody } from './chrome/vertical-tabs/VerticalTabScrollBody';
 import { VerticalWorkspaceRail } from './chrome/vertical-tabs/VerticalWorkspaceRail';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
-  getLocalizedWorkspaceName,
   selectTabRange,
   toggleTabSelection,
   useSelectedTabIds,
@@ -79,12 +72,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   } = useOverlayCore();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const selectedTabIds = useSelectedTabIds();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const listRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+  const workspaceTabsRef = useRef(workspaceTabs);
+  workspaceTabsRef.current = workspaceTabs;
   const userToggledRef = useRef(false);
 
   const ecoReducedMotion = shouldReduceMotionForEco(settings.eco?.mode);
@@ -135,6 +131,27 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     },
     [api]
   );
+  const handleDropOnGroup = useCallback(
+    async (tabId: string, groupId: string | null, dropTarget: TabDropTarget | null) => {
+      try {
+        await api.tabs.setGroup(tabId, groupId);
+        if (dropTarget && dropTarget.targetTabId !== tabId) {
+          await api.tabs.reorder(tabId, dropTarget.targetTabId, dropTarget.placeAfter);
+        } else if (groupId !== null) {
+          const groupMembers = workspaceTabsRef.current.filter(
+            (item) => item.groupId === groupId && !item.isPinned && item.id !== tabId
+          );
+          const lastMember = groupMembers[groupMembers.length - 1];
+          if (lastMember) {
+            await api.tabs.reorder(tabId, lastMember.id, true);
+          }
+        }
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, showToast, t]
+  );
   const handleDetachToWindow = useCallback(
     async (tabId: string, pos: { screenX: number; screenY: number }) => {
       await api.tabs.detachToWindow(tabId, pos);
@@ -153,6 +170,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     stripRef: listRef,
     totalWindowTabCount: tabs.length,
     onReorder: handleReorder,
+    onDropOnGroup: handleDropOnGroup,
     onDetachToWindow: handleDetachToWindow,
     onStartWindowDrag: startWindowDrag,
     onDragHoverChange: handleDragHoverChange,
@@ -185,6 +203,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     activeWorkspace,
     activeWorkspaceId,
     activeTabId,
+    splitView,
     autoTabIslands: settings.autoTabIslands,
     filter,
     verticalTabsCollapsed,
@@ -225,6 +244,43 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     },
     [setTabContextMenu]
   );
+  const handleCreateTabInGroup = useCallback(
+    async (groupId: string) => {
+      try {
+        const groupMembers = workspaceTabsRef.current.filter(
+          (item) => item.groupId === groupId && !item.isPinned
+        );
+        const lastMember = groupMembers[groupMembers.length - 1];
+        const created = await api.tabs.create({
+          workspaceId: activeWorkspaceId,
+          groupId,
+          activate: true,
+        });
+        if (created?.id && created.groupId !== groupId) {
+          await api.tabs.setGroup(created.id, groupId);
+        }
+        if (created?.id && lastMember && lastMember.id !== created.id) {
+          await api.tabs.reorder(created.id, lastMember.id, true);
+        }
+        focusOmnibox();
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, activeWorkspaceId, focusOmnibox, showToast, t]
+  );
+  const handleSplitWithTab = useCallback(
+    async (tabId: string) => {
+      const leftId = activeTabIdRef.current;
+      if (!leftId || leftId === tabId) return;
+      try {
+        await api.splitView.enable(leftId, tabId);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, showToast, t]
+  );
 
   const sharedRowProps = useMemo<VerticalTabRowSharedProps>(
     () => ({
@@ -245,6 +301,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       onPointerDownTab: handleTabPointerDown,
       onHoverStart: handleHoverStart,
       onHoverEnd: handleHoverEnd,
+      onCreateTabInGroup: handleCreateTabInGroup,
+      onSplitWithTab: handleSplitWithTab,
     }),
     [
       activeTabId,
@@ -264,12 +322,21 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       handleTabPointerDown,
       handleHoverStart,
       handleHoverEnd,
+      handleCreateTabInGroup,
+      handleSplitWithTab,
     ]
   );
 
   const framedCanvas = settings.framedCanvas ?? true;
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isNarrowWidth = widthPx < 220;
+  const tabCountByWorkspace = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tab of tabs) {
+      counts.set(tab.workspaceId, (counts.get(tab.workspaceId) ?? 0) + 1);
+    }
+    return counts;
+  }, [tabs]);
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const isClassicVertical =
     (settings.chromeStyle ?? 'island') === 'classic' && settings.tabLayout === 'vertical';
@@ -288,17 +355,21 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   return (
     <aside
       style={!verticalTabsCollapsed ? { width: `${widthPx}px` } : undefined}
-      className={`relative flex flex-col shrink-0 select-none ${
+      className={`aether-sidebar-surface relative flex flex-col min-h-0 shrink-0 select-none ${
         framedCanvas
-          ? `rounded-r-lg border border-chrome ${ecoReducedMotion ? 'bg-chrome-bg surface-specular' : 'aether-glass'}`
+          ? `rounded-xl border border-chrome ${ecoReducedMotion ? 'bg-chrome-bg surface-specular' : 'aether-glass'}`
           : `${ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass'} border-t border-e border-chrome`
       } ${verticalTabsCollapsed ? 'w-14' : ''}`}
     >
       <div
         onMouseDown={isClassicVertical ? undefined : handleHeaderMouseDown}
-        className={`flex items-center gap-1 h-[36px] border-b border-chrome shrink-0 ${
-          isClassicVertical && !verticalTabsCollapsed ? 'justify-end' : 'justify-between'
-        } ${isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'}`}
+        className={`flex items-center gap-1 border-b border-chrome shrink-0 ${
+          verticalTabsCollapsed ? 'py-1.5 px-1.5 justify-center' : 'h-9'
+        } ${
+          !verticalTabsCollapsed
+            ? `${isClassicVertical ? 'justify-end' : 'justify-between'} ${isNarrowWidth ? 'px-1.5' : 'px-2'}`
+            : ''
+        }`}
       >
         <VerticalNavButtons
           activeTab={activeTab}
@@ -330,52 +401,74 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       </div>
 
       {!verticalTabsCollapsed && (
-        <div className={`${isNarrowWidth ? 'px-2' : 'px-2.5'} pt-2 space-y-1.5 relative z-30`}>
-          <div className="flex items-center gap-1.5">
+        <div
+          className={`${isNarrowWidth ? 'px-1.5' : 'px-2'} pt-2 pb-1.5 space-y-1.5 relative z-30 shrink-0`}
+        >
+          <div className="rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome p-1 flex items-center gap-1">
+            <VerticalWorkspaceRail
+              workspaces={workspaces}
+              activeWorkspaceId={activeWorkspaceId}
+              tabCountByWorkspace={tabCountByWorkspace}
+              verticalTabsCollapsed={false}
+              isNarrowWidth={isNarrowWidth}
+              onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
+            />
+            <span aria-hidden="true" className="h-4 w-px bg-[var(--aether-border)] shrink-0" />
             <button
               type="button"
-              aria-label={t('workspace.title')}
-              title={t('workspace.title')}
-              aria-expanded={activePopover === 'workspace'}
               data-popover-trigger="workspace"
-              onWheel={listState.cycleWorkspaceByWheel}
-              onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
-              className={`surface-specular flex items-center gap-2 flex-1 min-w-0 h-7 px-2.5 rounded-lg border text-[11.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
+              aria-label={t('workspace.title')}
+              aria-expanded={activePopover === 'workspace'}
+              title={t('workspace.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
+              }
+              className={`w-7 h-7 rounded-lg shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 activePopover === 'workspace'
-                  ? 'bg-accent-soft border-accent text-accent'
-                  : 'bg-chrome-surface/75 border-chrome hover:border-chrome-strong hover:bg-chrome-elevated text-chrome'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
               }`}
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0 shadow-sm"
-                style={{
-                  backgroundColor: activeWorkspace
-                    ? normalizeHexColor(activeWorkspace.accentOverride) ??
-                      getGroupColorHex(activeWorkspace.color)
-                    : '#2563eb',
-                }}
-              />
-              <span className="truncate flex-1 text-start">
-                {getLocalizedWorkspaceName(activeWorkspace, t)}
-              </span>
-              <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+              <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
-            {isPrivateMode && <PrivateModeBadge align="start" />}
           </div>
-          <VerticalWorkspaceRail
-            workspaces={workspaces}
-            activeWorkspaceId={activeWorkspaceId}
-            isNarrowWidth={isNarrowWidth}
-            filter={filter}
-            filterOpen={filterOpen}
-            filterInputRef={filterInputRef}
-            onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
-            onFilterChange={setFilter}
-            onCloseFilter={() => {
-              setFilter('');
-              setFilterOpen(false);
-            }}
-          />
+          {isPrivateMode && (
+            <div className="flex items-center">
+              <PrivateModeBadge align="start" />
+            </div>
+          )}
+          {(filterOpen || filter.trim().length > 0) && (
+            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
+              <Search className="w-3 h-3 text-chrome-muted shrink-0" strokeWidth={1.75} />
+              <input
+                ref={filterInputRef}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setFilter('');
+                    setFilterOpen(false);
+                  }
+                }}
+                placeholder={t('tabs.filterTabs')}
+                aria-label={t('tabs.filterTabs')}
+                className="w-full bg-transparent text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted"
+              />
+              <button
+                type="button"
+                aria-label={t('common.clear')}
+                title={t('common.clear')}
+                onClick={() => {
+                  setFilter('');
+                  setFilterOpen(false);
+                }}
+                className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              >
+                <X className="w-3 h-3" strokeWidth={1.75} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -387,9 +480,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         autoTabIslands={settings.autoTabIslands}
         ungroupedDomains={listState.ungroupedDomains}
         onRegroupAllIslands={listState.regroupAllIslands}
-        tabs={tabs}
         filteredTabs={listState.filteredTabs}
-        baseTabCount={listState.baseStripTabs.length}
+        todayTabCount={listState.todayTabCount}
         essentialsTabs={listState.essentialsTabs}
         pinnedTabs={listState.pinnedTabs}
         pinnedIds={listState.pinnedIds}
@@ -401,9 +493,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         verticalUnpinnedEntries={listState.verticalUnpinnedEntries}
         visibleUnpinnedIds={listState.visibleUnpinnedIds}
         collapsedDomains={listState.collapsedDomains}
+        pairedSplitTabs={listState.pairedSplitTabs}
         splitView={splitView}
         activeWorkspace={activeWorkspace}
         activeWorkspaceId={activeWorkspaceId}
+        activeTab={activeTab}
         activeTabId={activeTabId}
         isNarrowWidth={isNarrowWidth}
         shared={sharedRowProps}
@@ -420,6 +514,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         <VerticalNowPlayingCard
           nowPlayingTab={listState.nowPlayingTab}
           verticalTabsCollapsed={verticalTabsCollapsed}
+          isNarrowWidth={isNarrowWidth}
+          ecoReducedMotion={ecoReducedMotion}
           isMediaPopoverOpen={activePopover === 'media'}
           onToggleMediaPopover={() =>
             setActivePopover(activePopover === 'media' ? 'none' : 'media')
@@ -429,11 +525,47 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         />
       )}
 
-      {!verticalTabsCollapsed && <VerticalRailShieldStrip />}
+      {verticalTabsCollapsed && (
+        <div className="border-t border-chrome px-1.5 py-1.5 shrink-0 flex flex-col items-center">
+          <div className="w-full rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome p-1 flex flex-col items-center gap-1">
+            <VerticalWorkspaceRail
+              workspaces={workspaces}
+              activeWorkspaceId={activeWorkspaceId}
+              tabCountByWorkspace={tabCountByWorkspace}
+              verticalTabsCollapsed={true}
+              isNarrowWidth={isNarrowWidth}
+              onCycleWorkspaceByWheel={listState.cycleWorkspaceByWheel}
+            />
+            <span aria-hidden="true" className="w-5 h-px bg-[var(--aether-border)] shrink-0" />
+            <button
+              type="button"
+              data-popover-trigger="workspace"
+              aria-label={t('workspace.title')}
+              aria-expanded={activePopover === 'workspace'}
+              title={t('workspace.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
+              }
+              className={`w-8 h-6 rounded-lg shrink-0 inline-flex items-center justify-center transition-[background-color,color,transform] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                activePopover === 'workspace'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+              }`}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        </div>
+      )}
+
       <VerticalRailFooter
         verticalTabsCollapsed={verticalTabsCollapsed}
         isNarrowWidth={isNarrowWidth}
         hibernatedCount={listState.hibernatedCount}
+        activePopover={activePopover}
+        onToggleShield={() =>
+          setActivePopover(activePopover === 'shield' ? 'none' : 'shield')
+        }
         onOpenSettings={() => openInternalPage('settings')}
       />
 

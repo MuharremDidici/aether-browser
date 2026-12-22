@@ -49,6 +49,35 @@ export interface AnchoredPopoverProps {
 
 const VIEWPORT_MARGIN = 8;
 
+function estimatePanelWidth(widthClassName: string): number {
+  const match = widthClassName.match(/\bw-\[(\d+)px\]/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 320;
+}
+
+function computeInitialCoords(params: {
+  anchor: AnchorRectLike | null;
+  panelWidth: number;
+  align: 'start' | 'end' | 'center';
+  side: 'bottom' | 'top';
+  offset: number;
+}): { top: number; left: number; maxHeight: number } | null {
+  if (!params.anchor || typeof window === 'undefined') return null;
+  return computeAnchoredPosition({
+    anchor: params.anchor,
+    panelWidth: params.panelWidth,
+    panelHeight: 280,
+    viewportWidth: window.innerWidth || 1280,
+    viewportHeight: window.innerHeight || 800,
+    align: params.align,
+    side: params.side,
+    offset: params.offset,
+  });
+}
+
 export function computeAnchoredPosition(params: {
   anchor: AnchorRectLike;
   panelWidth: number;
@@ -185,7 +214,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       }
       lastCoordsRef.current = next;
       setCoords(next);
-      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts-now'));
     };
 
     const commitFallbackCoords = (panel: HTMLElement | null) => {
@@ -289,6 +318,18 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   if (!isOpen) return null;
 
   const hasHeader = title !== undefined || icon !== undefined || headerExtra !== undefined;
+  const syncAnchor: AnchorRectLike | null =
+    anchorRect ??
+    (typeof window !== 'undefined' ? (anchorRef?.current?.getBoundingClientRect() ?? null) : null);
+  const effectiveCoords =
+    coords ??
+    computeInitialCoords({
+      anchor: syncAnchor,
+      panelWidth: estimatePanelWidth(widthClassName),
+      align,
+      side,
+      offset,
+    });
 
   const content = (
     <div
@@ -307,12 +348,12 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         data-cutout-interactive="true"
         onClick={(e) => e.stopPropagation()}
         style={
-          coords
+          effectiveCoords
             ? {
                 position: 'fixed',
-                top: `${coords.top}px`,
-                left: `${coords.left}px`,
-                maxHeight: `${coords.maxHeight}px`,
+                top: `${effectiveCoords.top}px`,
+                left: `${effectiveCoords.left}px`,
+                maxHeight: `${effectiveCoords.maxHeight}px`,
               }
             : {
                 position: 'fixed',
@@ -323,10 +364,10 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 pointerEvents: 'none',
               }
         }
-        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-r-xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
+        className={`aether-pop-in surface-popover aether-glass-popover flex flex-col overflow-hidden rounded-2xl bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
       >
         {hasHeader && (
-          <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-[var(--aether-border)]/70 shrink-0">
+          <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               {icon && (
                 <span className="shrink-0 flex items-center justify-center">{icon}</span>
@@ -348,7 +389,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 type="button"
                 aria-label={resolvedCloseLabel}
                 onClick={onClose}
-                className="btn-ghost w-7 h-7 rounded-r-md"
+                className="btn-ghost w-7 h-7 rounded-lg"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -357,7 +398,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         )}
         <div className={bodyClassName}>{children}</div>
         {footer && (
-          <div className="px-4 py-3 border-t border-[var(--aether-border)]/60 bg-[var(--aether-tonal-surface)]/75 shrink-0">
+          <div className="px-4 py-3 border-t border-chrome bg-[var(--aether-tonal-surface)] shrink-0">
             {footer}
           </div>
         )}

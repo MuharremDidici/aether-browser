@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink, Globe, Moon, Shield, Volume2, VolumeX } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { TabMetricsContext, type TabMetricsMap } from '../store/useBrowserStore';
@@ -6,7 +6,8 @@ import { useI18n } from '../i18n';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
-import { getLocalizedWorkspaceName, renderInternalPageIcon } from './TabItem';
+import { getLocalizedWorkspaceName } from './TabItem';
+import { SiteFavicon } from './chrome/SiteFavicon';
 
 const EMPTY_TAB_METRICS: TabMetricsMap = {};
 
@@ -27,33 +28,6 @@ function isSafeTabThumbnailSrc(src?: string | null): src is string {
   );
 }
 
-const TabPreviewFavicon: React.FC<{
-  url: string;
-  favicon?: string;
-  sizeClassName?: string;
-}> = ({ url, favicon, sizeClassName = 'w-3.5 h-3.5' }) => {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [favicon]);
-
-  if (url.startsWith('aether://')) {
-    return renderInternalPageIcon(url, `${sizeClassName} text-accent`);
-  }
-  if (isSafeChromeImageSrc(favicon) && !failed) {
-    return (
-      <img
-        src={favicon}
-        alt=""
-        className={`${sizeClassName} rounded-sm object-contain`}
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return <Globe className={`${sizeClassName} text-accent`} />;
-};
-
 interface TabHoverCardProps {
   tab: Tab;
   anchorRect: DOMRect;
@@ -72,15 +46,12 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   const { t } = useI18n();
   const cardRef = useRef<HTMLDivElement>(null);
   const [measuredHeight, setMeasuredHeight] = useState(96);
-  const [thumbFailed, setThumbFailed] = useState(false);
-
-  useEffect(() => {
-    setThumbFailed(false);
-  }, [tab.thumbnailUrl]);
+  const [failedThumbSrc, setFailedThumbSrc] = useState<string | null>(null);
 
   const title = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url) || tab.url;
-  const showThumbnail = isSafeTabThumbnailSrc(tab.thumbnailUrl) && !thumbFailed;
+  const thumbSrc = tab.thumbnailUrl;
+  const showThumbnail = isSafeTabThumbnailSrc(thumbSrc) && failedThumbSrc !== thumbSrc;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
@@ -132,81 +103,98 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
       <div
         ref={cardRef}
         data-aether-cutout="true"
-        className="aether-pop-in surface-popover pointer-events-none fixed z-popover w-[268px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] text-[11px] text-chrome"
+        className="aether-pop-in surface-popover pointer-events-none fixed z-popover w-[268px] rounded-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] shadow-[var(--aether-shadow-popover)] text-[11px] text-chrome"
         style={{ left, top }}
       >
         {showThumbnail && (
-          <div className="w-full aspect-[16/10] overflow-hidden border-b border-[var(--aether-tonal-surface-high)] bg-[var(--aether-tonal-surface)]">
+          <div className="w-full aspect-[16/10] overflow-hidden border-b border-[var(--aether-border)] bg-[var(--aether-tonal-surface)]">
             <img
-              src={tab.thumbnailUrl}
+              src={thumbSrc}
               alt={title}
               loading="lazy"
               decoding="async"
               className="w-full h-full object-cover object-top"
-              onError={() => setThumbFailed(true)}
+              onError={() => setFailedThumbSrc(thumbSrc ?? null)}
             />
           </div>
         )}
-        <div className="p-3 space-y-2">
-          <div className="flex items-start gap-2">
-            <div className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center">
-              <TabPreviewFavicon url={tab.url} favicon={tab.favicon} />
+        <div className="p-3 space-y-2.5">
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 shrink-0 flex items-center justify-center">
+              <SiteFavicon
+                src={tab.favicon}
+                url={tab.url}
+                title={title}
+                size="md"
+                framed
+                isLoading={tab.isLoading}
+                isHibernated={tab.isHibernated}
+                isSuspended={tab.isSuspended}
+              />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="font-display font-semibold text-[12.5px] leading-snug line-clamp-2 break-words">
+              <div className="font-display font-semibold text-[12.5px] leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
                 {title}
               </div>
               {host && host !== title && (
-                <div className="font-mono text-[11px] text-[var(--aether-tonal-teal)] truncate mt-0.5">{host}</div>
+                <div className="font-mono text-[11px] text-[var(--aether-tonal-teal)] truncate mt-0.5">
+                  {host}
+                </div>
               )}
             </div>
           </div>
 
           {hasFooterMeta && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted">
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
               {tab.isPrivate && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
-                  <Shield className="w-2.5 h-2.5" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+                  <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('tabs.privateBadge')}
                 </span>
               )}
               {tab.isHibernated ? (
-                <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)] font-medium">
-                  <Moon className="w-2.5 h-2.5" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                  <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('tabs.hibernated')}
                 </span>
               ) : tab.isSuspended ? (
-                <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)]">
-                  <Moon className="w-2.5 h-2.5" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                  <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                   {t('eco.sleeping')}
                 </span>
               ) : showRam ? (
-                <span className="font-mono tabular-nums">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] font-mono tabular-nums text-chrome-secondary">
                   {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
                 </span>
               ) : null}
 
               {(tab.isAudible || tab.isMuted) && (
                 <span
-                  className={`inline-flex items-center gap-1 ${
-                    tab.isMuted ? 'text-[var(--aether-danger-fg)]' : 'text-[var(--aether-tonal-teal)]'
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
+                    tab.isMuted
+                      ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                      : 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
                   }`}
                 >
-                  {tab.isMuted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
+                  {tab.isMuted ? (
+                    <VolumeX strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                  ) : (
+                    <Volume2 strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                  )}
                   {tab.isMuted ? t('tabs.stateMuted') : t('tabs.stateAudio')}
                 </span>
               )}
 
               {isInSplit && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-medium">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] font-semibold">
                   {t('tabs.splitBadge')}
                 </span>
               )}
 
               {showWs && wsHex && (
-                <span className="inline-flex items-center gap-1 ml-auto">
-                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: wsHex }} />
-                  <span className="truncate max-w-[70px]">{getLocalizedWorkspaceName(workspace, t)}</span>
+                <span className="inline-flex items-center gap-1.5 ml-auto px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile text-chrome-secondary font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: wsHex }} />
+                  <span className="truncate max-w-[80px]">{getLocalizedWorkspaceName(workspace, t)}</span>
                 </span>
               )}
             </div>
@@ -247,21 +235,30 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
     <FloatingLayerPortal>
       <div
         data-aether-cutout="true"
-        className="surface-popover pointer-events-none fixed z-popover w-[276px] rounded-2xl overflow-hidden bg-[var(--aether-tonal-surface-low)] ring-1 ring-[var(--aether-tonal-indigo)]/35 shadow-lg text-[11px] text-chrome p-3 space-y-2.5"
+        className="surface-popover pointer-events-none fixed z-popover w-[276px] rounded-2xl overflow-hidden border border-chrome bg-[var(--aether-tonal-surface-low)] ring-1 ring-[color-mix(in_srgb,var(--aether-tonal-indigo)_35%,transparent)] shadow-[var(--aether-shadow-popover)] text-[11px] text-chrome p-3 space-y-2.5"
         style={{ left, top }}
       >
         {/* Crisp Elevated Tab Preview Header */}
         <div className="flex items-start gap-2.5">
-          <div className="w-7 h-7 rounded-xl bg-tonal-tile shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
-            <TabPreviewFavicon url={tab.url} favicon={tab.favicon} sizeClassName="w-4 h-4" />
+          <div className="w-8 h-8 rounded-xl bg-tonal-tile border border-chrome shadow-[var(--aether-shadow-rest)] flex items-center justify-center shrink-0">
+            <SiteFavicon
+              src={tab.favicon}
+              url={tab.url}
+              title={title}
+              size="lg"
+              framed={false}
+              isLoading={tab.isLoading}
+              isHibernated={tab.isHibernated}
+              isSuspended={tab.isSuspended}
+            />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
-            <div className="font-display font-semibold text-[12px] leading-snug line-clamp-2 break-words text-chrome">
+            <div className="font-display font-semibold text-[12.5px] leading-[1.35] tracking-[-0.01em] line-clamp-2 break-words text-chrome">
               {title}
             </div>
             {host && (
-              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
-                <Globe className="w-2.5 h-2.5 shrink-0 text-[var(--aether-tonal-teal)]" />
+              <div className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono text-[11px] text-[var(--aether-tonal-teal)]">
+                <Globe strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0 text-[var(--aether-tonal-teal)]" />
                 <span className="truncate">{host}</span>
               </div>
             )}
@@ -269,45 +266,49 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
         </div>
 
         {/* Real Tab Metadata Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-tonal-surface-high)] text-[11px] text-chrome-muted">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {tab.isPrivate && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] font-medium">
-                <Shield className="w-2.5 h-2.5" />
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] font-medium">
+                <Shield strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('tabs.privateBadge')}
               </span>
             )}
             {(tab.isAudible || tab.isMuted) && (
               <span
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
                   tab.isMuted
                     ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                     : 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
                 }`}
               >
-                {tab.isMuted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
+                {tab.isMuted ? (
+                  <VolumeX strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  <Volume2 strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                )}
                 {tab.isMuted ? t('tabs.stateMuted') : t('tabs.stateAudio')}
               </span>
             )}
             {tab.isHibernated ? (
-              <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)] font-medium">
-                <Moon className="w-2.5 h-2.5" />
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('tabs.hibernated')}
               </span>
             ) : tab.isSuspended ? (
-              <span className="inline-flex items-center gap-1 text-[var(--aether-warning-fg)]">
-                <Moon className="w-2.5 h-2.5" />
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--aether-tonal-surface-high)] text-[var(--aether-warning-fg)] font-medium">
+                <Moon strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
                 {t('eco.sleeping')}
               </span>
             ) : !tab.url.startsWith('aether://') && liveMemoryKB > 0 ? (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono tabular-nums">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-[var(--aether-border)] bg-tonal-tile shadow-[var(--aether-shadow-rest)] font-mono tabular-nums text-chrome-secondary">
                 {t('tabs.ramUsage', { size: formatKB(liveMemoryKB) })}
               </span>
             ) : null}
           </div>
 
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] font-semibold shrink-0 ml-auto">
-            <ExternalLink className="w-2.5 h-2.5" />
+            <ExternalLink strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
             {t('tabs.detachHint')}
           </span>
         </div>

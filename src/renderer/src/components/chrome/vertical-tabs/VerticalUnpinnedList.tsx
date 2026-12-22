@@ -58,19 +58,47 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
       <>
         {entries.map((entry) => {
           if (entry.kind === 'group') {
-            const { group, tabs: groupTabs, collapsed: isGroupCollapsed } = entry;
+            const { group, tabs: groupTabs, previewTabs, collapsed: isGroupCollapsed } = entry;
             const hex = getGroupColorHex(group.color);
-            const firstGroupTabId = !isGroupCollapsed ? groupTabs[0]?.id : undefined;
+            const isDropTarget = Boolean(
+              dragState &&
+                !dragState.isDetaching &&
+                !dragState.tab.isPinned &&
+                dragState.hoveredGroupId === group.id &&
+                dragState.tab.groupId !== group.id
+            );
+
+            const cardStyle: React.CSSProperties = {
+              backgroundColor: isDropTarget
+                ? `color-mix(in srgb, ${hex} 14%, var(--aether-tonal-surface-low))`
+                : `color-mix(in srgb, ${hex} 7%, var(--aether-tonal-surface-low))`,
+              borderColor: isDropTarget
+                ? hex
+                : `color-mix(in srgb, ${hex} 26%, var(--aether-border))`,
+              ...(isDropTarget
+                ? ({
+                    '--tw-ring-color': `color-mix(in srgb, ${hex} 50%, transparent)`,
+                  } as React.CSSProperties)
+                : {}),
+            };
 
             return (
-              <div key={entry.key} className="space-y-1">
+              <div
+                key={entry.key}
+                data-group-drop-id={group.id}
+                style={cardStyle}
+                className={`aether-group-card rounded-xl border transition-[background-color,border-color,box-shadow] ${
+                  verticalTabsCollapsed ? 'p-0.5 space-y-1' : 'p-1 space-y-1'
+                } ${isDropTarget ? 'aether-group-drop-active ring-2' : ''}`}
+              >
                 <VerticalTabGroupHeader
                   group={group}
                   totalCount={entry.totalCount}
                   hex={hex}
+                  memberTabs={previewTabs ?? groupTabs}
                   isGroupCollapsed={isGroupCollapsed}
                   verticalTabsCollapsed={verticalTabsCollapsed}
-                  dragStyle={getHeaderDragStyle(firstGroupTabId)}
+                  isDropTarget={isDropTarget}
                   onToggleCollapsed={() =>
                     api.groups.update(group.id, { collapsed: !group.collapsed })
                   }
@@ -79,19 +107,47 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
                     e.stopPropagation();
                     onOpenGroupContextMenu(group, e.clientX, e.clientY);
                   }}
+                  onOpenMenu={(x, y) => onOpenGroupContextMenu(group, x, y)}
+                  onCreateTabInGroup={shared.onCreateTabInGroup}
                 />
-                {!isGroupCollapsed &&
-                  groupTabs.map((tab) => (
-                    <VerticalTabRow
-                      key={tab.id}
-                      tab={tab}
-                      shared={shared}
-                      groupColorHex={hex}
-                      unifiedMode={isUnifiedStrip}
-                      dragStyle={getRowDragStyle(tab.id)}
-                      dropIndicator={getDropIndicator(tab.id)}
-                    />
-                  ))}
+                {!isGroupCollapsed && (
+                  <>
+                    {!verticalTabsCollapsed && (
+                      <div
+                        aria-hidden="true"
+                        className="mx-1.5 h-px"
+                        style={{
+                          backgroundColor: `color-mix(in srgb, ${hex} 20%, var(--aether-border))`,
+                        }}
+                      />
+                    )}
+                    <div className={`relative space-y-0.5 ${verticalTabsCollapsed ? '' : 'pl-3'}`}>
+                      {!verticalTabsCollapsed && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-[5px] top-1.5 bottom-1.5 w-[2px] rounded-full"
+                          style={{
+                            backgroundColor: `color-mix(in srgb, ${hex} 42%, transparent)`,
+                          }}
+                        />
+                      )}
+                      {groupTabs.map((tab) => (
+                        <VerticalTabRow
+                          key={tab.id}
+                          tab={tab}
+                          shared={shared}
+                          groupColorHex={hex}
+                          inGroupContainer={true}
+                          unifiedMode={isUnifiedStrip}
+                          dragStyle={
+                            isDropTarget ? VERTICAL_ROW_CONTAINMENT : getRowDragStyle(tab.id)
+                          }
+                          dropIndicator={getDropIndicator(tab.id)}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             );
           }
@@ -118,12 +174,12 @@ export const VerticalUnpinnedList: React.FC<VerticalUnpinnedListProps> = React.m
           return (
             <div
               key={entry.key}
-              className={`space-y-1 rounded-r-md border ${
+              className={`space-y-1 rounded-xl border ${
                 verticalTabsCollapsed ? 'p-0.5' : 'p-1'
               }`}
               style={{
-                backgroundColor: `${entry.colorHex}14`,
-                borderColor: `${entry.colorHex}45`,
+                backgroundColor: `${entry.colorHex}10`,
+                borderColor: `${entry.colorHex}38`,
               }}
             >
               {!verticalTabsCollapsed && (

@@ -15,6 +15,7 @@ interface VerticalFoldersSectionProps {
   filteredTabs: Tab[];
   activeWorkspace: Workspace | null;
   activeWorkspaceId: string;
+  isNarrowWidth: boolean;
   shared: VerticalTabRowSharedProps;
 }
 
@@ -26,6 +27,7 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
     filteredTabs,
     activeWorkspace,
     activeWorkspaceId,
+    isNarrowWidth,
     shared,
   }) => {
     const api = useApi();
@@ -106,41 +108,59 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
           data-folder-depth={node.visualDepth}
           style={
             !verticalTabsCollapsed && node.visualDepth > 0
-              ? { paddingLeft: `${node.visualDepth * 12}px` }
+              ? { paddingInlineStart: `${node.visualDepth * 12}px` }
               : undefined
           }
-          className="space-y-1"
+          className={`space-y-1 ${
+            !verticalTabsCollapsed && node.visualDepth > 0
+              ? 'border-s border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)] ms-2'
+              : ''
+          }`}
         >
           <button
             type="button"
             aria-expanded={!folder.collapsed}
             onClick={() => void api.folders?.upsert({ ...folder, collapsed: !folder.collapsed })}
             title={isLive && folder.liveConfig ? folder.liveConfig.feedUrl : folder.name}
-            className={`flex items-center gap-1.5 w-full px-2 py-1 rounded-[8px] border border-chrome bg-[var(--aether-tonal-surface)]/80 text-[11px] font-semibold text-chrome hover:bg-[var(--aether-tonal-surface)] transition-colors ${
-              verticalTabsCollapsed ? 'justify-center px-0 w-9 mx-auto' : ''
+            className={`flex items-center gap-1.5 w-full rounded-[10px] border border-transparent text-[11.5px] font-semibold text-chrome hover:bg-chrome-hover hover:border-[color-mix(in_srgb,var(--aether-border)_75%,transparent)] transition-[background-color,border-color,color] ${
+              verticalTabsCollapsed ? 'justify-center px-0 h-8 w-9 mx-auto' : 'h-8 px-2'
             }`}
           >
             {!verticalTabsCollapsed &&
               (folder.collapsed ? (
-                <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" />
+                <ChevronRight
+                  className="w-3 h-3 text-chrome-muted shrink-0"
+                  strokeWidth={1.75}
+                />
               ) : (
-                <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+                <ChevronDown
+                  className="w-3 h-3 text-chrome-muted shrink-0"
+                  strokeWidth={1.75}
+                />
               ))}
             {isLive ? (
-              <Rss className="w-3.5 h-3.5 shrink-0" style={{ color: folderHex }} />
+              <Rss
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: folderHex }}
+                strokeWidth={1.75}
+              />
             ) : (
-              <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: folderHex }} />
+              <Folder
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: folderHex }}
+                strokeWidth={1.75}
+              />
             )}
             {!verticalTabsCollapsed && (
               <>
-                <span className="truncate flex-1 text-left">{folder.name}</span>
+                <span className="truncate flex-1 text-start">{folder.name}</span>
                 {unreadCount > 0 && (
                   <span
                     data-folder-badge={isLive ? 'live' : 'count'}
-                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums shrink-0 ${
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-mono font-medium tabular-nums leading-none shrink-0 ${
                       isLive
                         ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                        : 'bg-[var(--aether-tonal-surface-lowest)] text-chrome-muted'
+                        : 'bg-[var(--aether-tonal-surface)] text-chrome-muted'
                     }`}
                   >
                     {unreadCount}
@@ -171,28 +191,41 @@ export const VerticalFoldersSection: React.FC<VerticalFoldersSectionProps> = Rea
     return (
       <div data-section="folders" className="space-y-1">
         {!verticalTabsCollapsed && nestedAndLiveFoldersEnabled && (
-          <div className="flex items-center justify-between px-1.5">
-            <div className="flex items-center gap-1">
+          <div className="flex items-center justify-between gap-1 px-1 pt-0.5">
+            <div className="flex items-center gap-0.5 min-w-0">
               <button
                 type="button"
                 aria-label={t('spaces.newFolder')}
                 title={t('spaces.newFolder')}
                 onClick={() => setCreatingFolderKind((k) => (k === 'folder' ? null : 'folder'))}
-                className="btn-ghost px-1.5 h-5 rounded text-[11px] text-chrome-muted hover:text-chrome gap-1"
+                className={`btn-ghost h-6 rounded-md text-[11px] font-medium gap-1 shrink-0 ${
+                  creatingFolderKind === 'folder'
+                    ? 'bg-accent-soft text-accent px-1.5'
+                    : 'text-chrome-muted hover:text-chrome px-1.5'
+                }`}
               >
-                <FolderPlus className="w-3 h-3" />
-                <span>{t('spaces.newFolder')}</span>
+                <FolderPlus className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                {!isNarrowWidth && <span className="truncate">{t('spaces.newFolder')}</span>}
               </button>
               <button
                 type="button"
                 aria-label={t('spaces.newLiveFolder')}
                 title={t('spaces.newLiveFolder')}
                 onClick={() => setCreatingFolderKind((k) => (k === 'live' ? null : 'live'))}
-                className="btn-ghost px-1.5 h-5 rounded text-[11px] text-chrome-muted hover:text-chrome gap-1"
+                className={`btn-ghost w-6 h-6 rounded-md shrink-0 ${
+                  creatingFolderKind === 'live'
+                    ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
+                    : 'text-chrome-muted hover:text-chrome'
+                }`}
               >
-                <Rss className="w-3 h-3" />
+                <Rss className="w-3 h-3" strokeWidth={1.75} />
               </button>
             </div>
+            {folderTree.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums text-chrome-muted px-1 shrink-0">
+                {folderTree.length}
+              </span>
+            )}
           </div>
         )}
 

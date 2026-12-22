@@ -1,26 +1,24 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useSyncExternalStore } from 'react';
 import {
-  Activity,
-  Bookmark,
-  Clock,
-  Download,
+  Columns2,
   EyeOff,
-  KeyRound,
-  Loader2,
   Moon,
   Pin,
-  Puzzle,
-  Settings,
-  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import type { Tab } from '@shared/types';
-import { getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
-import { getContrastTextColor } from '../utils/theme';
+import { getDisplayTabTitle } from '../utils/format';
 import { useI18n } from '../i18n';
+import {
+  AetherPageMark,
+  renderInternalPageIcon,
+  SiteFavicon,
+  type SiteFaviconSize,
+} from './chrome/SiteFavicon';
 export { getLocalizedWorkspaceName } from '../utils/workspace';
+export { AetherPageMark, renderInternalPageIcon };
 
 // Lightweight multi-tab selection store shared between Titlebar, VerticalTabBar, and TabContextMenu
 let selectedTabIdsState: string[] = [];
@@ -119,10 +117,12 @@ interface TabItemProps {
   islandColorHex?: string;
   workspaceColorHex?: string;
   unifiedMode?: boolean;
+  inGroupContainer?: boolean;
   onActivate: (tabId: string) => void;
   onMultiSelect?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   onClose: (tabId: string) => void;
   onToggleMute: (tabId: string) => void;
+  onSplitWithTab?: (tabId: string) => void;
   onContextMenu: (e: React.MouseEvent, tabId: string) => void;
   onPointerDownTab?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   isDragging?: boolean;
@@ -131,75 +131,6 @@ interface TabItemProps {
   dropIndicator?: 'before' | 'after' | null;
   onHoverStart?: (tab: Tab, rect: DOMRect) => void;
   onHoverEnd?: (tabId: string) => void;
-}
-
-const FALLBACK_PALETTE = [
-  '#2563eb',
-  '#10b981',
-  '#06b6d4',
-  '#8b5cf6',
-  '#f59e0b',
-  '#ec4899',
-  '#14b8a6',
-  '#f97316',
-];
-
-export const AetherPageMark: React.FC<{ className?: string }> = ({
-  className = 'w-3.5 h-3.5 text-accent',
-}) => (
-  <svg
-    aria-hidden="true"
-    viewBox="0 0 16 16"
-    fill="none"
-    className={className}
-  >
-    <path
-      d="M8 2L2.75 13.5H5.2L6.45 10.6H9.55L10.8 13.5H13.25L8 2Z"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinejoin="round"
-    />
-    <path d="M5.6 9.1H10.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-  </svg>
-);
-
-export function renderInternalPageIcon(
-  url: string,
-  className = 'w-3.5 h-3.5 text-accent'
-): React.ReactNode {
-  const host = url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0]?.toLowerCase() ?? '';
-  switch (host) {
-    case 'settings':
-      return <Settings className={className} />;
-    case 'vault':
-      return <KeyRound className={className} />;
-    case 'downloads':
-      return <Download className={className} />;
-    case 'history':
-      return <Clock className={className} />;
-    case 'bookmarks':
-      return <Bookmark className={className} />;
-    case 'extensions':
-      return <Puzzle className={className} />;
-    case 'performance':
-      return <Activity className={className} />;
-    case 'profiles':
-      return <Users className={className} />;
-    default:
-      return <AetherPageMark className={className} />;
-  }
-}
-
-function getDeterministicBadge(url: string, title: string): { letter: string; color: string } {
-  const host = getHostname(url).replace(/^www\./i, '');
-  const seed = host || title || 'A';
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length] ?? '#2563eb';
-  const letter = (seed.charAt(0) || 'A').toUpperCase();
-  return { letter, color };
 }
 
 export const TabItem: React.FC<TabItemProps> = React.memo(
@@ -218,10 +149,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     islandColorHex,
     workspaceColorHex,
     unifiedMode = false,
+    inGroupContainer = false,
     onActivate,
     onMultiSelect,
     onClose,
     onToggleMute,
+    onSplitWithTab,
     onContextMenu,
     onPointerDownTab,
     isDragging = false,
@@ -232,12 +165,6 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     onHoverEnd,
   }) => {
     const { t } = useI18n();
-    const [faviconFailed, setFaviconFailed] = useState(false);
-
-    // Reset favicon error state whenever tab.favicon updates on navigation
-    useEffect(() => {
-      setFaviconFailed(false);
-    }, [tab.favicon]);
 
     const title = getDisplayTabTitle(tab, t);
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
@@ -292,63 +219,46 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       }
     };
 
-    const renderIcon = () => {
-      if (tab.isLoading) {
-        return (
-          <Loader2
-            className={`w-3.5 h-3.5 text-accent ${reducedMotion ? '' : 'animate-spin'}`}
-          />
-        );
-      }
-      if (tab.isHibernated) {
-        return <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />;
-      }
-      if (tab.url.startsWith('aether://')) {
-        return renderInternalPageIcon(tab.url, 'w-3.5 h-3.5 text-accent');
-      }
-      if (isSafeChromeImageSrc(tab.favicon) && !faviconFailed) {
-        return (
-          <img
-            src={tab.favicon}
-            alt=""
-            draggable={false}
-            className={`w-3.5 h-3.5 rounded-sm object-contain ${tab.isSuspended ? 'opacity-55' : ''}`}
-            loading="lazy"
-            onError={() => setFaviconFailed(true)}
-          />
-        );
-      }
-      const badge = getDeterministicBadge(tab.url, title);
-      return (
-        <span
-          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[11px] font-bold leading-none"
-          style={{ backgroundColor: badge.color, color: getContrastTextColor(badge.color) }}
-        >
-          {badge.letter}
-        </span>
-      );
-    };
-
-    const renderStatusIconSlot = (sizeClass = 'w-4 h-4') => (
+    const renderStatusIconSlot = (size: SiteFaviconSize = 'sm', framed = false) => (
       <div
         title={sleepTooltip}
-        className={`relative flex items-center justify-center ${sizeClass} shrink-0 ${
-          tab.isSuspended && !tab.isHibernated
-            ? 'rounded-full ring-1 ring-dashed ring-chrome-muted/45'
+        className={`relative inline-flex items-center justify-center shrink-0 ${
+          !framed
+            ? size === 'lg'
+              ? 'w-5 h-5'
+              : 'w-4 h-4'
+            : ''
+        } ${
+          !framed && tab.isSuspended && !tab.isHibernated
+            ? 'rounded-[6px] ring-1 ring-dashed ring-chrome-muted/45'
             : ''
         }`}
       >
-        {renderIcon()}
-        {tab.isSuspended && !tab.isHibernated && (
+        <SiteFavicon
+          src={tab.favicon}
+          url={tab.url}
+          title={title}
+          size={size}
+          framed={framed}
+          isLoading={tab.isLoading}
+          isHibernated={tab.isHibernated}
+          isSuspended={tab.isSuspended}
+          reducedMotion={reducedMotion}
+        />
+        {!framed && tab.isSuspended && !tab.isHibernated && (
           <Moon
             aria-hidden="true"
+            strokeWidth={1.75}
             className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 text-chrome-muted bg-chrome-surface rounded-full p-[0.5px]"
           />
         )}
       </div>
     );
 
-    const renderCornerAudioBadge = (posClass: string) => {
+    const renderCornerAudioBadge = (
+      posClass: string,
+      badgeRingClass = 'ring-chrome-surface'
+    ) => {
       if (!tab.isAudible && !tab.isMuted) return null;
       return (
         <button
@@ -363,11 +273,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           }}
           className={`tab-action-btn absolute ${posClass} w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center z-10 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)]`}
         >
-          <span className="w-4 h-4 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center shadow-sm hover:border-accent">
+          <span
+            className={`w-[15px] h-[15px] rounded-full bg-tonal-tile border border-chrome ring-2 ${badgeRingClass} flex items-center justify-center shadow-sm hover:border-accent`}
+          >
             {tab.isMuted ? (
-              <VolumeX className="w-2.5 h-2.5 text-[var(--aether-danger-fg)]" />
+              <VolumeX strokeWidth={1.75} className="w-2.5 h-2.5 text-[var(--aether-danger-fg)]" />
             ) : (
-              <Volume2 className="w-2.5 h-2.5 text-[var(--aether-success-fg)]" />
+              <Volume2 strokeWidth={1.75} className="w-2.5 h-2.5 text-[var(--aether-success-fg)]" />
             )}
           </span>
         </button>
@@ -481,7 +393,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             }`}
           >
             {/* Favicon / Loader / Hibernation / Suspended dot / Letter fallback */}
-            {renderStatusIconSlot('w-4 h-4')}
+            {renderStatusIconSlot('sm', false)}
 
             {!tab.isPinned && (
               <>
@@ -490,7 +402,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                     title={t('private.badge')}
                     className="inline-flex items-center shrink-0 text-[var(--aether-private-fg)]"
                   >
-                    <EyeOff className="w-3 h-3" />
+                    <EyeOff strokeWidth={1.75} className="w-3 h-3" />
                   </span>
                 )}
                 <span
@@ -509,7 +421,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               title={t('private.badge')}
               className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
             >
-              <EyeOff className="w-2.5 h-2.5" />
+              <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
             </span>
           )}
 
@@ -532,9 +444,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   className="tab-action-btn w-[18px] h-[18px] flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome shrink-0"
                 >
                   {tab.isMuted ? (
-                    <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                    <VolumeX strokeWidth={1.75} className="w-3 h-3 text-[var(--aether-danger-fg)]" />
                   ) : (
-                    <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                    <Volume2 strokeWidth={1.75} className="w-3 h-3 text-[var(--aether-success-fg)]" />
                   )}
                 </button>
               )}
@@ -555,7 +467,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                     : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
                 }`}
               >
-                <X className="w-3 h-3" />
+                <X strokeWidth={1.75} className="w-3 h-3" />
               </button>
             </div>
           )}
@@ -563,7 +475,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       );
     }
 
-    // Arc-style square Favorites tile for pinned vertical tabs
+    // Arc-style square Favorites / Essentials tile for pinned vertical tabs
     if (favoriteTile) {
       return (
         <div
@@ -571,23 +483,24 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           data-tab-id={tab.id}
           data-tab-pinned="true"
           data-tab-private={tab.isPrivate ? 'true' : undefined}
+          data-tab-group-id={tab.groupId || undefined}
           onPointerDown={handlePointerDown}
           onAuxClick={handleAuxClick}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
-          className={`relative flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors ${
+          className={`relative flex items-center justify-center h-11 rounded-xl border cursor-pointer transition-colors ${
             tab.isPrivate
               ? isActive
-                ? 'border bg-[var(--aether-private-bg-active)] border-[var(--aether-private-border)] surface-specular'
+                ? 'bg-[var(--aether-private-bg-active)] border-[var(--aether-private-border)] surface-specular shadow-[var(--aether-shadow-rest)]'
                 : isSelected
-                  ? 'border bg-accent-soft/40 border-accent/70'
-                  : 'border bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+                  ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
+                  : 'bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
               : isActive
-                ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)] ring-1 ring-[var(--aether-tonal-indigo)]/25 surface-specular'
+                ? 'bg-tonal-tile border-[var(--aether-border-strong)] shadow-[var(--aether-shadow-rest)] ring-1 ring-inset ring-accent/25 surface-specular'
                 : isSelected
-                  ? 'bg-accent-soft/40 ring-1 ring-accent/70'
-                  : 'bg-[var(--aether-tonal-surface-low)] hover:bg-[var(--aether-tonal-surface-high)]'
+                  ? 'bg-accent-soft/40 border-accent/70 ring-1 ring-inset ring-accent/40'
+                  : 'bg-[var(--aether-tonal-surface-low)] border-[var(--aether-border)] hover:bg-[var(--aether-tonal-surface-high)] hover:border-[var(--aether-border-strong)]'
           } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
             isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 opacity-100' : ''
           }`}
@@ -617,69 +530,111 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             }}
             className="w-full h-full flex items-center justify-center rounded-xl cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           >
-            {renderStatusIconSlot('w-5 h-5')}
+            {renderStatusIconSlot('lg', true)}
           </button>
           {tab.isPrivate && (
             <span
               title={t('private.badge')}
               className="pointer-events-none absolute top-1 left-1 text-[var(--aether-private-fg)]"
             >
-              <EyeOff className="w-2.5 h-2.5" />
+              <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
             </span>
           )}
-          {renderCornerAudioBadge('bottom-0.5 right-0.5')}
+          {renderCornerAudioBadge(
+            '-bottom-1.5 -end-1.5',
+            isActive
+              ? tab.isPrivate
+                ? 'ring-[var(--aether-private-bg-active)]'
+                : 'ring-[var(--aether-tonal-tile)]'
+              : tab.isPrivate
+                ? 'ring-[var(--aether-private-bg)]'
+                : 'ring-[var(--aether-tonal-surface-low)]'
+          )}
         </div>
       );
     }
 
     // Vertical variant
+    const showGroupRail = Boolean(groupColorHex) && !inGroupContainer;
+    const hasAccentPip = inGroupContainer
+      ? Boolean(isInSplit || isActive)
+      : Boolean(
+          showGroupRail ||
+            islandColorHex ||
+            isInSplit ||
+            isActive ||
+            (unifiedMode && workspaceColorHex)
+        );
+    const accentPipColor =
+      unifiedMode && workspaceColorHex && !isInSplit && !tab.isPrivate && !inGroupContainer
+        ? workspaceColorHex
+        : (showGroupRail ? groupColorHex : undefined) ||
+          islandColorHex ||
+          (isInSplit
+            ? 'var(--aether-accent)'
+            : tab.isPrivate
+              ? 'var(--aether-private-accent)'
+              : groupColorHex || workspaceColorHex || 'var(--aether-accent)');
+    const hasAudio = Boolean(tab.isAudible || tab.isMuted);
+    const showCloseAction = !tab.isPinned;
+    const showSplitAction = Boolean(
+      onSplitWithTab && !isActive && !isInSplit && !collapsed && !tab.isPinned
+    );
+    const showActiveCloseAtRest = isActive && showCloseAction;
+    const verticalTitlePadClass = !collapsed
+      ? showActiveCloseAtRest
+        ? hasAudio
+          ? 'pe-[52px]'
+          : 'pe-7'
+        : hasAudio
+          ? showCloseAction
+            ? 'pe-[50px]'
+            : 'pe-6'
+          : 'pe-1'
+      : '';
+    const verticalRowStateClass = tab.isPrivate
+      ? isActive
+        ? 'aether-tab-row-private aether-tab-row-active bg-[var(--aether-private-bg-active)] text-chrome surface-specular border-[var(--aether-private-border)] shadow-[var(--aether-shadow-rest)]'
+        : isSelected
+          ? 'aether-tab-row-private aether-tab-row-selected bg-accent-soft/40 text-chrome border-transparent ring-1 ring-inset ring-accent/70'
+          : 'aether-tab-row-private aether-tab-row-inactive bg-[var(--aether-private-bg)] border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
+      : isActive
+        ? 'aether-tab-row-active bg-tonal-tile text-chrome surface-specular border-chrome shadow-[var(--aether-shadow-rest)]'
+        : isSelected
+          ? 'aether-tab-row-selected bg-accent-soft/40 text-chrome border-transparent ring-1 ring-inset ring-accent/70'
+          : inGroupContainer
+            ? 'aether-tab-row-inactive aether-tab-row-in-group border-transparent text-chrome-secondary hover:text-chrome'
+            : 'aether-tab-row-inactive border-transparent text-chrome-secondary hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome';
+
     return (
       <div
         data-selected={isSelected ? 'true' : undefined}
         data-tab-id={tab.id}
         data-tab-pinned={tab.isPinned ? 'true' : 'false'}
         data-tab-private={tab.isPrivate ? 'true' : undefined}
+        data-tab-group-id={tab.groupId || undefined}
         onPointerDown={handlePointerDown}
         onAuxClick={handleAuxClick}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`group relative flex items-center gap-1.5 h-9 rounded-r-md cursor-pointer transition-colors overflow-hidden ${
-          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full pl-3 pr-2'
-        } ${
-          tab.isPrivate
-            ? isActive
-              ? 'bg-[var(--aether-private-bg-active)] text-chrome surface-specular border border-[var(--aether-private-border)]'
-              : isSelected
-                ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
-                : 'bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] hover:bg-[var(--aether-private-bg-hover)]'
-            : isActive
-              ? 'bg-tonal-tile text-chrome surface-specular shadow-[var(--aether-shadow-rest)]'
-              : isSelected
-                ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
-                : 'text-chrome-muted hover:bg-[var(--aether-tonal-surface-high)] hover:text-chrome'
-        } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+        className={`group relative flex items-center h-9 rounded-[10px] border cursor-pointer transition-colors ${
+          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full ps-3 pe-1.5 overflow-hidden'
+        } ${verticalRowStateClass} ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
           isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-tonal-tile text-chrome opacity-100' : ''
         }`}
         style={dragStyle}
       >
-        {!collapsed && (groupColorHex || islandColorHex || isInSplit || isActive || (unifiedMode && workspaceColorHex)) && (
+        {hasAccentPip && (
           <span
             aria-hidden="true"
-            data-tab-container-rail={unifiedMode && workspaceColorHex ? 'true' : undefined}
-            className="pointer-events-none absolute left-1 top-2 bottom-2 w-[3px] rounded-full z-10"
-            style={{
-              backgroundColor:
-                unifiedMode && workspaceColorHex && !isInSplit && !tab.isPrivate
-                  ? workspaceColorHex
-                  : groupColorHex ||
-                    islandColorHex ||
-                    (isInSplit
-                      ? 'var(--aether-accent)'
-                      : tab.isPrivate
-                        ? 'var(--aether-private-accent)'
-                        : workspaceColorHex || 'var(--aether-accent)'),
-            }}
+            data-tab-container-rail={
+              !collapsed && !inGroupContainer && unifiedMode && workspaceColorHex ? 'true' : undefined
+            }
+            className={`pointer-events-none absolute w-[2.5px] rounded-full z-10 ${
+              collapsed ? 'start-[2px] top-2.5 bottom-2.5' : 'start-1.5 top-[9px] bottom-[9px]'
+            }`}
+            style={{ backgroundColor: accentPipColor }}
           />
         )}
         {dropIndicator === 'before' && (
@@ -705,15 +660,19 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           onClick={() => {
             if (!isActive) onActivate(tab.id);
           }}
-          className={`flex items-center gap-2.5 min-w-0 h-full text-left cursor-pointer select-none rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-            collapsed ? 'w-full justify-center' : 'flex-1'
+          className={`flex items-center gap-2 min-w-0 h-full text-start cursor-pointer select-none rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            collapsed ? 'w-full justify-center' : `flex-1 ${verticalTitlePadClass}`
           }`}
         >
-          {renderStatusIconSlot('w-4 h-4')}
+          {renderStatusIconSlot('md', true)}
 
           {!collapsed && (
             <>
-              <span className="truncate min-w-0 text-[12px] font-medium flex-1 leading-[1.35] py-[1px]">
+              <span
+                className={`truncate min-w-0 text-[12.5px] flex-1 leading-[1.35] py-[1px] ${
+                  isActive ? 'font-semibold text-chrome' : 'font-medium'
+                }`}
+              >
                 {title}
               </span>
 
@@ -722,11 +681,11 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   title={t('private.badge')}
                   className="inline-flex items-center shrink-0 text-[var(--aether-private-fg)]"
                 >
-                  <EyeOff className="w-3 h-3" />
+                  <EyeOff strokeWidth={1.75} className="w-3 h-3" />
                 </span>
               )}
 
-              {tab.isPinned && <Pin className="w-3 h-3 text-chrome-muted shrink-0" />}
+              {tab.isPinned && <Pin strokeWidth={1.75} className="w-3 h-3 text-chrome-muted shrink-0" />}
             </>
           )}
         </button>
@@ -736,15 +695,49 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             title={t('private.badge')}
             className="pointer-events-none absolute top-0.5 right-0.5 text-[var(--aether-private-fg)]"
           >
-            <EyeOff className="w-2.5 h-2.5" />
+            <EyeOff strokeWidth={1.75} className="w-2.5 h-2.5" />
           </span>
         )}
 
-        {collapsed && renderCornerAudioBadge('bottom-0.5 right-0.5')}
+        {collapsed &&
+          renderCornerAudioBadge(
+            '-bottom-1.5 -end-1.5',
+            isActive
+              ? tab.isPrivate
+                ? 'ring-[var(--aether-private-bg-active)]'
+                : 'ring-[var(--aether-tonal-tile)]'
+              : tab.isPrivate
+                ? 'ring-[var(--aether-private-bg)]'
+                : 'ring-[var(--aether-sidebar-bg)]'
+          )}
 
-        {!collapsed && (
-          <div className="flex items-center gap-0.5 shrink-0">
-            {(tab.isAudible || tab.isMuted) && (
+        {!collapsed && (hasAudio || showCloseAction || showSplitAction) && (
+          <div
+            className={`aether-tab-actions-fade pointer-events-none absolute end-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-[8px] transition-opacity ${
+              hasAudio || showActiveCloseAtRest
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            }`}
+          >
+            {showSplitAction && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('tabs.openSplit')}
+                title={t('tabs.openSplit')}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSplitWithTab?.(tab.id);
+                }}
+                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-md hover:bg-chrome-surface/80 text-chrome-muted hover:text-chrome transition-opacity shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)] focus-visible:opacity-100 focus-visible:pointer-events-auto"
+              >
+                <Columns2 strokeWidth={1.75} className="w-3 h-3" />
+              </button>
+            )}
+
+            {hasAudio && (
               <button
                 type="button"
                 aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
@@ -755,17 +748,17 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onToggleMute(tab.id);
                 }}
-                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full hover:bg-[var(--aether-tonal-surface-high)] shrink-0"
+                className="tab-action-btn pointer-events-auto w-5 h-5 flex items-center justify-center rounded-md hover:bg-chrome-surface/80 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)]"
               >
                 {tab.isMuted ? (
-                  <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                  <VolumeX strokeWidth={1.75} className="w-3 h-3 text-[var(--aether-danger-fg)]" />
                 ) : (
-                  <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                  <Volume2 strokeWidth={1.75} className="w-3 h-3 text-[var(--aether-success-fg)]" />
                 )}
               </button>
             )}
 
-            {!tab.isPinned && (
+            {showCloseAction && (
               <button
                 type="button"
                 tabIndex={isActive ? 0 : -1}
@@ -776,9 +769,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className="tab-action-btn w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-[var(--aether-tonal-surface-high)] text-chrome-muted hover:text-chrome transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)]"
+                className={`tab-action-btn w-6 h-6 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-lg hover:bg-chrome-surface/80 text-chrome-muted hover:text-chrome transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent)] ${
+                  showActiveCloseAtRest
+                    ? 'opacity-75 hover:opacity-100 pointer-events-auto focus-visible:opacity-100'
+                    : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
+                }`}
               >
-                <X className="w-3 h-3" />
+                <X strokeWidth={1.75} className="w-3 h-3" />
               </button>
             )}
           </div>

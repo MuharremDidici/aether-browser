@@ -284,7 +284,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
 
   // Full-viewport blocking modals & overlays hide child WebView2 so dimmed scrims render
   // cleanly and clicking outside dismisses the modal without clicking through into live pages.
-  // Non-blocking floating popovers/dropdowns/menus stay live at 60 FPS via `setOverlayCutouts`.
+  // Non-blocking floating popovers/dropdowns/menus and VisualTabSwitcher stay live at 60 FPS via `setOverlayCutouts`.
   const onboardingOpen = Boolean(
     settingsCore?.hydrated && settingsCore.settings.onboardingCompleted === false
   );
@@ -292,11 +292,16 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
     readerContent !== null ||
     regionCaptureOpen ||
     commandPaletteOpen ||
-    visualSwitcherOpen ||
     clearDataModalOpen ||
     qrModalOpen ||
     onboardingOpen;
   const prevHasOverlayRef = useRef(false);
+
+  useEffect(() => {
+    if (visualSwitcherOpen) {
+      omniboxDispatch?.setOmniboxDropdownOpen(false);
+    }
+  }, [visualSwitcherOpen, omniboxDispatch]);
 
   useEffect(() => {
     if (prevHasOverlayRef.current === hasOverlay) return;

@@ -704,7 +704,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
 
     // 8c: AnchoredPopover avoids duplicate sync-cutouts burst on open and stays hidden when anchorRect===null initially
     const syncSpy = vi.fn();
-    window.addEventListener('aether:sync-cutouts', syncSpy);
+    window.addEventListener('aether:sync-cutouts-now', syncSpy);
     const { rerender, unmount: unmountPop } = render(
       <AnchoredPopover isOpen={true} onClose={vi.fn()} ariaLabel="Test Pop" anchorRect={null}>
         <div>Body</div>
@@ -726,7 +726,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     );
     expect(popEl.style.opacity).toBe('');
     expect(syncSpy).toHaveBeenCalledTimes(1);
-    window.removeEventListener('aether:sync-cutouts', syncSpy);
+    window.removeEventListener('aether:sync-cutouts-now', syncSpy);
     unmountPop();
 
     // 8d: TabSearchPopover search input sits outside scrollable #aether-tabsearch-listbox

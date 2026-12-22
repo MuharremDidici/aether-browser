@@ -1820,6 +1820,8 @@ const tr: TranslationDictionary = {
   "vault.copyCardCvc": "CVC kopyala",
   "vault.copyCardholder": "Adı kopyala",
   "vault.cardExpires": "Son kullanma",
+  "quickLinks.pinActive": "Aktif siteyi sabitle",
+  "quickLinks.urlPlaceholder": "ornek.com veya https://...",
 };
 
 export default tr;

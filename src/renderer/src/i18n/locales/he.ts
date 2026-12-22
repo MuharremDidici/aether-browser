@@ -1820,6 +1820,8 @@ const he: TranslationDictionary = {
   "vault.copyCardCvc": "העתק CVC",
   "vault.copyCardholder": "העתק שם",
   "vault.cardExpires": "תוקף",
+  "quickLinks.pinActive": "נעץ את האתר הפעיל",
+  "quickLinks.urlPlaceholder": "example.com או https://...",
 };
 
 export default he;

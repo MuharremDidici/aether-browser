@@ -73,6 +73,16 @@ pub(super) fn effective_cutouts_for_mode(
     }
 }
 
+/// Drops transient cutout rects (popovers, menus, centered interactive switcher) while keeping
+/// persistent banners/toasts. Returns `true` if at least one dismissible cutout was cleared.
+pub(super) fn retain_persistent_cutouts(
+    cutouts: &mut Vec<webview2_hooks::OverlayCutoutRect>,
+) -> bool {
+    let prev_len = cutouts.len();
+    cutouts.retain(|r| r.persistent || r.kind.as_deref() == Some("persistent"));
+    cutouts.len() != prev_len
+}
+
 impl BrowserEngine {
     pub fn focus_chrome_ui(&self) {
         self.chrome.suppress_chrome_focus_until.set(None);
@@ -273,11 +283,7 @@ impl BrowserEngine {
         self.chrome.focus_owner.set(FocusOwner::ContentTab);
         // Only dismiss transient popovers/menus — preserve persistent banners/toasts so active
         // PermissionPromptBanner / UpdateBanner / ToastContainer cutouts are never wiped.
-        let prev_len = self.chrome.overlay_cutouts.len();
-        self.chrome
-            .overlay_cutouts
-            .retain(|r| r.persistent || r.kind.as_deref() == Some("persistent"));
-        let cleared_dismissible = self.chrome.overlay_cutouts.len() != prev_len;
+        let cleared_dismissible = retain_persistent_cutouts(&mut self.chrome.overlay_cutouts);
         if self.overlay_interactive || cleared_dismissible {
             // Always release interactive focus lock when the user focuses the web page;
             // any remaining persistent banners/toasts keep their cutout holes without trapping focus.
@@ -483,5 +489,47 @@ mod tests {
             ),
             FocusRestoreTarget::ChromeUi
         );
+    }
+
+    #[test]
+    fn retain_persistent_cutouts_clears_interactive_switcher_but_keeps_persistent_banners() {
+        use super::retain_persistent_cutouts;
+        use crate::webview2_hooks::OverlayCutoutRect;
+
+        let mut cutouts = vec![
+            OverlayCutoutRect {
+                x: 192.0,
+                y: 72.0,
+                width: 896.0,
+                height: 656.0,
+                radius: 16.0,
+                persistent: false,
+                kind: None,
+            },
+            OverlayCutoutRect {
+                x: 20.0,
+                y: 20.0,
+                width: 320.0,
+                height: 48.0,
+                radius: 12.0,
+                persistent: true,
+                kind: None,
+            },
+            OverlayCutoutRect {
+                x: 920.0,
+                y: 720.0,
+                width: 300.0,
+                height: 52.0,
+                radius: 12.0,
+                persistent: false,
+                kind: Some("persistent".into()),
+            },
+        ];
+
+        assert!(retain_persistent_cutouts(&mut cutouts));
+        assert_eq!(cutouts.len(), 2);
+        assert!(cutouts.iter().all(|c| c.width < 400.0));
+        // Second pass with only persistent cutouts reports nothing cleared.
+        assert!(!retain_persistent_cutouts(&mut cutouts));
     }
 }

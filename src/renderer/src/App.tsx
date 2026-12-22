@@ -21,6 +21,7 @@ import {
   BookmarksBar,
   FindBar,
   GlassDrawer,
+  preloadHotMenus,
   SplitViewBar,
   Titlebar,
   Toolbar,
@@ -300,6 +301,24 @@ const BrowserShell: React.FC = () => {
     chromeReadySentRef.current = true;
     api.window.chromeReady?.().catch(() => {});
   }, [api]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(() => preloadHotMenus(), { timeout: 1500 });
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(preloadHotMenus, 450);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, []);
 
   // Close previously open floating overlays when entering fullscreen for a clean canvas
   useEffect(() => {

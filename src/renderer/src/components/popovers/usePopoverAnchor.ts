@@ -40,21 +40,82 @@ export function getControlCenterAnchorSourceVersion(): number {
   return controlCenterAnchorVersion;
 }
 
+function sameRect(a: AnchorRectLike | null, b: AnchorRectLike | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.left === b.left &&
+    a.top === b.top &&
+    a.right === b.right &&
+    a.bottom === b.bottom &&
+    a.width === b.width &&
+    a.height === b.height
+  );
+}
+
+/**
+ * Synchronously locates the first visible element matching `selectors` (skipping NTP dock
+ * triggers so chrome popovers never anchor to New Tab bottom dock buttons on aria-label collisions).
+ */
+export function resolveAnchorRect(
+  selectors: readonly string[]
+): { element: HTMLElement; rect: AnchorRectLike } | null {
+  if (typeof document === 'undefined') return null;
+  for (const selector of selectors) {
+    if (!selector) continue;
+    try {
+      const matches = document.querySelectorAll<HTMLElement>(selector);
+      for (const el of Array.from(matches)) {
+        if (el.closest('[data-ntp-dock="true"]')) continue;
+        const box = el.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) {
+          return {
+            element: el,
+            rect: {
+              left: box.left,
+              top: box.top,
+              right: box.right,
+              bottom: box.bottom,
+              width: box.width,
+              height: box.height,
+            },
+          };
+        }
+      }
+    } catch {
+      // Ignore invalid selector edge cases
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves a live viewport bounding rect for the first visible element matching `selectors`.
- * Attaches a ResizeObserver to the matched element and skips NTP dock triggers so chrome
- * popovers never anchor to New Tab bottom dock buttons on aria-label collisions.
+ * Resolves synchronously on render when `isOpen` flips to `true`, and attaches a ResizeObserver
+ * plus resize/scroll listeners for live updates.
  */
 export function usePopoverAnchorRect(
   isOpen: boolean,
   selectors: readonly string[]
 ): AnchorRectLike | null {
-  const [rect, setRect] = useState<AnchorRectLike | null>(null);
   const selectorKey = selectors.join('|');
+  const [state, setState] = useState<{ key: string; rect: AnchorRectLike | null }>(() => {
+    if (!isOpen || typeof document === 'undefined') {
+      return { key: '', rect: null };
+    }
+    return { key: selectorKey, rect: resolveAnchorRect(selectors)?.rect ?? null };
+  });
+
+  const syncRect =
+    isOpen && typeof document !== 'undefined'
+      ? state.key === selectorKey
+        ? state.rect
+        : (resolveAnchorRect(selectors)?.rect ?? null)
+      : null;
 
   useLayoutEffect(() => {
     if (!isOpen || typeof document === 'undefined') {
-      setRect(null);
+      setState((prev) => (prev.key === '' && prev.rect === null ? prev : { key: '', rect: null }));
       return;
     }
 
@@ -70,54 +131,30 @@ export function usePopoverAnchorRect(
     };
 
     const resolve = () => {
-      for (const selector of selectors) {
-        if (!selector) continue;
-        try {
-          const matches = document.querySelectorAll<HTMLElement>(selector);
-          for (const el of Array.from(matches)) {
-            if (el.closest('[data-ntp-dock="true"]')) continue;
-            const box = el.getBoundingClientRect();
-            if (box.width > 0 && box.height > 0) {
-              if (observedEl !== el) {
-                detachObserver();
-                observedEl = el;
-                if (typeof ResizeObserver !== 'undefined') {
-                  resizeObserver = new ResizeObserver(() => {
-                    resolve();
-                  });
-                  resizeObserver.observe(el);
-                }
-              }
-              setRect((prev) => {
-                if (
-                  prev &&
-                  prev.left === box.left &&
-                  prev.top === box.top &&
-                  prev.right === box.right &&
-                  prev.bottom === box.bottom &&
-                  prev.width === box.width &&
-                  prev.height === box.height
-                ) {
-                  return prev;
-                }
-                return {
-                  left: box.left,
-                  top: box.top,
-                  right: box.right,
-                  bottom: box.bottom,
-                  width: box.width,
-                  height: box.height,
-                };
-              });
-              return;
-            }
+      const hit = resolveAnchorRect(selectors);
+      if (hit) {
+        if (observedEl !== hit.element) {
+          detachObserver();
+          observedEl = hit.element;
+          if (typeof ResizeObserver !== 'undefined') {
+            resizeObserver = new ResizeObserver(() => {
+              resolve();
+            });
+            resizeObserver.observe(hit.element);
           }
-        } catch {
-          // Ignore invalid selector edge cases
         }
+        setState((prev) => {
+          if (prev.key === selectorKey && sameRect(prev.rect, hit.rect)) {
+            return prev;
+          }
+          return { key: selectorKey, rect: hit.rect };
+        });
+        return;
       }
       detachObserver();
-      setRect(null);
+      setState((prev) =>
+        prev.key === selectorKey && prev.rect === null ? prev : { key: selectorKey, rect: null }
+      );
     };
 
     resolve();
@@ -131,5 +168,5 @@ export function usePopoverAnchorRect(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, selectorKey]);
 
-  return rect;
+  return syncRect;
 }

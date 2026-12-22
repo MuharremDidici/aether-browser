@@ -2,6 +2,43 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Locally bundled SIL OFL variable UI & monospace fonts (zero external CDN, strict CSP font-src 'self') */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(./assets/fonts/inter-latin-ext-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(./assets/fonts/inter-latin-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url(./assets/fonts/jetbrains-mono-latin-ext-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0100-02AF,U+0304,U+0308,U+0329,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url(./assets/fonts/jetbrains-mono-latin-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+2074,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
 /* Crisp Light Theme (Default Light Polarity — Porcelain / Alabaster Surface Hierarchy) */
 :root {
   color-scheme: light;
@@ -30,6 +67,9 @@
   --aether-tonal-teal: #0f766e;
   --aether-tonal-teal-soft: #d9f2ee;
   --aether-tonal-on-teal-soft: #0b5d56;
+  --aether-favicon-bg: rgba(25, 28, 31, 0.025);
+  --aether-favicon-border: rgba(24, 28, 80, 0.055);
+  --aether-sidebar-bg: #ebedf3;
   --aether-shadow-bento: 0 8px 24px -6px rgba(24, 28, 80, 0.08);
   --aether-border: rgba(24, 28, 80, 0.08);
   --aether-border-strong: rgba(24, 28, 80, 0.15);
@@ -147,8 +187,8 @@
   --aether-elevated-rgb: 232 223 204;
   --aether-hover: #dfd3bc;
   --aether-hover-rgb: 223 211 188;
-  --aether-border: rgba(31, 28, 24, 0.1);
-  --aether-border-strong: rgba(31, 28, 24, 0.21);
+  --aether-border: rgba(38, 30, 18, 0.095);
+  --aether-border-strong: rgba(38, 30, 18, 0.19);
   --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.84);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.88);
@@ -196,17 +236,20 @@
   --reader-pill: #eae0cc;
   --aether-tonal-surface-lowest: #fdfaf3;
   --aether-tonal-surface-low: #f2ebe0;
-  --aether-tonal-surface: #eae1d2;
-  --aether-tonal-surface-high: #e1d6c3;
-  --aether-tonal-surface-highest: #d6c8b0;
+  --aether-tonal-surface: #e9e1d2;
+  --aether-tonal-surface-high: #e0d6c4;
+  --aether-tonal-surface-highest: #d5c7b0;
   --aether-tonal-tile: #fdfaf3;
   --aether-tonal-indigo: #2461e6;
   --aether-tonal-indigo-hover: #1d4ed8;
   --aether-tonal-indigo-fg: #fdfaf3;
   --aether-tonal-on-indigo: #fdfaf3;
   --aether-tonal-teal: #0b655e;
-  --aether-tonal-teal-soft: #d5f0ea;
-  --aether-tonal-on-teal-soft: #0f514b;
+  --aether-tonal-teal-soft: #d8efeb;
+  --aether-tonal-on-teal-soft: #0b4f49;
+  --aether-favicon-bg: rgba(38, 30, 18, 0.028);
+  --aether-favicon-border: rgba(38, 30, 18, 0.06);
+  --aether-sidebar-bg: #ece5d6;
   --aether-shadow-bento: 0 6px 20px -6px rgba(31, 28, 24, 0.08);
 }
 
@@ -235,9 +278,12 @@
   --aether-tonal-indigo-hover: #7ca5f5;
   --aether-tonal-indigo-fg: #0f172a;
   --aether-tonal-on-indigo: #0f172a;
-  --aether-tonal-teal: #5bc8ef;
-  --aether-tonal-teal-soft: #294551;
-  --aether-tonal-on-teal-soft: #84d6f3;
+  --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-teal-soft: #1d3637;
+  --aether-tonal-on-teal-soft: #81e6d9;
+  --aether-favicon-bg: rgba(255, 255, 255, 0.06);
+  --aether-favicon-border: rgba(255, 255, 255, 0.085);
+  --aether-sidebar-bg: #14171a;
   --aether-shadow-bento: 0 12px 32px -8px rgba(0, 0, 0, 0.48);
   --aether-border: rgba(255, 255, 255, 0.08);
   --aether-border-strong: rgba(255, 255, 255, 0.14);
@@ -348,9 +394,12 @@
   --aether-tonal-indigo-hover: #7ca5f5;
   --aether-tonal-indigo-fg: #0f172a;
   --aether-tonal-on-indigo: #0f172a;
-  --aether-tonal-teal: #5bc8ef;
-  --aether-tonal-teal-soft: #1b3643;
-  --aether-tonal-on-teal-soft: #84d6f3;
+  --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-teal-soft: #162f31;
+  --aether-tonal-on-teal-soft: #81e6d9;
+  --aether-favicon-bg: rgba(255, 255, 255, 0.065);
+  --aether-favicon-border: rgba(255, 255, 255, 0.095);
+  --aether-sidebar-bg: #07080d;
 }
 
 /* Nord Arctic Theme (Dark Polarity) */
@@ -408,9 +457,12 @@
   --aether-tonal-indigo-hover: #a7c2f7;
   --aether-tonal-indigo-fg: #0f172a;
   --aether-tonal-on-indigo: #0f172a;
-  --aether-tonal-teal: #5bc8ef;
-  --aether-tonal-teal-soft: #39586a;
-  --aether-tonal-on-teal-soft: #84d6f3;
+  --aether-tonal-teal: #4fd1c5;
+  --aether-tonal-teal-soft: #2b444c;
+  --aether-tonal-on-teal-soft: #81e6d9;
+  --aether-favicon-bg: rgba(236, 239, 244, 0.075);
+  --aether-favicon-border: rgba(216, 222, 233, 0.105);
+  --aether-sidebar-bg: #262c37;
 }
 
 /* Rosé Pine Theme (Dark Polarity) */
@@ -468,6 +520,9 @@
   --aether-tonal-teal: #9ccfd8;
   --aether-tonal-teal-soft: rgba(156, 207, 216, 0.22);
   --aether-tonal-on-teal-soft: #e0def4;
+  --aether-favicon-bg: rgba(224, 222, 244, 0.065);
+  --aether-favicon-border: rgba(224, 222, 244, 0.095);
+  --aether-sidebar-bg: #191726;
 }
 
 /* Deep Forest Theme (Dark Polarity) */
@@ -525,6 +580,9 @@
   --aether-tonal-teal: #5eead4;
   --aether-tonal-teal-soft: rgba(110, 231, 183, 0.22);
   --aether-tonal-on-teal-soft: #ecfdf5;
+  --aether-favicon-bg: rgba(209, 250, 229, 0.065);
+  --aether-favicon-border: rgba(209, 250, 229, 0.095);
+  --aether-sidebar-bg: #0f1a15;
 }
 
 /* High-Contrast AAA Mode (Light Polarity: >=7:1 text/muted contrast, crisp borders) */
@@ -601,6 +659,9 @@
   --aether-tonal-teal: #00574e;
   --aether-tonal-teal-soft: #d9f3f0;
   --aether-tonal-on-teal-soft: #003d37;
+  --aether-favicon-bg: #f1f5f9;
+  --aether-favicon-border: #334155;
+  --aether-sidebar-bg: #ffffff;
   --aether-shadow-bento: 0 0 0 1px var(--aether-border);
 }
 
@@ -678,6 +739,9 @@
   --aether-tonal-teal: #5eead4;
   --aether-tonal-teal-soft: #0f4c48;
   --aether-tonal-on-teal-soft: #ffffff;
+  --aether-favicon-bg: rgba(255, 255, 255, 0.14);
+  --aether-favicon-border: rgba(255, 255, 255, 0.55);
+  --aether-sidebar-bg: #050508;
   --aether-shadow-bento: 0 0 0 1px var(--aether-border);
 }
 
@@ -762,6 +826,9 @@ html.aether-private-mode {
   --aether-tonal-teal: #c4b5fd;
   --aether-tonal-teal-soft: #312548;
   --aether-tonal-on-teal-soft: #ede9fe;
+  --aether-favicon-bg: rgba(235, 228, 255, 0.065);
+  --aether-favicon-border: rgba(216, 204, 245, 0.105);
+  --aether-sidebar-bg: #17141f;
 }
 
 /* Preserve High-Contrast AAA crisp borders and flat surfaces while staying Graphite-Plum in Private Mode */
@@ -806,6 +873,9 @@ html.aether-private-mode.high-contrast {
   --aether-tonal-teal: #a5b4fc;
   --aether-tonal-teal-soft: #241b45;
   --aether-tonal-on-teal-soft: #ede9fe;
+  --aether-favicon-bg: rgba(221, 214, 254, 0.14);
+  --aether-favicon-border: rgba(221, 214, 254, 0.58);
+  --aether-sidebar-bg: #0f0b1a;
   --aether-danger-fg: #fecdd3;
   --aether-danger-bg: rgba(244, 63, 94, 0.26);
   --aether-danger-border: rgba(253, 164, 175, 0.8);
@@ -847,17 +917,26 @@ body,
   padding: 0;
   background-color: var(--aether-bg);
   color: var(--aether-text);
-  font-family: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: auto;
+  text-rendering: optimizeLegibility;
 }
 
 h1,
 .font-display {
-  font-family: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter Variable', 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+.font-mono,
+code,
+kbd,
+pre {
+  font-family: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
 }
 
 .app-drag {
@@ -1080,6 +1159,18 @@ html.aether-mica.aether-private-mode.high-contrast .unified-frame {
   background-image: none;
 }
 
+/* Split View dividers and backdrop stay 100% opaque even under Windows 11 DWM Mica */
+[data-split-gutter],
+[data-aether-split-backdrop="true"],
+html.aether-mica [data-split-gutter],
+html.aether-mica [data-aether-split-backdrop="true"],
+html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) [data-split-gutter],
+html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) [data-aether-split-backdrop="true"] {
+  background-color: var(--aether-bg);
+  background-image: none;
+  opacity: 1;
+}
+
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-mica-header {
   background-color: rgb(var(--aether-bg-rgb) / 0.62);
   background-image: none;
@@ -1095,16 +1186,19 @@ html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion
 
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-titlebar,
 html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-toolbar,
-html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-island-bar {
+html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-island-bar,
+html.aether-mica:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-sidebar-surface {
   background-color: rgb(var(--aether-bg-rgb) / 0.64);
 }
 
 html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-titlebar,
 html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-toolbar,
 html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-island-bar,
+html.aether-mica.dark:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-sidebar-surface,
 html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-titlebar,
 html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-toolbar,
-html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-island-bar {
+html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-island-bar,
+html.aether-mica.aether-private-mode:not(.high-contrast):not(.eco-reduced-motion):not(.aether-eco) .aether-sidebar-surface {
   background-color: rgb(var(--aether-bg-rgb) / 0.60);
 }
 
@@ -1420,15 +1514,291 @@ html.aether-private-mode .aether-stage-frame {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 1px 6px;
-    border-radius: 6px;
+    min-width: 1.25rem;
+    padding: 1px 5px;
+    border-radius: 5px;
     font-size: 11px;
-    font-family: 'Cascadia Code', Consolas, ui-monospace, monospace;
-    line-height: 1.5;
-    background-color: var(--aether-elevated);
-    border: 1px solid var(--aether-border);
+    font-weight: 500;
+    font-family: 'JetBrains Mono Variable', 'Cascadia Code', Consolas, ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    background-color: color-mix(in srgb, var(--aether-text) 5%, transparent);
+    border: 1px solid color-mix(in srgb, var(--aether-border) 85%, transparent);
+    box-shadow: none;
     color: var(--aether-text-muted);
   }
+
+  /* Optical favicon micro-frame: airy hairline framing on light/paper, subtle luminance backing on dark themes */
+  .aether-favicon-frame {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 7px;
+    background-color: var(--aether-favicon-bg, rgba(128, 128, 128, 0.05));
+    border: 1px solid var(--aether-favicon-border, var(--aether-border));
+    flex-shrink: 0;
+  }
+
+  /* Colorful real site favicons avoid double-box chrome on light/paper themes */
+  .aether-favicon-frame-image {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .aether-favicon-frame-bare {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .aether-favicon-frame-internal {
+    background-color: var(--aether-accent-soft);
+    border-color: var(--aether-accent-ring);
+  }
+
+  .aether-favicon-frame-error {
+    background-color: var(--aether-danger-bg);
+    border-color: var(--aether-danger-border);
+  }
+
+  .aether-favicon-frame-hibernated {
+    background-color: var(--aether-warning-bg);
+    border-color: var(--aether-warning-border);
+  }
+
+  .aether-favicon-suspended {
+    border-style: dashed;
+    border-color: var(--aether-border-strong);
+  }
+
+  /* Harmonious dual-polarity squircle monogram fallback (WCAG >= 4.5:1 across all 11 themes) */
+  .aether-favicon-badge {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border: 1px solid currentColor;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .aether-favicon-monogram {
+    line-height: 1;
+    user-select: none;
+  }
+
+  /* Vertical Sidebar Redesign Surface & Micro-Craft Primitives (zero-blur, Mica-safe) */
+  .aether-sidebar-surface {
+    background-color: var(--aether-sidebar-bg, var(--aether-tonal-surface-low));
+    border-inline-end: 1px solid var(--aether-border);
+  }
+
+  .aether-sidebar-divider {
+    height: 1px;
+    width: 100%;
+    background-color: var(--aether-border);
+  }
+
+  .aether-sidebar-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--aether-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .aether-sidebar-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: 8px;
+    border: 1px solid var(--aether-border);
+    background-color: var(--aether-tonal-tile, var(--aether-surface));
+    color: var(--aether-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+  }
+
+  .aether-sidebar-pill:hover:not(:disabled) {
+    background-color: var(--aether-tonal-surface-high);
+    border-color: var(--aether-border-strong);
+    color: var(--aether-text);
+  }
+
+  .aether-split-card {
+    border-radius: 12px;
+    border: 1px solid var(--aether-border);
+    background-color: var(--aether-tonal-surface);
+    box-shadow: var(--aether-specular), var(--aether-shadow-rest);
+  }
+
+  .aether-space-dock {
+    border-top: 1px solid var(--aether-border);
+    background-color: var(--aether-sidebar-bg, var(--aether-tonal-surface-low));
+  }
+
+  .aether-group-card {
+    border-radius: 12px;
+    border: 1px solid var(--aether-border);
+    background-color: var(--aether-tonal-surface-low);
+    transition: border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      box-shadow var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1));
+  }
+
+  .aether-group-drop-active {
+    border-color: var(--aether-group-color, var(--aether-accent));
+    box-shadow: 0 0 0 2px var(--aether-group-color, var(--aether-accent)),
+      var(--aether-shadow-rest);
+  }
+
+  .aether-quick-tile {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    border: 1px solid var(--aether-border);
+    background-color: color-mix(in srgb, var(--aether-tonal-tile) 72%, var(--aether-tonal-surface-low));
+    transition: background-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      border-color var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      box-shadow var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)),
+      transform var(--aether-dur-instant, 80ms) var(--aether-ease-snappy, cubic-bezier(0.2, 0.8, 0.2, 1));
+  }
+
+  .aether-quick-tile:hover:not(:disabled) {
+    background-color: var(--aether-tonal-tile);
+    border-color: var(--aether-border-strong);
+    box-shadow: var(--aether-shadow-rest);
+  }
+
+  .aether-quick-tile:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  /* Vertical tab row surface-matched hover fade pill so long titles soften under action buttons */
+  .aether-tab-row-in-group:not(.aether-tab-row-active):not(.aether-tab-row-selected):not(.aether-tab-row-private):hover,
+  .aether-tab-row-in-group:not(.aether-tab-row-active):not(.aether-tab-row-selected):not(.aether-tab-row-private):focus-within {
+    background-color: color-mix(in srgb, var(--aether-tonal-tile) 82%, var(--aether-tonal-surface));
+  }
+
+  .aether-tab-row-selected:hover,
+  .aether-tab-row-selected:focus-within {
+    background-color: color-mix(in srgb, var(--aether-accent) 12%, var(--aether-tonal-tile));
+  }
+
+  .aether-tab-actions-fade {
+    --aether-tab-fade-bg: transparent;
+    padding-inline-start: 1.25rem;
+    background: linear-gradient(
+      to right,
+      transparent 0%,
+      var(--aether-tab-fade-bg) 36%,
+      var(--aether-tab-fade-bg) 100%
+    );
+  }
+
+  .aether-tab-row-active .aether-tab-actions-fade {
+    --aether-tab-fade-bg: var(--aether-tonal-tile);
+  }
+
+  .aether-tab-row-private.aether-tab-row-active .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-private-accent) 16%, var(--aether-sidebar-bg));
+  }
+
+  .aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: var(--aether-tonal-surface-high);
+  }
+
+  .aether-tab-row-in-group.aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-in-group.aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-tonal-tile) 82%, var(--aether-tonal-surface));
+  }
+
+  .aether-tab-row-selected:hover .aether-tab-actions-fade,
+  .aether-tab-row-selected:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-accent) 12%, var(--aether-tonal-tile));
+  }
+
+  .aether-tab-row-private.aether-tab-row-inactive:hover .aether-tab-actions-fade,
+  .aether-tab-row-private.aether-tab-row-inactive:focus-within .aether-tab-actions-fade {
+    --aether-tab-fade-bg: color-mix(in srgb, var(--aether-private-accent) 17%, var(--aether-sidebar-bg));
+  }
+}
+
+/* Keep gentle luminance backing behind monochrome real site favicons on dark themes & HC modes */
+.dark .aether-favicon-frame-image:not(.aether-favicon-suspended),
+.theme-midnight .aether-favicon-frame-image:not(.aether-favicon-suspended),
+.theme-nord .aether-favicon-frame-image:not(.aether-favicon-suspended),
+.theme-rose-pine .aether-favicon-frame-image:not(.aether-favicon-suspended),
+.theme-forest .aether-favicon-frame-image:not(.aether-favicon-suspended),
+html.aether-private-mode .aether-favicon-frame-image:not(.aether-favicon-suspended),
+.high-contrast .aether-favicon-frame-image:not(.aether-favicon-suspended) {
+  background-color: var(--aether-favicon-bg);
+  border-color: var(--aether-favicon-border);
+}
+
+.high-contrast .aether-kbd,
+.high-contrast .aether-quick-tile {
+  background-color: var(--aether-surface);
+  border-color: var(--aether-border);
+}
+
+.high-contrast .aether-group-card {
+  background-color: var(--aether-surface);
+  border-color: var(--aether-border);
+}
+
+/* Unlayered so Tailwind v3 does not purge dynamically generated aether-favicon-tone-${toneIdx} classes */
+.aether-favicon-tone-0 { background-color: rgba(37, 99, 235, 0.12); border-color: rgba(37, 99, 235, 0.28); color: #1d4ed8; }
+.aether-favicon-tone-1 { background-color: rgba(15, 118, 110, 0.12); border-color: rgba(15, 118, 110, 0.28); color: #0f766e; }
+.aether-favicon-tone-2 { background-color: rgba(124, 58, 237, 0.12); border-color: rgba(124, 58, 237, 0.28); color: #6d28d9; }
+.aether-favicon-tone-3 { background-color: rgba(180, 83, 9, 0.12); border-color: rgba(180, 83, 9, 0.28); color: #92400e; }
+.aether-favicon-tone-4 { background-color: rgba(190, 24, 93, 0.11); border-color: rgba(190, 24, 93, 0.28); color: #be185d; }
+.aether-favicon-tone-5 { background-color: rgba(4, 120, 87, 0.12); border-color: rgba(4, 120, 87, 0.28); color: #047857; }
+.aether-favicon-tone-6 { background-color: rgba(3, 105, 161, 0.12); border-color: rgba(3, 105, 161, 0.28); color: #0369a1; }
+.aether-favicon-tone-7 { background-color: rgba(71, 85, 105, 0.12); border-color: rgba(71, 85, 105, 0.28); color: #334155; }
+
+.dark .aether-favicon-tone-0,
+html.aether-private-mode .aether-favicon-tone-0 { background-color: rgba(96, 165, 250, 0.16); border-color: rgba(96, 165, 250, 0.34); color: #93c5fd; }
+.dark .aether-favicon-tone-1,
+html.aether-private-mode .aether-favicon-tone-1 { background-color: rgba(45, 212, 191, 0.16); border-color: rgba(45, 212, 191, 0.34); color: #5eead4; }
+.dark .aether-favicon-tone-2,
+html.aether-private-mode .aether-favicon-tone-2 { background-color: rgba(167, 139, 250, 0.18); border-color: rgba(167, 139, 250, 0.36); color: #c4b5fd; }
+.dark .aether-favicon-tone-3,
+html.aether-private-mode .aether-favicon-tone-3 { background-color: rgba(251, 191, 36, 0.16); border-color: rgba(251, 191, 36, 0.34); color: #fcd34d; }
+.dark .aether-favicon-tone-4,
+html.aether-private-mode .aether-favicon-tone-4 { background-color: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.34); color: #fda4af; }
+.dark .aether-favicon-tone-5,
+html.aether-private-mode .aether-favicon-tone-5 { background-color: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.34); color: #6ee7b7; }
+.dark .aether-favicon-tone-6,
+html.aether-private-mode .aether-favicon-tone-6 { background-color: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.34); color: #7dd3fc; }
+.dark .aether-favicon-tone-7,
+html.aether-private-mode .aether-favicon-tone-7 { background-color: rgba(203, 213, 225, 0.15); border-color: rgba(203, 213, 225, 0.32); color: #e2e8f0; }
+
+.high-contrast:not(.dark) .aether-favicon-badge {
+  background-color: #f8fafc;
+  border-color: #0f172a;
+  color: #0f172a;
+}
+
+.dark.high-contrast .aether-favicon-badge,
+html.aether-private-mode.high-contrast .aether-favicon-badge {
+  background-color: #14161f;
+  border-color: rgba(255, 255, 255, 0.72);
+  color: #ffffff;
 }
 
 @keyframes aether-indeterminate {
@@ -1574,26 +1944,32 @@ html.high-contrast .aether-mica-header,
 html.high-contrast .aether-titlebar,
 html.high-contrast .aether-toolbar,
 html.high-contrast .aether-island-bar,
+html.high-contrast .aether-sidebar-surface,
 html.aether-mica.high-contrast .aether-mica-header,
 html.aether-mica.high-contrast .aether-titlebar,
 html.aether-mica.high-contrast .aether-toolbar,
 html.aether-mica.high-contrast .aether-island-bar,
+html.aether-mica.high-contrast .aether-sidebar-surface,
 html.aether-mica.dark.high-contrast .aether-mica-header,
 html.aether-mica.dark.high-contrast .aether-titlebar,
 html.aether-mica.dark.high-contrast .aether-toolbar,
 html.aether-mica.dark.high-contrast .aether-island-bar,
+html.aether-mica.dark.high-contrast .aether-sidebar-surface,
 html.aether-mica.aether-private-mode.high-contrast .aether-mica-header,
 html.aether-mica.aether-private-mode.high-contrast .aether-titlebar,
 html.aether-mica.aether-private-mode.high-contrast .aether-toolbar,
 html.aether-mica.aether-private-mode.high-contrast .aether-island-bar,
+html.aether-mica.aether-private-mode.high-contrast .aether-sidebar-surface,
 html.aether-mica.eco-reduced-motion .aether-mica-header,
 html.aether-mica.eco-reduced-motion .aether-titlebar,
 html.aether-mica.eco-reduced-motion .aether-toolbar,
 html.aether-mica.eco-reduced-motion .aether-island-bar,
+html.aether-mica.eco-reduced-motion .aether-sidebar-surface,
 html.aether-mica.aether-eco .aether-mica-header,
 html.aether-mica.aether-eco .aether-titlebar,
 html.aether-mica.aether-eco .aether-toolbar,
-html.aether-mica.aether-eco .aether-island-bar {
+html.aether-mica.aether-eco .aether-island-bar,
+html.aether-mica.aether-eco .aether-sidebar-surface {
   background-color: var(--aether-bg);
   background-image: none;
   box-shadow: none;
@@ -1630,7 +2006,7 @@ html.aether-mica.aether-eco .aether-glass-capsule {
 }
 
 .aether-pop-in {
-  animation: aether-pop-in var(--aether-dur-micro, 120ms) var(--aether-ease-out, cubic-bezier(0, 0, 0, 1)) both;
+  animation: aether-pop-in 70ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1770,7 +2146,8 @@ html[dir="rtl"] .aether-menu-item {
 }
 
 html[dir="rtl"] .aether-rail-card,
-html[dir="rtl"] .aether-sidebar-rail {
+html[dir="rtl"] .aether-sidebar-rail,
+html[dir="rtl"] .aether-sidebar-surface {
   border-inline-end: 1px solid var(--aether-border);
   border-inline-start: 0;
 }
@@ -1778,4 +2155,13 @@ html[dir="rtl"] .aether-sidebar-rail {
 html[dir="rtl"] .aether-compact-hotspot {
   inset-inline-start: 0;
   inset-inline-end: auto;
+}
+
+html[dir="rtl"] .aether-tab-actions-fade {
+  background: linear-gradient(
+    to left,
+    transparent 0%,
+    var(--aether-tab-fade-bg) 36%,
+    var(--aether-tab-fade-bg) 100%
+  );
 }

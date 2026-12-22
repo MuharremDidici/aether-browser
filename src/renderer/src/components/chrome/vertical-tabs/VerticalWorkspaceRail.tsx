@@ -1,5 +1,5 @@
-import React from 'react';
-import { Lock, Search, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Lock } from 'lucide-react';
 import type { Workspace } from '@shared/types';
 import { useApi } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
@@ -10,100 +10,127 @@ import { renderWorkspaceIcon } from '../ToolbarPrimitives';
 interface VerticalWorkspaceRailProps {
   workspaces: Workspace[];
   activeWorkspaceId: string;
+  tabCountByWorkspace?: ReadonlyMap<string, number>;
+  verticalTabsCollapsed?: boolean;
   isNarrowWidth: boolean;
-  filter: string;
-  filterOpen: boolean;
-  filterInputRef: React.RefObject<HTMLInputElement | null>;
   onCycleWorkspaceByWheel: (e: React.WheelEvent<HTMLElement>) => void;
-  onFilterChange: (value: string) => void;
-  onCloseFilter: () => void;
 }
 
 export const VerticalWorkspaceRail: React.FC<VerticalWorkspaceRailProps> = React.memo(
   ({
     workspaces,
     activeWorkspaceId,
+    tabCountByWorkspace,
+    verticalTabsCollapsed = false,
     isNarrowWidth,
-    filter,
-    filterOpen,
-    filterInputRef,
     onCycleWorkspaceByWheel,
-    onFilterChange,
-    onCloseFilter,
   }) => {
     const api = useApi();
     const { t } = useI18n();
+    const [hoveredWsId, setHoveredWsId] = useState<string | null>(null);
+    const activeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+    useEffect(() => {
+      const el = activeBtnRef.current;
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+      }
+    }, [activeWorkspaceId, workspaces.length, verticalTabsCollapsed]);
+
+    if (workspaces.length === 0) return null;
 
     return (
-      <>
-        {!isNarrowWidth && workspaces.length > 1 && (
-          <div
-            role="group"
-            aria-label={t('workspace.title')}
-            data-space-rail="true"
-            onWheel={onCycleWorkspaceByWheel}
-            className="flex items-center gap-1 p-1 rounded-lg bg-[var(--aether-tonal-surface)] overflow-x-auto no-scrollbar"
-          >
-            {workspaces.map((ws) => {
-              const isSelectedWs = ws.id === activeWorkspaceId;
-              const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
-              const wsLabel = getLocalizedWorkspaceName(ws, t);
-              return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  aria-label={wsLabel}
-                  aria-pressed={isSelectedWs}
-                  onClick={() => {
-                    if (!isSelectedWs) void api.workspaces.switch(ws.id);
-                  }}
-                  title={wsLabel}
-                  className={`relative flex items-center justify-center gap-1 min-w-[28px] h-6 px-1.5 rounded-md text-[11px] font-semibold shrink-0 transition-[background-color,color] ${
-                    isSelectedWs
-                      ? 'bg-[var(--aether-tonal-surface-lowest)] text-chrome shadow-sm'
-                      : 'text-chrome-muted hover:text-chrome'
-                  }`}
-                >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: wsColor }}
-                  />
-                  {renderWorkspaceIcon(ws.icon, 'w-3 h-3 shrink-0')}
-                  {ws.lockedByBiometric && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {(filterOpen || filter.trim().length > 0) && (
-          <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input/80 border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
-            <Search className="w-3 h-3 text-chrome-muted shrink-0" />
-            <input
-              ref={filterInputRef}
-              value={filter}
-              onChange={(e) => onFilterChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  onCloseFilter();
-                }
-              }}
-              placeholder={t('tabs.filterTabs')}
-              aria-label={t('tabs.filterTabs')}
-              className="w-full bg-transparent text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted"
-            />
+      <div
+        role="group"
+        aria-label={t('workspace.title')}
+        data-space-rail="true"
+        onWheel={onCycleWorkspaceByWheel}
+        className={
+          verticalTabsCollapsed
+            ? 'w-full flex flex-col items-center gap-1 max-h-[168px] overflow-y-auto no-scrollbar'
+            : 'flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar'
+        }
+      >
+        {workspaces.map((ws) => {
+          const isSelectedWs = ws.id === activeWorkspaceId;
+          const isHoveredWs = !isSelectedWs && hoveredWsId === ws.id;
+          const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+          const wsLabel = getLocalizedWorkspaceName(ws, t);
+          const tabCount = !ws.lockedByBiometric ? tabCountByWorkspace?.get(ws.id) : undefined;
+          const wsTooltip = tabCount !== undefined ? `${wsLabel} · ${tabCount}` : wsLabel;
+
+          return (
             <button
+              key={ws.id}
+              ref={isSelectedWs ? activeBtnRef : undefined}
               type="button"
-              aria-label={t('common.clear')}
-              title={t('common.clear')}
-              onClick={onCloseFilter}
-              className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              aria-label={wsLabel}
+              aria-pressed={isSelectedWs}
+              onClick={() => {
+                if (!isSelectedWs) void api.workspaces.switch(ws.id);
+              }}
+              onMouseEnter={() => setHoveredWsId(ws.id)}
+              onMouseLeave={() => setHoveredWsId((prev) => (prev === ws.id ? null : prev))}
+              onFocus={() => setHoveredWsId(ws.id)}
+              onBlur={() => setHoveredWsId((prev) => (prev === ws.id ? null : prev))}
+              title={wsTooltip}
+              style={
+                isSelectedWs
+                  ? {
+                      backgroundColor: `color-mix(in srgb, ${wsColor} 11%, var(--aether-tonal-tile))`,
+                      borderColor: `color-mix(in srgb, ${wsColor} 28%, var(--aether-border))`,
+                    }
+                  : isHoveredWs
+                    ? {
+                        backgroundColor: `color-mix(in srgb, ${wsColor} 12%, transparent)`,
+                        color: wsColor,
+                      }
+                    : undefined
+              }
+              className={`relative rounded-lg border transition-[background-color,border-color,color,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                verticalTabsCollapsed
+                  ? `w-8 h-7 shrink-0 flex items-center justify-center active:scale-[0.94] ${
+                      isSelectedWs
+                        ? 'bg-tonal-tile shadow-[var(--aether-shadow-rest)]'
+                        : 'border-transparent text-chrome-muted'
+                    }`
+                  : isSelectedWs
+                    ? `flex-1 ${
+                        isNarrowWidth ? 'min-w-[58px] px-1.5 gap-1' : 'min-w-[72px] px-2 gap-1.5'
+                      } h-7 flex items-center justify-start bg-tonal-tile shadow-[var(--aether-shadow-rest)] active:scale-[0.97]`
+                    : 'w-7 h-7 shrink-0 flex items-center justify-center border-transparent text-chrome-muted active:scale-[0.94]'
+              }`}
             >
-              <X className="w-3 h-3" />
+              <span
+                aria-hidden="true"
+                className="inline-flex items-center justify-center shrink-0"
+                style={isSelectedWs ? { color: wsColor } : undefined}
+              >
+                {renderWorkspaceIcon(ws.icon, 'w-3.5 h-3.5 shrink-0')}
+              </span>
+              {!verticalTabsCollapsed && isSelectedWs && (
+                <span className="truncate min-w-0 text-[12px] font-semibold leading-none tracking-[-0.01em] text-chrome">
+                  {wsLabel}
+                </span>
+              )}
+              {ws.lockedByBiometric &&
+                (!verticalTabsCollapsed && isSelectedWs ? (
+                  <Lock
+                    aria-hidden="true"
+                    className="w-3 h-3 shrink-0 text-chrome-muted ms-auto"
+                    strokeWidth={1.75}
+                  />
+                ) : (
+                  <Lock
+                    aria-hidden="true"
+                    className="w-2.5 h-2.5 shrink-0 text-chrome-muted absolute top-0 end-0"
+                    strokeWidth={2}
+                  />
+                ))}
             </button>
-          </div>
-        )}
-      </>
+          );
+        })}
+      </div>
     );
   }
 );

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type React from 'react';
-import type { Tab, TabFolder, TabGroup, Workspace } from '@shared/types';
+import type { SplitViewState, Tab, TabFolder, TabGroup, Workspace } from '@shared/types';
 import {
   buildTabFolderTree,
   getEssentialsTabs,
@@ -12,6 +12,11 @@ import { useApi } from '../../../store/useBrowserStore';
 import { getGroupColorHex, normalizeHexColor } from '../../../utils/theme';
 import { pruneTabSelection } from '../../TabItem';
 import { buildVerticalUnpinnedEntries, computeVisibleUnpinnedIds } from './types';
+
+export interface PairedSplitTabs {
+  leftTab: Tab;
+  rightTab: Tab;
+}
 
 interface UseVerticalTabListStateOptions {
   tabs: Tab[];
@@ -25,6 +30,7 @@ interface UseVerticalTabListStateOptions {
   activeWorkspace: Workspace | null;
   activeWorkspaceId: string;
   activeTabId: string | null;
+  splitView?: SplitViewState;
   autoTabIslands: boolean;
   filter: string;
   verticalTabsCollapsed: boolean;
@@ -44,6 +50,7 @@ export function useVerticalTabListState({
   activeWorkspace,
   activeWorkspaceId,
   activeTabId,
+  splitView,
   autoTabIslands,
   filter,
   verticalTabsCollapsed,
@@ -134,16 +141,57 @@ export function useVerticalTabListState({
     () => buildTabFolderTree(tabFolders ?? [], activeWorkspaceId),
     [tabFolders, activeWorkspaceId]
   );
+  const pairedSplitTabs = useMemo<PairedSplitTabs | null>(() => {
+    if (!splitView?.enabled || verticalTabsCollapsed) return null;
+    const leftTab = tabs.find((x) => x.id === splitView.leftTabId);
+    const rightTab = tabs.find((x) => x.id === splitView.rightTabId);
+    if (
+      !leftTab ||
+      !rightTab ||
+      leftTab.workspaceId !== activeWorkspaceId ||
+      rightTab.workspaceId !== activeWorkspaceId
+    ) {
+      return null;
+    }
+    const q = filter.trim().toLowerCase();
+    if (q) {
+      const matches =
+        leftTab.title.toLowerCase().includes(q) ||
+        leftTab.url.toLowerCase().includes(q) ||
+        rightTab.title.toLowerCase().includes(q) ||
+        rightTab.url.toLowerCase().includes(q);
+      if (!matches) return null;
+    }
+    return { leftTab, rightTab };
+  }, [splitView, verticalTabsCollapsed, tabs, activeWorkspaceId, filter]);
+
+  const isPinnedOrInFolder = useCallback(
+    (tab: Tab) =>
+      tab.pinTier === 'essential' ||
+      Boolean(tab.isPinned) ||
+      tab.pinTier === 'workspace' ||
+      Boolean(tab.folderId && folderIdSet.has(tab.folderId)),
+    [folderIdSet]
+  );
+
+  const pairedSplitUnpinnedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!pairedSplitTabs) return ids;
+    if (!isPinnedOrInFolder(pairedSplitTabs.leftTab)) {
+      ids.add(pairedSplitTabs.leftTab.id);
+    }
+    if (!isPinnedOrInFolder(pairedSplitTabs.rightTab)) {
+      ids.add(pairedSplitTabs.rightTab.id);
+    }
+    return ids;
+  }, [pairedSplitTabs, isPinnedOrInFolder]);
+
   const unpinnedTabs = useMemo(
     () =>
       filteredTabs.filter(
-        (tab) =>
-          tab.pinTier !== 'essential' &&
-          !tab.isPinned &&
-          tab.pinTier !== 'workspace' &&
-          (!tab.folderId || !folderIdSet.has(tab.folderId))
+        (tab) => !isPinnedOrInFolder(tab) && !pairedSplitUnpinnedIds.has(tab.id)
       ),
-    [filteredTabs, folderIdSet]
+    [filteredTabs, isPinnedOrInFolder, pairedSplitUnpinnedIds]
   );
   const pinnedIds = useMemo(
     () => [...essentialsTabs.map((tab) => tab.id), ...pinnedTabs.map((tab) => tab.id)],
@@ -180,9 +228,23 @@ export function useVerticalTabListState({
     [verticalUnpinnedEntries, activeTabId, collapsedDomains, verticalTabsCollapsed]
   );
 
+  const pairedSplitNavIds = useMemo(() => {
+    if (!pairedSplitTabs) return [];
+    const ids: string[] = [];
+    if (pairedSplitUnpinnedIds.has(pairedSplitTabs.leftTab.id)) {
+      ids.push(pairedSplitTabs.leftTab.id);
+    }
+    if (pairedSplitUnpinnedIds.has(pairedSplitTabs.rightTab.id)) {
+      ids.push(pairedSplitTabs.rightTab.id);
+    }
+    return ids;
+  }, [pairedSplitTabs, pairedSplitUnpinnedIds]);
+
+  const todayTabCount = pairedSplitNavIds.length + unpinnedTabs.length;
+
   const allVisibleTabIds = useMemo(
-    () => [...pinnedIds, ...visibleUnpinnedIds],
-    [pinnedIds, visibleUnpinnedIds]
+    () => [...pinnedIds, ...pairedSplitNavIds, ...visibleUnpinnedIds],
+    [pinnedIds, pairedSplitNavIds, visibleUnpinnedIds]
   );
   const focusableTabId = useMemo(
     () =>
@@ -240,8 +302,10 @@ export function useVerticalTabListState({
     workspaceFoldersCount: workspaceFolders.length,
     folderTree,
     workspaceColorById,
+    pairedSplitTabs,
     verticalUnpinnedEntries,
     visibleUnpinnedIds,
+    todayTabCount,
     allVisibleTabIds,
     focusableTabId,
     isUnifiedStrip,

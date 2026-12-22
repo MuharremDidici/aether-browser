@@ -59,9 +59,9 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={t('toolbar.back')}
               title={t('toolbar.back')}
-              className="btn-ghost w-7 h-7 disabled:opacity-35"
+              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform]"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -71,9 +71,9 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={t('toolbar.forward')}
               title={t('toolbar.forward')}
-              className="btn-ghost w-7 h-7 disabled:opacity-35"
+              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome disabled:opacity-30 active:scale-[0.94] transition-[background-color,color,transform]"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -84,20 +84,20 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               }}
               aria-label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
               title={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
-              className="btn-ghost w-7 h-7"
+              className="btn-ghost w-7 h-7 rounded-lg text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform]"
             >
               {activeTab?.isLoading ? (
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
               ) : (
-                <RotateCw className="w-3.5 h-3.5" />
+                <RotateCw className="w-3.5 h-3.5" strokeWidth={1.75} />
               )}
             </button>
           </div>
         )}
 
         <div
-          className={`flex items-center gap-0.5 ${
-            verticalTabsCollapsed ? 'w-full flex-col justify-center gap-1' : 'shrink-0'
+          className={`flex items-center ${
+            verticalTabsCollapsed ? 'w-full flex-col justify-center gap-1' : 'gap-0.5 shrink-0'
           }`}
         >
           {!verticalTabsCollapsed && (
@@ -108,11 +108,13 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-expanded={filterOpen || filter.trim().length > 0}
               title={`${t('tabs.filterTabs')} (Ctrl+Shift+A)`}
               onClick={onToggleFilter}
-              className={`btn-ghost w-7 h-7 shrink-0 ${
-                filterOpen || filter.trim() ? 'bg-accent-soft text-accent' : ''
+              className={`btn-ghost w-7 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+                filterOpen || filter.trim()
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-secondary hover:text-chrome'
               }`}
             >
-              <Search className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           )}
           <button
@@ -123,12 +125,14 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
             }
             aria-expanded={!verticalTabsCollapsed}
             onClick={onToggleCollapse}
-            className="btn-ghost w-7 h-7 shrink-0"
+            className={`btn-ghost rounded-lg shrink-0 text-chrome-secondary hover:text-chrome active:scale-[0.94] transition-[background-color,color,transform] ${
+              verticalTabsCollapsed ? 'w-8 h-7' : 'w-7 h-7'
+            }`}
           >
             {verticalTabsCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
+              <PanelLeftOpen className="w-4 h-4" strokeWidth={1.75} />
             ) : (
-              <PanelLeftClose className="w-4 h-4" />
+              <PanelLeftClose className="w-4 h-4" strokeWidth={1.75} />
             )}
           </button>
           {!verticalTabsCollapsed && (
@@ -138,11 +142,13 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-pressed={sidebarAutoHide}
               title={t('compact.autoHideSidebarDesc')}
               onClick={() => void api.settings.update({ sidebarAutoHide: !sidebarAutoHide })}
-              className={`btn-ghost w-7 h-7 shrink-0 ${
-                sidebarAutoHide ? 'bg-accent-soft text-accent' : ''
+              className={`btn-ghost w-7 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+                sidebarAutoHide
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-secondary hover:text-chrome'
               }`}
             >
-              <PanelLeftDashed className="w-3.5 h-3.5" />
+              <PanelLeftDashed className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           )}
           {verticalTabsCollapsed && (
@@ -153,11 +159,13 @@ export const VerticalNavButtons: React.FC<VerticalNavButtonsProps> = React.memo(
               aria-expanded={activePopover === 'tab-search'}
               title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
               onClick={onToggleTabSearch}
-              className={`btn-ghost w-7 h-7 shrink-0 ${
-                activePopover === 'tab-search' ? 'bg-accent-soft text-accent' : ''
+              className={`btn-ghost w-8 h-7 rounded-lg shrink-0 active:scale-[0.94] transition-[background-color,color,transform] ${
+                activePopover === 'tab-search'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-secondary hover:text-chrome'
               }`}
             >
-              <Search className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           )}
           {verticalTabsCollapsed && isPrivateMode && (

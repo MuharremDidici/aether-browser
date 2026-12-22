@@ -675,9 +675,18 @@ describe('Shell & Store v3.1.0 Overhaul Behavioral Suite', () => {
         expect(harness.spies.getSnapshot).toHaveBeenCalledTimes(1);
       });
 
-      // Non-blocking popover must NOT call setOverlayVisible(true)
+      // Non-blocking popover & live VisualTabSwitcher must NOT call setOverlayVisible(true)
       await act(async () => {
         fireEvent.click(screen.getByText('open-popover'));
+      });
+      expect(harness.spies.setOverlayVisible).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('open-switcher'));
+      });
+      expect(harness.spies.setOverlayVisible).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByText('close-switcher'));
       });
       expect(harness.spies.setOverlayVisible).not.toHaveBeenCalled();
 
@@ -685,7 +694,6 @@ describe('Shell & Store v3.1.0 Overhaul Behavioral Suite', () => {
       for (const [openBtn, closeBtn] of [
         ['open-palette', 'close-palette'],
         ['open-clear', 'close-clear'],
-        ['open-switcher', 'close-switcher'],
         ['open-qr', 'close-qr'],
       ] as const) {
         harness.spies.setOverlayVisible.mockClear();

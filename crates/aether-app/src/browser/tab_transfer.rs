@@ -402,6 +402,7 @@ impl BrowserEngine {
     ) {
         if let Some(wv) = webview {
             self.tab_state.tab_visual_state.remove(tab_id);
+            let _ = wv.set_visible(false);
             let _ = webview2_hooks::reparent_tab_webview(&wv, window);
             crate::window_subclass::subclass_tab_webview_child(&wv, window);
             webview2_hooks::register_tab_window_id(tab_id, window.id());

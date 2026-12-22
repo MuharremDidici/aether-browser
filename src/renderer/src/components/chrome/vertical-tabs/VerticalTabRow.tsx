@@ -10,6 +10,7 @@ interface VerticalTabRowProps {
   groupColorHex?: string;
   islandColorHex?: string;
   unifiedMode?: boolean;
+  inGroupContainer?: boolean;
   dragStyle?: React.CSSProperties;
   dropIndicator: 'before' | 'after' | null;
 }
@@ -22,6 +23,7 @@ export const VerticalTabRow: React.FC<VerticalTabRowProps> = React.memo(
     groupColorHex,
     islandColorHex,
     unifiedMode,
+    inGroupContainer,
     dragStyle,
     dropIndicator,
   }) => {
@@ -44,10 +46,12 @@ export const VerticalTabRow: React.FC<VerticalTabRowProps> = React.memo(
         islandColorHex={islandColorHex}
         workspaceColorHex={shared.workspaceColorById.get(tab.workspaceId)}
         unifiedMode={unifiedMode}
+        inGroupContainer={inGroupContainer}
         onActivate={shared.onActivate}
         onMultiSelect={shared.onMultiSelect}
         onClose={shared.onClose}
         onToggleMute={shared.onToggleMute}
+        onSplitWithTab={shared.onSplitWithTab}
         onContextMenu={shared.onContextMenu}
         onPointerDownTab={shared.onPointerDownTab}
         isDragging={dragState?.tabId === tab.id}

@@ -1820,6 +1820,8 @@ const ar: TranslationDictionary = {
   "vault.copyCardCvc": "نسخ CVC",
   "vault.copyCardholder": "نسخ الاسم",
   "vault.cardExpires": "تنتهي في",
+  "quickLinks.pinActive": "تثبيت الموقع النشط",
+  "quickLinks.urlPlaceholder": "example.com أو https://...",
 };
 
 export default ar;

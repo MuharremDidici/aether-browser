@@ -1,15 +1,28 @@
-import React, { useCallback, useState } from 'react';
-import { Archive, RotateCcw } from 'lucide-react';
-import type { ClosedTabEntry } from '@shared/types';
+import React, { useCallback, useRef, useState } from 'react';
+import { Archive, FolderPlus, RotateCcw } from 'lucide-react';
+import type { ClosedTabEntry, Tab, TabGroupColor } from '@shared/types';
 import { useApi, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
+import { getDisplayTabTitle, isSafeNavigationUrl } from '../../../utils/format';
+import { getGroupColorHex } from '../../../utils/theme';
+import { GROUP_COLOR_I18N_KEYS } from '../../../utils/workspace';
 import { SiteFavicon } from '../SiteFavicon';
+
+const QUICK_GROUP_COLORS: TabGroupColor[] = [
+  'indigo',
+  'emerald',
+  'amber',
+  'rose',
+  'cyan',
+  'violet',
+];
 
 interface VerticalTodayArchiveProps {
   essentialsAndTodayEnabled: boolean;
   todayAutoArchiveHours: number;
   activeWorkspaceId: string;
-  baseTabCount: number;
+  todayTabCount: number;
+  activeTab?: Tab | null;
 }
 
 export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.memo(
@@ -17,18 +30,25 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
     essentialsAndTodayEnabled,
     todayAutoArchiveHours,
     activeWorkspaceId,
-    baseTabCount,
+    todayTabCount,
+    activeTab = null,
   }) => {
     const api = useApi();
     const { showToast } = useToast();
     const { t } = useI18n();
+    const groupInputRef = useRef<HTMLInputElement>(null);
+
     const [archivedDrawerOpen, setArchivedDrawerOpen] = useState(false);
     const [archivedEntries, setArchivedEntries] = useState<ClosedTabEntry[]>([]);
+    const [newGroupOpen, setNewGroupOpen] = useState(false);
+    const [groupNameDraft, setGroupNameDraft] = useState('');
+    const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
 
     const handleToggleArchivedDrawer = useCallback(async () => {
       const nextOpen = !archivedDrawerOpen;
       setArchivedDrawerOpen(nextOpen);
       if (nextOpen) {
+        setNewGroupOpen(false);
         try {
           const closed = await api.tabs.getClosed();
           setArchivedEntries(
@@ -39,6 +59,41 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
         }
       }
     }, [archivedDrawerOpen, api, activeWorkspaceId]);
+
+    const handleToggleNewGroup = useCallback(() => {
+      setNewGroupOpen((prev) => {
+        const next = !prev;
+        if (next) {
+          setArchivedDrawerOpen(false);
+          window.requestAnimationFrame(() => groupInputRef.current?.focus());
+        }
+        return next;
+      });
+    }, []);
+
+    const handleCreateGroup = useCallback(
+      async (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = groupNameDraft.trim();
+        if (!trimmed) return;
+        try {
+          const created = await api.groups.create(trimmed, groupColor, activeWorkspaceId);
+          if (
+            created?.id &&
+            activeTab &&
+            !activeTab.isPinned &&
+            activeTab.workspaceId === activeWorkspaceId
+          ) {
+            await api.tabs.setGroup(activeTab.id, created.id);
+          }
+          setGroupNameDraft('');
+          setNewGroupOpen(false);
+        } catch {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      },
+      [activeTab, activeWorkspaceId, api, groupColor, groupNameDraft, showToast, t]
+    );
 
     const handleArchiveToday = useCallback(async () => {
       try {
@@ -55,77 +110,165 @@ export const VerticalTodayArchive: React.FC<VerticalTodayArchiveProps> = React.m
 
     return (
       <>
-        <div className="flex items-center justify-between px-1.5 pb-1">
-          <span className="text-[11px] font-semibold tracking-wider text-chrome-muted uppercase">
+        <div className="flex items-center justify-between gap-1 px-1 pt-0.5 pb-0.5">
+          <span className="aether-sidebar-eyebrow truncate">
             {essentialsAndTodayEnabled ? t('spaces.today') : t('shell.openTabsHeading')}
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              data-new-group-trigger="true"
+              aria-expanded={newGroupOpen}
+              aria-label={t('tabs.newGroup')}
+              title={t('tabs.newGroup')}
+              onClick={handleToggleNewGroup}
+              className={`btn-ghost w-5 h-5 rounded-md transition-[background-color,color,transform] active:scale-[0.92] ${
+                newGroupOpen
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              <FolderPlus className="w-3 h-3" strokeWidth={1.75} />
+            </button>
             {essentialsAndTodayEnabled && (
-              <>
-                <button
-                  type="button"
-                  aria-label={t('spaces.archiveToday')}
-                  title={t('spaces.archiveToday')}
-                  onClick={() => void handleArchiveToday()}
-                  className="btn-ghost px-1.5 h-5 rounded text-[11px] text-chrome-muted hover:text-chrome gap-1"
-                >
-                  <Archive className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  aria-expanded={archivedDrawerOpen}
-                  aria-label={`${t('spaces.today')} · ${t('tabs.reopenClosed')}`}
-                  title={t('tabs.reopenClosed')}
-                  onClick={() => void handleToggleArchivedDrawer()}
-                  className={`btn-ghost px-1.5 h-5 rounded text-[11px] ${
-                    archivedDrawerOpen
-                      ? 'bg-accent-soft text-accent'
-                      : 'text-chrome-muted hover:text-chrome'
-                  }`}
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              </>
+              <button
+                type="button"
+                aria-label={t('spaces.archiveToday')}
+                title={t('spaces.archiveToday')}
+                onClick={() => void handleArchiveToday()}
+                className="btn-ghost w-5 h-5 rounded-md text-chrome-muted hover:text-chrome transition-[background-color,color,transform] active:scale-[0.92]"
+              >
+                <Archive className="w-3 h-3" strokeWidth={1.75} />
+              </button>
             )}
-            <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
-              {baseTabCount}
+            <button
+              type="button"
+              aria-expanded={archivedDrawerOpen}
+              aria-label={`${essentialsAndTodayEnabled ? t('spaces.today') : t('tabs.recentlyClosed')} · ${t('tabs.reopenClosed')}`}
+              title={t('tabs.reopenClosed')}
+              onClick={() => void handleToggleArchivedDrawer()}
+              className={`btn-ghost w-5 h-5 rounded-md transition-[background-color,color,transform] active:scale-[0.92] ${
+                archivedDrawerOpen
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+            </button>
+            <span className="font-mono text-[11px] font-medium tabular-nums text-chrome-muted px-1">
+              {todayTabCount}
             </span>
           </div>
         </div>
 
+        {newGroupOpen && (
+          <form
+            data-new-group-form="true"
+            onSubmit={(e) => void handleCreateGroup(e)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setNewGroupOpen(false);
+              }
+            }}
+            className="mx-0.5 mb-1.5 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-2"
+          >
+            <input
+              ref={groupInputRef}
+              type="text"
+              value={groupNameDraft}
+              onChange={(e) => setGroupNameDraft(e.target.value)}
+              placeholder={t('tabs.groupNamePlaceholder')}
+              aria-label={t('tabs.groupNamePlaceholder')}
+              className="w-full h-7 px-2 rounded-lg bg-chrome-input border border-chrome text-[11.5px] text-chrome outline-none placeholder:text-chrome-muted focus:border-accent"
+            />
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                {QUICK_GROUP_COLORS.map((color) => {
+                  const label = t(GROUP_COLOR_I18N_KEYS[color]);
+                  const isSelected = groupColor === color;
+                  return (
+                    <button
+                      key={color}
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={isSelected}
+                      title={label}
+                      onClick={() => setGroupColor(color)}
+                      className={`w-3.5 h-3.5 rounded-full transition-transform ${
+                        isSelected
+                          ? 'ring-2 ring-offset-1 ring-offset-[var(--aether-tonal-surface)] ring-[var(--aether-text)] scale-110'
+                          : 'hover:scale-110'
+                      }`}
+                      style={{ backgroundColor: getGroupColorHex(color) }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setNewGroupOpen(false)}
+                  className="btn-ghost px-1.5 h-6 rounded-md text-[11px] font-medium text-chrome-muted hover:text-chrome"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!groupNameDraft.trim()}
+                  className="px-2 h-6 rounded-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11px] font-semibold hover:opacity-95 disabled:opacity-45 transition-opacity"
+                >
+                  {t('common.save')}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
         {archivedDrawerOpen && (
           <div
             data-today-archived-drawer="true"
-            className="mx-1 mb-2 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1"
+            className="mx-0.5 mb-1.5 p-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome space-y-1.5"
           >
-            <div className="flex items-center justify-between text-[11px] font-semibold text-chrome-muted uppercase">
-              <span>{t('tabs.reopenClosed')}</span>
-              <span className="font-mono tabular-nums">{archivedEntries.length}</span>
+            <div className="flex items-center justify-between">
+              <span className="aether-sidebar-eyebrow">{t('tabs.recentlyClosed')}</span>
+              <span className="font-mono text-[11px] tabular-nums text-chrome-muted">
+                {archivedEntries.length}
+              </span>
             </div>
             {archivedEntries.length === 0 ? (
-              <p className="text-[11px] text-chrome-muted py-1">{t('tabs.noFilterMatches')}</p>
+              <p className="text-[11px] text-chrome-muted py-1">{t('tabs.noClosedTabs')}</p>
             ) : (
-              <div className="space-y-1 max-h-32 overflow-y-auto">
-                {archivedEntries.slice(0, 8).map((entry, idx) => (
-                  <button
-                    key={`${entry.url}-${entry.closedAt}-${idx}`}
-                    type="button"
-                    onClick={() =>
-                      void api.tabs.create({
-                        url: entry.url,
-                        workspaceId: entry.workspaceId,
-                        activate: true,
-                      })
-                    }
-                    className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-md text-[11px] text-left text-chrome-secondary hover:text-chrome hover:bg-chrome-hover"
-                  >
-                    <SiteFavicon
-                      src={entry.favicon}
-                      className="w-3 h-3 rounded-sm object-contain shrink-0"
-                    />
-                    <span className="truncate flex-1">{entry.title || entry.url}</span>
-                  </button>
-                ))}
+              <div className="space-y-0.5 max-h-32 overflow-y-auto">
+                {archivedEntries.slice(0, 8).map((entry, idx) => {
+                  const displayTitle = getDisplayTabTitle(entry, t);
+                  return (
+                    <button
+                      key={`${entry.url}-${entry.closedAt}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        if (!isSafeNavigationUrl(entry.url)) return;
+                        void api.tabs
+                          .create({
+                            url: entry.url,
+                            workspaceId: entry.workspaceId,
+                            activate: true,
+                          })
+                          .catch(() => showToast(t('common.actionFailed'), 'error'));
+                      }}
+                      className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg text-[11.5px] text-start text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+                    >
+                      <SiteFavicon
+                        src={entry.favicon}
+                        url={entry.url}
+                        title={displayTitle}
+                        size="xs"
+                        framed
+                      />
+                      <span className="truncate flex-1">{displayTitle}</span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

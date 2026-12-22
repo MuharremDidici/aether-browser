@@ -50,9 +50,9 @@ export default {
         },
       },
       fontFamily: {
-        display: ['"Segoe UI Variable Display"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
-        sans: ['"Segoe UI Variable Text"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['"Cascadia Code"', 'Consolas', 'ui-monospace', 'monospace'],
+        display: ['"Inter Variable"', '"Segoe UI Variable Display"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Inter Variable"', '"Segoe UI Variable Text"', '"Segoe UI Variable"', '"Segoe UI"', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"JetBrains Mono Variable"', '"Cascadia Code"', 'Consolas', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
         'r-xs': 'var(--r-xs, 4px)',

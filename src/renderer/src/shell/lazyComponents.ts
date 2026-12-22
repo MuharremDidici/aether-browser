@@ -38,9 +38,59 @@ export const ShellBanners = lazy(() =>
   import('../components/shell/ShellBanners').then((m) => ({ default: m.ShellBanners }))
 );
 
-export const TabContextMenu = lazy(() =>
-  import('../components/TabContextMenu').then((m) => ({ default: m.TabContextMenu }))
-);
+const loadTabContextMenu = () =>
+  import('../components/TabContextMenu').then((m) => ({ default: m.TabContextMenu }));
+const loadTabSearchPopover = () =>
+  import('../components/TabSearchPopover').then((m) => ({ default: m.TabSearchPopover }));
+const loadSiteInfoPopover = () =>
+  import('../components/popovers/SiteInfoPopover').then((m) => ({ default: m.SiteInfoPopover }));
+const loadShieldPopover = () =>
+  import('../components/popovers/ShieldPopover').then((m) => ({ default: m.ShieldPopover }));
+const loadWorkspacePopover = () =>
+  import('../components/popovers/WorkspacePopover').then((m) => ({ default: m.WorkspacePopover }));
+const loadBrowserMenuPopover = () =>
+  import('../components/popovers/BrowserMenuPopover').then((m) => ({
+    default: m.BrowserMenuPopover,
+  }));
+const loadMediaHubPopover = () =>
+  import('../components/popovers/MediaHubPopover').then((m) => ({ default: m.MediaHubPopover }));
+const loadDownloadsPopover = () =>
+  import('../components/popovers/DownloadsPopover').then((m) => ({ default: m.DownloadsPopover }));
+const loadControlCenterPopover = () =>
+  import('../components/popovers/ControlCenterPopover').then((m) => ({
+    default: m.ControlCenterPopover,
+  }));
+const loadVisualTabSwitcher = () =>
+  import('../components/VisualTabSwitcher').then((m) => ({ default: m.VisualTabSwitcher }));
+const loadCommandPalette = () =>
+  import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette }));
+
+const HOT_MENU_LOADERS: ReadonlyArray<() => Promise<unknown>> = [
+  loadWorkspacePopover,
+  loadControlCenterPopover,
+  loadShieldPopover,
+  loadBrowserMenuPopover,
+  loadTabContextMenu,
+  loadVisualTabSwitcher,
+  loadDownloadsPopover,
+  loadTabSearchPopover,
+  loadSiteInfoPopover,
+  loadCommandPalette,
+  loadMediaHubPopover,
+];
+
+let hotMenusPreloaded = false;
+
+/** Idempotently warms lazy chunks for frequently opened chrome menus and popovers during idle time. */
+export function preloadHotMenus(): void {
+  if (hotMenusPreloaded) return;
+  hotMenusPreloaded = true;
+  for (const load of HOT_MENU_LOADERS) {
+    void load().catch(() => {});
+  }
+}
+
+export const TabContextMenu = lazy(loadTabContextMenu);
 export const TranslatePopover = lazy(() =>
   import('../components/TranslatePopover').then((m) => ({ default: m.TranslatePopover }))
 );
@@ -50,9 +100,7 @@ export const BoostPopover = lazy(() =>
 export const FocusTimerPopover = lazy(() =>
   import('../components/FocusTimerPopover').then((m) => ({ default: m.FocusTimerPopover }))
 );
-export const TabSearchPopover = lazy(() =>
-  import('../components/TabSearchPopover').then((m) => ({ default: m.TabSearchPopover }))
-);
+export const TabSearchPopover = lazy(loadTabSearchPopover);
 export const FindBar = lazy(() =>
   import('../components/FindBar').then((m) => ({ default: m.FindBar }))
 );
@@ -67,57 +115,35 @@ export const UpdateBanner = lazy(() =>
 export const ReaderOverlay = lazy(() =>
   import('../components/ReaderOverlay').then((m) => ({ default: m.ReaderOverlay }))
 );
-export const SiteInfoPopover = lazy(() =>
-  import('../components/popovers/SiteInfoPopover').then((m) => ({ default: m.SiteInfoPopover }))
-);
-export const ShieldPopover = lazy(() =>
-  import('../components/popovers/ShieldPopover').then((m) => ({ default: m.ShieldPopover }))
-);
+export const SiteInfoPopover = lazy(loadSiteInfoPopover);
+export const ShieldPopover = lazy(loadShieldPopover);
 export const EcoPopover = lazy(() =>
   import('../components/popovers/EcoPopover').then((m) => ({ default: m.EcoPopover }))
 );
 export const TunnelPopover = lazy(() =>
   import('../components/popovers/TunnelPopover').then((m) => ({ default: m.TunnelPopover }))
 );
-export const WorkspacePopover = lazy(() =>
-  import('../components/popovers/WorkspacePopover').then((m) => ({ default: m.WorkspacePopover }))
-);
-export const BrowserMenuPopover = lazy(() =>
-  import('../components/popovers/BrowserMenuPopover').then((m) => ({
-    default: m.BrowserMenuPopover,
-  }))
-);
-export const MediaHubPopover = lazy(() =>
-  import('../components/popovers/MediaHubPopover').then((m) => ({ default: m.MediaHubPopover }))
-);
+export const WorkspacePopover = lazy(loadWorkspacePopover);
+export const BrowserMenuPopover = lazy(loadBrowserMenuPopover);
+export const MediaHubPopover = lazy(loadMediaHubPopover);
 export const PasswordPopover = lazy(() =>
   import('../components/popovers/PasswordPopover').then((m) => ({ default: m.PasswordPopover }))
 );
-export const DownloadsPopover = lazy(() =>
-  import('../components/popovers/DownloadsPopover').then((m) => ({ default: m.DownloadsPopover }))
-);
+export const DownloadsPopover = lazy(loadDownloadsPopover);
 export const ScreenshotPopover = lazy(() =>
   import('../components/popovers/ScreenshotPopover').then((m) => ({
     default: m.ScreenshotPopover,
   }))
 );
-export const ControlCenterPopover = lazy(() =>
-  import('../components/popovers/ControlCenterPopover').then((m) => ({
-    default: m.ControlCenterPopover,
-  }))
-);
+export const ControlCenterPopover = lazy(loadControlCenterPopover);
 export const QrCodeModal = lazy(() =>
   import('../components/QrCodeModal').then((m) => ({ default: m.QrCodeModal }))
 );
-export const VisualTabSwitcher = lazy(() =>
-  import('../components/VisualTabSwitcher').then((m) => ({ default: m.VisualTabSwitcher }))
-);
+export const VisualTabSwitcher = lazy(loadVisualTabSwitcher);
 export const ClearDataModal = lazy(() =>
   import('../components/ClearDataModal').then((m) => ({ default: m.ClearDataModal }))
 );
-export const CommandPalette = lazy(() =>
-  import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
-);
+export const CommandPalette = lazy(loadCommandPalette);
 export const RegionCaptureOverlay = lazy(() =>
   import('../components/RegionCaptureOverlay').then((m) => ({ default: m.RegionCaptureOverlay }))
 );

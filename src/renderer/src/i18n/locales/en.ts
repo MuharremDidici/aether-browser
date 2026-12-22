@@ -1820,6 +1820,8 @@ const en: TranslationDictionary = {
   "vault.copyCardCvc": "Copy CVC",
   "vault.copyCardholder": "Copy name",
   "vault.cardExpires": "Expires",
+  "quickLinks.pinActive": "Pin active site",
+  "quickLinks.urlPlaceholder": "example.com or https://...",
 };
 
 export default en;
