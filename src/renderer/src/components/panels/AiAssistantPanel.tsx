@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Bot, Brain, Columns2, Compass, Database, EyeOff,
-  Layers, Loader2, Settings, Sparkles, Square, Trash2, Workflow, X,
+  Layers, Loader2, Search, Settings, Sparkles, Square, Trash2, Workflow, X,
 } from 'lucide-react';
 import type { AiImageAttachment, AiPosture, PilotRunState } from '@shared/types';
 import {
@@ -38,7 +38,9 @@ import { AiMemoryDrawer } from './ai/AiMemoryDrawer';
 import { AiMessageBubble } from './ai/AiMessageBubble';
 import { AiModelSwitcher } from './ai/AiModelSwitcher';
 import { AiRewriteBar } from './ai/AiRewriteBar';
+import { AiRagCitationsDrawer } from './ai/AiRagCitationsDrawer';
 import { AiSkillsDrawer } from './ai/AiSkillsDrawer';
+import { AiVoiceIndicator } from './ai/AiVoiceIndicator';
 import { useAiVisionAttachments } from './ai/AiVisionAttachments';
 import { PilotRunTimeline, isPilotRunActive } from './ai/PilotRunTimeline';
 import { useAiControls } from './ai/useAiControls';
@@ -116,6 +118,7 @@ const AiAssistantPanelInner: React.FC = () => {
   const [selectedContextTabIds, setSelectedContextTabIds] = useState<string[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [ragOpen, setRagOpen] = useState(false);
   const [skillPilotRun, setSkillPilotRun] = useState<PilotRunState | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [rewriteState, setRewriteState] = useState<{
@@ -617,6 +620,14 @@ const AiAssistantPanelInner: React.FC = () => {
   }, [controls.setSwitcherOpen, openInternalPage]);
 
   const handleToggleSwitcher = useCallback(() => controls.setSwitcherOpen((prev) => !prev), [controls.setSwitcherOpen]);
+  const handleQuoteInPrompt = useCallback((text: string) => {
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text));
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+  const handleVoiceTranscript = useCallback((text: string) => {
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
   const handleCloseMemory = useCallback(() => controls.setMemoryOpen(false), [controls.setMemoryOpen]);
   const handleSaveMemory = useCallback(
     (fact: { id?: string; key: string; value: string; tags?: string[] }) =>
@@ -697,6 +708,7 @@ const AiAssistantPanelInner: React.FC = () => {
             <span className="text-[13px] font-bold truncate">{t('ai.title')}</span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            <AiVoiceIndicator api={api} disabled={configIncomplete} onTranscript={handleVoiceTranscript} showToast={showToast} tl={tl} />
             {messages.length > 0 && !confirmClear && (
               <button type="button" aria-label={t('ai.clear')} title={t('ai.clear')} onClick={() => setConfirmClear(true)} className="w-7 h-7 rounded-r-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-tonal-surface)] flex items-center justify-center transition-colors">
                 <Trash2 className="w-3.5 h-3.5" />
@@ -811,16 +823,28 @@ const AiAssistantPanelInner: React.FC = () => {
               <Compass className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
               <span>{tl('work.openCanvas', 'Canvas')}</span>
             </button>
-            <button type="button" aria-expanded={skillsOpen} onClick={() => { setSkillsOpen((v) => !v); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${skillsOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
+            <button type="button" aria-expanded={ragOpen} onClick={() => { setRagOpen((v) => !v); setSkillsOpen(false); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${ragOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
+              <Search className="w-3 h-3" />
+              <span>{tl('rag.chipLabel', 'RAG')}</span>
+            </button>
+            <button type="button" aria-expanded={skillsOpen} onClick={() => { setSkillsOpen((v) => !v); setRagOpen(false); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${skillsOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
               <Workflow className="w-3 h-3" />
               <span>{tl('skills.title', 'Skills')}</span>
             </button>
-            <button type="button" aria-expanded={controls.memoryOpen} onClick={() => { controls.setMemoryOpen((v) => !v); setSkillsOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${controls.memoryOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
+            <button type="button" aria-expanded={controls.memoryOpen} onClick={() => { controls.setMemoryOpen((v) => !v); setSkillsOpen(false); setRagOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${controls.memoryOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
               <Brain className="w-3 h-3" />
               <span>{t('pilot.memoryTitle')}</span>
             </button>
           </div>
         </div>
+
+        {ragOpen && (
+          <AiRagCitationsDrawer
+            api={api} isPrivateMode={isPrivateMode} onClose={() => setRagOpen(false)}
+            onQuoteInPrompt={handleQuoteInPrompt} onOpenLink={handleOpenLink}
+            showToast={showToast} tl={tl}
+          />
+        )}
 
         {skillsOpen && (
           <AiSkillsDrawer

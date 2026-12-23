@@ -30,9 +30,11 @@ export type {
   CheckpointChallenge, MemoryFact, PilotActionKind, PilotBoostResult,
   PilotRiskTier, PilotRunRpcResult, PilotRunStartParams, PilotRunState,
   PilotRunStatus, PilotRunStatusResult, PilotSkillManifest, PilotStatus,
-  PilotStepRecord, PilotTidyGroup, PilotTidyResult, WorkCanvas,
-  WorkComparisonCell, WorkComparisonRow, WorkExpedition, WorkExpeditionStatus,
-  WorkExpeditionStep, WorkSourceCitation, WorkUpdatedPayload,
+  PilotStepRecord, PilotTaskEventPayload, PilotTidyGroup, PilotTidyResult,
+  RagDocKind, RagDocument, RagQueryResult, ScheduledPilotTask, ScheduledTaskStatus,
+  VoiceSessionState, VoiceTranscriptPayload, WorkCanvas, WorkComparisonCell,
+  WorkComparisonRow, WorkExpedition, WorkExpeditionStatus, WorkExpeditionStep,
+  WorkSourceCitation, WorkUpdatedPayload,
 } from './types/ai';
 export type {
   Bookmark, BrowserSnapshot, BrowserSnapshotBootstrap, DetectedBrowser, DownloadItem,

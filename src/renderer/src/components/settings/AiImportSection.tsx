@@ -8,6 +8,7 @@ import { Checkbox } from '../Checkbox';
 import { SectionTitle, SettingCard } from './SettingsPrimitives';
 import { AiPostureCard } from './ai-import/AiPostureCard';
 import { AiProviderCard } from './ai-import/AiProviderCard';
+import { AiPhase4Card } from './ai-import/AiPhase4Card';
 import { SidebarAppsCard } from './ai-import/SidebarAppsCard';
 import {
   CsvPasswordsImportBox,
@@ -27,6 +28,7 @@ export const AiAssistantSection: React.FC<{
       <SectionTitle title={t('ai.title')} desc={t('settings.aiSubtitle')} />
       <AiPostureCard compact={compact} onSettingSaved={onSettingSaved} />
       <AiProviderCard compact={compact} onSettingSaved={onSettingSaved} />
+      <AiPhase4Card compact={compact} />
       <SidebarAppsCard compact={compact} onSettingSaved={onSettingSaved} />
     </>
   );

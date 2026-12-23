@@ -88,11 +88,21 @@ flowchart LR
 - **`aether-tunnel` & `WorkspaceLaneRouter`:** Lazy 0-thread `Off` startup; DoH (`DohConnPool`); Fast-DPI TLS SNI splitting; embedded Arti Tor (`arti-client 0.49`, default `tor` feature, bridges, exit country, circuit rotation, Ephemeral Private Tor, `.onion` v3 strictly gated to `TunnelMode::Tor`); custom upstream proxy; `WorkspaceLaneRouter` enforcing per-workspace route modes and workspace-prefixed Tor first-party isolation; clearnet DNS leak prevention (`X-Aether-No-Lan: 1`); SSRF/Teredo/short-octal-hex IPv4/cloud-metadata blocks.
 - **Extensions (`webview2_hooks/extensions/crx.rs`, `ipc_extensions.rs`):** Pure-Rust zip-slip-safe extractor (`64 MB` / `2,048` files) + **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256` PKCS#1 v1.5, `ECDSA P-256` SHA-256, `Ed25519` `verify_strict`, plus `SignedData.crx_id` match and `manifest.key` ID check). Plain `.zip` installs work for local unpacked/dev archives without signatures. WebView2 API limits apply (no CWS 1-click install/updates, no `chrome.action` popups, no `chrome.sidePanel`, no MV2 opt-in policy).
 - **Downloads & Updater:** Download URL allowlist (`https://`, `http://`, `blob:`, `data:`), filename sanitization, streaming SHA-256, NTFS MOTW (`Zone.Identifier`), and `ShellExecuteW`. Self-updater uses `FILE_SHARE_READ` single-handle TOCTOU protection, `SHA256SUMS.txt`, and `ed25519-dalek::verify_strict` (optional compile-time `require-release-signing`). Commercial Authenticode (`WINDOWS_SIGN_PFX`) is an external credential (`authenticodeSigned` reported honestly in `security:get-audit`).
-- **4-Layer `PromptInjectionFirewall` (`aether-pilot` + `ipc_media_ai/`):**
-  1. Rotating CSPRNG nonce `<untrusted_web_data nonce="...">` + tag-breakout neutralization.
-  2. Local-only LLM enforcement for private, forgetful, and `strict_isolation` workspaces.
-  3. Session taint tracking across cross-origin reads.
-  4. Hidden Unicode Tag (`U+E0000..=U+E0FFF`), bidi, zero-width, and markdown/HTML beacon stripping.
+- **4-Layer `PromptInjectionFirewall` & Layer-2 Vision/RAG Privacy (`aether-pilot` + `ipc_media_ai/` + `rag_manager.rs`):**
+  1. Rotating CSPRNG nonce `<untrusted_web_data nonce="...">` + tag-breakout neutralization (including visual untrusted-data guards).
+  2. Local-only LLM enforcement for private, forgetful, and `strict_isolation` workspaces across text, multi-tab context, **and multimodal vision screenshots/attachments** (zero disk writes for CDP viewport capture; base64 never persisted to `localStorage`).
+  3. Session taint tracking across cross-origin reads (case-insensitive `http://`/`https://` scheme handling).
+  4. Hidden Unicode Tag (`U+E0000..=U+E0FFF`), bidi, zero-width, and markdown/HTML beacon stripping (also applied to `WorkCanvas` output and `HybridRagIndex` records).
+  - **Private RAG Exclusion:** `HybridRagIndex` (`rag.rs`, `rag_manager.rs`) hard-rejects `is_private`, `ws-private`, `is_forgetful`, and `strict_isolation` entries during indexing and JSON import, caps at 5,000 docs (LRU), and writes `pilot_rag_index.json` atomically with hardened ACLs.
+- **`UnifiedActionPolicy`, HMAC Checkpoints & `BoundedScheduler` (`policy.rs`, `checkpoints.rs`, `scheduler.rs`, `task_scheduler.rs`):**
+  - A single `UnifiedActionPolicy` governs internal Pilot ReAct runs, declarative Skills (`skills.rs`, never able to downgrade `Tier3HardStop`), bounded scheduled tasks (`maxSteps` `1..=12`, `maxDurationSecs` `10..=300`, `allowedOrigins[]`), and external MCP clients.
+  - Headless scheduled task Tier 2/3 actions never auto-approve: they transition deterministically to `PausedForCheckpoint` and emit `event:pilot-task-event` awaiting HITL approval.
+  - `CheckpointAuthority` signs single-use, short-TTL `HMAC-SHA256` grants (`Zeroizing` key, constant-time check) bound to live `dom_node_hash` (`build_verify_handle_script` TOCTOU guard).
+- **Opt-in Local Whisper (`voice_local.rs`):**
+  - Default-off with `localOnly: true` invariant; zero cloud **audio** upload (raw audio capped at 10 MiB in explicitly zeroized memory buffers; temp WAV files deleted immediately even on error).
+  - Model weights (`ggml-{tiny,base,small}{.en,}.bin` strict allowlist, path-traversal rejected) download only on explicit user action from the pinned HuggingFace `whisper.cpp` URL (512 MiB cap, atomic write + hardened ACL).
+- **`Pure` Mode Zero-Alloc Dormancy:**
+  - `PilotSlot::Dormant` guarantees 0 heap allocations, 0 background threads, 0 pipes/sockets, 0 RAG RAM, and 0 microphone handles. Downgrading to `Pure` cancels work expeditions, calls `scheduler.stop_all()`, `rag.clear()`, `shutdown_voice_on_pure()`, resets `taint_tracker`, disables `AI_CONTEXT_MENU_ENABLED`, and removes `mcp-bridge.json`.
 - **Local Named Pipe MCP Bridge (`mcp_bridge.rs`):**
   - Windows Named Pipe `\\.\pipe\aether-mcp-<16hex>` with user-only DACL and `PIPE_REJECT_REMOTE_CLIENTS` (Unix socket fallback).
   - 256-bit CSPRNG bearer token stored in owner-only hardened `<data_dir>/mcp-bridge.json`, verified in constant time (`-32001` on bad/missing token), removed on downgrade to `Pure` or shutdown.
@@ -105,4 +115,4 @@ flowchart LR
 
 - **`security:get-audit`** reports live runtime booleans: `cspEnforced`, `sandboxEnabled`, `contextIsolation`, `nodeIntegrationDisabled`, `httpsOnly`, `antiFingerprint`, `shieldEnabled`, `smartscreenEnabled`, `strictTrackingPrevention`, `strictOriginIsolation`, `ed25519KeyConfigured`, `authenticodeSigned`, and `helloHardwareBacked`.
 - **4 `cargo-fuzz` / libFuzzer Targets (`fuzz/fuzz_targets/`):** `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, and `fuzz_vault_envelope`.
-- **Verified Automated Suite (`v4.4.1`):** `802` passed Rust tests (`0` failed, `2` ignored) and `463` passed Vitest tests across `58` files.
+- **Verified Automated Suite (Faz 3 Baseline `87d6c48`):** `848` passed Rust tests (`0` failed, `2` ignored, incl. `pure_zero_alloc` `1/1`) and `476` passed Vitest tests across `61` files. Faz 4 modules/UI are implemented on top pending final Wave-2 integration CI verification.

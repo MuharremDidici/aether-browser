@@ -286,3 +286,77 @@ export interface WorkUpdatedPayload {
   activeExpeditionId?: string | null;
   error?: string;
 }
+
+export type RagDocKind = 'history' | 'bookmark' | 'note';
+
+export interface RagDocument {
+  id: string;
+  kind: RagDocKind;
+  url: string;
+  title: string;
+  snippet: string;
+  workspaceId: string;
+  updatedAtUnix: number;
+}
+
+export interface RagQueryResult {
+  docId: string;
+  bm25Score: number;
+  vectorScore: number;
+  rrfScore: number;
+  kind: RagDocKind;
+  workspaceId: string;
+  updatedAtUnix: number;
+  citation: WorkSourceCitation;
+}
+
+export interface VoiceSessionState {
+  enabled: boolean;
+  modelId: string;
+  capturing: boolean;
+  localOnly: true;
+  modelInstalled: boolean;
+  binaryAvailable: boolean;
+  modelPath?: string | null;
+  lastTranscript?: string | null;
+  error?: string | null;
+}
+
+export interface VoiceTranscriptPayload {
+  text: string;
+  final: boolean;
+  modelId: string;
+  localOnly: true;
+  timestampUnix: number;
+}
+
+export type ScheduledTaskStatus =
+  | 'idle'
+  | 'running'
+  | 'paused-checkpoint'
+  | 'completed'
+  | 'budget-exhausted'
+  | 'failed'
+  | 'paused';
+
+export interface ScheduledPilotTask {
+  id: string;
+  name: string;
+  skillId: string;
+  scheduleExpr: string;
+  workspaceId: string;
+  maxSteps: number;
+  maxDurationSecs: number;
+  allowedOrigins: string[];
+  enabled: boolean;
+  lastRunStatus: ScheduledTaskStatus;
+  lastRunAtUnix?: number | null;
+  pendingCheckpointReason?: string | null;
+}
+
+export interface PilotTaskEventPayload {
+  event: string;
+  task?: ScheduledPilotTask | null;
+  tasks: ScheduledPilotTask[];
+  reason?: string | null;
+}

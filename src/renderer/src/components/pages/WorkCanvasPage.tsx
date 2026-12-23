@@ -647,9 +647,9 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                     </tr>
                   </thead>
                   <tbody>
-                    {canvas.rows.map((row) => (
+                    {canvas.rows.map((row, rowIdx) => (
                       <tr
-                        key={row.entity}
+                        key={`${row.entity}-${rowIdx}`}
                         className="border-b border-[var(--aether-border)]/70 last:border-b-0 align-top"
                       >
                         <td className="py-2.5 pr-3 font-semibold text-chrome whitespace-nowrap">

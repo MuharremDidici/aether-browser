@@ -3,7 +3,16 @@
 Bu belge, Aether Browser'ın çift duruşlu (**Pure / Assist / Pilot**) yapay zekâ ve otonom tarayıcı ajanı mimarisini Faz 1'den Faz 4'e kadar tanımlar. Her faz; somut veri modellerini, IPC sözleşmelerini, crate sınırlarını, güvenlik güven sınırlarını, dosya sahiplik haritasını ve CI kabul kriterlerini içerir.
 
 > [!IMPORTANT]
-> Temel ilke **varsayılan olarak sıfır ayak izi (`Pure`)** ve **fail-closed güvenliktir**. `Pure` modda hiçbir AI iş parçacığı, MCP alt süreci, yerel IPC borusu veya bağlam menüsü AI komutu etkin değildir.
+> Temel ilke **varsayılan olarak sıfır ayak izi (`Pure`)** ve **fail-closed güvenliktir**. `Pure` modda hiçbir AI iş parçacığı, MCP alt süreci, yerel IPC borusu, RAG indeksi, zamanlayıcı, mikrofon tutamacı veya bağlam menüsü AI komutu etkin değildir.
+
+### Uygulama Durumu (Faz 1 → Faz 4 — Shipped)
+
+| Faz | Durum | Çekirdek Modüller (`aether-pilot` / `aether-app`) | IPC / Olay Yüzeyi | UI Bileşenleri |
+| :--- | :--- | :--- | :--- | :--- |
+| **Faz 1** (Güvenlik, `@tab`, Bellek, `@ai`, Rewrite) | **Shipped** (`dec5442`, `6ce5f62`, `a6b89bd`) | `firewall.rs`, `memory.rs`, `ipc_media_ai/{ai_core,ai_workers,handlers_ai}.rs`, `ipc_tabs/handlers_context.rs`, `webview2_hooks/context_menu.rs`, `locale_strings.rs` | `ai:rewrite-selection`, `pilot:memory-*`, `event:ai-inline-action`, `aether:ai-submit-prompt` | `AiComposer.tsx`, `AiMemoryDrawer.tsx`, `AiRewriteBar.tsx`, Omnibox `@ai` / `/ai` |
+| **Faz 2** (Native Tool-Calling ReAct Pilot, Live TOCTOU) | **Shipped** (`58dc651`, `eef9778`, `a5e6289`, `559979e`) | `agent_loop.rs`, `checkpoints.rs`, `perception.rs`, `browser/pilot_runner.rs`, `translator/`, `cdp/ax_tree.rs` | `pilot:run-{start,cancel,status}`, `pilot:checkpoint-{approve,reject}`, `event:pilot-step-updated`, `event:pilot-checkpoint` | `PilotRunTimeline.tsx`, `CheckpointModal.tsx`, `useAiControls.ts` |
+| **Faz 3** (`Aether Work`, Skills, Multimodal Vision) | **Shipped** (`87d6c48`) | `expeditions.rs`, `skills.rs`, `browser/work_orchestrator.rs`, `cdp/capture.rs`, `translator/`, `ipc_media_ai/mod.rs` | `work:{expedition-start,expedition-cancel,canvas-get,canvas-export-md}`, `pilot:skills-{list,upsert,delete,run}`, `ai:capture-tab-screenshot`, `event:work-updated` | `WorkCanvasPage.tsx` (`aether://work`), `AiSkillsDrawer.tsx`, `AiVisionAttachments.tsx` |
+| **Faz 4** (Yerel Hibrit RAG, Yerel Ses, Unified Policy, Bounded Scheduler) | **Shipped** (Wave-1 UI + Backend; Wave-2 IPC wiring) | `rag.rs`, `policy.rs`, `scheduler.rs`, `browser/rag_manager.rs`, `browser/task_scheduler.rs`, `voice_local.rs` | `rag:{search,reindex,clear}`, `voice:{start,stop,status,model-download}`, `pilot:tasks-{list,upsert,delete,pause}`, `event:voice-transcript`, `event:pilot-task-event` | `AiPhase4Card.tsx`, `AiRagCitationsDrawer.tsx`, `AiVoiceIndicator.tsx` |
 
 ---
 
@@ -19,15 +28,18 @@ flowchart TD
     PILOT["PilotSlot (crates/aether-pilot)"]
     FW["4-Katmanli PromptInjectionFirewall"]
     TAINT["Katman 3: TaintTracker (Cross-Origin)"]
+    POLICY["Faz 4: UnifiedActionPolicy (policy.rs)"]
     AX["SanitizedAxTree ve build_verify_handle_script"]
     CP["CheckpointAuthority (HMAC-SHA256 + TOCTOU)"]
     MEM["MemoryStore (aether://pilot-memory)"]
-    EXP["ExpeditionManager ve WorkCanvasBuilder"]
+    AGENT["Faz 2: ReAct agent_loop.rs / pilot_runner.rs"]
+    EXP["Faz 3: ExpeditionManager, skills.rs ve WorkCanvas"]
     MCP["McpCommandRouter + mcp_bridge (Named Pipe / UDS)"]
     CLI["aether-cli / aether-mcp"]
     LLM["LLM Saglayicilar (Local Ollama / llama.cpp / BYOK)"]
-    RAG["Faz 4: Hibrit RAG (SQLite FTS + Yerel Vektor)"]
-    VOICE["Faz 4: Yerel Ses (Opt-in Whisper)"]
+    RAG["Faz 4: HybridRagIndex (rag.rs / rag_manager.rs)"]
+    SCHED["Faz 4: BoundedScheduler (scheduler.rs / task_scheduler.rs)"]
+    VOICE["Faz 4: Opt-in Local Whisper (voice_local.rs)"]
 
     UI --> OMNI
     OMNI --> IPC
@@ -36,17 +48,20 @@ flowchart TD
     CORE --> PILOT
     PILOT --> FW
     FW --> TAINT
+    PILOT --> POLICY
+    POLICY --> AGENT
+    POLICY --> EXP
+    POLICY --> SCHED
+    POLICY --> MCP
     PILOT --> AX
     PILOT --> CP
     PILOT --> MEM
-    PILOT --> EXP
-    PILOT --> MCP
     CLI --> MCP
     CORE --> LLM
     FW --> LLM
     EXP --> UI
-    PILOT -. "Faz 4" .-> RAG
-    CORE -. "Faz 4" .-> VOICE
+    PILOT --> RAG
+    CORE --> VOICE
 ```
 
 ---
@@ -119,7 +134,7 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 ## 3. Faz Bazlı Mimari Tasarım
 
-### Faz 1 — Güvenlik Sertleştirme, Bağlam Entegrasyonu, Bellek ve Doğrudan Giriş Noktaları
+### Faz 1 — Güvenlik Sertleştirme, Bağlam Entegrasyonu, Bellek ve Doğrudan Giriş Noktaları *(Shipped)*
 
 **Hedef**: Mevcut tek-sekme sohbet/özetleme altyapısını güvenli, çok-sekmeli, kullanıcı kontrollü bellekli ve tarayıcı içi giriş noktalarına (`@ai`, `/ai`, bağlam menüsü) sahip bir asistana dönüştürmek.
 
@@ -152,7 +167,7 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 ---
 
-### Faz 2 — Yerel Araç Çağırma ve Sınırlı Tarayıcı İçi ReAct Pilot Döngüsü
+### Faz 2 — Yerel Araç Çağırma ve Sınırlı Tarayıcı İçi ReAct Pilot Döngüsü *(Shipped)*
 
 **Hedef**: LLM'lerin yapılandırılmış araç çağırma protokolüyle (`tools` / `tool_calls` / `tool_use`) doğrudan tarayıcı içinde sınırlı adımlı ReAct döngüsü çalıştırmasını sağlamak.
 
@@ -190,7 +205,7 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 ---
 
-### Faz 3 — Gerçek `Aether Work`, Tekrar Kullanılabilir Yetenekler ve Multimodal Vision
+### Faz 3 — Gerçek `Aether Work`, Tekrar Kullanılabilir Yetenekler ve Multimodal Vision *(Shipped)*
 
 **Hedef**: İzole arka plan araştırma görevlerini (`ExpeditionManager`), kaynak atıflı karşılaştırma tablolarını (`WorkCanvasBuilder` / `aether://work`), kullanıcı tarafından düzenlenebilir iş akışı yeteneklerini (Skills) ve ekran görüntüsü tabanlı Vision Q&A'yı devreye almak.
 
@@ -225,24 +240,24 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 ---
 
-### Faz 4 — Yerel Hibrit RAG, Opt-in Yerel Ses, Birleşik Politika ve Zamanlanmış Görevler
+### Faz 4 — Yerel Hibrit RAG, Opt-in Yerel Ses, Birleşik Politika ve Zamanlanmış Görevler *(Shipped)*
 
 **Hedef**: Tüm tarayıcı verisi üzerinde tamamen çevrimdışı çalışan hibrit arama/RAG, yerel sesli etkileşim, dahili+harici ajanlar için tek politika motoru ve bütçeli zamanlanmış görevler sunmak.
 
-- **Kapsam**:
-  1. **Yerel Hibrit RAG (`SQLite FTS5` + Yerel Embedding)**:
-     - Geçmiş ve yer imleri üzerinde `FTS5` (BM25) + nicemlenmiş yerel vektör gömme (embedding) indekslemesi ve RRF (Reciprocal Rank Fusion) skorlaması.
-     - Gizli (`is_private`), forgetful ve `strict_isolation` workspace kayıtları indekse **asla** alınmaz.
-     - İndeks `Pure` modda açılmaz ve diskte profil klasörü altında şifreli/sertleştirilmiş dosya izinleriyle tutulur; tek tuşla sıfırlama desteklenir.
-  2. **Opt-in Yerel Ses (Whisper)**:
-     - Varsayılan kapalı; kullanıcı modeli açıkça indirip etkinleştirdiğinde yerel `whisper.cpp` / ONNX motoruyla sesli komut ve dikte.
-     - Ham ses tamponları yalnızca bellekte tutulur, dış sunucuya gönderilmez; `Pure` moda geçişte model belleği serbest bırakılır ve mikrofon tutamacı kapatılır.
-  3. **Birleşik Dahili + MCP Politika Motoru**:
+- **Kapsam (Uygulanan Modüller)**:
+  1. **Yerel Hibrit RAG (`crates/aether-pilot/src/rag.rs`, `crates/aether-app/src/browser/rag_manager.rs`)**:
+     - Saf Rust Okapi BM25 (`k1 = 1.5`, `b = 0.75`) + deterministik 64-boyutlu `i8` nicemlenmiş karakter-trigram / alt-kelime vektörleri (opsiyonel yerel Ollama embedding geçersiz kılma desteği) + RRF (`k = 60.0`) birleştirme ve 5.000 belge LRU sınırı.
+     - Gizli (`is_private` / `ws-private`), forgetful ve `strict_isolation` workspace kayıtları indekse ve içe aktarıma **asla** alınmaz; `title` / `snippet` alanları `sanitize_hidden_unicode_and_beacons` ile temizlenir.
+     - `Pure` modda bellek temizlenir (`rag.clear()`) ve `<data_dir>/pilot_rag_index.json` sertleştirilmiş atomik yazımla saklanır.
+  2. **Opt-in Yerel Ses (`crates/aether-app/src/voice_local.rs`)**:
+     - Varsayılan kapalı; izin verilen modeller (`ggml-{tiny,base,small}{.en,}.bin`) yalnızca açık kullanıcı isteğiyle sabitlenmiş HuggingFace `whisper.cpp` kaynağından (`512 MiB` sınır, atomik sertleştirilmiş yazım) indirilir.
+     - Ham ses verisi **asla** buluta yüklenmez (`localOnly: true` değişmezi); yalnızca `10 MiB` sınırlı, düşüşte sıfırlanan bellek tamponlarında işlenir ve geçici WAV dosyası hata durumunda bile anında silinir. `Pure` moda geçişte `shutdown_voice_on_pure()` alt süreci sonlandırır ve tamponları temizler.
+  3. **Birleşik Dahili + MCP Politika Motoru (`crates/aether-pilot/src/policy.rs`)**:
      - Dahili Pilot ReAct döngüsü, Skills, zamanlanmış görevler ve harici `aether-cli` / `aether-mcp` istemcilerinin tamamı tek bir `UnifiedActionPolicy` katmanından (`WorkspacePolicyContext` + `TaintTracker` + `CheckpointAuthority`) geçirilir.
-  4. **Sınırlı Zamanlanmış Görevler (`BoundedScheduler`)**:
-     - Cron / aralık tabanlı görevler yalnızca `Pilot` duruşunda ve `max_steps`, `max_duration_secs`, `allowed_origins[]` sınırlarıyla çalışır.
-     - Başsız (arka plan) koşuda herhangi bir `Tier2`/`Tier3` eylemine rastlanırsa görev otomatik olarak duraklatılır ve kullanıcı bildirimiyle `CheckpointModal` beklenir (sessiz otomatik onay yoktur).
-     - `Pure` moda düşürme tüm zamanlayıcıları derhal durdurur.
+  4. **Sınırlı Zamanlanmış Görevler (`crates/aether-pilot/src/scheduler.rs`, `crates/aether-app/src/browser/task_scheduler.rs`)**:
+     - `every:Nm` / `every:Nh` / 5 alanlı cron görevleri yalnızca `Pilot` duruşunda ve `maxSteps` (`1..=12`), `maxDurationSecs` (`10..=300`), `allowedOrigins[]` sınırlarıyla çalışır.
+     - Başsız (arka plan) koşuda herhangi bir `Tier2`/`Tier3` eylemi `PausedForCheckpoint` durumuna geçerek kullanıcı onayını bekler (`event:pilot-task-event`, sessiz otomatik onay yoktur).
+     - `Pure` moda düşürme `scheduler.stop_all()` çağırır.
 
 - **Veri Modelleri**:
   - `RagDocument { id, kind: 'history' | 'bookmark' | 'note', url, title, snippet, workspace_id, updated_at_unix }`
@@ -267,8 +282,8 @@ Ek olarak **algılama katmanı** (`crates/aether-pilot/src/perception.rs`), `San
 
 | Alan | Dosyalar / Dizinler | Sorumluluk |
 | :--- | :--- | :--- |
-| Çekirdek AI & Güvenlik | `crates/aether-pilot/src/{lib,firewall,checkpoints,perception,memory,expeditions,mcp,tidy_boost}.rs` | `PilotSlot`, 4-katmanlı IPI güvenlik duvarı, `CheckpointAuthority`, `SanitizedAxTree`, `MemoryStore`, `ExpeditionManager`, `WorkCanvasBuilder`, `McpCommandRouter` |
-| Tarayıcı AI IPC & Çalışma Zamanı | `crates/aether-app/src/browser/ipc_media_ai/{ai_core,ai_workers,handlers_ai}.rs`, `crates/aether-app/src/browser/ipc_v4.rs` | `ai:*` ve `pilot:*` IPC işleyicileri, concurrency limiti, `Pure` geçiş senkronu |
+| Çekirdek AI & Güvenlik | `crates/aether-pilot/src/{lib,firewall,checkpoints,perception,memory,agent_loop,skills,expeditions,rag,policy,scheduler,mcp,tidy_boost}.rs` | `PilotSlot`, 4-katmanlı IPI güvenlik duvarı, `CheckpointAuthority`, `SanitizedAxTree`, `MemoryStore`, ReAct `agent_loop`, bildirimsel `skills`, `ExpeditionManager` / `WorkCanvasBuilder`, `HybridRagIndex`, `UnifiedActionPolicy`, `BoundedScheduler`, `McpCommandRouter` |
+| Tarayıcı AI IPC & Çalışma Zamanı | `crates/aether-app/src/browser/ipc_media_ai/{ai_core,ai_workers,handlers_ai,mod}.rs`, `crates/aether-app/src/browser/{pilot_runner,work_orchestrator,rag_manager,task_scheduler,ipc_v4}.rs`, `crates/aether-app/src/voice_local.rs` | `ai:*`, `work:*`, `rag:*`, `voice:*` ve `pilot:*` işleyicileri, concurrency limiti, `Pure` geçiş senkronu, yerel Whisper köprüsü |
 | Native Bağlam Menüsü & Yerelleştirme | `crates/aether-app/src/webview2_hooks/context_menu.rs`, `crates/aether-app/src/locale_strings.rs`, `crates/aether-app/src/browser/ipc_tabs/handlers_context.rs` | `AI_CONTEXT_MENU_ENABLED` kapısı, 8 dilli etiketler, fail-closed `event:ai-inline-action` |
 | DOM / CDP Algılama & Köprü | `crates/aether-app/src/webview2_hooks/cdp/ax_tree.rs`, `crates/aether-app/src/mcp_bridge.rs`, `crates/aether-cli/` | AX-tree çıkarımı, `build_verify_handle_script` canlı TOCTOU, authenticated Named Pipe / UDS |
 | Paylaşılan Sözleşmeler | `src/shared/types/{ai,settings,tabs}.ts`, `src/shared/ipc/{channels,events,api,types}.ts` | TypeScript tipleri, `OmniboxSuggestion['type']`, `IPC_INVOKE`, `IPC_EVENTS` |
