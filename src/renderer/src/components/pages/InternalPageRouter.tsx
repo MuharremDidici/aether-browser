@@ -23,6 +23,9 @@ const ExtensionsPage = lazy(() =>
 const ProfilesPageView = lazy(() =>
   import('../popovers/ProfileSwitcherPopover').then((m) => ({ default: m.ProfilesPageView }))
 );
+const WorkCanvasPage = lazy(() =>
+  import('./WorkCanvasPage').then((m) => ({ default: m.WorkCanvasPage }))
+);
 const ErrorPage = lazy(() => import('./ErrorPage').then((m) => ({ default: m.ErrorPage })));
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
@@ -103,6 +106,9 @@ export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }
         break;
       case 'profiles':
         content = <ProfilesPageView />;
+        break;
+      case 'work':
+        content = <WorkCanvasPage />;
         break;
       case 'error':
         content = <ErrorPage url={url} tabId={tabId} />;

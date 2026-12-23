@@ -380,7 +380,7 @@ export function useAiStreams({
         try {
           const res = await api.ai.chatStream(
             normalizeChatHistoryForApi(historyToSend),
-            requestOptions as unknown as Parameters<AetherAPI['ai']['chatStream']>[1]
+            requestOptions
           );
           if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
             delete streamMetaByRequestIdRef.current[requestId];
@@ -429,7 +429,7 @@ export function useAiStreams({
       try {
         const res = await api.ai.chat(
           normalizeChatHistoryForApi(historyToSend),
-          requestOptions as unknown as Parameters<AetherAPI['ai']['chat']>[1]
+          requestOptions
         );
         if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         if (!res.ok) {

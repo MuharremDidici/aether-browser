@@ -774,7 +774,6 @@ impl BrowserEngine {
 
     /// Cancels all active Aether Work expeditions, clears pending DOM collectors, and wipes
     /// in-memory canvases when the browser is in `Pure` mode.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn cancel_all_work_expeditions(&mut self) {
         for flag in self.work_state.active_cancels.values() {
             flag.store(true, Ordering::Release);
@@ -853,7 +852,6 @@ impl BrowserEngine {
 
     /// Starts a multi-tab Aether Work expedition with strict Layer-2 privacy enforcement
     /// across every candidate tab.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_work_expedition_start(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" });
@@ -1140,7 +1138,6 @@ impl BrowserEngine {
     }
 
     /// Cancels a single active Aether Work expedition by `expeditionId` / `id`.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_work_expedition_cancel(&mut self, args: &[Value]) -> Value {
         let id = args
             .first()
@@ -1179,7 +1176,6 @@ impl BrowserEngine {
     }
 
     /// Returns the requested (or active/most recent) `WorkCanvas` and expedition list.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_work_canvas_get(&self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" });
@@ -1210,7 +1206,6 @@ impl BrowserEngine {
     }
 
     /// Exports a cached `WorkCanvas` as GitHub-Flavored Markdown with clickable citation chips.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_work_canvas_export_md(&self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" });
@@ -1244,7 +1239,6 @@ impl BrowserEngine {
     }
 
     /// Lists all curated built-in and custom Pilot skills.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_pilot_skills_list(&self) -> Value {
         let Some(rt) = self.pilot.runtime() else {
             return json!({ "ok": false, "error": "Aether Pilot is dormant in Pure mode" });
@@ -1254,7 +1248,6 @@ impl BrowserEngine {
     }
 
     /// Validates, saves, and persists a custom Pilot skill manifest.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_pilot_skills_upsert(&mut self, args: &[Value]) -> Value {
         let Some(raw_val) = args.first() else {
             return json!({ "ok": false, "error": "Missing skill manifest payload" });
@@ -1287,7 +1280,6 @@ impl BrowserEngine {
     }
 
     /// Deletes a custom Pilot skill and persists the updated registry.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_pilot_skills_delete(&mut self, args: &[Value]) -> Value {
         let id = args
             .first()
@@ -1318,7 +1310,6 @@ impl BrowserEngine {
 
     /// Executes a declarative skill, routing multi-tab/compare skills to Aether Work expeditions
     /// and single-tab/agentic skills to a constrained Pilot ReAct run.
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(crate) fn handle_pilot_skills_run(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Pilot is dormant in Pure mode" });

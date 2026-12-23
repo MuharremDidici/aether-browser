@@ -29,10 +29,7 @@ import {
   LEGACY_AI_CHAT_STORAGE_KEY,
   buildRewriteInstruction,
   sanitizeContextTabIds,
-  type AiInlineActionPayload,
   type AiRewriteMode,
-  type AiRewriteRequestOptions,
-  type AiRewriteResponse,
   type AiSubmitPromptDetail,
   type PanelChatMessage,
 } from './ai/aiChatUtils';
@@ -442,10 +439,7 @@ const AiAssistantPanelInner: React.FC = () => {
       }
     };
 
-    const inlineEventsApi = api.on as unknown as {
-      aiInlineAction?: (cb: (payload: AiInlineActionPayload) => void) => () => void;
-    };
-    const unsubInline = inlineEventsApi.aiInlineAction?.((payload) => {
+    const unsubInline = api.on?.aiInlineAction?.((payload) => {
       if (!payload || typeof payload.text !== 'string') return;
       const snippet = payload.text.trim();
       if (!snippet) return;
@@ -572,10 +566,7 @@ const AiAssistantPanelInner: React.FC = () => {
 
   const handleRunRewrite = useCallback(async (mode: AiRewriteMode) => {
     if (!rewriteState || rewriteState.loading || configIncompleteRef.current) return;
-    const rewriteApi = api.ai as unknown as {
-      rewriteSelection?: (opts: AiRewriteRequestOptions) => Promise<AiRewriteResponse>;
-    };
-    if (typeof rewriteApi.rewriteSelection !== 'function') {
+    if (typeof api.ai.rewriteSelection !== 'function') {
       const fallbackPrompt = buildRewriteInstruction(rewriteState.text, mode, langRef.current);
       setRewriteState(null);
       await handleSendRef.current(undefined, fallbackPrompt, { includeContext: false, contextTabIds: [] });
@@ -584,7 +575,7 @@ const AiAssistantPanelInner: React.FC = () => {
     const seq = ++rewriteReqSeqRef.current;
     setRewriteState((prev) => (prev ? { ...prev, mode, loading: true, error: null, copied: false } : null));
     try {
-      const res = await rewriteApi.rewriteSelection({ text: rewriteState.text, mode, tabId: rewriteState.tabId, lang: langRef.current });
+      const res = await api.ai.rewriteSelection({ text: rewriteState.text, mode, tabId: rewriteState.tabId, lang: langRef.current });
       if (rewriteReqSeqRef.current !== seq) return;
       if (!res?.ok || !res.message?.trim()) {
         setRewriteState((prev) => (prev ? { ...prev, loading: false, error: res?.error || t('ai.requestFailed') } : null));

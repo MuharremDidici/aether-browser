@@ -27,6 +27,7 @@ import type {
   TabMetricsDeltaMap,
   TranslateStatePayload,
   WindowState,
+  WorkUpdatedPayload,
   Workspace,
 } from '@shared/types';
 import type {
@@ -131,6 +132,7 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
       subscribe<CheckpointChallenge | null>(IPC_EVENTS.PILOT_CHECKPOINT, cb),
     pilotStatusUpdated: (cb) => subscribe<PilotStatus>(IPC_EVENTS.PILOT_STATUS_UPDATED, cb),
     pilotStepUpdated: (cb) => subscribe<PilotRunState>(IPC_EVENTS.PILOT_STEP_UPDATED, cb),
+    workUpdated: (cb) => subscribe<WorkUpdatedPayload>(IPC_EVENTS.WORK_UPDATED, cb),
     pwaAppsUpdated: (cb) => subscribe<PwaManifestSummary[]>(IPC_EVENTS.PWA_APPS_UPDATED, cb),
     spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),
     spaceRoutePrompt: (cb) =>

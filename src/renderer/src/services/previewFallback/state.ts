@@ -25,6 +25,7 @@ import type {
   InstalledExtension,
   MemoryFact,
   PilotRunState,
+  PilotSkillManifest,
   PilotStatus,
   ProfilesManifest,
   PwaManifestSummary,
@@ -43,6 +44,9 @@ import type {
   TabGroup,
   TabMetricsDeltaMap,
   WindowState,
+  WorkCanvas,
+  WorkExpedition,
+  WorkUpdatedPayload,
   Workspace,
 } from '@shared/types';
 import type {
@@ -94,6 +98,7 @@ export interface PreviewListeners {
   pilotCheckpoint: Set<(c: CheckpointChallenge | null) => void>;
   pilotStatus: Set<(s: PilotStatus) => void>;
   pilotStepUpdated: Set<(s: PilotRunState) => void>;
+  workUpdated: Set<(p: WorkUpdatedPayload) => void>;
   window: Set<(s: WindowState) => void>;
   settings: Set<(s: BrowserSettings) => void>;
   metrics: Set<(m: SystemMetrics) => void>;
@@ -138,6 +143,10 @@ export interface PreviewFallbackState {
   pendingCheckpoint: CheckpointChallenge | null;
   pilotMemories: MemoryFact[];
   pilotRuns: Map<string, PilotRunState>;
+  pilotSkills: PilotSkillManifest[];
+  workExpeditions: WorkExpedition[];
+  workCanvases: Map<string, WorkCanvas>;
+  activeWorkExpeditionId: string | null;
   closedTabs: ClosedTabEntry[];
   tabs: Tab[];
   activeTabId: string | null;
@@ -339,6 +348,7 @@ export function previewInternalTitle(url: string): string {
   if (route === 'performance') return 'Performance';
   if (route === 'extensions') return 'Extensions';
   if (route === 'profiles') return 'Profiles';
+  if (route === 'work') return 'Aether Work';
   if (route === 'error') return 'Page Error';
   return 'New Tab';
 }
@@ -404,6 +414,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pilotCheckpoint: new Set(),
     pilotStatus: new Set(),
     pilotStepUpdated: new Set(),
+    workUpdated: new Set(),
     window: new Set(),
     settings: new Set(),
     metrics: new Set(),
@@ -456,6 +467,59 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pendingCheckpoint: null,
     pilotMemories: [],
     pilotRuns: new Map(),
+    pilotSkills: [
+      {
+        id: 'compare-tabs',
+        name: 'Compare Open Tabs',
+        description: 'Synthesize a cited comparison matrix across selected tabs.',
+        version: '1.0.0',
+        maxSteps: 8,
+        allowedTools: ['list_tabs', 'read_ax_tree'],
+        promptTemplate: 'Compare the open tabs for: {{goal}}',
+        requiredPosture: 'assist',
+        minTierOverride: 0,
+        builtIn: true,
+      },
+      {
+        id: 'research-brief',
+        name: 'Research Brief',
+        description: 'Compile a structured summary brief with verified citations.',
+        version: '1.0.0',
+        maxSteps: 8,
+        allowedTools: ['list_tabs', 'read_ax_tree'],
+        promptTemplate: 'Write a cited research brief for: {{goal}}',
+        requiredPosture: 'assist',
+        minTierOverride: 0,
+        builtIn: true,
+      },
+      {
+        id: 'page-audit',
+        name: 'Page Audit',
+        description: 'Inspect the active page accessibility tree and layout.',
+        version: '1.0.0',
+        maxSteps: 6,
+        allowedTools: ['read_ax_tree', 'screenshot'],
+        promptTemplate: 'Audit the current page for: {{goal}}',
+        requiredPosture: 'assist',
+        minTierOverride: 0,
+        builtIn: true,
+      },
+      {
+        id: 'form-helper',
+        name: 'Form Helper',
+        description: 'Assist with filling forms using checkpoint confirmation.',
+        version: '1.0.0',
+        maxSteps: 8,
+        allowedTools: ['read_ax_tree', 'click', 'type_text'],
+        promptTemplate: 'Help complete the form for: {{goal}}',
+        requiredPosture: 'pilot',
+        minTierOverride: 2,
+        builtIn: true,
+      },
+    ],
+    workExpeditions: [],
+    workCanvases: new Map(),
+    activeWorkExpeditionId: null,
     closedTabs: [],
     tabs,
     activeTabId: tabs[0]?.id ?? null,

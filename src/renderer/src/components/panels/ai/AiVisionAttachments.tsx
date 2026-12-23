@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, Loader2, Lock, X } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
-import type { AiCaptureTabScreenshotResult, AiImageAttachment } from '@shared/types';
+import type { AiImageAttachment } from '@shared/types';
 
 export const MAX_AI_VISION_ATTACHMENTS = 4;
 export const MAX_AI_VISION_FILE_BYTES = 4 * 1024 * 1024;
@@ -10,10 +10,6 @@ const ALLOWED_VISION_MIMES = new Set<AiImageAttachment['mimeType']>([
   'image/jpeg',
   'image/webp',
 ]);
-
-type AiVisionApiExtras = {
-  captureTabScreenshot?: (tabId?: string) => Promise<AiCaptureTabScreenshotResult>;
-};
 
 export interface VisionValidationError extends Error {
   code: 'invalid-type' | 'too-large' | 'read-error';
@@ -146,15 +142,15 @@ export function useAiVisionAttachments({
       showToast(tl('ai.visionMaxExceeded', 'Maximum 4 images per message.'), 'error');
       return;
     }
-    const aiExtras = api.ai as unknown as AiVisionApiExtras;
-    if (typeof aiExtras.captureTabScreenshot !== 'function') {
+    const captureTabScreenshot = api.ai.captureTabScreenshot;
+    if (typeof captureTabScreenshot !== 'function') {
       showToast(tl('ai.visionCaptureUnavailable', 'Screenshot capture is unavailable.'), 'error');
       return;
     }
     const targetSession = sessionKeyRef.current;
     setCapturing(true);
     try {
-      const res = await aiExtras.captureTabScreenshot(activeTabId ?? undefined);
+      const res = await captureTabScreenshot(activeTabId ?? undefined);
       if (sessionKeyRef.current !== targetSession) return;
       if (!res?.ok || !res.attachment) {
         showToast(

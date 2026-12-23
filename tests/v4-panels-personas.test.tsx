@@ -325,7 +325,7 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     expect(tidySpy).toHaveBeenCalled();
 
     // Aether Work comparison trigger present
-    expect(screen.getByRole('button', { name: /Aether Work/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Aether Work' })).toBeTruthy();
 
     // Local memory list & delete
     await act(async () => {

@@ -22,29 +22,11 @@ export const CANONICAL_SKILL_TOOLS = [
 type SkillRunResponse = {
   ok: boolean;
   kind?: 'expedition' | 'pilotRun';
+  skillId?: string;
   expedition?: WorkExpedition;
   canvas?: WorkCanvas | null;
   run?: PilotRunState;
   error?: string;
-};
-
-type PilotSkillsApiExtras = {
-  skillsList?: () => Promise<
-    PilotSkillManifest[] | { ok: boolean; skills?: PilotSkillManifest[]; error?: string }
-  >;
-  skillsUpsert?: (
-    manifest: PilotSkillManifest
-  ) => Promise<
-    PilotSkillManifest | { ok: boolean; skill?: PilotSkillManifest; error?: string }
-  >;
-  skillsDelete?: (
-    id: string
-  ) => Promise<boolean | { ok: boolean; deleted?: boolean; error?: string }>;
-  skillsRun?: (params: {
-    skillId: string;
-    goal: string;
-    tabId?: string;
-  }) => Promise<SkillRunResponse>;
 };
 
 const SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
@@ -126,16 +108,19 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
     const [formError, setFormError] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-    const pilotExtras = (api.pilot ?? {}) as unknown as PilotSkillsApiExtras;
+    const skillsList = api.pilot?.skillsList;
+    const skillsUpsert = api.pilot?.skillsUpsert;
+    const skillsDelete = api.pilot?.skillsDelete;
+    const skillsRun = api.pilot?.skillsRun;
 
     const loadSkills = useCallback(async () => {
-      if (typeof pilotExtras.skillsList !== 'function') {
+      if (typeof skillsList !== 'function') {
         setSkills([]);
         return;
       }
       setLoading(true);
       try {
-        const res = await pilotExtras.skillsList();
+        const res = await skillsList();
         const list = Array.isArray(res) ? res : (res?.skills ?? []);
         setSkills(Array.isArray(list) ? list : []);
       } catch {
@@ -144,7 +129,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
       } finally {
         setLoading(false);
       }
-    }, [pilotExtras.skillsList, showToast, tl]);
+    }, [skillsList, showToast, tl]);
 
     useEffect(() => {
       void loadSkills();
@@ -216,7 +201,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         setFormError(err);
         return;
       }
-      if (typeof pilotExtras.skillsUpsert !== 'function') {
+      if (typeof skillsUpsert !== 'function') {
         showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
         return;
       }
@@ -231,13 +216,14 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         allowedTools: draft.allowedTools,
         promptTemplate: draft.promptTemplate.trim(),
         requiredPosture: draft.requiredPosture,
-        ...(draft.minTierOverride !== ''
-          ? { minTierOverride: Number(draft.minTierOverride) as 0 | 1 | 2 | 3 }
-          : {}),
+        minTierOverride:
+          draft.minTierOverride !== ''
+            ? (Number(draft.minTierOverride) as 0 | 1 | 2 | 3)
+            : null,
         builtIn: false,
       };
       try {
-        const res = await pilotExtras.skillsUpsert(manifest);
+        const res = await skillsUpsert(manifest);
         if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
           setFormError(res.error || tl('skills.unavailable', 'Skills API is unavailable.'));
           return;
@@ -257,12 +243,12 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
     };
 
     const handleDelete = async (id: string) => {
-      if (typeof pilotExtras.skillsDelete !== 'function') {
+      if (typeof skillsDelete !== 'function') {
         showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
         return;
       }
       try {
-        const res = await pilotExtras.skillsDelete(id);
+        const res = await skillsDelete(id);
         const ok = typeof res === 'boolean' ? res : Boolean(res?.ok && res?.deleted !== false);
         if (!ok) {
           const errMsg = typeof res === 'object' && res?.error ? res.error : undefined;
@@ -280,7 +266,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
     const handleRun = async (skill: PilotSkillManifest) => {
       if (runningSkillId) return;
       if (skill.requiredPosture === 'pilot' && activePosture === 'assist') return;
-      if (typeof pilotExtras.skillsRun !== 'function') {
+      if (typeof skillsRun !== 'function') {
         showToast(tl('skills.unavailable', 'Skills API is unavailable.'), 'error');
         return;
       }
@@ -289,7 +275,7 @@ export const AiSkillsDrawer: React.FC<AiSkillsDrawerProps> = React.memo(
         (activeTabTitle?.trim() ? `${skill.name}: ${activeTabTitle.trim()}` : skill.name);
       setRunningSkillId(skill.id);
       try {
-        const res = await pilotExtras.skillsRun({
+        const res = await skillsRun({
           skillId: skill.id,
           goal,
           tabId: activeTabId ?? undefined,

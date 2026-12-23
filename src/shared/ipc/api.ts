@@ -1,5 +1,6 @@
 import type {
-  AetherModManifest, AiChatMessage, AiChatResponse, AiModelsResponse, AiPosture,
+  AetherModManifest, AiCaptureTabScreenshotResult, AiChatMessage, AiChatResponse,
+  AiImageAttachment, AiModelsResponse, AiPosture,
   AiRewriteMode, AiRewriteResponse,
   AiStreamStartResponse, AppInstallStatus, AppUpdateState, Bookmark, BounceTrackerStatus, BrowserProfile,
   BrowserSettings, BrowserSnapshot, ByocProvider, ChromeLayoutInsets, ClosedTabEntry,
@@ -7,7 +8,8 @@ import type {
   ExtensionsManifest, FilterListInfo, FilterListsStatus, GlanceState, HistoryEntry,
   ImportOptions, ImportResult, MediaSessionInfo, MemoryFact, OmniboxSuggestion,
   OverlayCutoutRect, PasskeyAlgorithm, PilotBoostResult, PilotRunRpcResult,
-  PilotRunStartParams, PilotRunStatusResult, PilotStatus, PilotTidyResult, ProfilesManifest,
+  PilotRunStartParams, PilotRunState, PilotRunStatusResult, PilotSkillManifest,
+  PilotStatus, PilotTidyResult, ProfilesManifest,
   ProfileSwitchResult, PwaManifestSummary, ReaderModeContent, ReadingListItem,
   ResourceLimiterConfig, ScreenshotClip, ScreenshotMode, ScreenshotResult,
   SessionSnapshot, SidebarAppState, SiteBoostConfig, SpaceRouteTestResult,
@@ -16,7 +18,7 @@ import type {
   TabPinTier, ThemeMode, TranslateCancelResult, TranslatePageOptions, TranslatePageResult,
   TranslateRenderMode, TranslateRestoreResult, TranslateTextOptions, TranslateTextResult,
   VaultApiSecretSummary, VaultPasskeySummary, VaultSshKeySummary, WindowState,
-  Workspace, WorkspaceTunnelLane, WorkspaceUpdate,
+  WorkCanvas, WorkExpedition, Workspace, WorkspaceTunnelLane, WorkspaceUpdate,
 } from '../types';
 import type {
   ClearBrowsingDataOptions, FolderPickResult, ForgetfulDomainToggleResult,
@@ -481,6 +483,7 @@ export interface AetherAPI {
         includePageContext?: boolean;
         contextTabIds?: string[];
         includeMemory?: boolean;
+        attachments?: AiImageAttachment[];
         draftConfig?: AiDraftConfig;
         requestId?: string;
       },
@@ -494,6 +497,7 @@ export interface AetherAPI {
         contextTabIds?: string[];
         includeMemory?: boolean;
         summarizeLang?: string;
+        attachments?: AiImageAttachment[];
         draftConfig?: AiDraftConfig;
         requestId?: string;
       },
@@ -510,6 +514,7 @@ export interface AetherAPI {
       requestId?: string;
     }): Promise<AiRewriteResponse>;
     listModels(endpoint?: string): Promise<AiModelsResponse>;
+    captureTabScreenshot?(tabId?: string): Promise<AiCaptureTabScreenshotResult>;
     cancel(requestId?: string): Promise<boolean>;
   };
   updater: {
@@ -622,6 +627,72 @@ export interface AetherAPI {
     runStart?(params: PilotRunStartParams): Promise<PilotRunRpcResult>;
     runCancel?(runId: string): Promise<PilotRunRpcResult>;
     runStatus?(runId?: string): Promise<PilotRunStatusResult>;
+    skillsList?(): Promise<
+      PilotSkillManifest[] | { ok: boolean; skills?: PilotSkillManifest[]; error?: string }
+    >;
+    skillsUpsert?(
+      manifest: PilotSkillManifest
+    ): Promise<
+      | PilotSkillManifest
+      | { ok: boolean; skill?: PilotSkillManifest; skills?: PilotSkillManifest[]; error?: string }
+    >;
+    skillsDelete?(
+      id: string
+    ): Promise<
+      | boolean
+      | {
+          ok: boolean;
+          deleted?: boolean;
+          deletedId?: string;
+          skills?: PilotSkillManifest[];
+          error?: string;
+        }
+    >;
+    skillsRun?(params: {
+      skillId: string;
+      goal: string;
+      tabId?: string;
+      tabIds?: string[];
+    }): Promise<{
+      ok: boolean;
+      kind?: 'expedition' | 'pilotRun';
+      skillId?: string;
+      expedition?: WorkExpedition;
+      canvas?: WorkCanvas | null;
+      run?: PilotRunState;
+      error?: string;
+    }>;
+    workExpeditionStart?(params: {
+      goal: string;
+      tabIds?: string[];
+      maxSteps?: number;
+    }): Promise<{
+      ok: boolean;
+      expedition?: WorkExpedition;
+      canvas?: WorkCanvas | null;
+      expeditions?: WorkExpedition[];
+      error?: string;
+    }>;
+    workExpeditionCancel?(id: string): Promise<{
+      ok: boolean;
+      expedition?: WorkExpedition | null;
+      cancelled?: boolean;
+      error?: string;
+    }>;
+    workCanvasGet?(expeditionId?: string): Promise<{
+      ok: boolean;
+      activeExpeditionId?: string | null;
+      expeditions?: WorkExpedition[];
+      canvas?: WorkCanvas | null;
+      error?: string;
+    }>;
+    workCanvasExportMd?(expeditionId?: string): Promise<{
+      ok: boolean;
+      expeditionId?: string;
+      title?: string;
+      markdown?: string;
+      error?: string;
+    }>;
   };
   pwa?: {
     inspectManifest(url: string): Promise<PwaManifestSummary | null>;

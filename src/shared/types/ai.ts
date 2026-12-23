@@ -223,17 +223,17 @@ export interface PilotSkillManifest {
   allowedTools: string[];
   promptTemplate: string;
   requiredPosture: Exclude<AiPosture, 'pure'>;
-  minTierOverride?: 0 | 1 | 2 | 3 | string;
+  minTierOverride?: 0 | 1 | 2 | 3 | null;
   builtIn?: boolean;
 }
 
 export type WorkExpeditionStatus =
-  | 'Pending'
-  | 'Running'
-  | 'PausedForCheckpoint'
-  | 'Completed'
-  | 'BudgetExhausted'
-  | 'Cancelled';
+  | 'pending'
+  | 'running'
+  | 'paused-checkpoint'
+  | 'completed'
+  | 'budget-exhausted'
+  | 'cancelled';
 
 export interface WorkExpeditionStep {
   stepIndex: number;
@@ -268,11 +268,11 @@ export interface WorkComparisonCell {
 
 export interface WorkComparisonRow {
   entity: string;
-  cells: Record<string, WorkComparisonCell>;
+  cells: WorkComparisonCell[];
 }
 
 export interface WorkCanvas {
-  id: string;
+  id?: string;
   title: string;
   columns: string[];
   rows: WorkComparisonRow[];

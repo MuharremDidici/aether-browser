@@ -281,6 +281,7 @@ export const IPC_INVOKE = {
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
   AI_REWRITE_SELECTION: 'ai:rewrite-selection',
   AI_LIST_MODELS: 'ai:list-models',
+  AI_CAPTURE_TAB_SCREENSHOT: 'ai:capture-tab-screenshot',
   AI_CANCEL: 'ai:cancel',
 
   // Auto-Updater (GitHub Releases)
@@ -338,6 +339,16 @@ export const IPC_INVOKE = {
   PILOT_RUN_START: 'pilot:run-start',
   PILOT_RUN_CANCEL: 'pilot:run-cancel',
   PILOT_RUN_STATUS: 'pilot:run-status',
+  PILOT_SKILLS_LIST: 'pilot:skills-list',
+  PILOT_SKILLS_UPSERT: 'pilot:skills-upsert',
+  PILOT_SKILLS_DELETE: 'pilot:skills-delete',
+  PILOT_SKILLS_RUN: 'pilot:skills-run',
+
+  // Aether Work (Multi-Tab Research Expeditions & Comparison Canvas)
+  WORK_EXPEDITION_START: 'work:expedition-start',
+  WORK_EXPEDITION_CANCEL: 'work:expedition-cancel',
+  WORK_CANVAS_GET: 'work:canvas-get',
+  WORK_CANVAS_EXPORT_MD: 'work:canvas-export-md',
 
   // PWA Installer & Declarative Aether Mods
   PWA_INSPECT_MANIFEST: 'pwa:inspect-manifest',

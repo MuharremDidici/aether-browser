@@ -2,8 +2,10 @@ import { IPC_INVOKE, type AetherAPI, type AiDraftConfig } from '@shared/ipc';
 import { asOptionalNumber, asOptionalString, isBoolean, isRecord } from '@shared/ipcValidation';
 import type {
   AetherModManifest,
+  AiCaptureTabScreenshotResult,
   AiChatMessage,
   AiChatResponse,
+  AiImageAttachment,
   AiModelsResponse,
   AiPosture,
   AiRewriteMode,
@@ -24,7 +26,9 @@ import type {
   PilotBoostResult,
   PilotRunRpcResult,
   PilotRunStartParams,
+  PilotRunState,
   PilotRunStatusResult,
+  PilotSkillManifest,
   PilotStatus,
   PilotTidyResult,
   ProfileSwitchResult,
@@ -34,6 +38,8 @@ import type {
   SidebarAppState,
   SystemMetrics,
   WindowState,
+  WorkCanvas,
+  WorkExpedition,
 } from '@shared/types';
 import type { FolderPickResult } from '@shared/security-types';
 import { logTransportDebug, normalizeOkResult, type NativeInvokeFn } from './core';
@@ -193,6 +199,7 @@ export function createNativeSystemDomain(
           includePageContext?: boolean;
           contextTabIds?: string[];
           includeMemory?: boolean;
+          attachments?: AiImageAttachment[];
           draftConfig?: AiDraftConfig;
           requestId?: string;
         },
@@ -213,6 +220,7 @@ export function createNativeSystemDomain(
           contextTabIds?: string[];
           includeMemory?: boolean;
           summarizeLang?: string;
+          attachments?: AiImageAttachment[];
           draftConfig?: AiDraftConfig;
           requestId?: string;
         },
@@ -238,6 +246,11 @@ export function createNativeSystemDomain(
       }) => invoke<AiRewriteResponse>(IPC_INVOKE.AI_REWRITE_SELECTION, options),
       listModels: (endpoint?: string) =>
         invoke<AiModelsResponse>(IPC_INVOKE.AI_LIST_MODELS, { endpoint }),
+      captureTabScreenshot: (tabId?: string) =>
+        invoke<AiCaptureTabScreenshotResult>(
+          IPC_INVOKE.AI_CAPTURE_TAB_SCREENSHOT,
+          tabId ? { tabId } : {}
+        ),
       cancel: async (requestId?: string) => {
         const raw = await invoke<unknown>(
           IPC_INVOKE.AI_CANCEL,
@@ -290,6 +303,67 @@ export function createNativeSystemDomain(
         invoke<PilotRunRpcResult>(IPC_INVOKE.PILOT_RUN_CANCEL, { runId }),
       runStatus: (runId?: string) =>
         invoke<PilotRunStatusResult>(IPC_INVOKE.PILOT_RUN_STATUS, runId ? { runId } : {}),
+      skillsList: () =>
+        invoke<PilotSkillManifest[] | { ok: boolean; skills?: PilotSkillManifest[]; error?: string }>(
+          IPC_INVOKE.PILOT_SKILLS_LIST
+        ),
+      skillsUpsert: (manifest: PilotSkillManifest) =>
+        invoke<
+          | PilotSkillManifest
+          | { ok: boolean; skill?: PilotSkillManifest; skills?: PilotSkillManifest[]; error?: string }
+        >(IPC_INVOKE.PILOT_SKILLS_UPSERT, { skill: manifest }),
+      skillsDelete: (id: string) =>
+        invoke<
+          | boolean
+          | {
+              ok: boolean;
+              deleted?: boolean;
+              deletedId?: string;
+              skills?: PilotSkillManifest[];
+              error?: string;
+            }
+        >(IPC_INVOKE.PILOT_SKILLS_DELETE, { id }),
+      skillsRun: (params: { skillId: string; goal: string; tabId?: string; tabIds?: string[] }) =>
+        invoke<{
+          ok: boolean;
+          kind?: 'expedition' | 'pilotRun';
+          skillId?: string;
+          expedition?: WorkExpedition;
+          canvas?: WorkCanvas | null;
+          run?: PilotRunState;
+          error?: string;
+        }>(IPC_INVOKE.PILOT_SKILLS_RUN, params),
+      workExpeditionStart: (params: { goal: string; tabIds?: string[]; maxSteps?: number }) =>
+        invoke<{
+          ok: boolean;
+          expedition?: WorkExpedition;
+          canvas?: WorkCanvas | null;
+          expeditions?: WorkExpedition[];
+          error?: string;
+        }>(IPC_INVOKE.WORK_EXPEDITION_START, params),
+      workExpeditionCancel: (id: string) =>
+        invoke<{
+          ok: boolean;
+          expedition?: WorkExpedition | null;
+          cancelled?: boolean;
+          error?: string;
+        }>(IPC_INVOKE.WORK_EXPEDITION_CANCEL, { expeditionId: id }),
+      workCanvasGet: (expeditionId?: string) =>
+        invoke<{
+          ok: boolean;
+          activeExpeditionId?: string | null;
+          expeditions?: WorkExpedition[];
+          canvas?: WorkCanvas | null;
+          error?: string;
+        }>(IPC_INVOKE.WORK_CANVAS_GET, expeditionId ? { expeditionId } : {}),
+      workCanvasExportMd: (expeditionId?: string) =>
+        invoke<{
+          ok: boolean;
+          expeditionId?: string;
+          title?: string;
+          markdown?: string;
+          error?: string;
+        }>(IPC_INVOKE.WORK_CANVAS_EXPORT_MD, expeditionId ? { expeditionId } : {}),
     },
     pwa: {
       inspectManifest: (url: string) =>

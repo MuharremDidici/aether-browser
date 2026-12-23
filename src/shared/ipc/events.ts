@@ -25,6 +25,7 @@ import type {
   TabMetricsDeltaMap,
   TranslateStatePayload,
   WindowState,
+  WorkUpdatedPayload,
   Workspace,
 } from '../types';
 import type {
@@ -82,6 +83,7 @@ export const IPC_EVENTS = {
   PILOT_CHECKPOINT: 'event:pilot-checkpoint',
   PILOT_STATUS_UPDATED: 'event:pilot-status-updated',
   PILOT_STEP_UPDATED: 'event:pilot-step-updated',
+  WORK_UPDATED: 'event:work-updated',
   PWA_APPS_UPDATED: 'event:pwa-apps-updated',
   MODS_UPDATED: 'event:mods-updated',
   FOLDERS_UPDATED: 'event:folders-updated',
@@ -146,6 +148,7 @@ export interface AetherEventsAPI {
   pilotCheckpoint?(cb: (challenge: CheckpointChallenge | null) => void): () => void;
   pilotStatusUpdated?(cb: (status: PilotStatus) => void): () => void;
   pilotStepUpdated?(cb: (state: PilotRunState) => void): () => void;
+  workUpdated?(cb: (payload: WorkUpdatedPayload) => void): () => void;
   pwaAppsUpdated?(cb: (apps: PwaManifestSummary[]) => void): () => void;
   spaceRouted?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
   spaceRoutePrompt?(cb: (payload: SpaceRouteEventPayload) => void): () => void;

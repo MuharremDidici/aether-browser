@@ -41,6 +41,9 @@ impl BrowserEngine {
             "ai:summarize-tab" => Some(self.handle_ai_summarize_tab_deferred(msg)),
             "ai:rewrite-selection" => Some(self.handle_ai_rewrite_deferred(msg)),
             "ai:list-models" => Some(self.handle_ai_list_models_deferred(msg)),
+            "ai:capture-tab-screenshot" => {
+                Some(self.handle_ai_capture_tab_screenshot_deferred(msg))
+            }
             "ai:cancel" => Some(self.handle_ai_cancel_deferred(msg)),
             "media:control" => self.handle_media_control_deferred(msg),
             _ => None,

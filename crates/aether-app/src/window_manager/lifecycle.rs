@@ -410,6 +410,7 @@ impl WindowManagerState {
                 .copied()
                 .or_else(|| self.windows.keys().next().copied());
         }
+        bw.engine.cancel_all_work_expeditions();
         let is_last_window = self.windows.is_empty();
         #[cfg(target_os = "windows")]
         let chrome_browser_pid = if is_last_window {

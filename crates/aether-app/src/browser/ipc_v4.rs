@@ -575,6 +575,16 @@ impl BrowserEngine {
             "pilot:run-start" => self.handle_pilot_run_start(args),
             "pilot:run-cancel" => self.handle_pilot_run_cancel(args),
             "pilot:run-status" => self.handle_pilot_run_status(args),
+            "pilot:skills-list" => Ok(self.handle_pilot_skills_list()),
+            "pilot:skills-upsert" => Ok(self.handle_pilot_skills_upsert(args)),
+            "pilot:skills-delete" => Ok(self.handle_pilot_skills_delete(args)),
+            "pilot:skills-run" => Ok(self.handle_pilot_skills_run(args)),
+
+            // --- Aether Work ---
+            "work:expedition-start" => Ok(self.handle_work_expedition_start(args)),
+            "work:expedition-cancel" => Ok(self.handle_work_expedition_cancel(args)),
+            "work:canvas-get" => Ok(self.handle_work_canvas_get(args)),
+            "work:canvas-export-md" => Ok(self.handle_work_canvas_export_md(args)),
 
             // --- PWA ---
             "pwa:inspect-manifest" => self.handle_pwa_inspect_manifest(args),
@@ -851,6 +861,7 @@ impl BrowserEngine {
         }
         crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
         if self.pilot.is_dormant() {
+            self.cancel_all_work_expeditions();
             BrowserEngine::ai_reset_session_firewall();
             for (_, pending) in self.pending_checkpoints.drain() {
                 if let Some(tx) = pending.responder {
@@ -867,6 +878,7 @@ impl BrowserEngine {
             self.emit("event:pilot-checkpoint", Value::Null);
         } else if was_dormant {
             self.load_pilot_memory_if_active();
+            self.load_pilot_skills_from_disk();
         }
         let mut settings = self.storage_lock().settings();
         settings.ai_posture = ai_posture;

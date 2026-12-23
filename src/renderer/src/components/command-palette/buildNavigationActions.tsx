@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   Columns2,
+  Compass,
   Contrast,
   Download,
   Eye,
@@ -220,6 +221,18 @@ export function buildNavigationPaletteActions(p: BuildNavigationActionsParams): 
       icon: <KeyRound className="w-4 h-4 text-accent" />,
       run: () => openInternalPage('vault'),
     },
+    ...(settings.aiPosture !== 'pure'
+      ? [
+          {
+            id: 'cmd-work',
+            label: t('work.title'),
+            subtitle: 'aether://work',
+            category: cmdCat,
+            icon: <Compass className="w-4 h-4 text-[var(--aether-tonal-teal)]" />,
+            run: () => openInternalPage('work'),
+          },
+        ]
+      : []),
     {
       id: 'cmd-bookmarks',
       label: t('bookmarks.title'),

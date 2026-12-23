@@ -191,7 +191,7 @@ impl BrowserEngine {
             "sidebar" => self.handle_ipc_sidebar(channel, args, window),
             "extensions" => self.handle_ipc_extensions(channel, args),
             "profiles" => self.handle_ipc_profiles(channel, args),
-            "glance" | "pilot" | "pwa" | "mods" | "folders" => {
+            "glance" | "pilot" | "work" | "pwa" | "mods" | "folders" => {
                 self.handle_ipc_v4(channel, args, window)
             }
             _ => None,

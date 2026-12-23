@@ -18,13 +18,13 @@ mod tests;
 
 #[cfg(test)]
 pub use ai_chat::{
-    ai_chat_sync, ai_chat_sync_cancellable, build_provider_chat_request_body,
-    MAX_AI_IMAGE_ATTACHMENTS, MAX_AI_IMAGE_TOTAL_DECODED_BYTES,
+    ai_chat_sync, build_provider_chat_request_body, MAX_AI_IMAGE_ATTACHMENTS,
+    MAX_AI_IMAGE_TOTAL_DECODED_BYTES,
 };
 pub use ai_chat::{
-    ai_chat_sync_cancellable_with_images, effective_ai_model, list_ollama_models_sync,
-    validate_ai_chat_preflight, validate_image_attachments, AiImageAttachment,
-    MAX_AI_IMAGE_DECODED_BYTES,
+    ai_chat_sync_cancellable, ai_chat_sync_cancellable_with_images, effective_ai_model,
+    list_ollama_models_sync, validate_ai_chat_preflight, validate_image_attachments,
+    AiImageAttachment, MAX_AI_IMAGE_DECODED_BYTES,
 };
 #[cfg(test)]
 pub use ai_stream::ai_chat_stream_cancellable;

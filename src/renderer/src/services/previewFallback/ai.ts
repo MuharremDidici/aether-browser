@@ -4,8 +4,11 @@ import type {
   MemoryFact,
   PilotBoostResult,
   PilotRunState,
+  PilotSkillManifest,
   PilotTidyResult,
   TabGroupColor,
+  WorkCanvas,
+  WorkExpedition,
 } from '@shared/types';
 import { getHostname } from '../../utils/format';
 import type { ActiveAiStreamEntry, PreviewFallbackState } from './state';
@@ -121,6 +124,23 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
       },
       async listModels() {
         return { ok: true, models: ['llama3.2', 'qwen3.5:9b'] };
+      },
+      async captureTabScreenshot(tabId?: string) {
+        const targetTab = tabId
+          ? state.tabs.find((x) => x.id === tabId)
+          : state.tabs.find((x) => x.id === state.activeTabId);
+        return {
+          ok: true,
+          attachment: {
+            mimeType: 'image/png',
+            base64Data:
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+            sourceTabId: targetTab?.id,
+            width: 1,
+            height: 1,
+          },
+          isPrivate: Boolean(targetTab?.isPrivate),
+        };
       },
       async cancel(requestId?: string) {
         const cancelOne = (id: string) => {
@@ -302,6 +322,149 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
         const activeRun =
           runs.find((r) => r.status === 'running' || r.status === 'paused-checkpoint') ?? null;
         return { ok: true, runs, activeRun };
+      },
+      async skillsList() {
+        return { ok: true, skills: [...state.pilotSkills] };
+      },
+      async skillsUpsert(manifest: PilotSkillManifest) {
+        const saved: PilotSkillManifest = { ...manifest, builtIn: false };
+        const exists = state.pilotSkills.some((s) => s.id === saved.id);
+        state.pilotSkills = exists
+          ? state.pilotSkills.map((s) => (s.id === saved.id ? saved : s))
+          : [...state.pilotSkills, saved];
+        return { ok: true, skill: saved, skills: [...state.pilotSkills] };
+      },
+      async skillsDelete(id: string) {
+        const target = state.pilotSkills.find((s) => s.id === id);
+        if (!target) return { ok: false, error: `Skill not found: ${id}` };
+        if (target.builtIn) return { ok: false, error: 'Cannot delete built-in skill' };
+        state.pilotSkills = state.pilotSkills.filter((s) => s.id !== id);
+        return { ok: true, deletedId: id, skills: [...state.pilotSkills] };
+      },
+      async skillsRun(params) {
+        const skill = state.pilotSkills.find((s) => s.id === params.skillId);
+        if (!skill) return { ok: false, error: `Skill not found: ${params.skillId}` };
+        if (skill.requiredPosture === 'pilot' && state.pilotPosture !== 'pilot') {
+          return { ok: false, error: `Skill '${skill.id}' requires Pilot mode` };
+        }
+        if (skill.id === 'compare-tabs' || skill.id === 'research-brief') {
+          const started = await this.workExpeditionStart?.({
+            goal: params.goal || skill.name,
+            tabIds: params.tabIds ?? (params.tabId ? [params.tabId] : undefined),
+            maxSteps: skill.maxSteps,
+          });
+          return started
+            ? { ...started, kind: 'expedition' as const, skillId: skill.id }
+            : { ok: false, error: 'Work expedition unavailable' };
+        }
+        const startedRun = await this.runStart?.({
+          goal: params.goal || skill.name,
+          tabId: params.tabId,
+          maxSteps: skill.maxSteps,
+        });
+        return startedRun?.ok
+          ? { ok: true, kind: 'pilotRun' as const, skillId: skill.id, run: startedRun.run }
+          : { ok: false, error: startedRun?.error || 'Skill run failed' };
+      },
+      async workExpeditionStart(params) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Aether Work is disabled in Pure mode' };
+        }
+        const goal = params.goal.trim();
+        if (!goal) return { ok: false, error: 'Expedition goal cannot be empty' };
+        const id = state.nextId('exp');
+        const maxSteps = Math.max(1, Math.min(12, Math.round(params.maxSteps ?? 8)));
+        const expedition: WorkExpedition = {
+          id,
+          containerId: `ws-pilot-${id}`,
+          goal,
+          maxSteps,
+          stepsUsed: 1,
+          status: 'completed',
+          visitedOrigins: [],
+          steps: [
+            {
+              stepIndex: 1,
+              action: 'SynthesizeCanvas',
+              targetUrl: '',
+              summary: 'Preview comparison synthesized',
+              timestampUnix: Math.floor(Date.now() / 1000),
+            },
+          ],
+        };
+        const canvas: WorkCanvas = {
+          title: goal,
+          columns: ['Summary'],
+          rows: [
+            {
+              entity: 'Preview',
+              cells: [{ value: 'Run in native Aether Browser for live synthesis.', citations: [] }],
+            },
+          ],
+          createdAtUnix: Math.floor(Date.now() / 1000),
+        };
+        state.workExpeditions = [expedition, ...state.workExpeditions];
+        state.workCanvases.set(id, canvas);
+        state.activeWorkExpeditionId = id;
+        state.listeners.workUpdated.forEach((cb) =>
+          cb({
+            expedition,
+            canvas,
+            expeditions: [...state.workExpeditions],
+            activeExpeditionId: id,
+          })
+        );
+        return { ok: true, expedition };
+      },
+      async workExpeditionCancel(id: string) {
+        const idx = state.workExpeditions.findIndex((e) => e.id === id);
+        if (idx === -1) return { ok: false, error: `Expedition not found: ${id}` };
+        const updated: WorkExpedition = { ...state.workExpeditions[idx]!, status: 'cancelled' };
+        state.workExpeditions = state.workExpeditions.map((e) => (e.id === id ? updated : e));
+        const canvas = state.workCanvases.get(id) ?? null;
+        state.listeners.workUpdated.forEach((cb) =>
+          cb({
+            expedition: updated,
+            canvas,
+            expeditions: [...state.workExpeditions],
+            activeExpeditionId: state.activeWorkExpeditionId,
+          })
+        );
+        return { ok: true, cancelled: true, expedition: updated };
+      },
+      async workCanvasGet(expeditionId?: string) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Aether Work is disabled in Pure mode' };
+        }
+        const targetId = expeditionId ?? state.activeWorkExpeditionId ?? undefined;
+        const canvas = targetId ? (state.workCanvases.get(targetId) ?? null) : null;
+        return {
+          ok: true,
+          activeExpeditionId: state.activeWorkExpeditionId,
+          expeditions: [...state.workExpeditions],
+          canvas,
+        };
+      },
+      async workCanvasExportMd(expeditionId?: string) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Aether Work is disabled in Pure mode' };
+        }
+        const targetId = expeditionId ?? state.activeWorkExpeditionId;
+        const canvas = targetId ? state.workCanvases.get(targetId) : undefined;
+        if (!targetId || !canvas) {
+          return { ok: false, error: 'No work canvas available to export' };
+        }
+        const header = `| Entity | ${canvas.columns.join(' | ')} |`;
+        const sep = `| --- | ${canvas.columns.map(() => '---').join(' | ')} |`;
+        const rows = canvas.rows.map(
+          (r) => `| ${r.entity} | ${canvas.columns.map((_, i) => r.cells[i]?.value ?? '').join(' | ')} |`
+        );
+        return {
+          ok: true,
+          expeditionId: targetId,
+          title: canvas.title,
+          markdown: `# ${canvas.title}\n\n${header}\n${sep}\n${rows.join('\n')}`,
+        };
       },
     },
   };

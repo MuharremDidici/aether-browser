@@ -17,7 +17,6 @@ import type {
   WorkExpedition,
   WorkExpeditionStatus,
   WorkSourceCitation,
-  WorkUpdatedPayload,
 } from '@shared/types';
 import {
   useApi,
@@ -30,75 +29,37 @@ import { getHostname, isInternalUrl } from '../../utils/format';
 import { isSafeHttpUrl } from '../../utils/navigation';
 import { Checkbox } from '../Checkbox';
 
-type WorkApiExtras = {
-  workExpeditionStart?: (params: {
-    goal: string;
-    tabIds?: string[];
-    maxSteps?: number;
-  }) => Promise<{
-    ok: boolean;
-    expedition?: WorkExpedition;
-    canvas?: WorkCanvas | null;
-    expeditions?: WorkExpedition[];
-    error?: string;
-  }>;
-  workExpeditionCancel?: (id: string) => Promise<{
-    ok: boolean;
-    expedition?: WorkExpedition | null;
-    cancelled?: boolean;
-    error?: string;
-  }>;
-  workCanvasGet?: (expeditionId?: string) => Promise<{
-    ok: boolean;
-    activeExpeditionId?: string | null;
-    expeditions?: WorkExpedition[];
-    canvas?: WorkCanvas | null;
-    error?: string;
-  }>;
-  workCanvasExportMd?: (expeditionId?: string) => Promise<{
-    ok: boolean;
-    expeditionId?: string;
-    title?: string;
-    markdown?: string;
-    error?: string;
-  }>;
-};
-
-type WorkEventsExtras = {
-  workUpdated?: (cb: (payload: WorkUpdatedPayload) => void) => () => void;
-};
-
 function getStatusBadgeMeta(
   status: WorkExpeditionStatus,
   tl: (key: string, fallback: string) => string
 ): { label: string; className: string } {
   switch (status) {
-    case 'Pending':
+    case 'pending':
       return {
         label: tl('work.statusPending', 'Pending'),
         className: 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]',
       };
-    case 'Running':
+    case 'running':
       return {
         label: tl('work.statusRunning', 'Running'),
         className: 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] border border-transparent',
       };
-    case 'PausedForCheckpoint':
+    case 'paused-checkpoint':
       return {
         label: tl('work.statusPausedForCheckpoint', 'Checkpoint'),
         className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
       };
-    case 'Completed':
+    case 'completed':
       return {
         label: tl('work.statusCompleted', 'Completed'),
         className: 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] border border-transparent',
       };
-    case 'BudgetExhausted':
+    case 'budget-exhausted':
       return {
         label: tl('work.statusBudgetExhausted', 'Budget Reached'),
         className: 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]',
       };
-    case 'Cancelled':
+    case 'cancelled':
       return {
         label: tl('work.statusCancelled', 'Cancelled'),
         className: 'bg-[var(--aether-tonal-surface)] text-chrome-muted border border-[var(--aether-border)]',
@@ -107,7 +68,7 @@ function getStatusBadgeMeta(
 }
 
 function isExpeditionActive(status: WorkExpeditionStatus): boolean {
-  return status === 'Pending' || status === 'Running' || status === 'PausedForCheckpoint';
+  return status === 'pending' || status === 'running' || status === 'paused-checkpoint';
 }
 
 export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
@@ -138,8 +99,11 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
   const [markdownPreview, setMarkdownPreview] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
 
-  const pilotExtras = (api.pilot ?? {}) as unknown as WorkApiExtras;
-  const workEvents = (api.on ?? {}) as unknown as WorkEventsExtras;
+  const workCanvasGet = api.pilot?.workCanvasGet;
+  const workExpeditionStart = api.pilot?.workExpeditionStart;
+  const workExpeditionCancel = api.pilot?.workExpeditionCancel;
+  const workCanvasExportMd = api.pilot?.workCanvasExportMd;
+  const onWorkUpdated = api.on?.workUpdated;
 
   const workspaceMap = useMemo(() => {
     const map = new Map<string, (typeof workspaces)[number]>();
@@ -200,13 +164,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
         setLoading(false);
         return;
       }
-      if (typeof pilotExtras.workCanvasGet !== 'function') {
+      if (typeof workCanvasGet !== 'function') {
         setLoading(false);
         return;
       }
       setLoading(true);
       try {
-        const res = await pilotExtras.workCanvasGet(expeditionId);
+        const res = await workCanvasGet(expeditionId);
         if (!res?.ok) {
           if (res?.error) showToast(res.error, 'error');
           return;
@@ -218,7 +182,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
         setLoading(false);
       }
     },
-    [settings.aiPosture, pilotExtras.workCanvasGet, applyWorkSnapshot, showToast, tl]
+    [settings.aiPosture, workCanvasGet, applyWorkSnapshot, showToast, tl]
   );
 
   useEffect(() => {
@@ -227,7 +191,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   useEffect(() => {
     if (settings.aiPosture === 'pure') return;
-    const unsub = workEvents.workUpdated?.((payload) => {
+    const unsub = onWorkUpdated?.((payload) => {
       if (!payload || typeof payload !== 'object') return;
       applyWorkSnapshot(payload);
       if (payload.error) showToast(payload.error, 'error');
@@ -235,7 +199,7 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
     return () => {
       unsub?.();
     };
-  }, [settings.aiPosture, workEvents.workUpdated, applyWorkSnapshot, showToast]);
+  }, [settings.aiPosture, onWorkUpdated, applyWorkSnapshot, showToast]);
 
   const activeExpedition = useMemo(() => {
     if (activeExpeditionId) {
@@ -264,13 +228,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       showToast(tl('work.tabRequired', 'Select at least one open web tab.'), 'error');
       return;
     }
-    if (typeof pilotExtras.workExpeditionStart !== 'function') {
+    if (typeof workExpeditionStart !== 'function') {
       showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
       return;
     }
     setStarting(true);
     try {
-      const res = await pilotExtras.workExpeditionStart({
+      const res = await workExpeditionStart({
         goal: trimmedGoal,
         tabIds: selectedTabIds,
         maxSteps,
@@ -295,13 +259,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   const handleCancelExpedition = async () => {
     if (!activeExpedition || cancelling) return;
-    if (typeof pilotExtras.workExpeditionCancel !== 'function') {
+    if (typeof workExpeditionCancel !== 'function') {
       showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
       return;
     }
     setCancelling(true);
     try {
-      const res = await pilotExtras.workExpeditionCancel(activeExpedition.id);
+      const res = await workExpeditionCancel(activeExpedition.id);
       if (!res?.ok) {
         showToast(res?.error || tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
         return;
@@ -319,13 +283,13 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
 
   const handleExportMarkdown = async () => {
     if (!activeExpedition || exporting) return;
-    if (typeof pilotExtras.workCanvasExportMd !== 'function') {
+    if (typeof workCanvasExportMd !== 'function') {
       showToast(tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
       return;
     }
     setExporting(true);
     try {
-      const res = await pilotExtras.workCanvasExportMd(activeExpedition.id);
+      const res = await workCanvasExportMd(activeExpedition.id);
       if (!res?.ok || typeof res.markdown !== 'string') {
         showToast(res?.error || tl('work.unavailable', 'Aether Work backend is unavailable.'), 'error');
         return;
@@ -691,8 +655,8 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                         <td className="py-2.5 pr-3 font-semibold text-chrome whitespace-nowrap">
                           {row.entity}
                         </td>
-                        {canvas.columns.map((col) => {
-                          const cell = row.cells[col];
+                        {canvas.columns.map((col, colIdx) => {
+                          const cell = row.cells[colIdx];
                           return (
                             <td key={col} className="py-2.5 px-3 text-chrome-secondary min-w-[160px]">
                               <div className="space-y-1.5">

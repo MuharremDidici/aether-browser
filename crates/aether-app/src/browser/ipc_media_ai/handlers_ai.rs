@@ -1461,7 +1461,6 @@ impl BrowserEngine {
         IpcReply::Deferred
     }
 
-    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
     pub(in crate::browser) fn handle_ai_capture_tab_screenshot_deferred(
         &mut self,
         msg: &IpcMessage,
