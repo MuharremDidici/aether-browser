@@ -161,7 +161,11 @@ pub(crate) fn cancel_active_ai_requests(
             }
             let job_keys: Vec<String> = pending_jobs
                 .iter()
-                .filter(|(_, job)| job.request_id == target_id || job.ipc_id == target_id)
+                .filter(|(_, job)| {
+                    job.request_id == target_id
+                        || job.ipc_id == target_id
+                        || cancelled_ipc_ids.iter().any(|cid| cid == &job.ipc_id)
+                })
                 .map(|(k, _)| k.clone())
                 .collect();
             for key in job_keys {

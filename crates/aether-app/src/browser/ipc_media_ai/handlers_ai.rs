@@ -1,11 +1,17 @@
-use super::super::{BrowserEngine, IpcMessage, IpcReply, PendingAiJob, AI_EXTRACT_PREFIX};
+use super::super::{
+    BrowserEngine, DraftAiConfig, IpcMessage, IpcReply, PendingAiJob, AI_EXTRACT_PREFIX,
+};
 use super::ai_core::{
     ai_concurrency_limit_error, ai_concurrency_saturated, ai_error_payload,
-    build_ai_messages_with_firewall, check_ai_page_context_allowed_strict, llm_endpoint_kind,
-    mark_streaming_ipc_id, mark_strict_isolation_ipc_id, parse_ai_messages, parse_ai_request_id,
-    parse_draft_ai_config, resolve_effective_ai_config, take_streaming_ipc_id,
-    take_strict_isolation_ipc_id, try_acquire_ai_request_slot, validate_ai_stream_preflight,
+    attach_memory_to_messages, build_ai_messages_with_firewall,
+    build_ai_messages_with_multi_tab_firewall, build_rewrite_messages_with_firewall,
+    check_ai_page_context_allowed_strict, format_memory_preferences_block, is_external_ai_provider,
+    llm_endpoint_kind, mark_streaming_ipc_id, mark_strict_isolation_ipc_id, parse_ai_messages,
+    parse_ai_request_id, parse_draft_ai_config, reset_session_firewall,
+    resolve_effective_ai_config, take_streaming_ipc_id, take_strict_isolation_ipc_id,
+    try_acquire_ai_request_slot, validate_ai_stream_preflight,
     validate_ollama_list_models_endpoint, with_session_firewall, AiStreamPreflightRequest,
+    TabContextInput, MAX_CONTEXT_TABS, MULTI_TAB_CONTEXT_CHAR_LIMIT, SINGLE_TAB_CONTEXT_CHAR_LIMIT,
 };
 use super::ai_workers::{
     cancel_active_ai_requests, spawn_ai_stream_worker, spawn_ai_sync_worker, AiPageContextRequest,
@@ -14,12 +20,306 @@ use super::ai_workers::{
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
-use aether_pilot::TabPrivacyContext;
+use aether_core::models::AiPosture;
+use aether_pilot::{LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+const AI_DISABLED_PURE_ERROR: &str = "AI Assistant is disabled in Pure mode";
+const MT_REQ_PREFIX: &str = "__aether_mt__:";
+const MT_COLLECTOR_TTL: Duration = Duration::from_secs(120);
+
+struct MultiTabSlot {
+    page_title: String,
+    page_url: String,
+    page_text: String,
+    privacy: TabPrivacyContext,
+    received: bool,
+}
+
+struct MultiTabCollector {
+    request_id: String,
+    is_stream: bool,
+    summarize_lang: Option<String>,
+    memory_block: Option<String>,
+    messages: Vec<(String, String)>,
+    draft_config: Option<DraftAiConfig>,
+    tabs: Vec<MultiTabSlot>,
+    received_count: usize,
+    created_at: Instant,
+}
+
+struct ResolvedTabContext {
+    tab_id: String,
+    page_title: String,
+    page_url: String,
+    is_private: bool,
+    strict_isolation: bool,
+}
+
+static MULTI_TAB_COLLECTORS: LazyLock<Mutex<HashMap<String, MultiTabCollector>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn insert_multi_tab_collector(ipc_id: String, collector: MultiTabCollector) {
+    if let Ok(mut map) = MULTI_TAB_COLLECTORS.lock() {
+        let now = Instant::now();
+        map.retain(|_, c| now.duration_since(c.created_at) < MT_COLLECTOR_TTL);
+        map.insert(ipc_id, collector);
+    }
+}
+
+fn remove_multi_tab_collector(ipc_id: &str) -> Option<MultiTabCollector> {
+    MULTI_TAB_COLLECTORS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(ipc_id))
+}
+
+fn encode_multi_tab_request_id(idx: usize, request_id: &str) -> String {
+    format!("{MT_REQ_PREFIX}{idx}::{request_id}")
+}
+
+fn parse_multi_tab_slot(encoded_request_id: &str) -> Option<usize> {
+    let rest = encoded_request_id.strip_prefix(MT_REQ_PREFIX)?;
+    let (idx_str, _) = rest.split_once("::")?;
+    idx_str.parse::<usize>().ok()
+}
+
+fn parse_context_tab_ids(obj: &Value) -> Vec<String> {
+    let Some(arr) = obj.get("contextTabIds").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw) = item.as_str() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
+fn is_skippable_context_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed.starts_with("aether://")
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("chrome://")
+        || trimmed.starts_with("edge://")
+}
 
 impl BrowserEngine {
+    pub(in crate::browser) fn ai_is_external_provider(provider: &str, endpoint: &str) -> bool {
+        is_external_ai_provider(provider, endpoint)
+    }
+
+    pub(in crate::browser) fn ai_llm_endpoint_kind(
+        provider: &str,
+        endpoint: &str,
+    ) -> LlmEndpointKind {
+        llm_endpoint_kind(provider, endpoint)
+    }
+
+    pub(in crate::browser) fn ai_with_session_firewall<R>(
+        f: impl FnOnce(&mut PromptInjectionFirewall) -> R,
+    ) -> R {
+        with_session_firewall(f)
+    }
+
+    pub(in crate::browser) fn ai_reset_session_firewall() {
+        reset_session_firewall();
+    }
+
+    fn is_ai_disabled_in_pure(&self) -> bool {
+        self.pilot.is_dormant() || self.storage_lock().settings_ref().ai_posture == AiPosture::Pure
+    }
+
+    fn is_active_workspace_private(&self) -> bool {
+        let ws_id = &self.tab_state.active_workspace_id;
+        ws_id == "ws-private"
+            || self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| &w.id == ws_id)
+                .is_some_and(|w| w.is_private)
+    }
+
+    pub(super) fn collect_memory_block(&self, obj: &Value, any_private: bool) -> Option<String> {
+        let include_memory = obj
+            .get("includeMemory")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !include_memory || any_private || self.pilot.is_dormant() {
+            return None;
+        }
+        let facts = self
+            .pilot
+            .runtime()
+            .map(|rt| rt.memory.search(""))
+            .unwrap_or_default();
+        format_memory_preferences_block(&facts, any_private)
+    }
+
+    fn resolve_context_tabs(&self, raw_ids: &[String]) -> Vec<ResolvedTabContext> {
+        let locked: HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let mut out = Vec::new();
+        for id in raw_ids {
+            if out.len() >= MAX_CONTEXT_TABS {
+                break;
+            }
+            let Some(tab) = self.tabs.iter().find(|t| &t.id == id) else {
+                continue;
+            };
+            if locked.contains(tab.workspace_id.as_str()) || is_skippable_context_url(&tab.url) {
+                continue;
+            }
+            let (ws_private, strict_isolation) = self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace_id)
+                .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
+                .unwrap_or((tab.workspace_id == "ws-private", false));
+            out.push(ResolvedTabContext {
+                tab_id: tab.id.clone(),
+                page_title: tab.title.clone(),
+                page_url: tab.url.clone(),
+                is_private: tab.is_private || ws_private,
+                strict_isolation,
+            });
+        }
+        out
+    }
+
+    fn dispatch_ai_request_ready(
+        &self,
+        ipc_id: String,
+        request_id: String,
+        is_stream: bool,
+        cancel_flag: Arc<AtomicBool>,
+        draft_config: Option<DraftAiConfig>,
+        messages: Vec<(String, String)>,
+        tabs: Vec<TabContextInput>,
+        summarize_lang: Option<String>,
+        memory_block: Option<String>,
+    ) {
+        let proxy = self.proxy.clone();
+        if cancel_flag.load(Ordering::Acquire) {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: ai_error_payload(is_stream, &request_id, "Request cancelled", true),
+            });
+            return;
+        }
+        if self.is_ai_disabled_in_pure() {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: ai_error_payload(is_stream, &request_id, AI_DISABLED_PURE_ERROR, false),
+            });
+            return;
+        }
+        let settings = self.storage_lock().settings();
+        let (provider, endpoint, model, api_key) =
+            resolve_effective_ai_config(&settings, draft_config.as_ref());
+        let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        let effective_memory = if tabs.iter().any(|t| t.privacy.is_private) {
+            None
+        } else {
+            memory_block.as_deref()
+        };
+        let messages = match with_session_firewall(|fw| {
+            build_ai_messages_with_multi_tab_firewall(
+                messages,
+                &tabs,
+                summarize_lang.as_deref(),
+                effective_memory,
+                endpoint_kind,
+                fw,
+            )
+        }) {
+            Ok((msgs, _spotlights)) => msgs,
+            Err(_) => {
+                let err = "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.";
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: ai_error_payload(is_stream, &request_id, err, false),
+                });
+                return;
+            }
+        };
+        let concurrency_guard = match try_acquire_ai_request_slot() {
+            Ok(guard) => guard,
+            Err(err) => {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: ai_error_payload(is_stream, &request_id, &err, false),
+                });
+                return;
+            }
+        };
+
+        if is_stream {
+            let effective_model = translator::effective_ai_model(&provider, &model);
+            spawn_ai_stream_worker(
+                AiWorkerContext {
+                    proxy: proxy.clone(),
+                    cancel_flag,
+                    provider: provider.clone(),
+                    endpoint,
+                    model: effective_model.clone(),
+                    api_key,
+                    messages,
+                    concurrency_guard,
+                },
+                self.window_id,
+                request_id.clone(),
+            );
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": true,
+                    "requestId": request_id,
+                    "streaming": true,
+                    "provider": provider,
+                    "model": effective_model,
+                }),
+            });
+            return;
+        }
+
+        spawn_ai_sync_worker(
+            AiWorkerContext {
+                proxy,
+                cancel_flag,
+                provider,
+                endpoint,
+                model,
+                api_key,
+                messages,
+                concurrency_guard,
+            },
+            ipc_id,
+        );
+    }
+
     pub fn on_ai_page_context_ready(&self, req: AiPageContextRequest) {
         let AiPageContextRequest {
             ipc_id,
@@ -33,6 +333,79 @@ impl BrowserEngine {
             tab_is_private,
             draft_config,
         } = req;
+
+        if let Some(slot_idx) = parse_multi_tab_slot(&request_id) {
+            if cancel_flag.load(Ordering::Acquire) {
+                let _ = take_streaming_ipc_id(&ipc_id);
+                let _ = take_strict_isolation_ipc_id(&ipc_id);
+                if let Some(collector) = remove_multi_tab_collector(&ipc_id) {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: ai_error_payload(
+                            collector.is_stream,
+                            &collector.request_id,
+                            "Request cancelled",
+                            true,
+                        ),
+                    });
+                }
+                return;
+            }
+            let ready_collector = {
+                let Ok(mut map) = MULTI_TAB_COLLECTORS.lock() else {
+                    return;
+                };
+                let Some(collector) = map.get_mut(&ipc_id) else {
+                    return;
+                };
+                let char_limit = if collector.tabs.len() > 1 {
+                    MULTI_TAB_CONTEXT_CHAR_LIMIT
+                } else {
+                    SINGLE_TAB_CONTEXT_CHAR_LIMIT
+                };
+                if let Some(slot) = collector.tabs.get_mut(slot_idx) {
+                    if !slot.received {
+                        slot.page_text = page_text.chars().take(char_limit).collect();
+                        slot.received = true;
+                        collector.received_count += 1;
+                    }
+                }
+                if collector.received_count < collector.tabs.len() {
+                    None
+                } else {
+                    map.remove(&ipc_id)
+                }
+            };
+            let Some(collector) = ready_collector else {
+                return;
+            };
+            let _ = take_streaming_ipc_id(&ipc_id);
+            let _ = take_strict_isolation_ipc_id(&ipc_id);
+            let tabs = collector
+                .tabs
+                .into_iter()
+                .map(|s| TabContextInput {
+                    page_title: s.page_title,
+                    page_url: s.page_url,
+                    page_text: s.page_text,
+                    privacy: s.privacy,
+                })
+                .collect();
+            self.dispatch_ai_request_ready(
+                ipc_id,
+                collector.request_id,
+                collector.is_stream,
+                cancel_flag,
+                collector.draft_config,
+                collector.messages,
+                tabs,
+                collector.summarize_lang,
+                collector.memory_block,
+            );
+            return;
+        }
+
         let is_stream = take_streaming_ipc_id(&ipc_id);
         let tab_is_strict = take_strict_isolation_ipc_id(&ipc_id)
             || self
@@ -52,6 +425,14 @@ impl BrowserEngine {
                 id: ipc_id,
                 ok: true,
                 payload: ai_error_payload(is_stream, &request_id, "Request cancelled", true),
+            });
+            return;
+        }
+        if self.is_ai_disabled_in_pure() {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: ai_error_payload(is_stream, &request_id, AI_DISABLED_PURE_ERROR, false),
             });
             return;
         }
@@ -182,6 +563,95 @@ impl BrowserEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn queue_multi_tab_dom_extractions(
+        &mut self,
+        ipc_id: String,
+        request_id: String,
+        cancel_flag: Arc<AtomicBool>,
+        messages: Vec<(String, String)>,
+        tabs: &[ResolvedTabContext],
+        forgetful_domains: &[String],
+        summarize_lang: Option<String>,
+        memory_block: Option<String>,
+        draft_config: Option<DraftAiConfig>,
+        is_stream: bool,
+    ) -> bool {
+        let live_tabs: Vec<&ResolvedTabContext> = tabs
+            .iter()
+            .filter(|t| self.tab_state.tab_webviews.contains_key(&t.tab_id))
+            .collect();
+        if live_tabs.is_empty() {
+            return false;
+        }
+        let slots: Vec<MultiTabSlot> = live_tabs
+            .iter()
+            .map(|t| MultiTabSlot {
+                page_title: t.page_title.clone(),
+                page_url: t.page_url.clone(),
+                page_text: String::new(),
+                privacy: TabPrivacyContext {
+                    is_private: t.is_private,
+                    is_forgetful: super::super::forgetful::is_url_forgetful(
+                        &t.page_url,
+                        forgetful_domains,
+                    ),
+                    strict_isolation: t.strict_isolation,
+                },
+                received: false,
+            })
+            .collect();
+        insert_multi_tab_collector(
+            ipc_id.clone(),
+            MultiTabCollector {
+                request_id: request_id.clone(),
+                is_stream,
+                summarize_lang: summarize_lang.clone(),
+                memory_block,
+                messages: messages.clone(),
+                draft_config: draft_config.clone(),
+                tabs: slots,
+                received_count: 0,
+                created_at: Instant::now(),
+            },
+        );
+        self.session.active_ai_requests.insert(
+            request_id.clone(),
+            (ipc_id.clone(), Arc::clone(&cancel_flag)),
+        );
+        if is_stream {
+            mark_streaming_ipc_id(&ipc_id);
+        }
+        let extract_lang = summarize_lang.clone().unwrap_or_default();
+        for (idx, t) in live_tabs.iter().enumerate() {
+            self.resume_suspended_tab_if_needed(&t.tab_id);
+            let token = format!("{AI_EXTRACT_PREFIX}{ipc_id}::mt::{idx}");
+            let job = PendingAiJob {
+                ipc_id: ipc_id.clone(),
+                request_id: encode_multi_tab_request_id(idx, &request_id),
+                cancel_flag: Arc::clone(&cancel_flag),
+                tab_id: t.tab_id.clone(),
+                messages: messages.clone(),
+                page_title: t.page_title.clone(),
+                page_url: t.page_url.clone(),
+                summarize_lang: summarize_lang.clone(),
+                is_private: t.is_private,
+                draft_config: draft_config.clone(),
+            };
+            self.session.pending_ai_jobs.insert(token.clone(), job);
+            if let Some(wv) = self.tab_state.tab_webviews.get(&t.tab_id) {
+                webview2_hooks::extract_translatable_nodes_async(
+                    wv,
+                    t.tab_id.clone(),
+                    extract_lang.clone(),
+                    token,
+                    self.proxy.clone(),
+                );
+            }
+        }
+        true
+    }
+
     fn resolve_ai_tab_context(&self, obj: &Value) -> (String, String, String, bool, bool) {
         let tab_id = obj
             .get("tabId")
@@ -194,28 +664,41 @@ impl BrowserEngine {
             .iter()
             .find(|t| t.id == tab_id)
             .map(|t| {
-                let strict = self
+                let (ws_private, strict) = self
                     .tab_state
                     .workspaces
                     .iter()
                     .find(|w| w.id == t.workspace_id)
-                    .is_some_and(|w| w.strict_isolation);
-                (t.title.clone(), t.url.clone(), t.is_private, strict)
+                    .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
+                    .unwrap_or((t.workspace_id == "ws-private", false));
+                (
+                    t.title.clone(),
+                    t.url.clone(),
+                    t.is_private || ws_private,
+                    strict,
+                )
             })
             .unwrap_or_default();
         (tab_id, page_title, page_url, tab_is_private, tab_is_strict)
     }
 
     pub(super) fn handle_ai_chat_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        let obj = msg.args.first().cloned().unwrap_or(json!({}));
+        let request_id = parse_ai_request_id(&obj, &msg.id);
+        if self.is_ai_disabled_in_pure() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(false, &request_id, AI_DISABLED_PURE_ERROR, false),
+            );
+        }
         if ai_concurrency_saturated() {
             return IpcReply::Immediate(
                 msg.id.clone(),
                 true,
-                ai_error_payload(false, &msg.id, &ai_concurrency_limit_error(), false),
+                ai_error_payload(false, &request_id, &ai_concurrency_limit_error(), false),
             );
         }
-        let obj = msg.args.first().cloned().unwrap_or(json!({}));
-        let request_id = parse_ai_request_id(&obj, &msg.id);
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.session
             .active_ai_requests
@@ -225,77 +708,109 @@ impl BrowserEngine {
             .get("includePageContext")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let raw_ctx_tab_ids = parse_context_tab_ids(&obj);
         let draft_config = parse_draft_ai_config(&obj);
         let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
             self.resolve_ai_tab_context(&obj);
-        mark_strict_isolation_ipc_id(&msg.id, tab_is_strict);
+        let (provider, endpoint, forgetful_domains) = {
+            let storage = self.storage_lock();
+            let s = storage.settings_ref();
+            let (p, ep, _, _) = resolve_effective_ai_config(s, draft_config.as_ref());
+            (p, ep, s.shield.forgetful_domains.clone())
+        };
 
-        if include_ctx {
-            let (provider, endpoint, forgetful_domains) = {
-                let storage = self.storage_lock();
-                let s = storage.settings_ref();
-                let (p, ep, _, _) = resolve_effective_ai_config(s, draft_config.as_ref());
-                (p, ep, s.shield.forgetful_domains.clone())
-            };
+        let context_tabs = if !raw_ctx_tab_ids.is_empty() {
+            self.resolve_context_tabs(&raw_ctx_tab_ids)
+        } else if include_ctx {
+            if is_skippable_context_url(&page_url) {
+                Vec::new()
+            } else {
+                vec![ResolvedTabContext {
+                    tab_id: tab_id.clone(),
+                    page_title: page_title.clone(),
+                    page_url: page_url.clone(),
+                    is_private: tab_is_private,
+                    strict_isolation: tab_is_strict,
+                }]
+            }
+        } else {
+            Vec::new()
+        };
+
+        let any_private = tab_is_private
+            || self.is_active_workspace_private()
+            || context_tabs.iter().any(|t| t.is_private);
+        let memory_block = self.collect_memory_block(&obj, any_private);
+
+        // Enforce Layer-2 privacy across EVERY context tab before dispatching or extracting.
+        for t in &context_tabs {
             if let Err(err) = check_ai_page_context_allowed_strict(
-                tab_is_private,
-                tab_is_strict,
-                &page_url,
+                t.is_private,
+                t.strict_isolation,
+                &t.page_url,
                 &provider,
                 &endpoint,
                 &forgetful_domains,
             ) {
-                let _ = take_strict_isolation_ipc_id(&msg.id);
                 return IpcReply::Immediate(
                     msg.id.clone(),
                     true,
                     ai_error_payload(false, &request_id, &err, false),
                 );
             }
-            let job = PendingAiJob {
-                ipc_id: msg.id.clone(),
-                request_id: request_id.clone(),
-                cancel_flag: Arc::clone(&cancel_flag),
-                tab_id,
-                messages: messages.clone(),
-                page_title: page_title.clone(),
-                page_url: page_url.clone(),
-                summarize_lang: None,
-                is_private: tab_is_private,
-                draft_config: draft_config.clone(),
-            };
-            if self.queue_ai_dom_extraction(job, String::new(), false) {
-                return IpcReply::Deferred;
-            }
+        }
+
+        if !context_tabs.is_empty()
+            && self.queue_multi_tab_dom_extractions(
+                msg.id.clone(),
+                request_id.clone(),
+                Arc::clone(&cancel_flag),
+                messages.clone(),
+                &context_tabs,
+                &forgetful_domains,
+                None,
+                memory_block.clone(),
+                draft_config.clone(),
+                false,
+            )
+        {
+            return IpcReply::Deferred;
         }
 
         self.session.active_ai_requests.insert(
             request_id.clone(),
             (msg.id.clone(), Arc::clone(&cancel_flag)),
         );
-        self.on_ai_page_context_ready(AiPageContextRequest {
-            ipc_id: msg.id.clone(),
+        self.dispatch_ai_request_ready(
+            msg.id.clone(),
             request_id,
+            false,
             cancel_flag,
-            messages,
-            page_title,
-            page_url,
-            page_text: String::new(),
-            summarize_lang: None,
-            tab_is_private,
             draft_config,
-        });
+            messages,
+            Vec::new(),
+            None,
+            memory_block,
+        );
         IpcReply::Deferred
     }
 
     pub(super) fn handle_ai_chat_stream_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
         let obj = msg.args.first().cloned().unwrap_or(json!({}));
         let request_id = parse_ai_request_id(&obj, &msg.id);
+        if self.is_ai_disabled_in_pure() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(true, &request_id, AI_DISABLED_PURE_ERROR, false),
+            );
+        }
         let messages = parse_ai_messages(&obj);
         let include_ctx = obj
             .get("includePageContext")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let raw_ctx_tab_ids = parse_context_tab_ids(&obj);
         let summarize_lang = obj
             .get("summarizeLang")
             .and_then(|v| v.as_str())
@@ -307,12 +822,13 @@ impl BrowserEngine {
             self.resolve_ai_tab_context(&obj);
 
         let settings = self.storage_lock().settings();
+        let using_explicit_multi = !raw_ctx_tab_ids.is_empty();
         let (provider, endpoint, effective_model, api_key) =
             match validate_ai_stream_preflight(AiStreamPreflightRequest {
                 settings: &settings,
                 draft: draft_config.as_ref(),
                 messages: &messages,
-                include_ctx,
+                include_ctx: include_ctx && !using_explicit_multi,
                 summarize_lang: summarize_lang.as_deref(),
                 tab_is_private,
                 page_url: &page_url,
@@ -326,11 +842,30 @@ impl BrowserEngine {
                     );
                 }
             };
-        if include_ctx || summarize_lang.is_some() {
+
+        let context_tabs = if using_explicit_multi {
+            self.resolve_context_tabs(&raw_ctx_tab_ids)
+        } else if include_ctx || summarize_lang.is_some() {
+            if summarize_lang.is_none() && is_skippable_context_url(&page_url) {
+                Vec::new()
+            } else {
+                vec![ResolvedTabContext {
+                    tab_id: tab_id.clone(),
+                    page_title: page_title.clone(),
+                    page_url: page_url.clone(),
+                    is_private: tab_is_private,
+                    strict_isolation: tab_is_strict,
+                }]
+            }
+        } else {
+            Vec::new()
+        };
+
+        for t in &context_tabs {
             if let Err(err) = check_ai_page_context_allowed_strict(
-                tab_is_private,
-                tab_is_strict,
-                &page_url,
+                t.is_private,
+                t.strict_isolation,
+                &t.page_url,
                 &provider,
                 &endpoint,
                 &settings.shield.forgetful_domains,
@@ -342,7 +877,10 @@ impl BrowserEngine {
                 );
             }
         }
-        mark_strict_isolation_ipc_id(&msg.id, tab_is_strict);
+        let any_private = tab_is_private
+            || self.is_active_workspace_private()
+            || context_tabs.iter().any(|t| t.is_private);
+        let memory_block = self.collect_memory_block(&obj, any_private);
 
         if ai_concurrency_saturated() {
             return IpcReply::Immediate(
@@ -357,21 +895,19 @@ impl BrowserEngine {
             .active_ai_requests
             .retain(|_, (_, f)| Arc::strong_count(f) > 1);
 
-        if include_ctx || summarize_lang.is_some() {
-            let extract_lang = summarize_lang.clone().unwrap_or_default();
-            let job = PendingAiJob {
-                ipc_id: msg.id.clone(),
-                request_id: request_id.clone(),
-                cancel_flag: Arc::clone(&cancel_flag),
-                tab_id,
-                messages: messages.clone(),
-                page_title,
-                page_url,
-                summarize_lang: summarize_lang.clone(),
-                is_private: tab_is_private,
+        if !context_tabs.is_empty() {
+            if self.queue_multi_tab_dom_extractions(
+                msg.id.clone(),
+                request_id.clone(),
+                Arc::clone(&cancel_flag),
+                messages.clone(),
+                &context_tabs,
+                &settings.shield.forgetful_domains,
+                summarize_lang.clone(),
+                memory_block.clone(),
                 draft_config,
-            };
-            if self.queue_ai_dom_extraction(job, extract_lang, true) {
+                true,
+            ) {
                 return IpcReply::Deferred;
             }
             if summarize_lang.is_some() {
@@ -383,6 +919,7 @@ impl BrowserEngine {
             }
         }
 
+        let messages = attach_memory_to_messages(messages, memory_block.as_deref());
         let concurrency_guard = match try_acquire_ai_request_slot() {
             Ok(guard) => guard,
             Err(err) => {
@@ -425,15 +962,22 @@ impl BrowserEngine {
     }
 
     pub(super) fn handle_ai_summarize_tab_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        let obj = msg.args.first().cloned().unwrap_or(json!({}));
+        let request_id = parse_ai_request_id(&obj, &msg.id);
+        if self.is_ai_disabled_in_pure() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(false, &request_id, AI_DISABLED_PURE_ERROR, false),
+            );
+        }
         if ai_concurrency_saturated() {
             return IpcReply::Immediate(
                 msg.id.clone(),
                 true,
-                ai_error_payload(false, &msg.id, &ai_concurrency_limit_error(), false),
+                ai_error_payload(false, &request_id, &ai_concurrency_limit_error(), false),
             );
         }
-        let obj = msg.args.first().cloned().unwrap_or(json!({}));
-        let request_id = parse_ai_request_id(&obj, &msg.id);
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.session
             .active_ai_requests
@@ -486,11 +1030,115 @@ impl BrowserEngine {
         if self.queue_ai_dom_extraction(job, lang, false) {
             return IpcReply::Deferred;
         }
+        let _ = take_strict_isolation_ipc_id(&msg.id);
         IpcReply::Immediate(
             msg.id.clone(),
             true,
             ai_error_payload(false, &request_id, "No active web page to summarize", false),
         )
+    }
+
+    pub(super) fn handle_ai_rewrite_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
+        let obj = msg.args.first().cloned().unwrap_or(json!({}));
+        let request_id = parse_ai_request_id(&obj, &msg.id);
+        if self.is_ai_disabled_in_pure() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(false, &request_id, AI_DISABLED_PURE_ERROR, false),
+            );
+        }
+        if ai_concurrency_saturated() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(false, &request_id, &ai_concurrency_limit_error(), false),
+            );
+        }
+        let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let mode = obj
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("improve");
+        let custom_prompt = obj.get("customPrompt").and_then(|v| v.as_str());
+        let lang = obj.get("lang").and_then(|v| v.as_str());
+        let draft_config = parse_draft_ai_config(&obj);
+        let (_, _, page_url, tab_is_private, tab_is_strict) = self.resolve_ai_tab_context(&obj);
+        let settings = self.storage_lock().settings();
+        let (provider, endpoint, model, api_key) =
+            resolve_effective_ai_config(&settings, draft_config.as_ref());
+        let is_forgetful = super::super::forgetful::is_url_forgetful(
+            &page_url,
+            &settings.shield.forgetful_domains,
+        );
+        let tab_privacy = TabPrivacyContext {
+            is_private: tab_is_private,
+            is_forgetful,
+            strict_isolation: tab_is_strict,
+        };
+        let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        let messages = match with_session_firewall(|fw| {
+            build_rewrite_messages_with_firewall(
+                text,
+                mode,
+                custom_prompt,
+                lang,
+                &page_url,
+                &tab_privacy,
+                endpoint_kind,
+                fw,
+            )
+        }) {
+            Ok((msgs, _spotlight)) => msgs,
+            Err(err) => {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(false, &request_id, &err, false),
+                );
+            }
+        };
+        if let Err(err) =
+            translator::validate_ai_chat_preflight(&provider, &endpoint, &api_key, &messages, false)
+        {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                ai_error_payload(false, &request_id, &err, false),
+            );
+        }
+        let concurrency_guard = match try_acquire_ai_request_slot() {
+            Ok(guard) => guard,
+            Err(err) => {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(false, &request_id, &err, false),
+                );
+            }
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.session
+            .active_ai_requests
+            .retain(|_, (_, f)| Arc::strong_count(f) > 1);
+        self.session.active_ai_requests.insert(
+            request_id.clone(),
+            (msg.id.clone(), Arc::clone(&cancel_flag)),
+        );
+        spawn_ai_sync_worker(
+            AiWorkerContext {
+                proxy: self.proxy.clone(),
+                cancel_flag,
+                provider,
+                endpoint,
+                model,
+                api_key,
+                messages,
+                concurrency_guard,
+            },
+            msg.id.clone(),
+        );
+        IpcReply::Deferred
     }
 
     pub(super) fn handle_ai_list_models_deferred(&self, msg: &IpcMessage) -> IpcReply {
@@ -544,6 +1192,8 @@ impl BrowserEngine {
         );
         let any_cancelled = !cancelled_ids.is_empty();
         for cid in cancelled_ids {
+            let _ = remove_multi_tab_collector(&cid);
+            let _ = take_strict_isolation_ipc_id(&cid);
             let is_stream = take_streaming_ipc_id(&cid);
             let _ = self.proxy.send_event(UserEvent::ResolveIpc {
                 id: cid.clone(),
