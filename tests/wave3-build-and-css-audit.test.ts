@@ -59,7 +59,11 @@ function listFiles(dir: string, exts: string[]): string[] {
 describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
   beforeAll(() => {
     if (rendererBundleIsStale()) {
-      execSync('pnpm run build:renderer', { cwd: REPO_ROOT, stdio: 'pipe' });
+      execSync('pnpm run build:renderer', {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+        env: { ...process.env, NODE_ENV: 'production' },
+      });
     }
   }, 60_000);
 
