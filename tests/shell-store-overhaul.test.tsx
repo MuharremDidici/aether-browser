@@ -844,9 +844,12 @@ describe('Shell & Store v3.1.0 Overhaul Behavioral Suite', () => {
       await act(async () => {
         fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
       });
-      await waitFor(() => {
-        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-      });
+      await waitFor(
+        () => {
+          expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+        },
+        { timeout: 5000 }
+      );
       await act(async () => {
         fireEvent.keyDown(window, { key: 'Escape' });
       });

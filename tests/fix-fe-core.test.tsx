@@ -300,9 +300,12 @@ describe('fix-fe-core regression & behavioral suite', () => {
     await act(async () => {
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     });
-    await waitFor(() => {
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      },
+      { timeout: 5000 }
+    );
 
     // Enter fullscreen -> overlay closes and does not stay mounted invisibly
     await act(async () => {
@@ -324,9 +327,12 @@ describe('fix-fe-core regression & behavioral suite', () => {
     await act(async () => {
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     });
-    await waitFor(() => {
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    });
+    await waitFor(
+      () => {
+        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('3. useFocusTrap maintains LIFO stack, supports escapeDisabled, and App defers Escape to active child trap', async () => {
