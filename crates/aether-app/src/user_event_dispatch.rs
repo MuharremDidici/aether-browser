@@ -361,9 +361,14 @@ fn handle_window_and_chrome_event(
                 .handle_mcp_bridge_command(&req.method, &req.params, tx, &bw.window);
         }
         UserEvent::PilotToolRequest(req) => {
-            let target_wid = state
-                .focused_window_id
+            let target_wid = req
+                .window_id
                 .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .focused_window_id
+                        .filter(|wid| state.windows.contains_key(wid))
+                })
                 .or_else(|| {
                     state
                         .window_z_order

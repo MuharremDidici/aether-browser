@@ -119,6 +119,7 @@ pub struct PendingCheckpoint {
     pub target_label: Option<String>,
     pub responder: Option<Sender<bool>>,
     pub deferred_mcp: Option<DeferredMcpAction>,
+    pub pilot_run_id: Option<String>,
 }
 
 impl PendingCheckpoint {
@@ -800,6 +801,7 @@ impl BrowserEngine {
             target_label,
             responder,
             deferred_mcp,
+            pilot_run_id: None,
         };
         let challenge_json = pending.to_challenge_json();
         self.pending_checkpoints.insert(grant_id, pending);
@@ -845,6 +847,7 @@ impl BrowserEngine {
         self.pilot.transition(ai_posture_to_pilot(ai_posture));
         if ai_posture != AiPosture::Pilot {
             super::pilot_runner::cancel_all_pilot_runs();
+            self.reject_checkpoints_for_run(None);
         }
         crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
         if self.pilot.is_dormant() {
@@ -1024,6 +1027,48 @@ impl BrowserEngine {
         }
     }
 
+    pub(super) fn attach_run_id_to_checkpoint(&mut self, challenge_json: &Value, run_id: &str) {
+        if let Some(id) = challenge_json.get("id").and_then(|v| v.as_str()) {
+            if let Some(pending) = self.pending_checkpoints.get_mut(id) {
+                pending.pilot_run_id = Some(run_id.to_string());
+            }
+        }
+    }
+
+    pub(super) fn reject_checkpoints_for_run(&mut self, run_id: Option<&str>) {
+        let remove_ids: Vec<String> = self
+            .pending_checkpoints
+            .iter()
+            .filter(|(_, p)| match run_id {
+                Some(target) => p.pilot_run_id.as_deref() == Some(target),
+                None => p.pilot_run_id.is_some(),
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if remove_ids.is_empty() {
+            return;
+        }
+        for id in remove_ids {
+            if let Some(pending) = self.pending_checkpoints.remove(&id) {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(false);
+                }
+                if let Some(deferred) = pending.deferred_mcp {
+                    let _ = deferred.mcp_responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "Pilot run cancelled".to_string(),
+                        Some(json!({ "decision": "cancelled" })),
+                    )));
+                }
+            }
+        }
+        self.emit(
+            "event:pilot-checkpoint",
+            self.active_pending_checkpoint_json(),
+        );
+        self.emit("event:pilot-status-updated", self.pilot_status_json());
+    }
+
     fn handle_pilot_checkpoint_approve(
         &mut self,
         args: &[Value],
@@ -1047,6 +1092,26 @@ impl BrowserEngine {
         let Some(pending) = self.pending_checkpoints.remove(&grant_id) else {
             return Err(format!("Unknown or expired checkpoint grantId: {grant_id}"));
         };
+        if let Some(ref run_id) = pending.pilot_run_id {
+            if super::pilot_runner::is_run_cancelled(run_id) {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(false);
+                }
+                if let Some(deferred) = pending.deferred_mcp {
+                    let _ = deferred.mcp_responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "Pilot run cancelled".to_string(),
+                        Some(json!({ "decision": "cancelled" })),
+                    )));
+                }
+                self.emit(
+                    "event:pilot-checkpoint",
+                    self.active_pending_checkpoint_json(),
+                );
+                self.emit("event:pilot-status-updated", self.pilot_status_json());
+                return Err("Pilot run was cancelled; checkpoint expired".to_string());
+            }
+        }
         let now_secs = now_millis() / 1000;
         let verify_res = self
             .pilot
@@ -2690,6 +2755,7 @@ mod tests {
             target_label: Some("Pay Now".into()),
             responder: Some(tx),
             deferred_mcp: None,
+            pilot_run_id: None,
         };
         let challenge = pending.to_challenge_json();
         assert_eq!(challenge["id"], grant.grant_id);
