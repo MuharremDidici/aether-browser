@@ -1,10 +1,10 @@
 # Aether Sync v2 Relay (`workers/sync-relay`)
 
-Zero-knowledge End-to-End Encrypted Sync v2 + 1-RTT SPAKE2 pairing relay for **Cloudflare Workers + R2 + D1** (`$0–$5/mo`).
+Zero-knowledge End-to-End Encrypted Sync v2 + opaque pairing code-room relay for **Cloudflare Workers + R2 + D1** (`$0–$5/mo`).
 
 ## Architecture & Unit Economics
 
-- **Zero-Knowledge:** All delta blobs (`AED2`), checkpoints, SPAKE2 messages, and Send-Tab envelopes are encrypted client-side before upload. The Worker only verifies HMAC-SHA256 capability digests (in constant time) and stores opaque ciphertext.
+- **Zero-Knowledge:** All delta blobs (`AED2`), checkpoints, pairing key-transfer envelopes (encrypted client-side with `scrypt` + `AES-256-GCM` from the 6-char room code and `room_id`), and Send-Tab envelopes are encrypted client-side before upload. The Worker only verifies HMAC-SHA256 digests (in constant time) and stores opaque ciphertext.
 - **Free Tier Coverage (`$0/mo`):**
   - Workers Free: 100,000 requests/day
   - R2 Free: 10 GB storage, 1M Class A writes/mo, 10M Class B reads/mo, **`$0` egress**
@@ -26,23 +26,24 @@ Zero-knowledge End-to-End Encrypted Sync v2 + 1-RTT SPAKE2 pairing relay for **C
 cd workers/sync-relay
 npm install
 
-# 1. Provision D1 database & update database_id in wrangler.toml
+# 1. Provision D1 database and REPLACE the placeholder database_id (00000000-...) in wrangler.toml
 npx wrangler d1 create aether-sync-db
 npx wrangler d1 execute aether-sync-db --remote --file=./schema.sql
 
 # 2. Provision R2 bucket (zero egress)
 npx wrangler r2 bucket create aether-sync-v2
 
-# 3. Configure HMAC pepper secret
+# 3. Configure REQUIRED HMAC pepper secret (Worker fails closed with HTTP 500 if unset)
 npx wrangler secret put SYNC_HMAC_PEPPER
 
 # 4. Deploy
 npx wrangler deploy
 ```
 
-For local development:
+For local development (create `.dev.vars` with `SYNC_HMAC_PEPPER=<random-hex>` so requests do not fail closed with HTTP 500):
 
 ```bash
+echo "SYNC_HMAC_PEPPER=$(openssl rand -hex 32)" > .dev.vars
 npx wrangler d1 execute aether-sync-db --local --file=./schema.sql
 npx wrangler dev
 ```

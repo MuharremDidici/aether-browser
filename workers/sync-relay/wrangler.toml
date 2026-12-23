@@ -19,9 +19,11 @@ bucket_name = "aether-sync-v2"
 [[d1_databases]]
 binding = "SYNC_DB"
 database_name = "aether-sync-db"
+# REQUIRED BEFORE DEPLOY: Replace this placeholder with the ID returned by `wrangler d1 create aether-sync-db`.
 database_id = "00000000-0000-0000-0000-000000000000"
 
-# Configure required HMAC pepper secret before deploying:
+# REQUIRED secret before deploying or serving requests (Worker fails closed with HTTP 500 if unset):
 #   wrangler secret put SYNC_HMAC_PEPPER
+# For local `wrangler dev`, set SYNC_HMAC_PEPPER in `.dev.vars`.
 # Optional closed-instance capability secret (enforces server-signed bearer caps):
 #   wrangler secret put SYNC_CAPABILITY_SECRET

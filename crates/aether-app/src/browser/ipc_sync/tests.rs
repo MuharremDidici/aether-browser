@@ -401,3 +401,416 @@ fn byoc_folder_sync_roundtrip_pushes_and_pulls_encrypted_crdt_deltas() {
     let _ = std::fs::remove_dir_all(&root_b);
     let _ = std::fs::remove_dir_all(&shared_folder);
 }
+
+#[test]
+fn offline_pairing_writes_valid_scrypt_kdf_and_dpapi_root_key_never_pairing_v2() {
+    use super::handlers_deferred::{create_pairing_core, join_pairing_core};
+    use aether_core::sync::{load_sync_state, validate_sync_kdf_meta};
+
+    let dir_a = std::env::temp_dir().join(format!("aether-pair-off-a-{}", Uuid::new_v4()));
+    let dir_b = std::env::temp_dir().join(format!("aether-pair-off-b-{}", Uuid::new_v4()));
+    let shared_folder = std::env::temp_dir().join(format!("aether-pair-off-f-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&shared_folder).unwrap();
+
+    let created = create_pairing_core(&dir_a, None, None, None, None).unwrap();
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["mode"], "offline-code");
+    let code = created["code"].as_str().unwrap().to_string();
+    assert_eq!(code, created["pairingCode"].as_str().unwrap());
+
+    let joined = join_pairing_core(&dir_b, &code, None, None, None, None).unwrap();
+    assert_eq!(joined["ok"], true);
+    assert_eq!(joined["mode"], "offline-code");
+
+    let st_a = load_sync_state(&dir_a);
+    let st_b = load_sync_state(&dir_b);
+    assert!(st_a.has_key_configured());
+    assert!(st_b.has_key_configured());
+    assert_eq!(st_a.namespace_id, st_b.namespace_id);
+
+    let kdf_a = st_a.kdf.as_ref().unwrap();
+    let kdf_b = st_b.kdf.as_ref().unwrap();
+    assert_eq!(kdf_a.algorithm, "scrypt");
+    assert_eq!(kdf_b.algorithm, "scrypt");
+    assert_ne!(kdf_a.algorithm, "pairing-v2");
+    assert!(validate_sync_kdf_meta(kdf_a).is_ok());
+    assert!(validate_sync_kdf_meta(kdf_b).is_ok());
+
+    // Prove paired offline key works end-to-end with BYOC folder sync!
+    let storage_a = Arc::new(Mutex::new(StorageManager::new(dir_a.clone())));
+    storage_a.lock().unwrap().add_bookmark(
+        "Paired".into(),
+        "https://paired.example/".into(),
+        "Sync".into(),
+        None,
+    );
+    let storage_b = Arc::new(Mutex::new(StorageManager::new(dir_b.clone())));
+    let folder = shared_folder.to_string_lossy().into_owned();
+    let push = run_byoc_folder_sync_core(&dir_a, &storage_a, Some(&folder)).unwrap();
+    assert!(push.report.delta_pushed.is_some());
+    let pull = run_byoc_folder_sync_core(&dir_b, &storage_b, Some(&folder)).unwrap();
+    assert_eq!(pull.report.deltas_pulled, 1);
+    assert_eq!(storage_b.lock().unwrap().list_bookmarks().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::remove_dir_all(&shared_folder);
+}
+
+#[test]
+fn relay_v2_pairing_sync_and_send_tab_roundtrip_and_webdav_tier_config_guards() {
+    use super::byoc::{
+        enrich_sync_status_json, run_byoc_sync_core, run_relay_v2_sync_core, save_sync_tier_config,
+        SyncTierConfig,
+    };
+    use super::handlers_deferred::{
+        create_pairing_core, join_pairing_core, poll_sent_tabs_relay_core, send_tab_relay_core,
+    };
+    use aether_core::sync::{
+        generate_pairing_code, load_sync_state, seal_bearer_token_dpapi, validate_sync_kdf_meta,
+    };
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use std::collections::BTreeMap;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    #[derive(Default)]
+    struct State {
+        rooms: BTreeMap<String, (String, Vec<serde_json::Value>)>,
+        deltas: BTreeMap<String, Vec<(u64, Vec<u8>)>>,
+        checkpoint: BTreeMap<String, (String, u64, Vec<u8>)>,
+        send_tabs: BTreeMap<String, Vec<serde_json::Value>>,
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv_state = Arc::new(Mutex::new(State::default()));
+
+    let srv = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
+                        continue;
+                    }
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("/");
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    let mut len = 0usize;
+                    let mut hdrs = BTreeMap::<String, String>::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() {
+                            break;
+                        }
+                        let t = line.trim_end_matches(['\r', '\n']);
+                        if t.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = t.split_once(':') {
+                            let kl = k.trim().to_ascii_lowercase();
+                            if kl == "content-length" {
+                                len = v.trim().parse().unwrap_or(0);
+                            }
+                            hdrs.insert(kl, v.trim().to_string());
+                        }
+                    }
+                    let mut body = vec![0u8; len];
+                    if len > 0 {
+                        let _ = std::io::Read::read_exact(&mut reader, &mut body);
+                    }
+                    let mut st = srv_state.lock().unwrap();
+                    let (code, extra, resp_body): (u16, Vec<(&str, String)>, Vec<u8>) =
+                        if method == "POST" && path == "/v2/pair/create" {
+                            let pcode = generate_pairing_code();
+                            let room = "roomabcdef0123456789".to_string();
+                            st.rooms.insert(room.clone(), (pcode.clone(), Vec::new()));
+                            (
+                                201,
+                                vec![],
+                                serde_json::to_vec(&json!({
+                                    "roomId": room,
+                                    "pairingCode": pcode,
+                                    "ttlSecs": 180,
+                                    "expiresAtMs": 99999999,
+                                    "maxAttempts": 3
+                                }))
+                                .unwrap(),
+                            )
+                        } else if let Some(rest) = path.strip_prefix("/v2/pair/") {
+                            let room = rest.trim_end_matches("/msg");
+                            let supplied = hdrs.get("x-pairing-code").cloned().unwrap_or_default();
+                            match st.rooms.get_mut(room) {
+                                Some((want, msgs)) if want == &supplied => {
+                                    if method == "POST" {
+                                        let v: serde_json::Value =
+                                            serde_json::from_slice(&body).unwrap();
+                                        let seq = msgs.len() as u64 + 1;
+                                        msgs.push(json!({
+                                            "seq": seq,
+                                            "senderRole": v["senderRole"],
+                                            "payloadB64": v["payloadB64"],
+                                            "createdAtMs": 1000 + seq
+                                        }));
+                                        (
+                                            201,
+                                            vec![],
+                                            serde_json::to_vec(&json!({
+                                                "roomId": room,
+                                                "seq": seq,
+                                                "expiresAtMs": 99999999
+                                            }))
+                                            .unwrap(),
+                                        )
+                                    } else {
+                                        (
+                                            200,
+                                            vec![],
+                                            serde_json::to_vec(&json!({
+                                                "roomId": room,
+                                                "expiresAtMs": 99999999,
+                                                "messages": msgs
+                                            }))
+                                            .unwrap(),
+                                        )
+                                    }
+                                }
+                                _ => (403, vec![], br#"{"error":"invalid code"}"#.to_vec()),
+                            }
+                        } else if let Some(rest) = path.strip_prefix("/v2/ns/") {
+                            let (ns, res) = rest.split_once('/').unwrap_or((rest, ""));
+                            match (res, method) {
+                                ("deltas", "POST") => {
+                                    let list = st.deltas.entry(ns.into()).or_default();
+                                    let seq = list.len() as u64 + 1;
+                                    list.push((seq, body.clone()));
+                                    (
+                                        201,
+                                        vec![],
+                                        serde_json::to_vec(&json!({
+                                            "namespaceId": ns,
+                                            "seq": seq,
+                                            "bytes": body.len(),
+                                            "sha256": "00",
+                                            "createdAtMs": 2000 + seq
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                                ("deltas", "GET") => {
+                                    let since = query
+                                        .split('&')
+                                        .find_map(|p| p.strip_prefix("since_seq="))
+                                        .and_then(|s| s.parse::<u64>().ok())
+                                        .unwrap_or(0);
+                                    let list = st.deltas.get(ns).cloned().unwrap_or_default();
+                                    let head = list.last().map_or(0, |(s, _)| *s);
+                                    let ds: Vec<_> = list
+                                        .into_iter()
+                                        .filter(|(s, _)| *s > since)
+                                        .map(|(s, b)| {
+                                            json!({
+                                                "seq": s,
+                                                "bytes": b.len(),
+                                                "sha256": "00",
+                                                "createdAtMs": 2000 + s,
+                                                "payloadB64": B64.encode(b)
+                                            })
+                                        })
+                                        .collect();
+                                    (
+                                        200,
+                                        vec![],
+                                        serde_json::to_vec(&json!({
+                                            "namespaceId": ns,
+                                            "sinceSeq": since,
+                                            "headSeq": head,
+                                            "compactedBeforeSeq": 0,
+                                            "deltas": ds
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                                ("checkpoint", "GET") => match st.checkpoint.get(ns) {
+                                    Some((etag, seq, data)) => (
+                                        200,
+                                        vec![
+                                            ("ETag", etag.clone()),
+                                            ("X-Checkpoint-Seq", seq.to_string()),
+                                        ],
+                                        data.clone(),
+                                    ),
+                                    None => (404, vec![], br#"{"error":"none"}"#.to_vec()),
+                                },
+                                ("checkpoint", "PUT") => {
+                                    let etag = format!("\"ckpt-{}\"", body.len());
+                                    st.checkpoint
+                                        .insert(ns.into(), (etag.clone(), 1, body.clone()));
+                                    (
+                                        200,
+                                        vec![("ETag", etag.clone())],
+                                        serde_json::to_vec(&json!({
+                                            "namespaceId": ns,
+                                            "etag": etag,
+                                            "compactedThroughSeq": 1,
+                                            "prunedDeltas": 0,
+                                            "bytes": body.len()
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                                ("send-tab", "POST") => {
+                                    let v: serde_json::Value =
+                                        serde_json::from_slice(&body).unwrap();
+                                    let list = st.send_tabs.entry(ns.into()).or_default();
+                                    let seq = list.len() as u64 + 1;
+                                    let id = v["id"].as_str().unwrap_or("x").to_string();
+                                    list.push(json!({
+                                        "seq": seq,
+                                        "id": id,
+                                        "targetDeviceId": v.get("targetDeviceId"),
+                                        "payload": v,
+                                        "createdAtMs": 3000 + seq
+                                    }));
+                                    (
+                                        201,
+                                        vec![],
+                                        serde_json::to_vec(&json!({
+                                            "namespaceId": ns,
+                                            "id": id,
+                                            "seq": seq,
+                                            "createdAtMs": 3000 + seq
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                                ("send-tab", "GET") => {
+                                    let list = st.send_tabs.get(ns).cloned().unwrap_or_default();
+                                    (
+                                        200,
+                                        vec![],
+                                        serde_json::to_vec(&json!({
+                                            "namespaceId": ns,
+                                            "headSeq": list.len(),
+                                            "items": list
+                                        }))
+                                        .unwrap(),
+                                    )
+                                }
+                                _ => (404, vec![], b"{}".to_vec()),
+                            }
+                        } else {
+                            (404, vec![], b"{}".to_vec())
+                        };
+
+                    let mut hdr = format!(
+                        "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        resp_body.len()
+                    );
+                    for (k, v) in extra {
+                        hdr.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    hdr.push_str("\r\n");
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&resp_body);
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let relay_url = format!("http://{addr}");
+    let dir_a = std::env::temp_dir().join(format!("aether-relay-a-{}", Uuid::new_v4()));
+    let dir_b = std::env::temp_dir().join(format!("aether-relay-b-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    // Device A creates E2EE relay pairing room; Device B joins and imports identical root key + scrypt KDF.
+    let created =
+        create_pairing_core(&dir_a, Some(&relay_url), Some(true), Some(120), None).unwrap();
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["mode"], "relay-code-room-e2ee");
+    let code = created["code"].as_str().unwrap();
+    let room_id = created["roomId"].as_str().unwrap();
+
+    let joined = join_pairing_core(
+        &dir_b,
+        code,
+        Some(room_id),
+        Some(&relay_url),
+        Some(true),
+        None,
+    )
+    .unwrap();
+    assert_eq!(joined["ok"], true);
+    assert_eq!(joined["mode"], "relay-code-room-e2ee");
+
+    let st_a = load_sync_state(&dir_a);
+    let st_b = load_sync_state(&dir_b);
+    assert_eq!(st_a.namespace_id, st_b.namespace_id);
+    assert!(validate_sync_kdf_meta(st_b.kdf.as_ref().unwrap()).is_ok());
+
+    // Push bookmark delta from A, pull on B
+    let storage_a = Arc::new(Mutex::new(StorageManager::new(dir_a.clone())));
+    storage_a.lock().unwrap().add_bookmark(
+        "Relay BM".into(),
+        "https://relay.example.org/".into(),
+        "Work".into(),
+        None,
+    );
+    let storage_b = Arc::new(Mutex::new(StorageManager::new(dir_b.clone())));
+    let pushed = run_relay_v2_sync_core(&dir_a, &storage_a, None).unwrap();
+    assert!(pushed.report.delta_pushed.is_some());
+    let pulled = run_relay_v2_sync_core(&dir_b, &storage_b, None).unwrap();
+    assert!(pulled.report.checkpoint_applied.is_some() || pulled.report.deltas_pulled == 1);
+    assert_eq!(storage_b.lock().unwrap().list_bookmarks().len(), 1);
+
+    // Send-Tab from A -> poll on B
+    let sent = send_tab_relay_core(
+        &dir_a,
+        "https://docs.rs/aether",
+        "Aether Docs",
+        Some(&st_b.device_id),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sent["ok"], true);
+    let polled = poll_sent_tabs_relay_core(&dir_b, Some(0), false, false, None).unwrap();
+    assert_eq!(polled["items"].as_array().unwrap().len(), 1);
+    assert_eq!(polled["items"][0]["url"], "https://docs.rs/aether");
+
+    // Verify WebDAV config redacts encrypted secrets in enriched status and rejects HTTP SSRF URLs.
+    let dav_cfg = SyncTierConfig {
+        tier: "tier2-byoc".into(),
+        byoc_provider: Some("webdav".into()),
+        webdav_url: Some("http://insecure.example.com/dav".into()),
+        webdav_username: Some("alice".into()),
+        encrypted_webdav_password: Some(seal_bearer_token_dpapi("super-secret-pw").unwrap()),
+        ..Default::default()
+    };
+    save_sync_tier_config(&dir_a, &dav_cfg).unwrap();
+    let enriched = enrich_sync_status_json(&dir_a, &st_a.to_status(false));
+    assert_eq!(enriched["hasWebdavPassword"], true);
+    assert_eq!(enriched["hasWebdavToken"], false);
+    assert!(enriched.get("encryptedWebdavPassword").is_none());
+    assert!(run_byoc_sync_core(&dir_a, &storage_a, None, None).is_err());
+
+    stop.store(true, Ordering::Relaxed);
+    srv.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}

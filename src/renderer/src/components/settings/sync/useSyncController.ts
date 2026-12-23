@@ -9,7 +9,9 @@ import {
   DEFAULT_SYNC_STATUS,
   MIN_SYNC_PASSPHRASE_LENGTH,
   isValidHttpsEndpointClient,
+  type ExtendedSyncBridge,
   type ExtendedSyncCollectionsConfig,
+  type ExtendedSyncStatus,
 } from './syncConstants';
 
 export function useSyncController(onSettingSaved?: () => void) {
@@ -33,11 +35,39 @@ export function useSyncController(onSettingSaved?: () => void) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [selectedTier, setSelectedTier] = useState<SyncTier>('tier1-spake2');
   const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [pairingRoomId, setPairingRoomId] = useState<string | null>(null);
+  const [pairingMode, setPairingMode] = useState<string | null>(null);
   const [pairingExpiresAt, setPairingExpiresAt] = useState<number | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinRoomIdInput, setJoinRoomIdInput] = useState('');
+  const [relayUrl, setRelayUrl] = useState('');
+  const [relayAllowLoopback, setRelayAllowLoopback] = useState(false);
   const [byocProvider, setByocProvider] = useState<ByocProvider>('onedrive');
   const [byocPath, setByocPath] = useState('');
+  const [webdavUrl, setWebdavUrl] = useState('');
+  const [webdavUsername, setWebdavUsername] = useState('');
+  const [webdavPassword, setWebdavPassword] = useState('');
+  const [webdavToken, setWebdavToken] = useState('');
   const didInitAdvancedRef = useRef(false);
+
+  const applyExtendedStatus = (next: ExtendedSyncStatus) => {
+    setStatus(next);
+    if (next.tier) setSelectedTier(next.tier);
+    if (next.byocProvider) setByocProvider(next.byocProvider);
+    if (typeof next.byocPath === 'string') setByocPath(next.byocPath);
+    if (typeof next.relayUrl === 'string') setRelayUrl(next.relayUrl);
+    if (typeof next.relayAllowLoopbackHttp === 'boolean') {
+      setRelayAllowLoopback(next.relayAllowLoopbackHttp);
+    }
+    if (typeof next.pairingRoomId === 'string') {
+      setPairingRoomId(next.pairingRoomId);
+    } else if (next.pairingRoomId === null) {
+      setPairingRoomId(null);
+    }
+    if (typeof next.pairingMode === 'string') setPairingMode(next.pairingMode);
+    if (typeof next.webdavUrl === 'string') setWebdavUrl(next.webdavUrl);
+    if (typeof next.webdavUsername === 'string') setWebdavUsername(next.webdavUsername);
+  };
 
   useEffect(() => {
     let active = true;
@@ -45,12 +75,8 @@ export function useSyncController(onSettingSaved?: () => void) {
       .getStatus()
       .then((next) => {
         if (!active) return;
-        setStatus(next);
+        applyExtendedStatus(next as ExtendedSyncStatus);
         setEndpointUrl(next.endpointUrl ?? '');
-        if (next.tier) setSelectedTier(next.tier);
-        if (next.byocProvider) setByocProvider(next.byocProvider);
-        const maybeByocPath = (next as SyncStatus & { byocPath?: string | null }).byocPath;
-        if (typeof maybeByocPath === 'string') setByocPath(maybeByocPath);
         if (!didInitAdvancedRef.current) {
           didInitAdvancedRef.current = true;
           if (next.configured) {
@@ -62,11 +88,7 @@ export function useSyncController(onSettingSaved?: () => void) {
 
     const unsub = api.on.syncStatusUpdated((next) => {
       if (!active) return;
-      setStatus(next);
-      if (next.tier) setSelectedTier(next.tier);
-      if (next.byocProvider) setByocProvider(next.byocProvider);
-      const maybeByocPath = (next as SyncStatus & { byocPath?: string | null }).byocPath;
-      if (typeof maybeByocPath === 'string') setByocPath(maybeByocPath);
+      applyExtendedStatus(next as ExtendedSyncStatus);
       setEndpointUrl((prev) => (prev === '' && next.endpointUrl ? next.endpointUrl : prev));
     });
     return () => {
@@ -281,8 +303,17 @@ export function useSyncController(onSettingSaved?: () => void) {
       setEndpointUrl('');
       setBearerToken('');
       setPairingCode(null);
+      setPairingRoomId(null);
+      setPairingMode(null);
       setPairingExpiresAt(null);
       setJoinCodeInput('');
+      setJoinRoomIdInput('');
+      setRelayUrl('');
+      setRelayAllowLoopback(false);
+      setWebdavUrl('');
+      setWebdavUsername('');
+      setWebdavPassword('');
+      setWebdavToken('');
       setConfirmDisconnect(false);
       setAdvancedOpen(false);
       showToast(t('sync.disconnectedToast'), 'info');
@@ -295,17 +326,29 @@ export function useSyncController(onSettingSaved?: () => void) {
 
   const handleSelectTier = async (tier: SyncTier) => {
     setSelectedTier(tier);
-    if (typeof api.sync.setTier !== 'function') return;
+    const bridge = api.sync as ExtendedSyncBridge;
+    if (typeof bridge.setTier !== 'function') return;
     try {
-      const next = await api.sync.setTier(
+      const next = await bridge.setTier(
         tier,
         tier === 'tier2-byoc'
-          ? { byocProvider, byocPath: byocPath.trim() || undefined }
+          ? {
+              byocProvider,
+              ...(byocProvider === 'webdav'
+                ? {
+                    webdavUrl: webdavUrl.trim() || null,
+                    webdavUsername: webdavUsername.trim() || null,
+                  }
+                : { byocPath: byocPath.trim() || undefined }),
+            }
           : tier === 'tier3-byos'
             ? { endpointUrl: endpointUrl.trim() || undefined }
-            : undefined
+            : {
+                relayUrl: relayUrl.trim() || null,
+                relayAllowLoopbackHttp: relayAllowLoopback,
+              }
       );
-      setStatus(next);
+      applyExtendedStatus(next);
       onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -313,13 +356,22 @@ export function useSyncController(onSettingSaved?: () => void) {
   };
 
   const handleCreatePairing = async () => {
-    if (busyAction || typeof api.sync.createPairing !== 'function') return;
+    const bridge = api.sync as ExtendedSyncBridge;
+    if (busyAction || typeof bridge.createPairing !== 'function') return;
     setBusyAction('create-pairing');
     try {
-      const res = await api.sync.createPairing();
-      if (res.ok && res.code) {
-        setPairingCode(res.code);
-        setPairingExpiresAt(res.expiresAt ?? null);
+      const res = await bridge.createPairing(
+        relayUrl.trim()
+          ? { relayUrl: relayUrl.trim(), allowLoopbackHttp: relayAllowLoopback }
+          : undefined
+      );
+      const code = res.code ?? res.pairingCode;
+      if (res.ok && code) {
+        setPairingCode(code);
+        setPairingRoomId(res.roomId ?? null);
+        setPairingMode(res.mode ?? null);
+        setPairingExpiresAt(res.expiresAt ?? res.expiresAtMs ?? null);
+        if (res.status) applyExtendedStatus(res.status);
       } else {
         showToast(res.error ?? t('common.actionFailed'), 'error');
       }
@@ -333,14 +385,28 @@ export function useSyncController(onSettingSaved?: () => void) {
   const handleJoinPairing = async (e: FormEvent) => {
     e.preventDefault();
     const clean = joinCodeInput.trim().toUpperCase();
-    if (!clean || busyAction || typeof api.sync.joinPairing !== 'function') return;
+    const bridge = api.sync as ExtendedSyncBridge;
+    if (!clean || busyAction || typeof bridge.joinPairing !== 'function') return;
     setBusyAction('join-pairing');
     try {
-      const res = await api.sync.joinPairing(clean);
-      setStatus(res.status);
+      const payload =
+        relayUrl.trim() || joinRoomIdInput.trim()
+          ? {
+              code: clean,
+              ...(joinRoomIdInput.trim() ? { roomId: joinRoomIdInput.trim() } : {}),
+              ...(relayUrl.trim()
+                ? { relayUrl: relayUrl.trim(), allowLoopbackHttp: relayAllowLoopback }
+                : {}),
+            }
+          : clean;
+      const res = await bridge.joinPairing(payload);
+      applyExtendedStatus(res.status);
       if (res.ok) {
         setJoinCodeInput('');
+        setJoinRoomIdInput('');
         setPairingCode(null);
+        setPairingRoomId(res.roomId ?? null);
+        setPairingMode(res.mode ?? null);
         showToast(t('sync.pairSuccessToast'), 'success');
         onSettingSaved?.();
       } else {
@@ -354,14 +420,27 @@ export function useSyncController(onSettingSaved?: () => void) {
   };
 
   const handleApplyByoc = async () => {
-    if (busyAction || typeof api.sync.setTier !== 'function') return;
+    const bridge = api.sync as ExtendedSyncBridge;
+    if (busyAction || typeof bridge.setTier !== 'function') return;
     setBusyAction('byoc');
     try {
-      const next = await api.sync.setTier('tier2-byoc', {
-        byocProvider,
-        byocPath: byocPath.trim() || undefined,
-      });
-      setStatus(next);
+      const cfg =
+        byocProvider === 'webdav'
+          ? {
+              byocProvider,
+              webdavUrl: (webdavUrl.trim() || byocPath.trim()) || null,
+              webdavUsername: webdavUsername.trim() || null,
+              ...(webdavPassword.trim() ? { webdavPassword: webdavPassword.trim() } : {}),
+              ...(webdavToken.trim() ? { webdavToken: webdavToken.trim() } : {}),
+            }
+          : {
+              byocProvider,
+              byocPath: byocPath.trim() || undefined,
+            };
+      const next = await bridge.setTier('tier2-byoc', cfg);
+      applyExtendedStatus(next);
+      setWebdavPassword('');
+      setWebdavToken('');
       onSettingSaved?.();
       showToast(t('settings.savedToast'), 'success');
     } catch {
@@ -401,7 +480,11 @@ export function useSyncController(onSettingSaved?: () => void) {
     try {
       const res =
         typeof api.sync.byocSyncNow === 'function'
-          ? await api.sync.byocSyncNow(byocPath.trim() || undefined)
+          ? await api.sync.byocSyncNow(
+              byocProvider === 'webdav'
+                ? (webdavUrl.trim() || byocPath.trim() || undefined)
+                : byocPath.trim() || undefined
+            )
           : await api.sync.runNow();
       setStatus(res.status);
       if (res.ok) {
@@ -449,13 +532,29 @@ export function useSyncController(onSettingSaved?: () => void) {
     setAdvancedOpen,
     selectedTier,
     pairingCode,
+    pairingRoomId,
+    pairingMode,
     pairingExpiresAt,
     joinCodeInput,
     setJoinCodeInput,
+    joinRoomIdInput,
+    setJoinRoomIdInput,
+    relayUrl,
+    setRelayUrl,
+    relayAllowLoopback,
+    setRelayAllowLoopback,
     byocProvider,
     setByocProvider,
     byocPath,
     setByocPath,
+    webdavUrl,
+    setWebdavUrl,
+    webdavUsername,
+    setWebdavUsername,
+    webdavPassword,
+    setWebdavPassword,
+    webdavToken,
+    setWebdavToken,
     strength,
     passphraseLongEnough,
     formattedLastSync,

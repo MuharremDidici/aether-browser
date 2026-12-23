@@ -4,15 +4,20 @@ use super::byos::{sync_err, SyncTaskErr};
 use super::scheduler::SYNC_STATE_IO_LOCK;
 use crate::events::UserEvent;
 use aether_core::byoc_sync::{
-    sync_byoc_roundtrip, ByocFolderProvider, ByocFsTransport, ByocSyncReport, SyncV2ReplicaState,
+    seal_checkpoint_v2, sync_byoc_roundtrip, unseal_checkpoint_v2, ByocFolderProvider,
+    ByocFsTransport, ByocSyncReport, ByocWebDavAuth, ByocWebDavTransport, SyncV2ReplicaState,
 };
 use aether_core::models::Bookmark;
 use aether_core::storage::{harden_sensitive_file, StorageManager};
 use aether_core::sync::{
-    derive_sync_subkeys, is_safe_synced_url, load_sync_state, migrate_flat_bookmarks_to_tree,
-    save_sync_state, sync_now_millis, unseal_root_key_dpapi, BookmarkNodeKind, SyncCounts,
+    derive_relay_bearer_token, derive_sync_subkeys, is_safe_synced_url, load_sync_state,
+    migrate_flat_bookmarks_to_tree, save_sync_state, seal_delta_v2, sync_now_millis,
+    unseal_bearer_token_dpapi, unseal_delta_v2, unseal_root_key_dpapi, validate_sync_kdf_meta,
+    BookmarkNodeKind, PutCheckpointOutcome, SyncCounts, SyncLocalState, SyncRelayV2Client,
     SyncStatus,
 };
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -28,6 +33,28 @@ pub(super) struct SyncTierConfig {
     pub(super) byoc_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) byoc_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_allow_loopback_http: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pairing_room_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pairing_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_last_delta_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_checkpoint_etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_last_send_tab_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) webdav_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) webdav_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) encrypted_webdav_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) encrypted_webdav_token: Option<String>,
 }
 
 pub(super) fn load_sync_tier_config(data_dir: &Path) -> SyncTierConfig {
@@ -39,10 +66,44 @@ pub(super) fn load_sync_tier_config(data_dir: &Path) -> SyncTierConfig {
 }
 
 pub(super) fn save_sync_tier_config(data_dir: &Path, cfg: &SyncTierConfig) -> Result<(), String> {
+    let path = data_dir.join("sync_tier.json");
     let bytes = serde_json::to_vec_pretty(cfg)
         .map_err(|e| format!("Failed to serialize sync tier config: {e}"))?;
-    aether_core::storage::write_bytes_atomic(&data_dir.join("sync_tier.json"), &bytes)
-        .map_err(|e| format!("Failed to persist sync tier config: {e}"))
+    aether_core::storage::write_bytes_atomic(&path, &bytes)
+        .map_err(|e| format!("Failed to persist sync tier config: {e}"))?;
+    let _ = harden_sensitive_file(&path);
+    Ok(())
+}
+
+pub(super) fn resolve_tier1_relay_url(
+    tier_cfg: &SyncTierConfig,
+    state: &SyncLocalState,
+    url_override: Option<&str>,
+) -> Option<String> {
+    url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            tier_cfg
+                .relay_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .or_else(|| {
+            if tier_cfg.tier == "tier1-spake2" {
+                state
+                    .endpoint_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            } else {
+                None
+            }
+        })
 }
 
 pub(super) fn enrich_sync_status_json(data_dir: &Path, status: &SyncStatus) -> Value {
@@ -58,6 +119,38 @@ pub(super) fn enrich_sync_status_json(data_dir: &Path, status: &SyncStatus) -> V
         if let Some(ref path) = tier_cfg.byoc_path {
             obj.insert("byocPath".to_string(), json!(path));
         }
+        if let Some(ref relay_url) = tier_cfg.relay_url {
+            obj.insert("relayUrl".to_string(), json!(relay_url));
+        }
+        if let Some(allow_loopback) = tier_cfg.relay_allow_loopback_http {
+            obj.insert("relayAllowLoopbackHttp".to_string(), json!(allow_loopback));
+        }
+        if let Some(ref room_id) = tier_cfg.pairing_room_id {
+            obj.insert("pairingRoomId".to_string(), json!(room_id));
+        }
+        if let Some(ref mode) = tier_cfg.pairing_mode {
+            obj.insert("pairingMode".to_string(), json!(mode));
+        }
+        if let Some(ref webdav_url) = tier_cfg.webdav_url {
+            obj.insert("webdavUrl".to_string(), json!(webdav_url));
+        }
+        if let Some(ref webdav_username) = tier_cfg.webdav_username {
+            obj.insert("webdavUsername".to_string(), json!(webdav_username));
+        }
+        obj.insert(
+            "hasWebdavPassword".to_string(),
+            json!(tier_cfg
+                .encrypted_webdav_password
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())),
+        );
+        obj.insert(
+            "hasWebdavToken".to_string(),
+            json!(tier_cfg
+                .encrypted_webdav_token
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())),
+        );
     }
     val
 }
@@ -269,46 +362,48 @@ pub(crate) struct ByocSyncExecOutcome {
     pub(crate) revision: u64,
 }
 
+fn resolve_webdav_auth(tier_cfg: &SyncTierConfig) -> Result<ByocWebDavAuth, String> {
+    if let Some(enc_tok) = tier_cfg
+        .encrypted_webdav_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        let token = unseal_bearer_token_dpapi(enc_tok)?;
+        return Ok(ByocWebDavAuth::Bearer(token.to_string()));
+    }
+    if let Some(enc_pw) = tier_cfg
+        .encrypted_webdav_password
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        let password = unseal_bearer_token_dpapi(enc_pw)?;
+        let username = tier_cfg.webdav_username.clone().unwrap_or_default();
+        return Ok(ByocWebDavAuth::Basic {
+            username,
+            password: password.to_string(),
+        });
+    }
+    Ok(ByocWebDavAuth::None)
+}
+
+#[allow(dead_code)]
 pub(crate) fn run_byoc_folder_sync_core(
     data_dir: &Path,
     storage_arc: &Arc<Mutex<StorageManager>>,
     folder_override: Option<&str>,
 ) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
+    run_byoc_sync_core(data_dir, storage_arc, folder_override, None)
+}
+
+pub(crate) fn run_byoc_sync_core(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    location_override: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
     let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut state = load_sync_state(data_dir);
     let mut tier_cfg = load_sync_tier_config(data_dir);
-
-    let candidate_folder = folder_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            tier_cfg
-                .byoc_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| resolve_byoc_provider_hint(tier_cfg.byoc_provider.as_deref()));
-
-    let Some(raw_folder) = candidate_folder else {
-        return Err(sync_err(
-            state.to_status(false),
-            "No BYOC sync folder configured. Choose a folder first.".to_string(),
-        ));
-    };
-    let folder_str = raw_folder.to_string_lossy().into_owned();
-    let folder_path =
-        validate_byoc_folder_path(&folder_str).map_err(|e| sync_err(state.to_status(false), e))?;
-    let canonical_folder = folder_path.to_string_lossy().into_owned();
-    if tier_cfg.byoc_path.as_deref() != Some(canonical_folder.as_str()) {
-        if tier_cfg.tier.is_empty() {
-            tier_cfg.tier = "tier2-byoc".to_string();
-        }
-        tier_cfg.byoc_path = Some(canonical_folder.clone());
-        let _ = save_sync_tier_config(data_dir, &tier_cfg);
-    }
 
     let Some(ref enc_root) = state.encrypted_root_key else {
         return Err(sync_err(
@@ -324,8 +419,7 @@ pub(crate) fn run_byoc_folder_sync_core(
             "Sync KDF metadata is not configured.".to_string(),
         )
     })?;
-    let salt = aether_core::sync::validate_sync_kdf_meta(&kdf)
-        .map_err(|e| sync_err(state.to_status(false), e))?;
+    let salt = validate_sync_kdf_meta(&kdf).map_err(|e| sync_err(state.to_status(false), e))?;
     let subkeys =
         derive_sync_subkeys(&root_key, &salt).map_err(|e| sync_err(state.to_status(false), e))?;
     let namespace_id = state
@@ -338,6 +432,11 @@ pub(crate) fn run_byoc_folder_sync_core(
         state.device_id.clone()
     };
 
+    let is_webdav = tier_cfg
+        .byoc_provider
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("webdav"));
+
     let now_ms = sync_now_millis();
     let mut replica = load_or_init_byoc_replica(data_dir, &namespace_id, &device_id)
         .map_err(|e| sync_err(state.to_status(false), e))?;
@@ -347,14 +446,98 @@ pub(crate) fn run_byoc_folder_sync_core(
         reconcile_local_bookmarks_with_replica(&storage, &mut replica, now_ms);
     }
 
-    let transport =
-        ByocFsTransport::new(&folder_path).map_err(|e| sync_err(state.to_status(false), e))?;
-    let report =
-        sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(|err| {
-            state.last_error = Some(err.clone());
-            let _ = save_sync_state(data_dir, &state);
-            sync_err(state.to_status(false), err)
-        })?;
+    let (target_location, report) = if is_webdav {
+        let candidate_url = location_override
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .map(String::from)
+            .or_else(|| {
+                tier_cfg
+                    .webdav_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            })
+            .or_else(|| {
+                tier_cfg
+                    .byoc_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+                    .map(String::from)
+            });
+        let Some(raw_url) = candidate_url else {
+            return Err(sync_err(
+                state.to_status(false),
+                "No WebDAV HTTPS URL configured. Enter your WebDAV server URL first.".to_string(),
+            ));
+        };
+        let normalized_url = ByocWebDavTransport::validate_url_syntax(&raw_url)
+            .map_err(|e| sync_err(state.to_status(false), e))?;
+        let auth =
+            resolve_webdav_auth(&tier_cfg).map_err(|e| sync_err(state.to_status(false), e))?;
+        let transport = ByocWebDavTransport::new(&normalized_url, auth, proxy_url)
+            .map_err(|e| sync_err(state.to_status(false), e))?;
+        if tier_cfg.webdav_url.as_deref() != Some(normalized_url.as_str()) {
+            if tier_cfg.tier.is_empty() {
+                tier_cfg.tier = "tier2-byoc".to_string();
+            }
+            tier_cfg.webdav_url = Some(normalized_url.clone());
+            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        }
+        let rep = sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(
+            |err| {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(data_dir, &state);
+                sync_err(state.to_status(false), err)
+            },
+        )?;
+        (normalized_url, rep)
+    } else {
+        let candidate_folder = location_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                tier_cfg
+                    .byoc_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| resolve_byoc_provider_hint(tier_cfg.byoc_provider.as_deref()));
+
+        let Some(raw_folder) = candidate_folder else {
+            return Err(sync_err(
+                state.to_status(false),
+                "No BYOC sync folder configured. Choose a folder first.".to_string(),
+            ));
+        };
+        let folder_str = raw_folder.to_string_lossy().into_owned();
+        let folder_path = validate_byoc_folder_path(&folder_str)
+            .map_err(|e| sync_err(state.to_status(false), e))?;
+        let canonical_folder = folder_path.to_string_lossy().into_owned();
+        if tier_cfg.byoc_path.as_deref() != Some(canonical_folder.as_str()) {
+            if tier_cfg.tier.is_empty() {
+                tier_cfg.tier = "tier2-byoc".to_string();
+            }
+            tier_cfg.byoc_path = Some(canonical_folder.clone());
+            let _ = save_sync_tier_config(data_dir, &tier_cfg);
+        }
+
+        let transport =
+            ByocFsTransport::new(&folder_path).map_err(|e| sync_err(state.to_status(false), e))?;
+        let rep = sync_byoc_roundtrip(&transport, &mut replica, &subkeys.enc_key, now_ms).map_err(
+            |err| {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(data_dir, &state);
+                sync_err(state.to_status(false), err)
+            },
+        )?;
+        (canonical_folder, rep)
+    };
 
     let applied_bookmarks = {
         let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -377,9 +560,182 @@ pub(crate) fn run_byoc_folder_sync_core(
     Ok(ByocSyncExecOutcome {
         status,
         enriched_status,
-        folder_path: canonical_folder,
+        folder_path: target_location,
         report,
         merged_counts,
+        revision: state.revision,
+    })
+}
+
+pub(crate) fn run_relay_v2_sync_core(
+    data_dir: &Path,
+    storage_arc: &Arc<Mutex<StorageManager>>,
+    proxy_url: Option<&str>,
+) -> Result<ByocSyncExecOutcome, SyncTaskErr> {
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+
+    let Some(relay_url) = resolve_tier1_relay_url(&tier_cfg, &state, None) else {
+        return Err(sync_err(
+            state.to_status(false),
+            "No Sync v2 Relay Server URL configured.".to_string(),
+        ));
+    };
+    let allow_loopback = tier_cfg.relay_allow_loopback_http.unwrap_or(false);
+    let Some(ref enc_root) = state.encrypted_root_key else {
+        return Err(sync_err(
+            state.to_status(false),
+            "Pair a device or configure a sync key first.".to_string(),
+        ));
+    };
+    let root_key =
+        unseal_root_key_dpapi(enc_root).map_err(|e| sync_err(state.to_status(false), e))?;
+    let kdf = state.kdf.clone().ok_or_else(|| {
+        sync_err(
+            state.to_status(false),
+            "Sync KDF metadata is not configured.".to_string(),
+        )
+    })?;
+    let salt = validate_sync_kdf_meta(&kdf).map_err(|e| sync_err(state.to_status(false), e))?;
+    let subkeys =
+        derive_sync_subkeys(&root_key, &salt).map_err(|e| sync_err(state.to_status(false), e))?;
+    let namespace_id = state
+        .namespace_id
+        .clone()
+        .unwrap_or_else(|| subkeys.namespace_id.clone());
+    let bearer_token = match state.encrypted_bearer_token.as_deref() {
+        Some(enc) if !enc.is_empty() => {
+            unseal_bearer_token_dpapi(enc).map_err(|e| sync_err(state.to_status(false), e))?
+        }
+        _ => derive_relay_bearer_token(&root_key, &salt)
+            .map_err(|e| sync_err(state.to_status(false), e))?,
+    };
+    let device_id = if state.device_id.trim().is_empty() {
+        "device-local".to_string()
+    } else {
+        state.device_id.clone()
+    };
+
+    let client = SyncRelayV2Client::new(&relay_url, allow_loopback, proxy_url)
+        .map_err(|e| sync_err(state.to_status(false), e))?;
+
+    let now_ms = sync_now_millis();
+    let mut replica = load_or_init_byoc_replica(data_dir, &namespace_id, &device_id)
+        .map_err(|e| sync_err(state.to_status(false), e))?;
+    {
+        let storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+        reconcile_local_bookmarks_with_replica(&storage, &mut replica, now_ms);
+    }
+
+    let mut report = ByocSyncReport::default();
+
+    // 1. Fetch latest checkpoint if we don't yet have its ETag (or cold-start).
+    let mut since_seq = tier_cfg.relay_last_delta_seq.unwrap_or(0);
+    let mut current_etag = tier_cfg.relay_checkpoint_etag.clone();
+    if let Some(ckpt) = client
+        .get_checkpoint(&namespace_id, &bearer_token)
+        .map_err(|err| {
+            state.last_error = Some(err.clone());
+            let _ = save_sync_state(data_dir, &state);
+            sync_err(state.to_status(false), err)
+        })?
+    {
+        if ckpt.etag.is_none() || ckpt.etag != current_etag {
+            let decoded = unseal_checkpoint_v2(&ckpt.bytes, &subkeys.enc_key)
+                .map_err(|e| sync_err(state.to_status(false), e))?;
+            replica
+                .apply_checkpoint(&decoded, now_ms)
+                .map_err(|e| sync_err(state.to_status(false), e))?;
+            report.checkpoint_applied = ckpt.etag.clone().or_else(|| Some("checkpoint".into()));
+            current_etag = ckpt.etag;
+            since_seq = since_seq.max(ckpt.checkpoint_seq);
+        }
+    }
+
+    // 2. Pull deltas newer than `since_seq` (if relay accepts 404 when namespace not created yet, ignore gracefully).
+    let mut head_seq = since_seq;
+    match client.pull_deltas(&namespace_id, &bearer_token, since_seq, Some(100)) {
+        Ok(pulled) => {
+            head_seq = head_seq.max(pulled.head_seq);
+            for rec in pulled.deltas {
+                let raw = B64.decode(rec.payload_b64.trim()).map_err(|e| {
+                    sync_err(state.to_status(false), format!("Invalid delta base64: {e}"))
+                })?;
+                let delta = unseal_delta_v2(&raw, &subkeys.enc_key)
+                    .map_err(|e| sync_err(state.to_status(false), e))?;
+                replica
+                    .apply_delta(&delta, now_ms)
+                    .map_err(|e| sync_err(state.to_status(false), e))?;
+                since_seq = since_seq.max(rec.seq);
+                report.deltas_pulled += 1;
+            }
+        }
+        Err(err) if err.contains("HTTP 404") => {}
+        Err(err) => {
+            state.last_error = Some(err.clone());
+            let _ = save_sync_state(data_dir, &state);
+            return Err(sync_err(state.to_status(false), err));
+        }
+    }
+
+    // 3. Push any pending local delta.
+    if let Some(delta) = replica.take_pending_delta(now_ms) {
+        let sealed = seal_delta_v2(&delta, &subkeys.enc_key)
+            .map_err(|e| sync_err(state.to_status(false), e))?;
+        let pushed = client
+            .push_deltas(&namespace_id, &bearer_token, &sealed)
+            .map_err(|err| {
+                state.last_error = Some(err.clone());
+                let _ = save_sync_state(data_dir, &state);
+                sync_err(state.to_status(false), err)
+            })?;
+        since_seq = since_seq.max(pushed.seq);
+        head_seq = head_seq.max(pushed.seq);
+        report.delta_pushed = Some(format!("relay-seq:{}", pushed.seq));
+
+        // Periodically compact checkpoint after pushing so new devices catch up quickly.
+        if head_seq > 0 && (current_etag.is_none() || head_seq % 20 == 0) {
+            let ckpt_bytes = seal_checkpoint_v2(&replica.to_checkpoint(), &subkeys.enc_key)
+                .map_err(|e| sync_err(state.to_status(false), e))?;
+            if let Ok(PutCheckpointOutcome::Success(ck_res)) = client.put_checkpoint(
+                &namespace_id,
+                &bearer_token,
+                &ckpt_bytes,
+                current_etag.as_deref(),
+                Some(head_seq),
+            ) {
+                current_etag = Some(ck_res.etag);
+            }
+        }
+    }
+
+    let applied_bookmarks = {
+        let mut storage = storage_arc.lock().unwrap_or_else(|e| e.into_inner());
+        apply_replica_bookmarks_to_storage(&mut storage, &replica)
+    };
+    save_byoc_replica(data_dir, &replica).map_err(|e| sync_err(state.to_status(false), e))?;
+
+    tier_cfg.relay_last_delta_seq = Some(since_seq);
+    tier_cfg.relay_checkpoint_etag = current_etag;
+    let _ = save_sync_tier_config(data_dir, &tier_cfg);
+
+    state.revision = state.revision.saturating_add(1);
+    state.last_sync_at = Some(now_ms);
+    state.last_error = None;
+    save_sync_state(data_dir, &state).map_err(|e| sync_err(state.to_status(false), e))?;
+
+    let status = state.to_status(false);
+    let enriched_status = enrich_sync_status_json(data_dir, &status);
+    Ok(ByocSyncExecOutcome {
+        status,
+        enriched_status,
+        folder_path: client.base_url().to_string(),
+        report,
+        merged_counts: SyncCounts {
+            bookmarks: applied_bookmarks,
+            ..Default::default()
+        },
         revision: state.revision,
     })
 }

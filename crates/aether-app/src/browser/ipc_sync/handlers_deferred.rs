@@ -3,8 +3,8 @@
 use super::super::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use super::byoc::{
     emit_sync_status_event_enriched, enrich_sync_status_json, load_sync_tier_config,
-    pick_sync_bundle_path, resolve_byoc_provider_hint, run_byoc_folder_sync_core,
-    save_sync_tier_config,
+    pick_sync_bundle_path, resolve_byoc_provider_hint, resolve_tier1_relay_url, run_byoc_sync_core,
+    run_relay_v2_sync_core, save_sync_tier_config,
 };
 use super::byos::{
     canceled_operation_result, derive_deterministic_pairing_material,
@@ -17,18 +17,29 @@ use super::scheduler::{
     SYNC_IN_FLIGHT, SYNC_STATE_IO_LOCK,
 };
 use crate::events::UserEvent;
+use aether_core::models::SavedTab;
 use aether_core::sync::{
-    count_active_records, filter_snapshot_by_collections, generate_recovery_secret,
-    load_sync_state, merge_snapshots, normalize_sync_secret, open_envelope_with_passphrase,
-    open_envelope_with_root_key, parse_and_normalize_recovery_secret, prune_expired_tombstones,
-    read_sync_bundle_file, reconcile_local_storage, save_sync_state, seal_root_key_dpapi,
+    count_active_records, decode_pairing_bundle_root_key, derive_deterministic_sync_salt,
+    derive_relay_bearer_token, derive_sync_root_key, derive_sync_subkeys,
+    filter_snapshot_by_collections, generate_pairing_code, generate_recovery_secret,
+    is_safe_synced_url, load_sync_state, merge_snapshots, normalize_sync_secret,
+    open_envelope_with_passphrase, open_envelope_with_root_key, open_pairing_bundle,
+    open_send_tab_payload, parse_and_normalize_recovery_secret, prune_expired_tombstones,
+    random_sync_root_key, random_sync_salt, read_sync_bundle_file, reconcile_local_storage,
+    save_sync_state, seal_pairing_bundle, seal_root_key_dpapi, seal_send_tab_payload,
     seal_snapshot_with_passphrase, seal_snapshot_with_root_key, sync_now_millis,
-    unseal_root_key_dpapi, write_sync_bundle_atomic, zeroize_sync_string,
+    unseal_bearer_token_dpapi, unseal_root_key_dpapi, validate_pairing_code,
+    validate_relay_url_syntax, validate_sync_kdf_meta, write_sync_bundle_atomic,
+    zeroize_sync_string, PairingKeyBundle, SendTabPayload, SyncCounts, SyncKdfMeta,
+    SyncRelayV2Client,
 };
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+use uuid::Uuid;
 
 fn parse_setup_key_args(args: &[Value]) -> (String, bool) {
     if let Some(obj) = args.first().and_then(|v| v.as_object()) {
@@ -77,6 +88,418 @@ fn parse_bundle_args(args: &[Value]) -> (String, Option<String>) {
 fn looks_like_recovery_secret(raw: &str) -> bool {
     raw.trim().to_ascii_uppercase().starts_with("AETHER-")
         || parse_and_normalize_recovery_secret(raw).is_ok()
+}
+
+/// Creates a pairing session: uses the configured Sync v2 Relay E2EE code-room when a relay URL
+/// is available, or falls back to deterministic offline pairing with valid `scrypt` KDF + DPAPI key.
+pub(crate) fn create_pairing_core(
+    data_dir: &std::path::Path,
+    relay_url_override: Option<&str>,
+    allow_loopback_override: Option<bool>,
+    ttl_secs: Option<u64>,
+    proxy_url: Option<&str>,
+) -> Result<Value, String> {
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+
+    let effective_relay_url = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
+    let allow_loopback = allow_loopback_override
+        .or(tier_cfg.relay_allow_loopback_http)
+        .unwrap_or(false);
+
+    if let Some(raw_relay) = effective_relay_url {
+        let (_, normalized_relay, _) = validate_relay_url_syntax(&raw_relay, allow_loopback)?;
+        let client = SyncRelayV2Client::new(&normalized_relay, allow_loopback, proxy_url)?;
+
+        // Ensure the initiator has a valid scrypt KDF + DPAPI-sealed random root key.
+        let (kdf, root_key, namespace_id) = match (
+            state.encrypted_root_key.as_deref(),
+            state.kdf.as_ref(),
+            state.namespace_id.as_deref(),
+        ) {
+            (Some(enc), Some(existing_kdf), Some(existing_ns)) => {
+                validate_sync_kdf_meta(existing_kdf)?;
+                let rk = unseal_root_key_dpapi(enc)?;
+                (existing_kdf.clone(), rk, existing_ns.to_string())
+            }
+            _ => {
+                let salt = random_sync_salt();
+                let new_kdf = SyncKdfMeta::new_scrypt(&salt);
+                let rk = random_sync_root_key();
+                let subkeys = derive_sync_subkeys(&rk, &salt)?;
+                let sealed_root = seal_root_key_dpapi(&rk)?;
+                state.kdf = Some(new_kdf.clone());
+                state.namespace_id = Some(subkeys.namespace_id.clone());
+                state.encrypted_root_key = Some(sealed_root);
+                state.last_error = None;
+                save_sync_state(data_dir, &state)?;
+                update_auto_sync_cache_from_state(&state);
+                (new_kdf, rk, subkeys.namespace_id)
+            }
+        };
+
+        let room = client.pair_create(ttl_secs)?;
+        let bundle = PairingKeyBundle {
+            version: 1,
+            namespace_id: namespace_id.clone(),
+            kdf,
+            root_key_b64: B64.encode(*root_key),
+            sender_device_id: state.device_id.clone(),
+            relay_url: Some(normalized_relay.clone()),
+            created_at_ms: sync_now_millis(),
+        };
+        let sealed_bundle = seal_pairing_bundle(&bundle, &room.pairing_code, &room.room_id)?;
+        client.pair_post_msg(
+            &room.room_id,
+            &room.pairing_code,
+            "initiator",
+            &sealed_bundle,
+        )?;
+
+        tier_cfg.tier = "tier1-spake2".to_string();
+        tier_cfg.relay_url = Some(normalized_relay.clone());
+        tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
+        tier_cfg.pairing_room_id = Some(room.room_id.clone());
+        tier_cfg.pairing_mode = Some("relay-code-room-e2ee".to_string());
+        save_sync_tier_config(data_dir, &tier_cfg)?;
+
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        let enriched = enrich_sync_status_json(data_dir, &status);
+        return Ok(json!({
+            "ok": true,
+            "code": room.pairing_code,
+            "pairingCode": room.pairing_code,
+            "roomId": room.room_id,
+            "relayUrl": normalized_relay,
+            "expiresAt": room.expires_at_ms,
+            "expiresAtMs": room.expires_at_ms,
+            "ttlSecs": room.ttl_secs,
+            "maxAttempts": room.max_attempts,
+            "mode": "relay-code-room-e2ee",
+            "saltFingerprint": &namespace_id[..namespace_id.len().min(16)],
+            "status": enriched,
+        }));
+    }
+
+    // Offline local pairing fallback: valid scrypt KDF (Base64 salt) + DPAPI root key.
+    let code = generate_pairing_code();
+    let salt = derive_deterministic_sync_salt(&code);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(&code, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    if !state.has_key_configured() {
+        let sealed_root = seal_root_key_dpapi(&root_key)?;
+        state.kdf = Some(kdf);
+        state.namespace_id = Some(subkeys.namespace_id.clone());
+        state.encrypted_root_key = Some(sealed_root);
+        state.last_error = None;
+        save_sync_state(data_dir, &state)?;
+        update_auto_sync_cache_from_state(&state);
+    }
+    tier_cfg.tier = "tier1-spake2".to_string();
+    tier_cfg.pairing_room_id = None;
+    tier_cfg.pairing_mode = Some("offline-code".to_string());
+    let _ = save_sync_tier_config(data_dir, &tier_cfg);
+
+    let ns = state
+        .namespace_id
+        .as_deref()
+        .unwrap_or(&subkeys.namespace_id);
+    let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+    let enriched = enrich_sync_status_json(data_dir, &status);
+    Ok(json!({
+        "ok": true,
+        "code": code,
+        "pairingCode": code,
+        "roomId": Value::Null,
+        "relayUrl": Value::Null,
+        "expiresAt": Value::Null,
+        "mode": "offline-code",
+        "saltFingerprint": &ns[..ns.len().min(16)],
+        "status": enriched,
+    }))
+}
+
+/// Joins a pairing session: fetches and decrypts the initiator's root key & KDF bundle from the
+/// configured Sync v2 Relay code-room, or falls back to deterministic offline pairing using
+/// valid `scrypt` KDF (Base64 salt) + DPAPI root key.
+pub(crate) fn join_pairing_core(
+    data_dir: &std::path::Path,
+    raw_code: &str,
+    room_id_override: Option<&str>,
+    relay_url_override: Option<&str>,
+    allow_loopback_override: Option<bool>,
+    proxy_url: Option<&str>,
+) -> Result<Value, String> {
+    let normalized = validate_pairing_code(raw_code)?;
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+
+    let effective_relay_url = resolve_tier1_relay_url(&tier_cfg, &state, relay_url_override);
+    let effective_room_id = room_id_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            tier_cfg
+                .pairing_room_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+    let allow_loopback = allow_loopback_override
+        .or(tier_cfg.relay_allow_loopback_http)
+        .unwrap_or(false);
+
+    if let (Some(raw_relay), Some(room_id)) = (effective_relay_url, effective_room_id) {
+        let (_, normalized_relay, _) = validate_relay_url_syntax(&raw_relay, allow_loopback)?;
+        let client = SyncRelayV2Client::new(&normalized_relay, allow_loopback, proxy_url)?;
+        let fetched = client.pair_get_msg(&room_id, &normalized, 0)?;
+        let msg = fetched
+            .messages
+            .iter()
+            .find(|m| m.sender_role == "initiator")
+            .or_else(|| fetched.messages.first())
+            .ok_or_else(|| {
+                "Pairing room is empty; create a pairing code on your primary device first."
+                    .to_string()
+            })?;
+
+        let bundle = open_pairing_bundle(&msg.payload_b64, &normalized, &room_id)?;
+        let rk = decode_pairing_bundle_root_key(&bundle)?;
+        let sealed_root = seal_root_key_dpapi(&rk)?;
+
+        state.kdf = Some(bundle.kdf);
+        state.namespace_id = Some(bundle.namespace_id.clone());
+        state.encrypted_root_key = Some(sealed_root);
+        state.remote_etag = None;
+        state.last_remote_revision = 0;
+        state.last_error = None;
+        save_sync_state(data_dir, &state)?;
+        update_auto_sync_cache_from_state(&state);
+
+        tier_cfg.tier = "tier1-spake2".to_string();
+        tier_cfg.relay_url = Some(normalized_relay.clone());
+        tier_cfg.relay_allow_loopback_http = Some(allow_loopback);
+        tier_cfg.pairing_room_id = Some(room_id.clone());
+        tier_cfg.pairing_mode = Some("relay-code-room-e2ee".to_string());
+        tier_cfg.relay_last_delta_seq = None;
+        tier_cfg.relay_checkpoint_etag = None;
+        save_sync_tier_config(data_dir, &tier_cfg)?;
+
+        let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+        let enriched = enrich_sync_status_json(data_dir, &status);
+        return Ok(json!({
+            "ok": true,
+            "normalizedCode": normalized,
+            "roomId": room_id,
+            "relayUrl": normalized_relay,
+            "mode": "relay-code-room-e2ee",
+            "saltFingerprint": &bundle.namespace_id[..bundle.namespace_id.len().min(16)],
+            "revision": state.revision,
+            "mergedCounts": SyncCounts::default(),
+            "status": enriched,
+        }));
+    }
+
+    // Offline local pairing fallback: valid scrypt KDF (Base64 salt) + DPAPI-sealed root key.
+    let salt = derive_deterministic_sync_salt(&normalized);
+    let kdf = SyncKdfMeta::new_scrypt(&salt);
+    let root_key = derive_sync_root_key(&normalized, &salt, kdf.log_n, kdf.r, kdf.p)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    let sealed_root = seal_root_key_dpapi(&root_key)?;
+
+    state.kdf = Some(kdf);
+    state.namespace_id = Some(subkeys.namespace_id.clone());
+    state.encrypted_root_key = Some(sealed_root);
+    state.remote_etag = None;
+    state.last_remote_revision = 0;
+    state.last_error = None;
+    save_sync_state(data_dir, &state)?;
+    update_auto_sync_cache_from_state(&state);
+
+    tier_cfg.tier = "tier1-spake2".to_string();
+    tier_cfg.pairing_room_id = None;
+    tier_cfg.pairing_mode = Some("offline-code".to_string());
+    let _ = save_sync_tier_config(data_dir, &tier_cfg);
+
+    let status = state.to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+    let enriched = enrich_sync_status_json(data_dir, &status);
+    Ok(json!({
+        "ok": true,
+        "normalizedCode": normalized,
+        "mode": "offline-code",
+        "saltFingerprint": &subkeys.namespace_id[..subkeys.namespace_id.len().min(16)],
+        "revision": state.revision,
+        "mergedCounts": SyncCounts::default(),
+        "status": enriched,
+    }))
+}
+
+pub(crate) fn send_tab_relay_core(
+    data_dir: &std::path::Path,
+    url: &str,
+    title: &str,
+    target_device_id: Option<&str>,
+    target_workspace_id: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<Value, String> {
+    let trimmed_url = url.trim();
+    if !is_safe_synced_url(trimmed_url, true) {
+        return Err("Only safe http(s) URLs can be sent to another device".to_string());
+    }
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = load_sync_state(data_dir);
+    let tier_cfg = load_sync_tier_config(data_dir);
+    let relay_url = resolve_tier1_relay_url(&tier_cfg, &state, None)
+        .ok_or_else(|| "Configure a Sync v2 Relay Server URL first".to_string())?;
+    let allow_loopback = tier_cfg.relay_allow_loopback_http.unwrap_or(false);
+    let enc_root = state
+        .encrypted_root_key
+        .as_deref()
+        .ok_or_else(|| "Pair a device or configure a sync key first".to_string())?;
+    let kdf = state
+        .kdf
+        .as_ref()
+        .ok_or_else(|| "Sync KDF metadata is not configured".to_string())?;
+    let salt = validate_sync_kdf_meta(kdf)?;
+    let root_key = unseal_root_key_dpapi(enc_root)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    let ns = state
+        .namespace_id
+        .as_deref()
+        .unwrap_or(&subkeys.namespace_id);
+    let bearer = match state.encrypted_bearer_token.as_deref() {
+        Some(enc) if !enc.is_empty() => unseal_bearer_token_dpapi(enc)?,
+        _ => derive_relay_bearer_token(&root_key, &salt)?,
+    };
+
+    let payload = SendTabPayload {
+        id: Uuid::new_v4().to_string(),
+        url: trimmed_url.to_string(),
+        title: if title.trim().is_empty() {
+            trimmed_url.to_string()
+        } else {
+            title.trim().to_string()
+        },
+        sender_device_id: state.device_id.clone(),
+        target_device_id: target_device_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        target_workspace_id: target_workspace_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        sent_at_ms: sync_now_millis(),
+    };
+    let upload = seal_send_tab_payload(&payload, &subkeys.enc_key)?;
+    let client = SyncRelayV2Client::new(&relay_url, allow_loopback, proxy_url)?;
+    let resp = client.send_tab(ns, &bearer, &upload)?;
+    Ok(json!({
+        "ok": true,
+        "id": resp.id,
+        "seq": resp.seq,
+        "namespaceId": resp.namespace_id,
+        "createdAtMs": resp.created_at_ms,
+    }))
+}
+
+pub(crate) fn poll_sent_tabs_relay_core(
+    data_dir: &std::path::Path,
+    since_seq_override: Option<u64>,
+    consume: bool,
+    open_in_tabs: bool,
+    proxy_url: Option<&str>,
+) -> Result<Value, String> {
+    let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = load_sync_state(data_dir);
+    let mut tier_cfg = load_sync_tier_config(data_dir);
+    let relay_url = resolve_tier1_relay_url(&tier_cfg, &state, None)
+        .ok_or_else(|| "Configure a Sync v2 Relay Server URL first".to_string())?;
+    let allow_loopback = tier_cfg.relay_allow_loopback_http.unwrap_or(false);
+    let enc_root = state
+        .encrypted_root_key
+        .as_deref()
+        .ok_or_else(|| "Pair a device or configure a sync key first".to_string())?;
+    let kdf = state
+        .kdf
+        .as_ref()
+        .ok_or_else(|| "Sync KDF metadata is not configured".to_string())?;
+    let salt = validate_sync_kdf_meta(kdf)?;
+    let root_key = unseal_root_key_dpapi(enc_root)?;
+    let subkeys = derive_sync_subkeys(&root_key, &salt)?;
+    let ns = state
+        .namespace_id
+        .as_deref()
+        .unwrap_or(&subkeys.namespace_id);
+    let bearer = match state.encrypted_bearer_token.as_deref() {
+        Some(enc) if !enc.is_empty() => unseal_bearer_token_dpapi(enc)?,
+        _ => derive_relay_bearer_token(&root_key, &salt)?,
+    };
+
+    let since_seq = since_seq_override
+        .or(tier_cfg.relay_last_send_tab_seq)
+        .unwrap_or(0);
+    let client = SyncRelayV2Client::new(&relay_url, allow_loopback, proxy_url)?;
+    let polled =
+        match client.poll_sent_tabs(ns, &bearer, since_seq, Some(&state.device_id), consume) {
+            Ok(p) => p,
+            Err(err) if err.contains("HTTP 404") => {
+                return Ok(json!({
+                    "ok": true,
+                    "headSeq": since_seq,
+                    "items": [],
+                }));
+            }
+            Err(err) => return Err(err),
+        };
+
+    let mut decrypted = Vec::new();
+    let mut queued_tabs = Vec::new();
+    let mut max_seq = since_seq;
+    for item in &polled.items {
+        max_seq = max_seq.max(item.seq);
+        if let Ok(tab) = open_send_tab_payload(item, &subkeys.enc_key) {
+            if open_in_tabs && tab.sender_device_id != state.device_id {
+                queued_tabs.push(SavedTab {
+                    id: tab.id.clone(),
+                    url: tab.url.clone(),
+                    title: tab.title.clone(),
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: tab
+                        .target_workspace_id
+                        .clone()
+                        .unwrap_or_else(|| "ws-default".to_string()),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                    island_id: None,
+                });
+            }
+            decrypted.push(tab);
+        }
+    }
+    if !queued_tabs.is_empty() {
+        queue_synced_open_tabs(queued_tabs);
+        SYNC_ENGINE_DIRTY.store(true, Ordering::Release);
+    }
+    if max_seq > since_seq {
+        tier_cfg.relay_last_send_tab_seq = Some(max_seq);
+        let _ = save_sync_tier_config(data_dir, &tier_cfg);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "headSeq": polled.head_seq,
+        "lastSeq": max_seq,
+        "items": decrypted,
+    }))
 }
 
 impl BrowserEngine {
@@ -415,6 +838,207 @@ impl BrowserEngine {
                 });
                 Some(IpcReply::Deferred)
             }
+            "sync:create-pairing" => {
+                let obj = msg.args.first().and_then(|v| v.as_object());
+                let relay_url_override = obj
+                    .and_then(|o| o.get("relayUrl").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let allow_loopback_override = obj
+                    .and_then(|o| {
+                        o.get("allowLoopbackHttp")
+                            .or_else(|| o.get("relayAllowLoopbackHttp"))
+                    })
+                    .and_then(|v| v.as_bool());
+                let ttl_secs = obj.and_then(|o| o.get("ttlSecs").and_then(|v| v.as_u64()));
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let payload = match create_pairing_core(
+                        &data_dir,
+                        relay_url_override.as_deref(),
+                        allow_loopback_override,
+                        ttl_secs,
+                        proxy_url.as_deref(),
+                    ) {
+                        Ok(val) => {
+                            if let Some(status_val) = val.get("status") {
+                                if let Some(wid) = window_id {
+                                    let _ = proxy.send_event(UserEvent::EmitEvent {
+                                        window_id: wid,
+                                        channel: "event:sync-status-updated".to_string(),
+                                        payload: status_val.clone(),
+                                    });
+                                }
+                            }
+                            val
+                        }
+                        Err(err) => {
+                            let status = load_sync_state(&data_dir)
+                                .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                            json!({
+                                "ok": false,
+                                "error": err,
+                                "status": enrich_sync_status_json(&data_dir, &status),
+                            })
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:join-pairing" => {
+                let raw_code = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("code").and_then(|c| c.as_str()))
+                    })
+                    .unwrap_or("")
+                    .to_string();
+                let obj = msg.args.first().and_then(|v| v.as_object());
+                let room_id_override = obj
+                    .and_then(|o| o.get("roomId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let relay_url_override = obj
+                    .and_then(|o| o.get("relayUrl").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let allow_loopback_override = obj
+                    .and_then(|o| {
+                        o.get("allowLoopbackHttp")
+                            .or_else(|| o.get("relayAllowLoopbackHttp"))
+                    })
+                    .and_then(|v| v.as_bool());
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let proxy = self.proxy.clone();
+                let window_id = self.window_id;
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let payload = match join_pairing_core(
+                        &data_dir,
+                        &raw_code,
+                        room_id_override.as_deref(),
+                        relay_url_override.as_deref(),
+                        allow_loopback_override,
+                        proxy_url.as_deref(),
+                    ) {
+                        Ok(val) => {
+                            if let Some(status_val) = val.get("status") {
+                                if let Some(wid) = window_id {
+                                    let _ = proxy.send_event(UserEvent::EmitEvent {
+                                        window_id: wid,
+                                        channel: "event:sync-status-updated".to_string(),
+                                        payload: status_val.clone(),
+                                    });
+                                }
+                            }
+                            val
+                        }
+                        Err(err) => {
+                            let status = load_sync_state(&data_dir)
+                                .to_status(SYNC_IN_FLIGHT.load(Ordering::Acquire));
+                            let mut err_val = json!(error_operation_result(status.clone(), err));
+                            if let Some(obj) = err_val.as_object_mut() {
+                                obj.insert(
+                                    "status".to_string(),
+                                    enrich_sync_status_json(&data_dir, &status),
+                                );
+                            }
+                            err_val
+                        }
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:send-tab" => {
+                let obj = msg.args.first().and_then(|v| v.as_object());
+                let url = obj
+                    .and_then(|o| o.get("url").and_then(|v| v.as_str()))
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(&msg.args, 0));
+                let title = obj
+                    .and_then(|o| o.get("title").and_then(|v| v.as_str()))
+                    .map(String::from)
+                    .unwrap_or_else(|| arg_str(&msg.args, 1));
+                let target_device_id = obj
+                    .and_then(|o| o.get("targetDeviceId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let target_workspace_id = obj
+                    .and_then(|o| o.get("targetWorkspaceId").and_then(|v| v.as_str()))
+                    .map(String::from);
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let payload = match send_tab_relay_core(
+                        &data_dir,
+                        &url,
+                        &title,
+                        target_device_id.as_deref(),
+                        target_workspace_id.as_deref(),
+                        proxy_url.as_deref(),
+                    ) {
+                        Ok(val) => val,
+                        Err(err) => json!({ "ok": false, "error": err }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "sync:poll-sent-tabs" => {
+                let obj = msg.args.first().and_then(|v| v.as_object());
+                let since_seq = obj.and_then(|o| o.get("sinceSeq").and_then(|v| v.as_u64()));
+                let consume = obj
+                    .and_then(|o| o.get("consume").and_then(|v| v.as_bool()))
+                    .unwrap_or(false);
+                let open_in_tabs = obj
+                    .and_then(|o| o.get("openInTabs").and_then(|v| v.as_bool()))
+                    .unwrap_or(false);
+                let data_dir = self.runtime.data_dir.clone();
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+
+                std::thread::spawn(move || {
+                    let payload = match poll_sent_tabs_relay_core(
+                        &data_dir,
+                        since_seq,
+                        consume,
+                        open_in_tabs,
+                        proxy_url.as_deref(),
+                    ) {
+                        Ok(val) => val,
+                        Err(err) => json!({ "ok": false, "error": err, "items": [] }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
             "sync:run-now" => {
                 if !self.is_private_window_context() {
                     self.persist_session_now();
@@ -439,6 +1063,81 @@ impl BrowserEngine {
 
                 if let Ok(mut sched) = AUTO_SYNC_SCHEDULER.lock() {
                     sched.note_manual_sync(Instant::now());
+                }
+
+                let tier_cfg = load_sync_tier_config(&self.runtime.data_dir);
+                let state_snapshot = load_sync_state(&self.runtime.data_dir);
+                let use_relay = tier_cfg.tier == "tier1-spake2"
+                    && resolve_tier1_relay_url(&tier_cfg, &state_snapshot, None).is_some();
+                let use_byoc = tier_cfg.tier == "tier2-byoc";
+
+                if use_relay || use_byoc {
+                    let data_dir = self.runtime.data_dir.clone();
+                    let storage_arc = self.runtime.storage.clone();
+                    let proxy_url = self.runtime.active_http_proxy_url();
+                    let proxy = self.proxy.clone();
+                    let window_id = self.window_id;
+                    let ipc_id = msg.id.clone();
+
+                    std::thread::spawn(move || {
+                        let _in_flight = SyncInFlightGuard;
+                        let start_status = load_sync_state(&data_dir).to_status(true);
+                        emit_sync_status_event_enriched(
+                            &proxy,
+                            window_id,
+                            &data_dir,
+                            &start_status,
+                        );
+
+                        let result = if use_relay {
+                            run_relay_v2_sync_core(&data_dir, &storage_arc, proxy_url.as_deref())
+                        } else {
+                            run_byoc_sync_core(&data_dir, &storage_arc, None, proxy_url.as_deref())
+                        };
+                        let payload = match result {
+                            Ok(outcome) => {
+                                emit_sync_status_event_enriched(
+                                    &proxy,
+                                    window_id,
+                                    &data_dir,
+                                    &outcome.status,
+                                );
+                                json!({
+                                    "ok": true,
+                                    "canceled": false,
+                                    "revision": outcome.revision,
+                                    "mergedCounts": outcome.merged_counts,
+                                    "filePath": outcome.folder_path,
+                                    "deltasPulled": outcome.report.deltas_pulled,
+                                    "deltaPushed": outcome.report.delta_pushed,
+                                    "checkpointApplied": outcome.report.checkpoint_applied,
+                                    "error": Value::Null,
+                                    "status": outcome.enriched_status,
+                                })
+                            }
+                            Err(boxed) => {
+                                let (status, err) = *boxed;
+                                emit_sync_status_event_enriched(
+                                    &proxy, window_id, &data_dir, &status,
+                                );
+                                let mut err_val = json!(error_operation_result(status, err));
+                                if let Some(obj) = err_val.as_object_mut() {
+                                    let enriched = enrich_sync_status_json(
+                                        &data_dir,
+                                        &load_sync_state(&data_dir).to_status(false),
+                                    );
+                                    obj.insert("status".to_string(), enriched);
+                                }
+                                err_val
+                            }
+                        };
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload,
+                        });
+                    });
+                    return Some(IpcReply::Deferred);
                 }
 
                 spawn_byos_sync_task(ByosSyncJob {
@@ -550,6 +1249,7 @@ impl BrowserEngine {
 
                 let data_dir = self.runtime.data_dir.clone();
                 let storage_arc = self.runtime.storage.clone();
+                let proxy_url = self.runtime.active_http_proxy_url();
                 let proxy = self.proxy.clone();
                 let window_id = self.window_id;
                 let ipc_id = msg.id.clone();
@@ -559,10 +1259,11 @@ impl BrowserEngine {
                     let start_status = load_sync_state(&data_dir).to_status(true);
                     emit_sync_status_event_enriched(&proxy, window_id, &data_dir, &start_status);
 
-                    let payload = match run_byoc_folder_sync_core(
+                    let payload = match run_byoc_sync_core(
                         &data_dir,
                         &storage_arc,
                         folder_override.as_deref(),
+                        proxy_url.as_deref(),
                     ) {
                         Ok(outcome) => {
                             emit_sync_status_event_enriched(

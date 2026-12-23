@@ -4,7 +4,7 @@
  * Implements the full Sync v2 API on Cloudflare Workers Free/Paid tier ($0–$5/mo):
  * - GET  /health
  * - POST /v2/pair/create                   (6-char Crockford Base32, 180s TTL, max 3 attempts)
- * - POST /v2/pair/:room_id/msg             (1-RTT opaque SPAKE2 mailbox)
+ * - POST /v2/pair/:room_id/msg             (opaque E2EE pairing code-room mailbox)
  * - GET  /v2/pair/:room_id/msg
  * - POST /v2/ns/:ns/deltas                 (HMAC bearer auth w/ constant-time compare)
  * - GET  /v2/ns/:ns/deltas?since_seq=N
@@ -148,9 +148,31 @@ function generateRoomId(): string {
   return toHex(bytes);
 }
 
+class ServerMisconfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ServerMisconfiguredError";
+  }
+}
+
+function requireHmacPepper(env: Env): string {
+  const pepper = env.SYNC_HMAC_PEPPER?.trim() ?? "";
+  if (pepper.length === 0) {
+    throw new ServerMisconfiguredError(
+      "Server misconfigured: SYNC_HMAC_PEPPER secret is required",
+    );
+  }
+  return pepper;
+}
+
 async function hmacSha256Bytes(keyRaw: string, msg: string): Promise<Uint8Array> {
+  if (keyRaw.trim().length === 0) {
+    throw new ServerMisconfiguredError(
+      "Server misconfigured: SYNC_HMAC_PEPPER secret is required",
+    );
+  }
   const enc = new TextEncoder();
-  const keyBytes = enc.encode(keyRaw.length > 0 ? keyRaw : "aether-sync-relay-default-pepper");
+  const keyBytes = enc.encode(keyRaw);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
     keyBytes,
@@ -236,7 +258,7 @@ async function authorizeNamespace(
   allowCreate: boolean,
   nowMs: number,
 ): Promise<{ ok: true; row: NamespaceRow } | { ok: false; response: Response }> {
-  const pepper = env.SYNC_HMAC_PEPPER ?? "aether-sync-relay-default-pepper";
+  const pepper = requireHmacPepper(env);
   if (env.SYNC_CAPABILITY_SECRET && env.SYNC_CAPABILITY_SECRET.length > 0) {
     const expectedCap = await hmacSha256Hex(
       env.SYNC_CAPABILITY_SECRET,
@@ -330,7 +352,7 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
   const roomId = generateRoomId();
   const pairingCode = generatePairingCode();
   const expiresAtMs = nowMs + ttlSecs * 1000;
-  const pepper = env.SYNC_HMAC_PEPPER ?? "aether-sync-relay-default-pepper";
+  const pepper = requireHmacPepper(env);
   const codeHmac = await hmacSha256Hex(pepper, `aether-sync:v2:pair:${roomId}:${pairingCode}`);
 
   // Opportunistic cleanup of expired rooms (free-tier friendly without cron overhead)
@@ -397,7 +419,7 @@ async function verifyRoomAndCode(
 
   if (suppliedCode !== null) {
     const normalized = normalizePairingCode(suppliedCode);
-    const pepper = env.SYNC_HMAC_PEPPER ?? "aether-sync-relay-default-pepper";
+    const pepper = requireHmacPepper(env);
     const candidateHmac = normalized
       ? await hmacSha256Hex(pepper, `aether-sync:v2:pair:${roomId}:${normalized}`)
       : "";
@@ -468,7 +490,7 @@ async function handlePairPostMsg(
 
   const payload = body.payloadB64 ?? body.message;
   if (typeof payload !== "string" || payload.length === 0) {
-    return jsonResponse(400, { error: "missing opaque SPAKE2 payloadB64/message" });
+    return jsonResponse(400, { error: "missing opaque pairing payloadB64/message" });
   }
   const role = (body.senderRole ?? body.role ?? "peer").slice(0, 32);
 
@@ -984,42 +1006,49 @@ export default {
       });
     }
 
-    if (method === "POST" && path === "/v2/pair/create") {
-      return handlePairCreate(request, env, nowMs);
-    }
-
-    const pairMsgMatch = path.match(/^\/v2\/pair\/([^/]+)\/msg$/);
-    if (pairMsgMatch) {
-      const roomId = pairMsgMatch[1];
-      if (!SAFE_SEGMENT_RE.test(roomId)) {
-        return jsonResponse(400, { error: "invalid room_id" });
-      }
-      if (method === "POST") {
-        return handlePairPostMsg(request, env, roomId, nowMs);
-      }
-      if (method === "GET") {
-        return handlePairGetMsg(request, url, env, roomId, nowMs);
-      }
-    }
-
-    const nsMatch = path.match(/^\/v2\/ns\/([^/]+)\/(deltas|checkpoint|send-tab)$/);
-    if (nsMatch) {
-      const ns = nsMatch[1];
-      const resource = nsMatch[2];
-      if (!SAFE_SEGMENT_RE.test(ns)) {
-        return jsonResponse(400, { error: "invalid namespace_id" });
+    try {
+      if (method === "POST" && path === "/v2/pair/create") {
+        return await handlePairCreate(request, env, nowMs);
       }
 
-      if (resource === "deltas") {
-        if (method === "POST") return handlePushDelta(request, env, ns, nowMs);
-        if (method === "GET") return handlePullDeltas(request, url, env, ns, nowMs);
-      } else if (resource === "checkpoint") {
-        if (method === "GET") return handleGetCheckpoint(request, env, ns, nowMs);
-        if (method === "PUT") return handlePutCheckpoint(request, url, env, ns, nowMs);
-      } else if (resource === "send-tab") {
-        if (method === "POST") return handlePostSendTab(request, env, ns, nowMs);
-        if (method === "GET") return handleGetSendTab(request, url, env, ns, nowMs);
+      const pairMsgMatch = path.match(/^\/v2\/pair\/([^/]+)\/msg$/);
+      if (pairMsgMatch) {
+        const roomId = pairMsgMatch[1];
+        if (!SAFE_SEGMENT_RE.test(roomId)) {
+          return jsonResponse(400, { error: "invalid room_id" });
+        }
+        if (method === "POST") {
+          return await handlePairPostMsg(request, env, roomId, nowMs);
+        }
+        if (method === "GET") {
+          return await handlePairGetMsg(request, url, env, roomId, nowMs);
+        }
       }
+
+      const nsMatch = path.match(/^\/v2\/ns\/([^/]+)\/(deltas|checkpoint|send-tab)$/);
+      if (nsMatch) {
+        const ns = nsMatch[1];
+        const resource = nsMatch[2];
+        if (!SAFE_SEGMENT_RE.test(ns)) {
+          return jsonResponse(400, { error: "invalid namespace_id" });
+        }
+
+        if (resource === "deltas") {
+          if (method === "POST") return await handlePushDelta(request, env, ns, nowMs);
+          if (method === "GET") return await handlePullDeltas(request, url, env, ns, nowMs);
+        } else if (resource === "checkpoint") {
+          if (method === "GET") return await handleGetCheckpoint(request, env, ns, nowMs);
+          if (method === "PUT") return await handlePutCheckpoint(request, url, env, ns, nowMs);
+        } else if (resource === "send-tab") {
+          if (method === "POST") return await handlePostSendTab(request, env, ns, nowMs);
+          if (method === "GET") return await handleGetSendTab(request, url, env, ns, nowMs);
+        }
+      }
+    } catch (err) {
+      if (err instanceof ServerMisconfiguredError) {
+        return jsonResponse(500, { error: err.message });
+      }
+      throw err;
     }
 
     return jsonResponse(404, { error: "not found" });

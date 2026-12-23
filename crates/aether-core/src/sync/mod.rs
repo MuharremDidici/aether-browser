@@ -16,6 +16,7 @@ mod delta_v2;
 mod merge;
 mod persistence;
 mod reconcile;
+mod relay_v2;
 mod sanitize;
 mod types;
 
@@ -62,6 +63,16 @@ pub use persistence::{
 };
 
 pub use reconcile::reconcile_local_storage;
+
+pub use relay_v2::{
+    decode_pairing_bundle_root_key, derive_relay_bearer_token, open_pairing_bundle,
+    open_send_tab_payload, random_sync_root_key, seal_pairing_bundle, seal_send_tab_payload,
+    validate_relay_url, validate_relay_url_syntax, PairCreateResponse, PairGetMsgResponse,
+    PairPostMsgResponse, PairingKeyBundle, PollSentTabsResponse, PullDeltasResponse,
+    PushDeltaResponse, PutCheckpointOutcome, PutCheckpointResponse, RelayCheckpoint,
+    RelayDeltaRecord, RelayHealthResponse, RelayPairingMessage, RelaySendTabItem,
+    RelaySendTabUpload, SendTabUploadResponse, SyncRelayV2Client,
+};
 
 pub use sanitize::is_safe_synced_url;
 

@@ -278,8 +278,13 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
             let _io_guard = SYNC_STATE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let mut state = load_sync_state(&job.data_dir);
             update_auto_sync_cache_from_state(&state);
-            if job.require_auto_sync_ready && !state.is_auto_sync_ready() {
-                return Ok(None);
+            if job.require_auto_sync_ready {
+                let tier_cfg = super::byoc::load_sync_tier_config(&job.data_dir);
+                if !state.is_auto_sync_ready()
+                    || matches!(tier_cfg.tier.as_str(), "tier1-spake2" | "tier2-byoc")
+                {
+                    return Ok(None);
+                }
             }
             emit_sync_status_event(&job.proxy, job.window_id, &state.to_status(true));
 
