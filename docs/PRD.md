@@ -22,11 +22,11 @@
 
 ## 2. Workspace & Verification Baseline (`v4.4.1`)
 
-| Metric | Verified Status (`master` `3715f29`) |
+| Metric | Verified Status (Faz 4 Shipped) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`) |
-| **Rust Test Suite (`cargo test --workspace`)** | **802 passed**, `0` failed, `2` ignored |
-| **Frontend Test Suite (`pnpm test`)** | **463 passed** across **58** Vitest files |
+| **Rust Test Suite (`cargo test --workspace`)** | **872 passed**, `0` failed, `2` ignored |
+| **Frontend Test Suite (`pnpm test`)** | **482 passed** across **62** Vitest files |
 | **Static Checks** | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm run typecheck`, `pnpm run build:renderer` — exit `0` |
 | **Fuzzing Targets (`fuzz/`)** | **4** `cargo-fuzz` / libFuzzer targets (`fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`) |
 | **Localization (`src/renderer/src/i18n/locales/`)** | **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) verified by `tests/i18n-parity.test.ts` |

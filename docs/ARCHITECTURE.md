@@ -122,7 +122,7 @@ aether-browser/
 ├── src/
 │   ├── shared/                               # Canonical TS types, IPC channels/events/api (`APP_VERSION` 4.4.1)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
-├── tests/                                    # 58 Vitest test files (463 tests)
+├── tests/                                    # 62 Vitest test files (482 tests)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
 

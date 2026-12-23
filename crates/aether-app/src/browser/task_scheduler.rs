@@ -110,24 +110,6 @@ fn parse_task_input(raw: &Value, default_workspace_id: &str) -> Result<Scheduled
         })
         .unwrap_or_default();
     let enabled = obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let last_run_status = obj
-        .get("lastRunStatus")
-        .or_else(|| obj.get("last_run_status"))
-        .cloned()
-        .map(serde_json::from_value::<ScheduledTaskStatus>)
-        .transpose()
-        .map_err(|e| format!("Invalid lastRunStatus: {e}"))?
-        .unwrap_or(ScheduledTaskStatus::Idle);
-    let last_run_at_unix = obj
-        .get("lastRunAtUnix")
-        .or_else(|| obj.get("last_run_at_unix"))
-        .and_then(|v| v.as_u64());
-    let pending_checkpoint_reason = obj
-        .get("pendingCheckpointReason")
-        .or_else(|| obj.get("pending_checkpoint_reason"))
-        .and_then(|v| v.as_str())
-        .map(String::from);
-
     Ok(ScheduledPilotTask {
         id,
         name,
@@ -138,9 +120,9 @@ fn parse_task_input(raw: &Value, default_workspace_id: &str) -> Result<Scheduled
         max_duration_secs,
         allowed_origins,
         enabled,
-        last_run_status,
-        last_run_at_unix,
-        pending_checkpoint_reason,
+        last_run_status: ScheduledTaskStatus::Idle,
+        last_run_at_unix: None,
+        pending_checkpoint_reason: None,
     })
 }
 
@@ -285,7 +267,7 @@ impl BrowserEngine {
             return json!({ "ok": false, "error": "Missing scheduled task payload" });
         };
         let default_ws = self.tab_state.active_workspace_id.clone();
-        let task = match parse_task_input(raw, &default_ws) {
+        let mut task = match parse_task_input(raw, &default_ws) {
             Ok(t) => t,
             Err(err) => return json!({ "ok": false, "error": err }),
         };
@@ -304,6 +286,11 @@ impl BrowserEngine {
                     "ok": false,
                     "error": format!("Skill not found: {}", task.skill_id)
                 });
+            }
+            if let Some(existing) = rt.scheduler.get(&task.id) {
+                task.last_run_status = existing.last_run_status;
+                task.last_run_at_unix = existing.last_run_at_unix;
+                task.pending_checkpoint_reason = existing.pending_checkpoint_reason.clone();
             }
             let prev = rt.scheduler.clone();
             match rt.scheduler.upsert(task) {
@@ -603,6 +590,41 @@ mod tests {
         let task = &listed["tasks"][0];
         assert_eq!(task["lastRunStatus"], json!("paused-checkpoint"));
         assert!(task["pendingCheckpointReason"].is_string());
+
+        // Caller-supplied status/checkpoint fields cannot spoof server-side state on create or update.
+        let spoof = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "spoof-check",
+            "name": "Spoof Test",
+            "skillId": "compare-tabs",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "ws-default",
+            "lastRunStatus": "completed",
+            "lastRunAtUnix": 999999,
+            "pendingCheckpointReason": "spoofed"
+        })]);
+        assert_eq!(spoof["ok"], json!(true));
+        assert_eq!(spoof["task"]["lastRunStatus"], json!("idle"));
+        assert!(spoof["task"]["lastRunAtUnix"].is_null());
+        assert!(spoof["task"]["pendingCheckpointReason"].is_null());
+
+        // Existing server-side paused-checkpoint status is preserved across user updates.
+        let updated = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "form-watch",
+            "name": "Form Monitor Renamed",
+            "skillId": "form-helper",
+            "scheduleExpr": "every:15m",
+            "workspaceId": "ws-default",
+            "maxSteps": 5,
+            "maxDurationSecs": 60,
+            "allowedOrigins": ["https://example.com"],
+            "lastRunStatus": "completed",
+            "pendingCheckpointReason": "spoofed"
+        })]);
+        assert_eq!(updated["ok"], json!(true));
+        assert_eq!(updated["task"]["lastRunStatus"], json!("paused-checkpoint"));
+        assert!(updated["task"]["pendingCheckpointReason"]
+            .as_str()
+            .is_some_and(|s| s != "spoofed"));
 
         // Pure mode stops running tasks and fails closed.
         {

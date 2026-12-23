@@ -125,7 +125,7 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 & sign-release-ed25519.mjs
 ├── src/                                 # Shared TS/IPC contracts + React 19 + Vite 6 + Tailwind Chrome UI (8 locales)
-├── tests/                               # 58 Vitest test files (463 tests)
+├── tests/                               # 62 Vitest test files (482 tests)
 └── docs/                                # PRD, Architecture, Security, Performance & milestone PRDs
 ```
 
@@ -142,11 +142,11 @@ aether-browser/
 pnpm install
 pnpm build:renderer
 
-# 2. Typecheck & run Vitest (58 files / 463 tests)
+# 2. Typecheck & run Vitest (62 files / 482 tests)
 pnpm run typecheck
 pnpm test
 
-# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 802 passed, 2 ignored)
+# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 872 passed, 2 ignored)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

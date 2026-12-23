@@ -1413,7 +1413,7 @@ impl BrowserEngine {
                 ));
             };
             let ctx = WorkspacePolicyContext {
-                is_private: ws.is_private || ws.id == "ws-private",
+                is_private: ws.is_private || ws.id.eq_ignore_ascii_case("ws-private"),
                 strict_isolation: ws.strict_isolation,
                 configured_policy: parse_mcp_external_policy(&ws.external_agent_policy),
             };
@@ -1461,6 +1461,8 @@ impl BrowserEngine {
                 )),
                 UnifiedPolicyDecision::RequiresCheckpoint { tier, reason }
                 | UnifiedPolicyDecision::PauseForCheckpoint { tier, reason } => {
+                    let effective_action_kind =
+                        super::pilot_runner::escalate_action_kind_for_tier(action_kind, tier);
                     if let Some(g) = grant {
                         let now_secs = now_millis() / 1000;
                         engine
@@ -1477,7 +1479,7 @@ impl BrowserEngine {
                             .verify_and_consume(
                                 g,
                                 scope_tab_id,
-                                action_kind,
+                                effective_action_kind,
                                 &target_hash,
                                 now_secs,
                             )
@@ -1496,7 +1498,7 @@ impl BrowserEngine {
                                 .request_pilot_checkpoint(
                                     scope_tab_id,
                                     origin,
-                                    action_kind,
+                                    effective_action_kind,
                                     target_hash,
                                     summary,
                                     target_label,
@@ -1518,7 +1520,7 @@ impl BrowserEngine {
                         .request_pilot_checkpoint(
                             scope_tab_id,
                             origin,
-                            action_kind,
+                            effective_action_kind,
                             target_hash,
                             summary,
                             target_label,

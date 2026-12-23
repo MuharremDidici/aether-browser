@@ -4,7 +4,7 @@ use super::forgetful::is_url_forgetful;
 use super::BrowserEngine;
 use aether_core::models::now_millis;
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
-use aether_pilot::{HybridRagIndex, RagDocKind, RagDocument, TabPrivacyContext};
+use aether_pilot::{HybridRagIndex, RagDocKind, RagDocument, RagQueryResult, TabPrivacyContext};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,31 @@ fn truncate_chars(raw: &str, max_chars: usize) -> String {
     }
 }
 
-fn load_rag_index_from_disk(data_dir: &Path, index: &mut HybridRagIndex) -> Result<usize, String> {
+fn rag_result_to_ipc_json(r: &RagQueryResult) -> Value {
+    json!({
+        "docId": r.doc_id,
+        "bm25Score": r.bm25_score,
+        "vectorScore": r.vector_score,
+        "rrfScore": r.rrf_score,
+        "kind": r.kind,
+        "workspaceId": r.workspace_id,
+        "updatedAtUnix": r.updated_at_unix,
+        "citation": {
+            "tabId": r.citation.tab_id,
+            "url": r.citation.url,
+            "title": r.citation.title,
+            "quote": r.citation.excerpt,
+        },
+    })
+}
+
+fn load_rag_index_from_disk(
+    data_dir: &Path,
+    index: &mut HybridRagIndex,
+    private_ws: &HashSet<String>,
+    strict_ws: &HashSet<String>,
+    forgetful_domains: &[String],
+) -> Result<usize, String> {
     let path = pilot_rag_index_path(data_dir);
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return Ok(0);
@@ -36,7 +60,30 @@ fn load_rag_index_from_disk(data_dir: &Path, index: &mut HybridRagIndex) -> Resu
     if raw.trim().is_empty() {
         return Ok(0);
     }
-    index.import_json(&raw)
+    let docs: Vec<RagDocument> =
+        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse RAG index JSON: {e}"))?;
+    let filtered: Vec<RagDocument> = docs
+        .into_iter()
+        .filter(|doc| {
+            let ws = doc.workspace_id.trim();
+            if ws.eq_ignore_ascii_case("ws-private")
+                || private_ws.contains(ws)
+                || strict_ws.contains(ws)
+            {
+                return false;
+            }
+            if doc.kind != RagDocKind::Note && is_url_forgetful(&doc.url, forgetful_domains) {
+                return false;
+            }
+            true
+        })
+        .collect();
+    if filtered.is_empty() {
+        return Ok(0);
+    }
+    let filtered_json = serde_json::to_string(&filtered)
+        .map_err(|e| format!("Failed to re-serialize filtered RAG index: {e}"))?;
+    index.import_json(&filtered_json)
 }
 
 fn save_rag_index_to_disk(data_dir: &Path, index: &HybridRagIndex) -> Result<(), String> {
@@ -278,9 +325,21 @@ impl BrowserEngine {
         let data_dir = self.runtime.data_dir.clone();
         let needs_load = self.pilot.runtime().is_some_and(|rt| rt.rag.is_empty());
         if needs_load {
+            let forgetful_domains = self
+                .storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone();
             let mut loaded_any = false;
             if let Some(rt) = self.pilot.runtime_mut() {
-                match load_rag_index_from_disk(&data_dir, &mut rt.rag) {
+                match load_rag_index_from_disk(
+                    &data_dir,
+                    &mut rt.rag,
+                    &private_ws,
+                    &strict_ws,
+                    &forgetful_domains,
+                ) {
                     Ok(count) => loaded_any = count > 0,
                     Err(err) => {
                         eprintln!("[aether-pilot] warning: failed to load RAG index: {err}");
@@ -299,11 +358,12 @@ impl BrowserEngine {
             ),
             None => return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" }),
         };
+        let results_json: Vec<Value> = results.iter().map(rag_result_to_ipc_json).collect();
 
         json!({
             "ok": true,
             "query": query,
-            "results": results,
+            "results": results_json,
             "indexedCount": indexed_count,
         })
     }
@@ -453,7 +513,61 @@ mod tests {
 
         let rust_hits = engine.handle_rag_search(&[json!({ "query": "rust handbook" })]);
         assert_eq!(rust_hits["ok"], json!(true));
-        assert!(!rust_hits["results"].as_array().unwrap().is_empty());
+        let first = &rust_hits["results"].as_array().unwrap()[0];
+        let citation = first["citation"].as_object().expect("citation object");
+        assert!(citation.contains_key("tabId"));
+        assert!(citation.contains_key("url"));
+        assert!(citation.contains_key("title"));
+        assert!(citation.contains_key("quote"));
+        assert!(!citation.contains_key("tab_id"));
+        assert!(!citation.contains_key("excerpt"));
+
+        // Persisted index reload must also strip custom private/strict/forgetful docs.
+        let seeded_docs = json!([
+            {
+                "id": "bm:keep",
+                "kind": "bookmark",
+                "url": "https://public.example/guide",
+                "title": "Public Guide",
+                "snippet": "Safe content",
+                "workspaceId": "ws-default",
+                "updatedAtUnix": 1700000000
+            },
+            {
+                "id": "hist:strict",
+                "kind": "history",
+                "url": "https://strict.example/doc",
+                "title": "Strict Doc",
+                "snippet": "Should drop",
+                "workspaceId": "ws-strict-lab",
+                "updatedAtUnix": 1700000001
+            },
+            {
+                "id": "hist:forget",
+                "kind": "history",
+                "url": "https://sub.ephemeral.test/page",
+                "title": "Forgetful Doc",
+                "snippet": "Should drop",
+                "workspaceId": "ws-default",
+                "updatedAtUnix": 1700000002
+            }
+        ]);
+        std::fs::write(pilot_rag_index_path(&dir), seeded_docs.to_string()).unwrap();
+        let (private_ws, strict_ws) = engine.collect_excluded_rag_workspaces();
+        let mut reloaded = HybridRagIndex::new();
+        let count = load_rag_index_from_disk(
+            &dir,
+            &mut reloaded,
+            &private_ws,
+            &strict_ws,
+            &["ephemeral.test".to_string()],
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(reloaded.len(), 1);
+        let reloaded_hits = reloaded.search("guide", 5, None);
+        assert_eq!(reloaded_hits.len(), 1);
+        assert_eq!(reloaded_hits[0].doc_id, "bm:keep");
 
         // Clear removes memory & file; Pure mode fails closed.
         let cleared = engine.handle_rag_clear();

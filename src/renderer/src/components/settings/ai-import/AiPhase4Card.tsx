@@ -13,7 +13,14 @@ import { getHostname } from '../../../utils/format';
 import { isSafeHttpUrl } from '../../../utils/navigation';
 import { SettingCard } from '../SettingsPrimitives';
 
-const VOICE_MODEL_OPTIONS = ['ggml-tiny.en.bin', 'ggml-base.en.bin', 'ggml-small.en.bin'] as const;
+const VOICE_MODEL_OPTIONS = [
+  { id: 'ggml-tiny.bin', label: 'ggml-tiny.bin (Multilingual)' },
+  { id: 'ggml-tiny.en.bin', label: 'ggml-tiny.en.bin (English)' },
+  { id: 'ggml-base.bin', label: 'ggml-base.bin (Multilingual)' },
+  { id: 'ggml-base.en.bin', label: 'ggml-base.en.bin (English)' },
+  { id: 'ggml-small.bin', label: 'ggml-small.bin (Multilingual)' },
+  { id: 'ggml-small.en.bin', label: 'ggml-small.en.bin (English)' },
+] as const;
 
 const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, string]> = {
   running: ['tasks.statusRunning', 'Running', 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'],
@@ -91,7 +98,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
       const res = await api.voice.status();
       if (res?.ok && res.state) {
         setVoiceState(res.state);
-        if (VOICE_MODEL_OPTIONS.includes(res.state.modelId as (typeof VOICE_MODEL_OPTIONS)[number])) {
+        if (VOICE_MODEL_OPTIONS.some((m) => m.id === res.state!.modelId)) {
           setVoiceModelId(res.state.modelId);
         }
         if (res.state.lastTranscript) setVoiceTranscript(res.state.lastTranscript);
@@ -416,7 +423,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
           <div className="flex flex-wrap items-center gap-2">
             <select aria-label={tl('voice.modelLabel', 'Whisper model')} value={voiceModelId} onChange={(e) => setVoiceModelId(e.target.value)} className="px-3 py-1.5 rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] font-mono text-[12px] text-chrome shadow-[var(--aether-shadow-rest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
-              {VOICE_MODEL_OPTIONS.map((modelId) => <option key={modelId} value={modelId}>{modelId}</option>)}
+              {VOICE_MODEL_OPTIONS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
             <button type="button" disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceDownload()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-r-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[12px] font-medium disabled:opacity-50">
               {voiceBusy === 'download' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <Download aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
