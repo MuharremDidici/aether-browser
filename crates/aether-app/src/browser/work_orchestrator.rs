@@ -59,6 +59,7 @@ struct WorkTabSlot {
     title: String,
     url: String,
     text: String,
+    extracted_chars: usize,
     privacy: TabPrivacyContext,
     received: bool,
 }
@@ -84,6 +85,7 @@ pub(crate) struct WorkOrchestratorState {
     canvas_order: Vec<String>,
     active_cancels: HashMap<String, Arc<AtomicBool>>,
     pending_collectors: HashMap<String, PendingWorkCollector>,
+    pending_load_extractions: HashMap<String, Vec<String>>,
     active_expedition_id: Option<String>,
 }
 
@@ -992,11 +994,14 @@ fn spawn_work_worker(
                 }
             };
 
+            let total_extracted_chars: usize =
+                collector.slots.iter().map(|s| s.extracted_chars).sum();
             let canvas = build_work_canvas_from_llm_reply(&collector.goal, &reply, &sources);
             let summary = format!(
-                "Synthesized {} rows across {} tabs",
+                "Extracted {} chars from {} tab(s); synthesized {} rows",
+                total_extracted_chars,
+                sources.len(),
                 canvas.rows.len(),
-                sources.len()
             );
             let _ = proxy.send_event(UserEvent::WorkExpeditionFinished {
                 window_id,
@@ -1098,6 +1103,7 @@ impl BrowserEngine {
         }
         self.work_state.active_cancels.clear();
         self.work_state.pending_collectors.clear();
+        self.work_state.pending_load_extractions.clear();
         if let Some(rt) = self.pilot.runtime_mut() {
             rt.expeditions.cancel_all();
         }
@@ -1169,8 +1175,14 @@ impl BrowserEngine {
     }
 
     /// Starts a multi-tab Aether Work expedition with strict Layer-2 privacy enforcement
-    /// across every candidate tab.
-    pub(crate) fn handle_work_expedition_start(&mut self, args: &[Value]) -> Value {
+    /// across every candidate tab. When `window` is `Some`, lazy-restored or hibernated
+    /// background tabs are automatically woken hidden behind `aether://work` and extracted
+    /// once loaded (with a 7-second safety fallback timer).
+    pub(crate) fn handle_work_expedition_start(
+        &mut self,
+        args: &[Value],
+        window: Option<&tao::window::Window>,
+    ) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Work is disabled in Pure mode" });
         }
@@ -1237,6 +1249,7 @@ impl BrowserEngine {
                 title: tab.title.clone(),
                 url: tab.url.clone(),
                 text: String::new(),
+                extracted_chars: 0,
                 privacy,
                 received: false,
             });
@@ -1278,10 +1291,14 @@ impl BrowserEngine {
 
         let mut received_count = 0usize;
         let mut live_dispatches = Vec::new();
+        let mut wake_dispatches = Vec::new();
         for (idx, slot) in slots.iter_mut().enumerate() {
             if self.tab_state.tab_webviews.contains_key(&slot.tab_id) {
                 let token = format!("{WORK_EXTRACT_PREFIX}{}::{idx}", exp.id);
                 live_dispatches.push((slot.tab_id.clone(), token));
+            } else if window.is_some() {
+                let token = format!("{WORK_EXTRACT_PREFIX}{}::{idx}", exp.id);
+                wake_dispatches.push((slot.tab_id.clone(), slot.url.clone(), token));
             } else {
                 slot.text = format!("Title: {}\nURL: {}", slot.title, slot.url);
                 slot.received = true;
@@ -1322,12 +1339,129 @@ impl BrowserEngine {
                     self.on_work_tab_extracted(&token, &tab_id, "");
                 }
             }
+            if let Some(win) = window {
+                if !wake_dispatches.is_empty() {
+                    for (tab_id, url, token) in wake_dispatches {
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.is_hibernated = false;
+                            tab.is_suspended = false;
+                        }
+                        self.work_state
+                            .pending_load_extractions
+                            .entry(tab_id.clone())
+                            .or_default()
+                            .push(token.clone());
+                        self.ensure_tab_webview(&tab_id, &url, win);
+                        if !self.tab_state.tab_webviews.contains_key(&tab_id) {
+                            self.remove_pending_load_token(&tab_id, &token);
+                            self.on_work_tab_extracted(&token, &tab_id, "");
+                        } else {
+                            let proxy = self.proxy.clone();
+                            let win_id = self.window_id;
+                            let timer_tab_id = tab_id.clone();
+                            let timer_token = token.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("aether-work-wake-timer".to_string())
+                                .spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(7));
+                                    let _ = proxy.send_event(UserEvent::WorkTabExtractTrigger {
+                                        window_id: win_id,
+                                        tab_id: timer_tab_id,
+                                        token: timer_token,
+                                    });
+                                });
+                        }
+                    }
+                    // Keep newly woken WebViews hidden cleanly behind the active internal page.
+                    self.layout_webviews(win);
+                }
+            }
         }
 
         json!({
             "ok": true,
             "expedition": expedition_to_json(&exp),
         })
+    }
+
+    fn remove_pending_load_token(&mut self, tab_id: &str, token: &str) {
+        let should_remove_key =
+            if let Some(list) = self.work_state.pending_load_extractions.get_mut(tab_id) {
+                list.retain(|t| t != token);
+                list.is_empty()
+            } else {
+                false
+            };
+        if should_remove_key {
+            self.work_state.pending_load_extractions.remove(tab_id);
+        }
+    }
+
+    fn clear_pending_load_tokens_for_expedition(&mut self, expedition_id: &str) {
+        let prefix = format!("{WORK_EXTRACT_PREFIX}{expedition_id}::");
+        self.work_state
+            .pending_load_extractions
+            .retain(|_, tokens| {
+                tokens.retain(|t| !t.starts_with(&prefix));
+                !tokens.is_empty()
+            });
+    }
+
+    /// Triggers DOM extraction for any Aether Work expedition waiting on a freshly woken tab
+    /// to finish loading (or when its 7-second safety timer fires).
+    pub(crate) fn on_work_tab_load_ready(&mut self, tab_id: &str, only_token: Option<&str>) {
+        let tokens: Vec<String> = match only_token {
+            Some(target) => {
+                let found = self
+                    .work_state
+                    .pending_load_extractions
+                    .get_mut(tab_id)
+                    .map(|list| {
+                        let had = list.iter().any(|t| t == target);
+                        list.retain(|t| t != target);
+                        had
+                    })
+                    .unwrap_or(false);
+                if self
+                    .work_state
+                    .pending_load_extractions
+                    .get(tab_id)
+                    .is_some_and(Vec::is_empty)
+                {
+                    self.work_state.pending_load_extractions.remove(tab_id);
+                }
+                if found {
+                    vec![target.to_string()]
+                } else {
+                    Vec::new()
+                }
+            }
+            None => self
+                .work_state
+                .pending_load_extractions
+                .remove(tab_id)
+                .unwrap_or_default(),
+        };
+        for token in tokens {
+            let Some((exp_id, _)) = parse_work_extract_token(&token) else {
+                continue;
+            };
+            if !self.work_state.pending_collectors.contains_key(exp_id) {
+                continue;
+            }
+            self.resume_suspended_tab_if_needed(tab_id);
+            if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
+                webview2_hooks::extract_translatable_nodes_async(
+                    wv,
+                    tab_id.to_string(),
+                    String::new(),
+                    token,
+                    self.proxy.clone(),
+                );
+            } else {
+                self.on_work_tab_extracted(&token, tab_id, "");
+            }
+        }
     }
 
     /// Receives one tab's extracted DOM text (or empty fallback on error) and launches the
@@ -1348,11 +1482,14 @@ impl BrowserEngine {
             if let Some(slot) = collector.slots.get_mut(idx) {
                 if !slot.received {
                     let trimmed = text.trim();
-                    slot.text = if trimmed.is_empty() {
-                        format!("Title: {}\nURL: {}", slot.title, slot.url)
+                    if trimmed.is_empty() {
+                        slot.text = format!("Title: {}\nURL: {}", slot.title, slot.url);
+                        slot.extracted_chars = 0;
                     } else {
-                        truncate_chars(trimmed, SINGLE_WORK_TAB_TEXT_CHARS)
-                    };
+                        let clipped = truncate_chars(trimmed, SINGLE_WORK_TAB_TEXT_CHARS);
+                        slot.extracted_chars = clipped.chars().count();
+                        slot.text = clipped;
+                    }
                     slot.received = true;
                     collector.received_count = collector.received_count.saturating_add(1);
                 }
@@ -1380,6 +1517,7 @@ impl BrowserEngine {
     ) {
         self.work_state.active_cancels.remove(&expedition_id);
         self.work_state.pending_collectors.remove(&expedition_id);
+        self.clear_pending_load_tokens_for_expedition(&expedition_id);
         let now_unix = now_millis() / 1000;
 
         let mut cached_id: Option<String> = None;
@@ -1475,6 +1613,7 @@ impl BrowserEngine {
             flag.store(true, Ordering::Release);
         }
         self.work_state.pending_collectors.remove(id);
+        self.clear_pending_load_tokens_for_expedition(id);
         let exp = match self.pilot.runtime_mut() {
             Some(rt) => {
                 if let Err(err) = rt.expeditions.cancel(id) {
@@ -1637,7 +1776,11 @@ impl BrowserEngine {
 
     /// Executes a declarative skill, routing multi-tab/compare skills to Aether Work expeditions
     /// and single-tab/agentic skills to a constrained Pilot ReAct run.
-    pub(crate) fn handle_pilot_skills_run(&mut self, args: &[Value]) -> Value {
+    pub(crate) fn handle_pilot_skills_run(
+        &mut self,
+        args: &[Value],
+        window: Option<&tao::window::Window>,
+    ) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Aether Pilot is dormant in Pure mode" });
         }
@@ -1710,7 +1853,7 @@ impl BrowserEngine {
             } else if let Some(tid) = tab_id {
                 payload["tabIds"] = json!([tid]);
             }
-            let mut res = self.handle_work_expedition_start(&[payload]);
+            let mut res = self.handle_work_expedition_start(&[payload], window);
             if let Some(map) = res.as_object_mut() {
                 map.insert("kind".to_string(), json!("expedition"));
                 map.insert("skillId".to_string(), json!(skill.id));
@@ -2034,6 +2177,7 @@ mod tests {
             title: "Akakçe".to_string(),
             url: "https://www.akakce.com/monitor.html".to_string(),
             text: long_text,
+            extracted_chars: 8_017,
             privacy: TabPrivacyContext {
                 is_private: false,
                 is_forgetful: false,
@@ -2110,5 +2254,72 @@ mod tests {
             canvas.rows[0].cells[0].citations[0].excerpt,
             "ASUS TUF Gaming VG27AQ 11.499 TL"
         );
+    }
+
+    #[test]
+    fn pending_load_extractions_trigger_and_cleanup_on_cancel() {
+        use crate::app_runtime::AppRuntime;
+        use uuid::Uuid;
+
+        let dir = std::env::temp_dir().join(format!("aether-work-wake-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut builder =
+            tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        let event_loop = builder.build();
+        let proxy = event_loop.create_proxy();
+        let runtime = AppRuntime::initialize(dir.clone(), proxy.clone(), false);
+        let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+        engine.pilot.transition(PilotPosture::Pilot);
+
+        let exp = engine
+            .pilot
+            .runtime_mut()
+            .unwrap()
+            .expeditions
+            .start_expedition("Wake test", 4)
+            .unwrap();
+        let token_a = format!("{WORK_EXTRACT_PREFIX}{}::0", exp.id);
+        let token_b = format!("{WORK_EXTRACT_PREFIX}{}::1", exp.id);
+        engine.work_state.pending_load_extractions.insert(
+            "tab-lazy".to_string(),
+            vec![token_a.clone(), token_b.clone()],
+        );
+        engine.work_state.pending_load_extractions.insert(
+            "tab-other".to_string(),
+            vec![format!("{WORK_EXTRACT_PREFIX}other-exp::0")],
+        );
+
+        // Cancel clears only tokens belonging to the cancelled expedition.
+        let _ = engine.handle_work_expedition_cancel(&[json!(exp.id)]);
+        assert!(!engine
+            .work_state
+            .pending_load_extractions
+            .contains_key("tab-lazy"));
+        assert!(engine
+            .work_state
+            .pending_load_extractions
+            .contains_key("tab-other"));
+
+        // Re-registering a token and calling on_work_tab_load_ready consumes it cleanly.
+        engine
+            .work_state
+            .pending_load_extractions
+            .insert("tab-lazy".to_string(), vec![token_a.clone()]);
+        engine.on_work_tab_load_ready("tab-lazy", Some(&token_a));
+        assert!(!engine
+            .work_state
+            .pending_load_extractions
+            .contains_key("tab-lazy"));
+
+        // cancel_all clears every remaining pending load token.
+        engine.cancel_all_work_expeditions();
+        assert!(engine.work_state.pending_load_extractions.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

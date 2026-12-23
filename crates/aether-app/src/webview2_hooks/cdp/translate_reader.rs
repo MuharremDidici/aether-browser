@@ -677,18 +677,60 @@ pub fn restore_page_translation<W: AsWebViewRef + ?Sized>(webview: &W, secret: &
 }
 
 /// Returns the DOM text extraction script used by AI chat/summarize and Aether Work.
-/// Prefers primary content containers (`main`, `article`, `#content`, `#main`), skips
-/// navigation/footer/hidden chrome, preserves prices & numeric specs, and caps extraction
-/// at 1,200 nodes / 24,000 characters.
+/// Works identically on foreground and hidden/background WebViews: skips `display:none` /
+/// `visibility:hidden` subtrees (e.g. collapsed mega-menus), skips semantic chrome and
+/// checkbox filter sidebars, prefers primary content containers (`main`, `article`,
+/// `#content`, `#main`), preserves prices & numeric specs, dedupes consecutive strings,
+/// and caps extraction at 1,200 nodes / 24,000 characters.
 pub(crate) fn build_ai_extract_dom_text_script() -> &'static str {
     r#"(() => {
-  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION','SVG','MATH','KBD','NAV','FOOTER']);
-  const SKIP_SELECTOR = 'script,style,noscript,code,pre,textarea,input,select,option,svg,math,kbd,nav,footer,[role="navigation"],[role="contentinfo"],[aria-hidden="true"],[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION','SVG','MATH','KBD','HEADER','NAV','FOOTER','ASIDE']);
+  const SKIP_SELECTOR = 'script,style,noscript,code,pre,textarea,input,select,option,svg,math,kbd,header,nav,footer,aside,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"],[aria-hidden="true"],[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
   const MAX_NODES = 1200;
   const MAX_TOTAL_CHARS = 24000;
+  const hiddenCache = new WeakMap();
+  const filterContainers = new WeakSet();
+  for (const el of document.querySelectorAll('form, aside, [class*="filter" i], [id*="filter" i]')) {
+    if (el.querySelector('h1, article')) continue;
+    const checks = el.querySelectorAll('input[type="checkbox"], input[type="radio"]').length;
+    if (checks >= 5 && (el.textContent || '').length < 12000) {
+      filterContainers.add(el);
+    }
+  }
+  const isHiddenOrFilter = (el, stopAt) => {
+    let cur = el;
+    const chain = [];
+    let blocked = false;
+    while (cur && cur !== stopAt && cur.nodeType === 1) {
+      if (filterContainers.has(cur)) {
+        blocked = true;
+        break;
+      }
+      if (hiddenCache.has(cur)) {
+        blocked = hiddenCache.get(cur);
+        break;
+      }
+      chain.push(cur);
+      if (cur.hidden || cur.getAttribute('aria-hidden') === 'true') {
+        blocked = true;
+        break;
+      }
+      const style = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+        blocked = true;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    for (let i = 0; i < chain.length; i++) {
+      hiddenCache.set(chain[i], blocked);
+    }
+    return blocked;
+  };
   const extractFrom = (root) => {
     const texts = [];
     let totalChars = 0;
+    let last = '';
     if (!root) return texts;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let n;
@@ -696,8 +738,11 @@ pub(crate) fn build_ai_extract_dom_text_script() -> &'static str {
       const parent = n.parentElement;
       if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
       if (parent.closest && parent.closest(SKIP_SELECTOR)) continue;
+      if (isHiddenOrFilter(parent, root)) continue;
       const trimmed = (n.nodeValue || '').trim();
       if (trimmed.length < 2 || !/[\p{L}\d]/u.test(trimmed)) continue;
+      if (trimmed === last) continue;
+      last = trimmed;
       texts.push(trimmed);
       totalChars += trimmed.length + 1;
     }
@@ -993,10 +1038,18 @@ mod tests {
         let script = build_ai_extract_dom_text_script();
         assert!(script.contains(r#"main, [role="main"], article, #content, #main"#));
         assert!(script.contains("primaryTexts.length >= 40"));
-        assert!(script.contains("nav,footer"));
+        assert!(script.contains("header,nav,footer,aside"));
         assert!(script.contains(r#"[role="navigation"]"#));
+        assert!(script.contains(r#"[role="banner"]"#));
         assert!(script.contains(r#"[role="contentinfo"]"#));
+        assert!(script.contains(r#"[role="complementary"]"#));
         assert!(script.contains(r#"[aria-hidden="true"]"#));
+        assert!(script.contains("WeakMap"));
+        assert!(script.contains("WeakSet"));
+        assert!(script.contains("style.display === 'none'"));
+        assert!(script.contains("style.visibility === 'hidden'"));
+        assert!(script.contains(r#"input[type="checkbox"], input[type="radio"]"#));
+        assert!(script.contains("if (trimmed === last) continue;"));
         assert!(script.contains(r"!/[\p{L}\d]/u.test(trimmed)"));
         assert!(!script.contains(r"/^[\d\s\p{P}\p{S}]+$/u"));
         assert!(script.contains("MAX_NODES = 1200"));

@@ -388,6 +388,18 @@ fn handle_window_and_chrome_event(
             };
             bw.engine.handle_pilot_tool_dispatch(req, &bw.window);
         }
+        UserEvent::WorkTabExtractTrigger {
+            window_id,
+            tab_id,
+            token,
+        } => {
+            if let Some(bw) = window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .and_then(|wid| state.windows.get_mut(&wid))
+            {
+                bw.engine.on_work_tab_load_ready(&tab_id, Some(&token));
+            }
+        }
         UserEvent::WorkExpeditionFinished {
             window_id,
             expedition_id,

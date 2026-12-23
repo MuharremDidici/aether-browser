@@ -377,6 +377,11 @@ pub enum UserEvent {
     },
     McpBridgeRequest(crate::mcp_bridge::McpBridgeRequest),
     PilotToolRequest(crate::browser::PilotToolDispatchRequest),
+    WorkTabExtractTrigger {
+        window_id: Option<WindowId>,
+        tab_id: String,
+        token: String,
+    },
     WorkExpeditionFinished {
         window_id: Option<WindowId>,
         expedition_id: String,

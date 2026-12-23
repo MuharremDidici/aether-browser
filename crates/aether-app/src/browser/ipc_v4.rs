@@ -581,14 +581,14 @@ impl BrowserEngine {
             "pilot:skills-list" => Ok(self.handle_pilot_skills_list()),
             "pilot:skills-upsert" => Ok(self.handle_pilot_skills_upsert(args)),
             "pilot:skills-delete" => Ok(self.handle_pilot_skills_delete(args)),
-            "pilot:skills-run" => Ok(self.handle_pilot_skills_run(args)),
+            "pilot:skills-run" => Ok(self.handle_pilot_skills_run(args, Some(window))),
             "pilot:tasks-list" => Ok(self.handle_pilot_tasks_list()),
             "pilot:tasks-upsert" => Ok(self.handle_pilot_tasks_upsert(args)),
             "pilot:tasks-delete" => Ok(self.handle_pilot_tasks_delete(args)),
             "pilot:tasks-pause" => Ok(self.handle_pilot_tasks_pause(args)),
 
             // --- Aether Work ---
-            "work:expedition-start" => Ok(self.handle_work_expedition_start(args)),
+            "work:expedition-start" => Ok(self.handle_work_expedition_start(args, Some(window))),
             "work:expedition-cancel" => Ok(self.handle_work_expedition_cancel(args)),
             "work:canvas-get" => Ok(self.handle_work_canvas_get(args)),
             "work:canvas-export-md" => Ok(self.handle_work_canvas_export_md(args)),

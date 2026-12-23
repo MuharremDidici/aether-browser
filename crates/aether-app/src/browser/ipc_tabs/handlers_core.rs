@@ -283,6 +283,7 @@ impl BrowserEngine {
                 }
             }
             self.refresh_tab_pid_cache();
+            self.on_work_tab_load_ready(tab_id, None);
             self.warm_spare_tab_if_idle(window);
         }
     }
