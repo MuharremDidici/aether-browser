@@ -226,4 +226,46 @@ impl AppRuntime {
             .map(|g| g.is_some())
             .unwrap_or(false)
     }
+
+    /// Ensures the local authenticated MCP pipe bridge matches `posture`:
+    /// strictly stopped (zero threads, zero pipes) in `Pure` mode, started in `Assist`/`Pilot`.
+    pub fn sync_mcp_bridge_for_posture(
+        &self,
+        posture: aether_core::models::AiPosture,
+        proxy: &tao::event_loop::EventLoopProxy<crate::events::UserEvent>,
+    ) {
+        let mut guard = self.mcp_bridge.lock().unwrap_or_else(|e| e.into_inner());
+        if posture == aether_core::models::AiPosture::Pure {
+            let old = guard.take();
+            drop(guard);
+            drop(old);
+            return;
+        }
+        if guard.is_some() {
+            return;
+        }
+        let mcp_proxy = proxy.clone();
+        match crate::mcp_bridge::start_mcp_bridge(&self.data_dir, move |req| {
+            mcp_proxy
+                .send_event(crate::events::UserEvent::McpBridgeRequest(req))
+                .map_err(|e| format!("Failed to dispatch MCP bridge request: {e}"))
+        }) {
+            Ok(handle) => {
+                *guard = Some(handle);
+            }
+            Err(err) => {
+                eprintln!("[aether-mcp] failed to start MCP bridge: {err}");
+            }
+        }
+    }
+
+    /// Cleanly stops the local MCP bridge listener and removes `mcp-bridge.json`.
+    pub fn shutdown_mcp_bridge(&self) {
+        let old = self
+            .mcp_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(old);
+    }
 }

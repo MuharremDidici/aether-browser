@@ -154,6 +154,10 @@ export const IPC_INVOKE = {
   SECURITY_TOGGLE_FORGETFUL_DOMAIN: 'security:toggle-forgetful-domain',
   SECURITY_GET_SHIELD_STATS: 'security:get-shield-stats',
   SECURITY_RESET_SHIELD_STATS: 'security:reset-shield-stats',
+  SECURITY_GET_BOUNCE_STATUS: 'security:get-bounce-status',
+  SECURITY_PURGE_BOUNCE_TRACKERS: 'security:purge-bounce-trackers',
+  SECURITY_ADD_BOUNCE_PROTECTED_ORIGIN: 'security:add-bounce-protected-origin',
+  SECURITY_REMOVE_BOUNCE_PROTECTED_ORIGIN: 'security:remove-bounce-protected-origin',
   SECURITY_GET_SITE_INFO: 'security:get-site-info',
   SECURITY_GET_PERMISSIONS: 'security:get-permissions',
   SECURITY_SET_PERMISSION: 'security:set-permission',
@@ -209,7 +213,18 @@ export const IPC_INVOKE = {
   VAULT_DELETE_ADDRESS: 'vault:delete-address',
   VAULT_AUTOFILL_INLINE: 'vault:autofill-inline',
   VAULT_PASSKEYS_LIST: 'vault:passkeys-list',
+  VAULT_PASSKEYS_CREATE: 'vault:passkeys-create',
+  VAULT_PASSKEYS_DELETE: 'vault:passkeys-delete',
   VAULT_SSH_LIST: 'vault:ssh-list',
+  VAULT_SSH_GENERATE: 'vault:ssh-generate',
+  VAULT_SSH_IMPORT: 'vault:ssh-import',
+  VAULT_SSH_DELETE: 'vault:ssh-delete',
+  VAULT_SSH_SIGN: 'vault:ssh-sign',
+  VAULT_API_SECRETS_LIST: 'vault:api-secrets-list',
+  VAULT_API_SECRETS_SAVE: 'vault:api-secrets-save',
+  VAULT_API_SECRETS_GET: 'vault:api-secrets-get',
+  VAULT_API_SECRETS_EXPORT_ENV: 'vault:api-secrets-export-env',
+  VAULT_API_SECRETS_DELETE: 'vault:api-secrets-delete',
 
   // Extensions (MV3)
   EXTENSIONS_LIST: 'extensions:list',
@@ -285,6 +300,9 @@ export const IPC_INVOKE = {
   TUNNEL_UPDATE_CONFIG: 'tunnel:update-config',
   TUNNEL_NEW_TOR_CIRCUIT: 'tunnel:new-tor-circuit',
   TUNNEL_TEST_CONNECTION: 'tunnel:test-connection',
+  TUNNEL_GET_WORKSPACE_LANES: 'tunnel:get-workspace-lanes',
+  TUNNEL_SET_WORKSPACE_LANE: 'tunnel:set-workspace-lane',
+  TUNNEL_REMOVE_WORKSPACE_LANE: 'tunnel:remove-workspace-lane',
 
   // Sensitive Clipboard
   CLIPBOARD_WRITE_SENSITIVE: 'clipboard:write-sensitive',
@@ -303,6 +321,8 @@ export const IPC_INVOKE = {
   SYNC_SET_TIER: 'sync:set-tier',
   SYNC_BYOC_PICK_FOLDER: 'sync:byoc-pick-folder',
   SYNC_BYOC_SYNC_NOW: 'sync:byoc-sync-now',
+  SYNC_SEND_TAB: 'sync:send-tab',
+  SYNC_POLL_SENT_TABS: 'sync:poll-sent-tabs',
 
   // Aether Pilot (Agentic AI & Checkpoints)
   PILOT_SET_POSTURE: 'pilot:set-posture',
@@ -318,6 +338,8 @@ export const IPC_INVOKE = {
   // PWA Installer & Declarative Aether Mods
   PWA_INSPECT_MANIFEST: 'pwa:inspect-manifest',
   PWA_INSTALL_APP: 'pwa:install-app',
+  PWA_LAUNCH_APP: 'pwa:launch-app',
+  PWA_REMOVE_APP: 'pwa:remove-app',
   MODS_LIST: 'mods:list',
   MODS_SAVE: 'mods:save',
   MODS_TOGGLE: 'mods:toggle',

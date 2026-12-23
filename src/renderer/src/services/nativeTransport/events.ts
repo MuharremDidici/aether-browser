@@ -125,7 +125,7 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
     foldersUpdated: (cb) => subscribe<TabFolder[]>(IPC_EVENTS.FOLDERS_UPDATED, cb),
     modsUpdated: (cb) => subscribe<AetherModManifest[]>(IPC_EVENTS.MODS_UPDATED, cb),
     pilotCheckpoint: (cb) =>
-      subscribe<CheckpointChallenge | null>('event:pilot-checkpoint', cb),
+      subscribe<CheckpointChallenge | null>(IPC_EVENTS.PILOT_CHECKPOINT, cb),
     pilotStatusUpdated: (cb) => subscribe<PilotStatus>(IPC_EVENTS.PILOT_STATUS_UPDATED, cb),
     pwaAppsUpdated: (cb) => subscribe<PwaManifestSummary[]>(IPC_EVENTS.PWA_APPS_UPDATED, cb),
     spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),

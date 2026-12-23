@@ -311,6 +311,55 @@ fn handle_window_and_chrome_event(
                 );
             }
         }
+        UserEvent::McpBridgeRequest(req) => {
+            let target_wid = state
+                .focused_window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .window_z_order
+                        .iter()
+                        .rev()
+                        .find(|wid| state.windows.contains_key(wid))
+                        .copied()
+                })
+                .or_else(|| state.windows.keys().next().copied());
+            let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) else {
+                let _ = req
+                    .responder
+                    .send(crate::mcp_bridge::McpBridgeResponse::err(
+                        req.id,
+                        crate::mcp_bridge::BRIDGE_ERR_INTERNAL,
+                        "No browser window available",
+                        None,
+                    ));
+                return None;
+            };
+            let (tx, rx) = std::sync::mpsc::channel::<
+                Result<serde_json::Value, (i64, String, Option<serde_json::Value>)>,
+            >();
+            let req_id = req.id;
+            let bridge_responder = req.responder;
+            let _ = std::thread::Builder::new()
+                .name("aether-mcp-resp".into())
+                .spawn(move || {
+                    let resp = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                        Ok(Ok(val)) => crate::mcp_bridge::McpBridgeResponse::ok(req_id, val),
+                        Ok(Err((code, msg, data))) => {
+                            crate::mcp_bridge::McpBridgeResponse::err(req_id, code, msg, data)
+                        }
+                        Err(_) => crate::mcp_bridge::McpBridgeResponse::err(
+                            req_id,
+                            crate::mcp_bridge::BRIDGE_ERR_INTERNAL,
+                            "Timed out waiting for MCP command handler",
+                            None,
+                        ),
+                    };
+                    let _ = bridge_responder.send(resp);
+                });
+            bw.engine
+                .handle_mcp_bridge_command(&req.method, &req.params, tx, &bw.window);
+        }
         other => return Some(other),
     }
     None
@@ -376,6 +425,9 @@ fn handle_tab_navigation_event(
                 .find(|bw| bw.engine.has_tab(&tab_id))
             {
                 bw.engine.on_tab_navigated(&tab_id, url, &bw.window);
+                bw.engine.purge_due_bounce_origins(
+                    crate::webview2_hooks::navigation_gate::DEFAULT_BOUNCE_PURGE_MIN_AGE_MS,
+                );
             }
         }
         UserEvent::TabLoadingChanged { tab_id, loading } => {

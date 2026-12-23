@@ -84,6 +84,7 @@ export interface GlanceState {
   title?: string | null;
   sourceTabId: string | null;
   workspaceId?: string | null;
+  faviconUrl?: string | null;
   loading?: boolean;
 }
 
@@ -270,5 +271,7 @@ export interface SpaceRouteEventPayload {
   tabId: string;
   url: string;
   ruleId: string;
+  sourceWorkspaceId?: string;
   targetWorkspaceId: string;
+  targetWorkspaceName?: string;
 }

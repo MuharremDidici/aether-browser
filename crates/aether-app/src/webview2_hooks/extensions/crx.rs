@@ -250,6 +250,7 @@ fn extract_pb_field_bytes(msg: &[u8], target_field: u64) -> Vec<&[u8]> {
 }
 
 /// Extracts Chromium's deterministic 32-char `a..p` ID from a CRX2 or CRX3 header if present.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn extract_crx_chromium_id(archive_bytes: &[u8]) -> Option<String> {
     if archive_bytes.len() < 12 || &archive_bytes[..4] != b"Cr24" {
         return None;

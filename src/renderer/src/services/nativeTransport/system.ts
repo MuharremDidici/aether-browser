@@ -249,18 +249,23 @@ export function createNativeSystemDomain(
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_APPROVE, challengeId)),
       checkpointReject: async (challengeId: string) =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PILOT_CHECKPOINT_REJECT, challengeId)),
-      tidyTabs: (workspaceId?: string) =>
-        invoke<PilotTidyResult>(
-          IPC_INVOKE.PILOT_TIDY_TABS,
-          workspaceId ? { workspaceId } : {}
-        ),
+      tidyTabs: (workspaceId?: string, apply?: boolean) =>
+        invoke<PilotTidyResult>(IPC_INVOKE.PILOT_TIDY_TABS, {
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(apply !== undefined ? { apply } : {}),
+        }),
       generateBoost: (origin: string, prompt: string) =>
         invoke<PilotBoostResult>(IPC_INVOKE.PILOT_GENERATE_BOOST, { origin, prompt }),
       memoryList: (query?: string) =>
         invoke<MemoryFact[]>(IPC_INVOKE.PILOT_MEMORY_LIST, query ? { query } : {}),
       memoryUpsert: (fact: Partial<MemoryFact> & { key: string; value: string }) =>
         invoke<MemoryFact>(IPC_INVOKE.PILOT_MEMORY_UPSERT, fact),
-      memoryDelete: (id: string) => invoke<boolean>(IPC_INVOKE.PILOT_MEMORY_DELETE, id),
+      memoryDelete: async (id: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PILOT_MEMORY_DELETE, id);
+        if (isBoolean(raw)) return raw;
+        if (isRecord(raw)) return Boolean(raw.deleted ?? raw.ok);
+        return Boolean(raw);
+      },
     },
     pwa: {
       inspectManifest: (url: string) =>
@@ -270,6 +275,10 @@ export function createNativeSystemDomain(
           manifest: manifestUrlOrSummary,
           workspaceId,
         }),
+      launchApp: async (appId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PWA_LAUNCH_APP, { appId })),
+      removeApp: async (appId: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PWA_REMOVE_APP, { appId })),
     },
     mods: {
       list: () => invoke<AetherModManifest[]>(IPC_INVOKE.MODS_LIST),

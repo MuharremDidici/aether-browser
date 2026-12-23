@@ -1,5 +1,11 @@
 import type { AetherAPI } from '@shared/ipc';
-import type { VaultPasskeySummary, VaultSshKeySummary } from '@shared/types';
+import type {
+  PasskeyAlgorithm,
+  SshKeyAlgorithm,
+  VaultApiSecretSummary,
+  VaultPasskeySummary,
+  VaultSshKeySummary,
+} from '@shared/types';
 import type {
   InlineAutofillKind,
   InlineAutofillResult,
@@ -757,8 +763,111 @@ export function createVaultDomain(state: PreviewFallbackState): PreviewVaultDoma
       async passkeysList(_rpId?: string): Promise<VaultPasskeySummary[]> {
         return [];
       },
+      async passkeysCreate(payload: {
+        rpId: string;
+        userName: string;
+        userHandle?: string;
+        algorithm: PasskeyAlgorithm;
+      }): Promise<VaultPasskeySummary> {
+        const now = Date.now();
+        return {
+          id: state.nextId('pk'),
+          credentialId: state.nextId('cred'),
+          rpId: payload.rpId,
+          userName: payload.userName,
+          userHandle: payload.userHandle ?? payload.userName,
+          algorithm: payload.algorithm,
+          signCount: 0,
+          createdAt: now,
+          publicKeyB64: '',
+        };
+      },
+      async passkeysDelete(_id: string): Promise<boolean> {
+        return false;
+      },
       async sshList(_workspaceId?: string): Promise<VaultSshKeySummary[]> {
         return [];
+      },
+      async sshGenerate(payload: {
+        label: string;
+        algorithm: SshKeyAlgorithm;
+        comment?: string;
+        workspaceScope?: string;
+      }): Promise<VaultSshKeySummary> {
+        const now = Date.now();
+        return {
+          id: state.nextId('ssh'),
+          label: payload.label,
+          algorithm: payload.algorithm,
+          publicKeyOpenssh: '',
+          fingerprintSha256: '',
+          comment: payload.comment ?? '',
+          ...(payload.workspaceScope ? { workspaceScope: payload.workspaceScope } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+      },
+      async sshImport(payload: {
+        label: string;
+        privateKey: string;
+        algorithm?: SshKeyAlgorithm;
+        comment?: string;
+        workspaceScope?: string;
+      }): Promise<VaultSshKeySummary> {
+        const now = Date.now();
+        return {
+          id: state.nextId('ssh'),
+          label: payload.label,
+          algorithm: payload.algorithm ?? 'ssh-ed25519',
+          publicKeyOpenssh: '',
+          fingerprintSha256: '',
+          comment: payload.comment ?? '',
+          ...(payload.workspaceScope ? { workspaceScope: payload.workspaceScope } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+      },
+      async sshDelete(_id: string): Promise<boolean> {
+        return false;
+      },
+      async sshSign(payload: { id: string; message?: string; dataB64?: string }) {
+        return {
+          keyId: payload.id,
+          algorithm: 'ssh-ed25519' as SshKeyAlgorithm,
+          fingerprintSha256: '',
+          signatureB64: '',
+        };
+      },
+      async apiSecretsList(_workspaceId?: string): Promise<VaultApiSecretSummary[]> {
+        return [];
+      },
+      async apiSecretsSave(payload: {
+        workspaceId: string;
+        name: string;
+        service: string;
+        envVarName?: string;
+        value: string;
+        notes?: string;
+      }): Promise<VaultApiSecretSummary> {
+        const now = Date.now();
+        return {
+          id: state.nextId('sec'),
+          workspaceId: payload.workspaceId,
+          name: payload.name,
+          service: payload.service,
+          ...(payload.envVarName ? { envVarName: payload.envVarName } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+      },
+      async apiSecretsGet(payload: { id: string; workspaceId: string }) {
+        return { id: payload.id, workspaceId: payload.workspaceId, value: '' };
+      },
+      async apiSecretsExportEnv(workspaceId: string) {
+        return { workspaceId, envText: '', count: 0 };
+      },
+      async apiSecretsDelete(_id: string): Promise<boolean> {
+        return false;
       },
     },
   };

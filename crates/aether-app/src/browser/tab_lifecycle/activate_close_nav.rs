@@ -174,6 +174,7 @@ impl BrowserEngine {
         if let Ok(mut sh) = self.shield.lock() {
             sh.prune_tab(tab_id);
         }
+        crate::webview2_hooks::navigation_gate::prune_bounce_tab(tab_id);
         self.tab_state.tab_nav_history.remove(tab_id);
         crate::assets::remove_tab_thumbnail(tab_id);
         self.remove_tab_webview(tab_id);

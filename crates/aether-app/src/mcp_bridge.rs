@@ -123,10 +123,12 @@ pub struct McpBridgeHandle {
 }
 
 impl McpBridgeHandle {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn config(&self) -> &McpBridgeConfig {
         &self.config
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn config_path(&self) -> &Path {
         &self.config_path
     }

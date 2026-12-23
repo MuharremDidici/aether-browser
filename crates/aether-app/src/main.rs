@@ -10,6 +10,7 @@ mod installer;
 mod instance_bootstrap;
 mod limiter;
 mod locale_strings;
+mod mcp_bridge;
 mod translator;
 mod updater;
 mod user_event_dispatch;
@@ -99,6 +100,16 @@ fn main() {
         proxy.clone(),
         custom_pipe_dir.as_deref(),
     );
+
+    let initial_ai_posture = runtime
+        .storage
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings_ref()
+        .ai_posture;
+    if initial_ai_posture != aether_core::models::AiPosture::Pure {
+        runtime.sync_mcp_bridge_for_posture(initial_ai_posture, &proxy);
+    }
 
     let has_pwa_payload = pwa_payload.is_some();
     let (initial_startup_urls, extra_pwa_urls) = if has_pwa_payload {

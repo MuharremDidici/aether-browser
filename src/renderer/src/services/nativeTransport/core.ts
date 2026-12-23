@@ -42,7 +42,10 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.SYNC_SETUP_KEY ||
     channel === IPC_INVOKE.SYNC_RUN_NOW ||
     channel === IPC_INVOKE.SYNC_BYOC_SYNC_NOW ||
+    channel === IPC_INVOKE.SYNC_CREATE_PAIRING ||
     channel === IPC_INVOKE.SYNC_JOIN_PAIRING ||
+    channel === IPC_INVOKE.SYNC_SEND_TAB ||
+    channel === IPC_INVOKE.SYNC_POLL_SENT_TABS ||
     channel === IPC_INVOKE.PILOT_TIDY_TABS ||
     channel === IPC_INVOKE.PILOT_GENERATE_BOOST
   ) {

@@ -1,3 +1,5 @@
+import type { SyncStatus } from '../security-types';
+
 export type {
   TunnelConfig,
   TunnelConnectionState,
@@ -12,8 +14,36 @@ export type ByocProvider = 'onedrive' | 'icloud' | 'gdrive' | 'dropbox' | 's3' |
 export interface SyncPairingResult {
   ok: boolean;
   code?: string;
-  expiresAt?: number;
+  pairingCode?: string;
+  roomId?: string | null;
+  relayUrl?: string | null;
+  expiresAt?: number | null;
+  expiresAtMs?: number | null;
+  mode?: 'relay-code-room-e2ee' | 'offline-code' | string;
+  saltFingerprint?: string;
+  status?: SyncStatus;
   error?: string;
+}
+
+export interface BounceTrackerStatus {
+  pendingCount: number;
+  totalFlagged: number;
+  totalPurged: number;
+  recentFlagged: string[];
+  protectedOrigins: string[];
+  windowMs: number;
+}
+
+export interface WorkspaceTunnelLane {
+  workspaceId: string;
+  mode: string;
+  isolationKey?: string;
+  blockLanSsrf?: boolean;
+  disableNonProxiedUdp?: boolean;
+  failClosed?: boolean;
+  customProxyUrl?: string | null;
+  torExitCountry?: string | null;
+  lanePort?: number | null;
 }
 
 export type ExtensionPermission =
@@ -102,6 +132,17 @@ export interface VaultSshKeySummary {
   fingerprintSha256: string;
   comment: string;
   workspaceScope?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt?: number;
+}
+
+export interface VaultApiSecretSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  service: string;
+  envVarName?: string;
   createdAt: number;
   updatedAt: number;
   lastUsedAt?: number;

@@ -695,7 +695,7 @@ pub(crate) fn run_relay_v2_sync_core(
         report.delta_pushed = Some(format!("relay-seq:{}", pushed.seq));
 
         // Periodically compact checkpoint after pushing so new devices catch up quickly.
-        if head_seq > 0 && (current_etag.is_none() || head_seq % 20 == 0) {
+        if head_seq > 0 && (current_etag.is_none() || head_seq.is_multiple_of(20)) {
             let ckpt_bytes = seal_checkpoint_v2(&replica.to_checkpoint(), &subkeys.enc_key)
                 .map_err(|e| sync_err(state.to_status(false), e))?;
             if let Ok(PutCheckpointOutcome::Success(ck_res)) = client.put_checkpoint(

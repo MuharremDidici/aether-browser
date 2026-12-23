@@ -68,6 +68,7 @@ impl From<RawAxNodeDto> for RawAxNode {
 /// Snapshot of a single live DOM node returned by [`build_verify_handle_script`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct LiveHandleProbe {
     pub ok: bool,
     #[serde(default)]
@@ -388,6 +389,7 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
 
 /// Verifies a [`LiveHandleProbe`] JSON payload against `binding`'s `dom_node_hash` using
 /// [`compute_dom_node_hash`] and [`SanitizedAxTree::verify_element_at_point`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn verify_live_node_against_binding(
     tree: &SanitizedAxTree,
     handle: &str,

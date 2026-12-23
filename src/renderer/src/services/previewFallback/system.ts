@@ -82,6 +82,14 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
       state.emitPwaApps();
       return app;
     },
+    async launchApp(_appId: string): Promise<{ ok: boolean }> {
+      return { ok: true };
+    },
+    async removeApp(appId: string): Promise<{ ok: boolean }> {
+      state.installedPwas = state.installedPwas.filter((a) => a.appId !== appId);
+      state.emitPwaApps();
+      return { ok: true };
+    },
   };
 
   return {

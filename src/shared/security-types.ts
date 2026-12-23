@@ -530,6 +530,15 @@ export interface SyncStatus {
   syncing: boolean;
   tier?: 'tier1-spake2' | 'tier2-byoc' | 'tier3-byos';
   byocProvider?: 'onedrive' | 'icloud' | 'gdrive' | 'dropbox' | 's3' | 'webdav' | null;
+  byocPath?: string | null;
+  relayUrl?: string | null;
+  relayAllowLoopbackHttp?: boolean;
+  pairingRoomId?: string | null;
+  pairingMode?: string | null;
+  webdavUrl?: string | null;
+  webdavUsername?: string | null;
+  hasWebdavPassword?: boolean;
+  hasWebdavToken?: boolean;
 }
 
 export interface SyncConfigPatch {
@@ -553,5 +562,7 @@ export interface SyncOperationResult {
   mergedCounts: SyncCounts;
   filePath?: string;
   error?: string;
+  mode?: string;
+  roomId?: string | null;
   status: SyncStatus;
 }

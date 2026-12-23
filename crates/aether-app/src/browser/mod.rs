@@ -20,6 +20,7 @@ mod ipc_workspaces;
 mod layout_chrome;
 mod process_attribution;
 mod proxy_record;
+pub(super) mod pwa_launcher;
 mod session_lifecycle;
 mod session_restore;
 mod shortcuts_handler;
@@ -415,7 +416,7 @@ impl BrowserEngine {
         );
         let session = SessionAndUpdatesState::new(downloads, &runtime, is_secondary_window, now);
 
-        Self {
+        let mut engine = Self {
             shield: runtime.shield.clone(),
             tunnel: runtime.tunnel.clone(),
             runtime,
@@ -456,7 +457,9 @@ impl BrowserEngine {
             } else {
                 aether_engine_api::EngineKind::WebKit
             },
-        }
+        };
+        engine.load_pilot_memory_if_active();
+        engine
     }
 
     pub fn storage_lock(&self) -> MutexGuard<'_, StorageManager> {

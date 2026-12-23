@@ -76,6 +76,7 @@ export const IPC_EVENTS = {
   AI_STREAM_DONE: 'event:ai-stream-done',
   SYNC_STATUS_UPDATED: 'event:sync-status-updated',
   GLANCE_UPDATED: 'event:glance-updated',
+  PILOT_CHECKPOINT: 'event:pilot-checkpoint',
   PILOT_STATUS_UPDATED: 'event:pilot-status-updated',
   PWA_APPS_UPDATED: 'event:pwa-apps-updated',
   MODS_UPDATED: 'event:mods-updated',

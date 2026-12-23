@@ -132,6 +132,9 @@ where
                     data_dir = Some(PathBuf::from(val));
                 }
             }
+            "--app" | "--pwa" | "--workspace" => {
+                let _ = take_flag_value(&raw_vec, &mut i);
+            }
             _ if lower.starts_with("--data-dir=") => {
                 if let Some((_, val)) = arg.split_once('=') {
                     let trimmed = val.trim();

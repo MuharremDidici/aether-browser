@@ -58,6 +58,7 @@ pub fn record_bounce_navigation(
 }
 
 /// Marks the active hop in `tab_id` as having received a user gesture.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn record_bounce_user_gesture(tab_id: &str, origin_or_url: &str) {
     if let Ok(mut guard) = BOUNCE_TRACKER.lock() {
         guard.tracker.record_user_gesture(tab_id, origin_or_url);

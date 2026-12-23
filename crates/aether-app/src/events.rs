@@ -375,5 +375,6 @@ pub enum UserEvent {
         selector: String,
         stopped: bool,
     },
+    McpBridgeRequest(crate::mcp_bridge::McpBridgeRequest),
     QuitApp,
 }

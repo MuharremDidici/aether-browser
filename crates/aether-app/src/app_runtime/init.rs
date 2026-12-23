@@ -130,6 +130,7 @@ impl AppRuntime {
                 proxy_auth_realm: String::new(),
                 proxy_auth_password: String::new(),
                 private_profile: Mutex::new(None),
+                mcp_bridge: Mutex::new(None),
             });
         }
         let unclean_shutdown = storage_mgr.was_unclean_shutdown();
@@ -411,6 +412,7 @@ impl AppRuntime {
             proxy_auth_realm: proxy_auth_realm.clone(),
             proxy_auth_password: proxy_auth_password.clone(),
             private_profile: Mutex::new(None),
+            mcp_bridge: Mutex::new(None),
         });
         runtime.sync_translator_proxy();
 

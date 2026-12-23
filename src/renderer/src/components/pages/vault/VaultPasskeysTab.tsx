@@ -531,7 +531,7 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     {pk.algorithm}
                   </span>
                 </div>
-                <div className="text-[10.5px] font-mono text-chrome-muted truncate">
+                <div className="text-[11px] font-mono text-chrome-muted truncate">
                   signCount: {pk.signCount} · {pk.credentialId.slice(0, 22)}...
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--aether-border)] text-[11px] text-chrome-muted">
@@ -715,13 +715,13 @@ export const VaultPasskeysTab: React.FC<VaultPasskeysTabProps> = ({
                     </div>
                     {lastSignature && (
                       <div className="flex items-center justify-between gap-2 rounded-r-lg bg-tonal-tile px-2.5 py-1.5">
-                        <span className="font-mono text-[10.5px] text-chrome-secondary truncate">
+                        <span className="font-mono text-[11px] text-chrome-secondary truncate">
                           {lastSignature}
                         </span>
                         <button
                           type="button"
                           onClick={() => void onCopySecret(lastSignature, `${key.label} signature`)}
-                          className="text-[10.5px] text-[var(--aether-tonal-teal)] shrink-0"
+                          className="text-[11px] text-[var(--aether-tonal-teal)] shrink-0"
                         >
                           Copy
                         </button>

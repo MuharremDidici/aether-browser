@@ -428,6 +428,7 @@ impl WindowManagerState {
         };
         if is_last_window {
             self.exit_armed = true;
+            self.runtime.shutdown_mcp_bridge();
             // Hide the closing window immediately so close feels instant while WebView2
             // finishes flushing cookies and SQLite WALs in the background (~300ms).
             bw.window.set_visible(false);

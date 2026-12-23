@@ -123,6 +123,15 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
               : `${state.tunnelStatus.mode} tunnel connection OK (preview)`,
         };
       },
+      async getWorkspaceLanes() {
+        return [];
+      },
+      async setWorkspaceLane(policy) {
+        return { ...policy };
+      },
+      async removeWorkspaceLane(workspaceId: string) {
+        return { ok: true, workspaceId };
+      },
     },
     clipboard: {
       async writeSensitive(text: string): Promise<boolean> {
@@ -314,15 +323,30 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         state.emitSyncStatus();
         return { ...state.syncStatus };
       },
-      async createPairing(): Promise<SyncPairingResult> {
+      async createPairing(opts?: {
+        relayUrl?: string;
+        allowLoopbackHttp?: boolean;
+        ttlSecs?: number;
+      }): Promise<SyncPairingResult> {
+        const exp = Date.now() + (opts?.ttlSecs ? opts.ttlSecs * 1000 : 300_000);
         return {
           ok: true,
           code: 'AE7H9R',
-          expiresAt: Date.now() + 300_000,
+          pairingCode: 'AE7H9R',
+          roomId: opts?.relayUrl ? 'preview-room-1' : null,
+          relayUrl: opts?.relayUrl ?? null,
+          expiresAt: exp,
+          expiresAtMs: exp,
+          mode: opts?.relayUrl ? 'relay-code-room-e2ee' : 'offline-code',
         };
       },
-      async joinPairing(code: string) {
-        const clean = code.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+      async joinPairing(
+        codeOrOpts:
+          | string
+          | { code: string; roomId?: string; relayUrl?: string; allowLoopbackHttp?: boolean }
+      ) {
+        const rawCode = typeof codeOrOpts === 'string' ? codeOrOpts : codeOrOpts.code;
+        const clean = rawCode.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
         if (clean.length !== 6) {
           return {
             ok: false,
@@ -332,10 +356,16 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
             status: { ...state.syncStatus },
           };
         }
+        const roomId = typeof codeOrOpts === 'string' ? null : (codeOrOpts.roomId ?? null);
+        const relayUrl = typeof codeOrOpts === 'string' ? null : (codeOrOpts.relayUrl ?? null);
+        const mode = relayUrl ? 'relay-code-room-e2ee' : 'offline-code';
         state.syncStatus = {
           ...state.syncStatus,
           configured: true,
           tier: state.syncStatus.tier ?? 'tier1-spake2',
+          pairingRoomId: roomId,
+          pairingMode: mode,
+          relayUrl,
           revision: state.syncStatus.revision + 1,
           lastSyncAt: Date.now(),
         };
@@ -343,6 +373,8 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
         return {
           ok: true,
           revision: state.syncStatus.revision,
+          mode,
+          roomId,
           mergedCounts: {
             bookmarks: state.bookmarks.length,
             settings: 1,
@@ -354,7 +386,17 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
       },
       async setTier(
         tier: SyncTier,
-        config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+        config?: {
+          byocProvider?: ByocProvider;
+          byocPath?: string;
+          endpointUrl?: string;
+          relayUrl?: string | null;
+          relayAllowLoopbackHttp?: boolean;
+          webdavUrl?: string | null;
+          webdavUsername?: string | null;
+          webdavPassword?: string | null;
+          webdavToken?: string | null;
+        }
       ) {
         state.syncStatus = {
           ...state.syncStatus,
@@ -362,9 +404,43 @@ export function createSecurityDomain(state: PreviewFallbackState): PreviewSecuri
           byocProvider: tier === 'tier2-byoc' ? (config?.byocProvider ?? 'onedrive') : null,
           ...(config?.byocPath !== undefined ? { byocPath: config.byocPath } : {}),
           ...(config?.endpointUrl !== undefined ? { endpointUrl: config.endpointUrl } : {}),
+          ...(config?.relayUrl !== undefined ? { relayUrl: config.relayUrl } : {}),
+          ...(config?.relayAllowLoopbackHttp !== undefined
+            ? { relayAllowLoopbackHttp: config.relayAllowLoopbackHttp }
+            : {}),
+          ...(config?.webdavUrl !== undefined ? { webdavUrl: config.webdavUrl } : {}),
+          ...(config?.webdavUsername !== undefined
+            ? { webdavUsername: config.webdavUsername }
+            : {}),
+          ...(config?.webdavPassword !== undefined
+            ? { hasWebdavPassword: Boolean(config.webdavPassword) }
+            : {}),
+          ...(config?.webdavToken !== undefined
+            ? { hasWebdavToken: Boolean(config.webdavToken) }
+            : {}),
         };
         state.emitSyncStatus();
         return { ...state.syncStatus };
+      },
+      async sendTab(payload: {
+        url: string;
+        title?: string;
+        targetDeviceId?: string;
+        targetWorkspaceId?: string;
+      }) {
+        if (!state.syncStatus.configured || !payload.url.trim()) {
+          return { ok: false, error: 'Configure sync pairing first' };
+        }
+        return {
+          ok: true,
+          id: `tab-${Date.now()}`,
+          seq: 1,
+          namespaceId: state.syncStatus.namespaceId ?? 'preview-ns',
+          createdAtMs: Date.now(),
+        };
+      },
+      async pollSentTabs() {
+        return { ok: true, headSeq: 0, lastSeq: 0, items: [] };
       },
       async byocPickFolder(initialDir?: string): Promise<FolderPickResult> {
         const chosen = initialDir?.trim() || 'C:\\Users\\Demo\\OneDrive\\Apps\\Aether';

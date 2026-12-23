@@ -1,13 +1,18 @@
 import { IPC_INVOKE, type AetherAPI } from '@shared/ipc';
 import { isBoolean, isRecord } from '@shared/ipcValidation';
 import type {
+  BounceTrackerStatus,
   ByocProvider,
   FilterListInfo,
   FilterListsStatus,
+  PasskeyAlgorithm,
+  SshKeyAlgorithm,
   SyncPairingResult,
   SyncTier,
+  VaultApiSecretSummary,
   VaultPasskeySummary,
   VaultSshKeySummary,
+  WorkspaceTunnelLane,
 } from '@shared/types';
 import type {
   ClearBrowsingDataOptions,
@@ -112,6 +117,19 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
         invoke<ForgetfulDomainToggleResult>(IPC_INVOKE.SECURITY_TOGGLE_FORGETFUL_DOMAIN, domain),
       getShieldStats: () => invoke<ShieldStats>(IPC_INVOKE.SECURITY_GET_SHIELD_STATS),
       resetShieldStats: () => invoke<void>(IPC_INVOKE.SECURITY_RESET_SHIELD_STATS),
+      getBounceStatus: () => invoke<BounceTrackerStatus>(IPC_INVOKE.SECURITY_GET_BOUNCE_STATUS),
+      purgeBounceTrackers: (minAgeMs?: number) =>
+        invoke<{ purged: string[]; count: number; status: BounceTrackerStatus }>(
+          IPC_INVOKE.SECURITY_PURGE_BOUNCE_TRACKERS,
+          minAgeMs !== undefined ? { minAgeMs } : {}
+        ),
+      addBounceProtectedOrigin: (origin: string) =>
+        invoke<BounceTrackerStatus>(IPC_INVOKE.SECURITY_ADD_BOUNCE_PROTECTED_ORIGIN, { origin }),
+      removeBounceProtectedOrigin: (origin: string) =>
+        invoke<{ removed: boolean; status: BounceTrackerStatus }>(
+          IPC_INVOKE.SECURITY_REMOVE_BOUNCE_PROTECTED_ORIGIN,
+          { origin }
+        ),
       getSiteInfo: (url: string, tabId?: string) =>
         invoke<SiteSecurityInfo>(IPC_INVOKE.SECURITY_GET_SITE_INFO, url, tabId),
       getPermissions: (origin?: string) =>
@@ -265,11 +283,63 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
           IPC_INVOKE.VAULT_PASSKEYS_LIST,
           ...(rpId !== undefined ? [{ rpId }] : [])
         ),
+      passkeysCreate: (payload: {
+        rpId: string;
+        userName: string;
+        userHandle?: string;
+        algorithm: PasskeyAlgorithm;
+      }) => invoke<VaultPasskeySummary>(IPC_INVOKE.VAULT_PASSKEYS_CREATE, payload),
+      passkeysDelete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_PASSKEYS_DELETE, id),
       sshList: (workspaceId?: string) =>
         invoke<VaultSshKeySummary[]>(
           IPC_INVOKE.VAULT_SSH_LIST,
           ...(workspaceId !== undefined ? [{ workspaceId }] : [])
         ),
+      sshGenerate: (payload: {
+        label: string;
+        algorithm: SshKeyAlgorithm;
+        comment?: string;
+        workspaceScope?: string;
+      }) => invoke<VaultSshKeySummary>(IPC_INVOKE.VAULT_SSH_GENERATE, payload),
+      sshImport: (payload: {
+        label: string;
+        privateKey: string;
+        algorithm?: SshKeyAlgorithm;
+        comment?: string;
+        workspaceScope?: string;
+      }) => invoke<VaultSshKeySummary>(IPC_INVOKE.VAULT_SSH_IMPORT, payload),
+      sshDelete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_SSH_DELETE, id),
+      sshSign: (payload: { id: string; message?: string; dataB64?: string }) =>
+        invoke<{
+          keyId: string;
+          algorithm: SshKeyAlgorithm;
+          fingerprintSha256: string;
+          signatureB64: string;
+        }>(IPC_INVOKE.VAULT_SSH_SIGN, payload),
+      apiSecretsList: (workspaceId?: string) =>
+        invoke<VaultApiSecretSummary[]>(
+          IPC_INVOKE.VAULT_API_SECRETS_LIST,
+          ...(workspaceId !== undefined ? [{ workspaceId }] : [])
+        ),
+      apiSecretsSave: (payload: {
+        workspaceId: string;
+        name: string;
+        service: string;
+        envVarName?: string;
+        value: string;
+        notes?: string;
+      }) => invoke<VaultApiSecretSummary>(IPC_INVOKE.VAULT_API_SECRETS_SAVE, payload),
+      apiSecretsGet: (payload: { id: string; workspaceId: string }) =>
+        invoke<{ id: string; workspaceId: string; value: string }>(
+          IPC_INVOKE.VAULT_API_SECRETS_GET,
+          payload
+        ),
+      apiSecretsExportEnv: (workspaceId: string) =>
+        invoke<{ workspaceId: string; envText: string; count: number }>(
+          IPC_INVOKE.VAULT_API_SECRETS_EXPORT_ENV,
+          { workspaceId }
+        ),
+      apiSecretsDelete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_API_SECRETS_DELETE, id),
     },
     tunnel: {
       getStatus: () => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_GET_STATUS),
@@ -280,6 +350,13 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
       newTorCircuit: async () =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT)),
       testConnection: () => invoke<TunnelTestResult>(IPC_INVOKE.TUNNEL_TEST_CONNECTION),
+      getWorkspaceLanes: () => invoke<WorkspaceTunnelLane[]>(IPC_INVOKE.TUNNEL_GET_WORKSPACE_LANES),
+      setWorkspaceLane: (policy: WorkspaceTunnelLane) =>
+        invoke<WorkspaceTunnelLane>(IPC_INVOKE.TUNNEL_SET_WORKSPACE_LANE, policy),
+      removeWorkspaceLane: (workspaceId: string) =>
+        invoke<{ ok: boolean; workspaceId: string }>(IPC_INVOKE.TUNNEL_REMOVE_WORKSPACE_LANE, {
+          workspaceId,
+        }),
     },
     sync: {
       getStatus: () => invoke<SyncStatus>(IPC_INVOKE.SYNC_GET_STATUS),
@@ -301,12 +378,64 @@ export function createNativeSecurityDomain(invoke: NativeInvokeFn): NativeSecuri
       runNow: () => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_RUN_NOW),
       disconnect: (wipeLocalState = false) =>
         invoke<SyncStatus>(IPC_INVOKE.SYNC_DISCONNECT, wipeLocalState),
-      createPairing: () => invoke<SyncPairingResult>(IPC_INVOKE.SYNC_CREATE_PAIRING),
-      joinPairing: (code: string) => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_JOIN_PAIRING, code),
+      createPairing: (opts?: {
+        relayUrl?: string;
+        allowLoopbackHttp?: boolean;
+        ttlSecs?: number;
+      }) =>
+        invoke<SyncPairingResult>(
+          IPC_INVOKE.SYNC_CREATE_PAIRING,
+          ...(opts ? [opts] : [])
+        ),
+      joinPairing: (
+        codeOrOpts:
+          | string
+          | { code: string; roomId?: string; relayUrl?: string; allowLoopbackHttp?: boolean }
+      ) => invoke<SyncOperationResult>(IPC_INVOKE.SYNC_JOIN_PAIRING, codeOrOpts),
       setTier: (
         tier: SyncTier,
-        config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+        config?: {
+          byocProvider?: ByocProvider;
+          byocPath?: string;
+          endpointUrl?: string;
+          relayUrl?: string | null;
+          relayAllowLoopbackHttp?: boolean;
+          webdavUrl?: string | null;
+          webdavUsername?: string | null;
+          webdavPassword?: string | null;
+          webdavToken?: string | null;
+        }
       ) => invoke<SyncStatus>(IPC_INVOKE.SYNC_SET_TIER, { tier, ...(config ?? {}) }),
+      sendTab: (payload: {
+        url: string;
+        title?: string;
+        targetDeviceId?: string;
+        targetWorkspaceId?: string;
+      }) =>
+        invoke<{
+          ok: boolean;
+          id?: string;
+          seq?: number;
+          namespaceId?: string;
+          createdAtMs?: number;
+          error?: string;
+        }>(IPC_INVOKE.SYNC_SEND_TAB, payload),
+      pollSentTabs: (opts?: { sinceSeq?: number; consume?: boolean; openInTabs?: boolean }) =>
+        invoke<{
+          ok: boolean;
+          headSeq?: number;
+          lastSeq?: number;
+          items: Array<{
+            id: string;
+            url: string;
+            title: string;
+            senderDeviceId: string;
+            targetDeviceId?: string | null;
+            targetWorkspaceId?: string | null;
+            sentAtMs: number;
+          }>;
+          error?: string;
+        }>(IPC_INVOKE.SYNC_POLL_SENT_TABS, opts ?? {}),
       byocPickFolder: (initialDir?: string) =>
         invoke<FolderPickResult>(
           IPC_INVOKE.SYNC_BYOC_PICK_FOLDER,

@@ -300,11 +300,14 @@ fn parse_mpint_fixed32(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
 
 fn decode_hex_bytes(input: &str) -> Option<Zeroizing<Vec<u8>>> {
     let clean = input.trim();
-    if clean.is_empty() || clean.len() % 2 != 0 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if clean.is_empty()
+        || !clean.len().is_multiple_of(2)
+        || !clean.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return None;
     }
     let mut out = Zeroizing::new(Vec::with_capacity(clean.len() / 2));
-    for chunk in clean.as_bytes().chunks_exact(2) {
+    for chunk in clean.as_bytes().as_chunks::<2>().0 {
         let pair = std::str::from_utf8(chunk).ok()?;
         out.push(u8::from_str_radix(pair, 16).ok()?);
     }

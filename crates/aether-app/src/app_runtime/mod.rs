@@ -111,6 +111,7 @@ pub struct AppRuntime {
     proxy_auth_realm: String,
     proxy_auth_password: String,
     private_profile: Mutex<Option<SharedPrivateProfile>>,
+    pub mcp_bridge: Mutex<Option<crate::mcp_bridge::McpBridgeHandle>>,
 }
 
 impl Drop for AppRuntime {

@@ -1,20 +1,20 @@
 import type {
   AetherModManifest, AiChatMessage, AiChatResponse, AiModelsResponse, AiPosture,
-  AiStreamStartResponse, AppInstallStatus, AppUpdateState, Bookmark, BrowserProfile,
+  AiStreamStartResponse, AppInstallStatus, AppUpdateState, Bookmark, BounceTrackerStatus, BrowserProfile,
   BrowserSettings, BrowserSnapshot, ByocProvider, ChromeLayoutInsets, ClosedTabEntry,
   DetectedBrowser, DownloadItem, EcoMode, EcoPolicy, ExtensionInstallResult,
   ExtensionsManifest, FilterListInfo, FilterListsStatus, GlanceState, HistoryEntry,
   ImportOptions, ImportResult, MediaSessionInfo, MemoryFact, OmniboxSuggestion,
-  OverlayCutoutRect, PilotBoostResult, PilotStatus, PilotTidyResult, ProfilesManifest,
+  OverlayCutoutRect, PasskeyAlgorithm, PilotBoostResult, PilotStatus, PilotTidyResult, ProfilesManifest,
   ProfileSwitchResult, PwaManifestSummary, ReaderModeContent, ReadingListItem,
   ResourceLimiterConfig, ScreenshotClip, ScreenshotMode, ScreenshotResult,
   SessionSnapshot, SidebarAppState, SiteBoostConfig, SpaceRouteTestResult,
-  SpaceRoutingRule, SplitLayoutPreset, SplitPaneSlot, SplitViewState,
+  SpaceRoutingRule, SplitLayoutPreset, SplitPaneSlot, SplitViewState, SshKeyAlgorithm,
   SyncPairingResult, SyncTier, SystemMetrics, Tab, TabFolder, TabGroup, TabGroupColor,
   TabPinTier, ThemeMode, TranslateCancelResult, TranslatePageOptions, TranslatePageResult,
   TranslateRenderMode, TranslateRestoreResult, TranslateTextOptions, TranslateTextResult,
-  VaultPasskeySummary, VaultSshKeySummary, WindowState,
-  Workspace, WorkspaceUpdate,
+  VaultApiSecretSummary, VaultPasskeySummary, VaultSshKeySummary, WindowState,
+  Workspace, WorkspaceTunnelLane, WorkspaceUpdate,
 } from '../types';
 import type {
   ClearBrowsingDataOptions, FolderPickResult, ForgetfulDomainToggleResult,
@@ -182,7 +182,10 @@ export interface AetherAPI {
       openerTabId?: string | null
     ): Promise<SpaceRouteTestResult>;
     lock?(workspaceId: string): Promise<{ ok: boolean; locked: boolean }>;
-    unlock?(workspaceId: string): Promise<{ ok: boolean; locked: boolean }>;
+    unlock?(
+      workspaceId: string,
+      masterPassword?: string
+    ): Promise<{ ok: boolean; locked: boolean; outcome?: string }>;
   };
   splitView: {
     enable(leftTabId?: string, rightTabId?: string): Promise<SplitViewState>;
@@ -266,6 +269,14 @@ export interface AetherAPI {
     toggleForgetfulDomain(domain: string): Promise<ForgetfulDomainToggleResult>;
     getShieldStats(): Promise<ShieldStats>;
     resetShieldStats(): Promise<void>;
+    getBounceStatus?(): Promise<BounceTrackerStatus>;
+    purgeBounceTrackers?(
+      minAgeMs?: number
+    ): Promise<{ purged: string[]; count: number; status: BounceTrackerStatus }>;
+    addBounceProtectedOrigin?(origin: string): Promise<BounceTrackerStatus>;
+    removeBounceProtectedOrigin?(
+      origin: string
+    ): Promise<{ removed: boolean; status: BounceTrackerStatus }>;
     getSiteInfo(url: string, tabId?: string): Promise<SiteSecurityInfo>;
     getPermissions(origin?: string): Promise<SitePermissionRecord[]>;
     setPermission(
@@ -348,7 +359,53 @@ export interface AetherAPI {
       itemId?: string;
     }): Promise<InlineAutofillResult>;
     passkeysList?(rpId?: string): Promise<VaultPasskeySummary[]>;
+    passkeysCreate?(payload: {
+      rpId: string;
+      userName: string;
+      userHandle?: string;
+      algorithm: PasskeyAlgorithm;
+    }): Promise<VaultPasskeySummary>;
+    passkeysDelete?(id: string): Promise<boolean>;
     sshList?(workspaceId?: string): Promise<VaultSshKeySummary[]>;
+    sshGenerate?(payload: {
+      label: string;
+      algorithm: SshKeyAlgorithm;
+      comment?: string;
+      workspaceScope?: string;
+    }): Promise<VaultSshKeySummary>;
+    sshImport?(payload: {
+      label: string;
+      privateKey: string;
+      algorithm?: SshKeyAlgorithm;
+      comment?: string;
+      workspaceScope?: string;
+    }): Promise<VaultSshKeySummary>;
+    sshDelete?(id: string): Promise<boolean>;
+    sshSign?(payload: { id: string; message?: string; dataB64?: string }): Promise<{
+      keyId: string;
+      algorithm: SshKeyAlgorithm;
+      fingerprintSha256: string;
+      signatureB64: string;
+    }>;
+    apiSecretsList?(workspaceId?: string): Promise<VaultApiSecretSummary[]>;
+    apiSecretsSave?(payload: {
+      workspaceId: string;
+      name: string;
+      service: string;
+      envVarName?: string;
+      value: string;
+      notes?: string;
+    }): Promise<VaultApiSecretSummary>;
+    apiSecretsGet?(payload: {
+      id: string;
+      workspaceId: string;
+    }): Promise<{ id: string; workspaceId: string; value: string }>;
+    apiSecretsExportEnv?(workspaceId: string): Promise<{
+      workspaceId: string;
+      envText: string;
+      count: number;
+    }>;
+    apiSecretsDelete?(id: string): Promise<boolean>;
   };
   extensions: {
     list(): Promise<ExtensionsManifest>;
@@ -453,6 +510,9 @@ export interface AetherAPI {
     updateConfig(patch: Partial<TunnelConfig>): Promise<TunnelStatus>;
     newTorCircuit(): Promise<{ ok: boolean }>;
     testConnection(): Promise<TunnelTestResult>;
+    getWorkspaceLanes?(): Promise<WorkspaceTunnelLane[]>;
+    setWorkspaceLane?(policy: WorkspaceTunnelLane): Promise<WorkspaceTunnelLane>;
+    removeWorkspaceLane?(workspaceId: string): Promise<{ ok: boolean; workspaceId: string }>;
   };
   shortcuts?: {
     setRecording(recording: boolean): Promise<void>;
@@ -469,12 +529,58 @@ export interface AetherAPI {
     importBundle(filePath: string, passphrase?: string): Promise<SyncOperationResult>;
     runNow(): Promise<SyncOperationResult>;
     disconnect(wipeLocalState?: boolean): Promise<SyncStatus>;
-    createPairing?(): Promise<SyncPairingResult>;
-    joinPairing?(code: string): Promise<SyncOperationResult>;
+    createPairing?(opts?: {
+      relayUrl?: string;
+      allowLoopbackHttp?: boolean;
+      ttlSecs?: number;
+    }): Promise<SyncPairingResult>;
+    joinPairing?(
+      codeOrOpts:
+        | string
+        | { code: string; roomId?: string; relayUrl?: string; allowLoopbackHttp?: boolean }
+    ): Promise<SyncOperationResult>;
     setTier?(
       tier: SyncTier,
-      config?: { byocProvider?: ByocProvider; byocPath?: string; endpointUrl?: string }
+      config?: {
+        byocProvider?: ByocProvider;
+        byocPath?: string;
+        endpointUrl?: string;
+        relayUrl?: string | null;
+        relayAllowLoopbackHttp?: boolean;
+        webdavUrl?: string | null;
+        webdavUsername?: string | null;
+        webdavPassword?: string | null;
+        webdavToken?: string | null;
+      }
     ): Promise<SyncStatus>;
+    sendTab?(payload: {
+      url: string;
+      title?: string;
+      targetDeviceId?: string;
+      targetWorkspaceId?: string;
+    }): Promise<{
+      ok: boolean;
+      id?: string;
+      seq?: number;
+      namespaceId?: string;
+      createdAtMs?: number;
+      error?: string;
+    }>;
+    pollSentTabs?(opts?: { sinceSeq?: number; consume?: boolean; openInTabs?: boolean }): Promise<{
+      ok: boolean;
+      headSeq?: number;
+      lastSeq?: number;
+      items: Array<{
+        id: string;
+        url: string;
+        title: string;
+        senderDeviceId: string;
+        targetDeviceId?: string | null;
+        targetWorkspaceId?: string | null;
+        sentAtMs: number;
+      }>;
+      error?: string;
+    }>;
     byocPickFolder?(initialDir?: string): Promise<FolderPickResult>;
     byocSyncNow?(
       folderPath?: string
@@ -491,7 +597,7 @@ export interface AetherAPI {
     getStatus(): Promise<PilotStatus>;
     checkpointApprove(challengeId: string): Promise<{ ok: boolean }>;
     checkpointReject(challengeId: string): Promise<{ ok: boolean }>;
-    tidyTabs(workspaceId?: string): Promise<PilotTidyResult>;
+    tidyTabs(workspaceId?: string, apply?: boolean): Promise<PilotTidyResult>;
     generateBoost(origin: string, prompt: string): Promise<PilotBoostResult>;
     memoryList(query?: string): Promise<MemoryFact[]>;
     memoryUpsert(
@@ -505,6 +611,8 @@ export interface AetherAPI {
       manifestUrlOrSummary: string | PwaManifestSummary,
       workspaceId?: string
     ): Promise<PwaManifestSummary>;
+    launchApp?(appId: string): Promise<{ ok: boolean }>;
+    removeApp?(appId: string): Promise<{ ok: boolean }>;
   };
   mods?: {
     list(): Promise<AetherModManifest[]>;

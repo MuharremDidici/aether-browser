@@ -188,6 +188,10 @@ pub(super) fn parse_ai_messages(obj: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+pub(crate) type FirewallMessagesResult =
+    Result<(Vec<(String, String)>, Option<SpotlightedWebData>), FirewallViolation>;
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_ai_messages_with_firewall(
     mut messages: Vec<(String, String)>,
     page_title: &str,
@@ -197,7 +201,7 @@ pub(crate) fn build_ai_messages_with_firewall(
     tab_privacy: &TabPrivacyContext,
     endpoint_kind: LlmEndpointKind,
     firewall: &mut PromptInjectionFirewall,
-) -> Result<(Vec<(String, String)>, Option<SpotlightedWebData>), FirewallViolation> {
+) -> FirewallMessagesResult {
     let excerpt: String = page_text.chars().take(12_000).collect();
     let needs_context = summarize_lang.is_some() || !excerpt.trim().is_empty();
     if !needs_context {

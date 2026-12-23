@@ -11,7 +11,6 @@ import {
 } from '@shared/ipcValidation';
 import type {
   ClosedTabEntry,
-  GlanceState,
   HistoryEntry,
   ReaderModeContent,
   ScreenshotClip,
@@ -422,14 +421,20 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
         }
         return { ok: true, locked: true };
       },
-      unlock: async (workspaceId: string) => {
-        const raw = await invoke<{ ok?: boolean; locked?: boolean } | boolean>(
+      unlock: async (workspaceId: string, masterPassword?: string) => {
+        const raw = await invoke<{ ok?: boolean; locked?: boolean; outcome?: string } | boolean>(
           IPC_INVOKE.WORKSPACE_UNLOCK,
-          workspaceId
+          masterPassword !== undefined ? { workspaceId, masterPassword } : workspaceId
         );
         if (isBoolean(raw)) return { ok: raw, locked: !raw };
         if (isRecord(raw)) {
-          return { ok: Boolean(raw.ok ?? true), locked: Boolean(raw.locked ?? false) };
+          return {
+            ok: Boolean(raw.ok ?? true),
+            locked: Boolean(raw.locked ?? false),
+            ...(asOptionalString(raw.outcome) !== undefined
+              ? { outcome: asOptionalString(raw.outcome) }
+              : {}),
+          };
         }
         return { ok: true, locked: false };
       },
@@ -450,11 +455,46 @@ export function createNativeTabsDomain(invoke: NativeInvokeFn): NativeTabsDomain
         invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_RATIOS, ratios),
     },
     glance: {
-      open: (url: string, sourceTabId?: string | null) =>
-        invoke<GlanceState>(IPC_INVOKE.GLANCE_OPEN, { url, sourceTabId }),
-      close: () => invoke<GlanceState>(IPC_INVOKE.GLANCE_CLOSE),
-      promoteToTab: () => invoke<Tab | null>(IPC_INVOKE.GLANCE_PROMOTE_TO_TAB),
-      promoteToSplit: () => invoke<SplitViewState>(IPC_INVOKE.GLANCE_PROMOTE_TO_SPLIT),
+      open: async (url: string, sourceTabId?: string | null) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.GLANCE_OPEN, {
+          url,
+          sourceTabId,
+          parentTabId: sourceTabId,
+        });
+        const unwrapped = isRecord(raw) && isRecord(raw.glance) ? raw.glance : raw;
+        if (isRecord(unwrapped)) {
+          return {
+            open: Boolean(unwrapped.open ?? unwrapped.isOpen ?? true),
+            url: asOptionalString(unwrapped.url) ?? url,
+            title: asOptionalString(unwrapped.title) ?? null,
+            sourceTabId:
+              asOptionalString(unwrapped.sourceTabId) ??
+              asOptionalString(unwrapped.parentTabId) ??
+              sourceTabId ??
+              null,
+            workspaceId: asOptionalString(unwrapped.workspaceId) ?? null,
+            faviconUrl: asOptionalString(unwrapped.faviconUrl) ?? null,
+            loading: Boolean(unwrapped.loading ?? false),
+          };
+        }
+        return { open: true, url, sourceTabId: sourceTabId ?? null, loading: false };
+      },
+      close: async () => {
+        await invoke<unknown>(IPC_INVOKE.GLANCE_CLOSE);
+        return { open: false, url: null, sourceTabId: null, loading: false };
+      },
+      promoteToTab: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.GLANCE_PROMOTE_TO_TAB);
+        if (isRecord(raw) && isRecord(raw.tab)) return raw.tab as unknown as Tab;
+        return (raw as Tab | null) ?? null;
+      },
+      promoteToSplit: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.GLANCE_PROMOTE_TO_SPLIT);
+        if (isRecord(raw) && isRecord(raw.splitView)) {
+          return raw.splitView as unknown as SplitViewState;
+        }
+        return raw as SplitViewState;
+      },
     },
   };
 }

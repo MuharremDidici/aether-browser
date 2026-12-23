@@ -17,10 +17,11 @@ export type {
   TabMetricsDeltaMap, TabPinTier, Workspace, WorkspaceRouteMode, WorkspaceUpdate,
 } from './types/tabs';
 export type {
-  ByocProvider, ExtensionInstallResult, ExtensionPermission, ExtensionsManifest,
+  BounceTrackerStatus, ByocProvider, ExtensionInstallResult, ExtensionPermission, ExtensionsManifest,
   FilterListInfo, FilterListsStatus, InstalledExtension, PasskeyAlgorithm,
   SshKeyAlgorithm, SyncPairingResult, SyncTier, TunnelConfig, TunnelConnectionState,
-  TunnelMode, TunnelStatus, TunnelTestResult, VaultPasskeySummary, VaultSshKeySummary,
+  TunnelMode, TunnelStatus, TunnelTestResult, VaultApiSecretSummary, VaultPasskeySummary, VaultSshKeySummary,
+  WorkspaceTunnelLane,
 } from './types/security';
 export type {
   AiChatMessage, AiChatResponse, AiModelsResponse, AiStreamChunkPayload,

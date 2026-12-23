@@ -113,6 +113,53 @@ export function createShieldDomain(state: PreviewFallbackState): PreviewShieldDo
           cookieBannersBlocked: 0,
         };
       },
+      async getBounceStatus() {
+        return {
+          pendingCount: 0,
+          totalFlagged: 0,
+          totalPurged: 0,
+          recentFlagged: [],
+          protectedOrigins: [],
+          windowMs: 600_000,
+        };
+      },
+      async purgeBounceTrackers() {
+        return {
+          purged: [],
+          count: 0,
+          status: {
+            pendingCount: 0,
+            totalFlagged: 0,
+            totalPurged: 0,
+            recentFlagged: [],
+            protectedOrigins: [],
+            windowMs: 600_000,
+          },
+        };
+      },
+      async addBounceProtectedOrigin(origin: string) {
+        return {
+          pendingCount: 0,
+          totalFlagged: 0,
+          totalPurged: 0,
+          recentFlagged: [],
+          protectedOrigins: origin.trim() ? [origin.trim().toLowerCase()] : [],
+          windowMs: 600_000,
+        };
+      },
+      async removeBounceProtectedOrigin() {
+        return {
+          removed: false,
+          status: {
+            pendingCount: 0,
+            totalFlagged: 0,
+            totalPurged: 0,
+            recentFlagged: [],
+            protectedOrigins: [],
+            windowMs: 600_000,
+          },
+        };
+      },
       async getSiteInfo(url: string): Promise<SiteSecurityInfo> {
         const isInternal = url.startsWith('aether://');
         const isHttps = url.startsWith('https://');

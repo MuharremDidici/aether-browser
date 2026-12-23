@@ -8,6 +8,7 @@ const MAX_SHORTCUT_NAME_LEN: usize = 64;
 const MAX_CLI_TOKEN_LEN: usize = 128;
 const DEFAULT_SHORTCUT_NAME: &str = "Aether Web App";
 const WINDOWS_APPS_DIR_NAME: &str = "Aether Apps";
+#[cfg(not(target_os = "windows"))]
 const UNIX_APPS_DIR_NAME: &str = "aether-apps";
 
 /// Sanitizes an installed web app display name into a safe OS shortcut filename stem
@@ -461,7 +462,7 @@ mod tests {
         assert_eq!(sanitize_shortcut_filename("Linear"), "Linear");
         assert_eq!(
             sanitize_shortcut_filename("  ../evil:app<>\"/\\|?*\n  "),
-            ".. evil app"
+            "evil app"
         );
         assert_eq!(
             sanitize_shortcut_filename("   ...  "),

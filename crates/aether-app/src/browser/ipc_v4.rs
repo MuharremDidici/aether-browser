@@ -34,6 +34,37 @@ pub struct GlanceState {
     pub opened_at: u64,
 }
 
+impl GlanceState {
+    fn to_ipc_json(&self) -> Value {
+        json!({
+            "open": self.is_open,
+            "isOpen": self.is_open,
+            "url": self.url,
+            "title": self.title,
+            "sourceTabId": self.parent_tab_id,
+            "parentTabId": self.parent_tab_id,
+            "workspaceId": self.workspace_id,
+            "faviconUrl": self.favicon_url,
+            "openedAt": self.opened_at,
+            "loading": false,
+        })
+    }
+
+    fn closed_ipc_json() -> Value {
+        json!({
+            "open": false,
+            "isOpen": false,
+            "url": Value::Null,
+            "title": Value::Null,
+            "sourceTabId": Value::Null,
+            "parentTabId": Value::Null,
+            "workspaceId": Value::Null,
+            "faviconUrl": Value::Null,
+            "loading": false,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct PendingCheckpoint {
     pub grant: CheckpointGrant,
@@ -456,6 +487,8 @@ impl BrowserEngine {
             // --- PWA ---
             "pwa:inspect-manifest" => self.handle_pwa_inspect_manifest(args),
             "pwa:install-app" => self.handle_pwa_install_app(args),
+            "pwa:launch-app" => self.handle_pwa_launch_app(args),
+            "pwa:remove-app" => self.handle_pwa_remove_app(args),
 
             // --- Aether Mods ---
             "mods:list" => {
@@ -485,7 +518,11 @@ impl BrowserEngine {
             return Err("Invalid or blocked Glance URL".to_string());
         };
         let parent_tab_id = obj
-            .and_then(|o| o.get("parentTabId").and_then(|v| v.as_str()))
+            .and_then(|o| {
+                o.get("parentTabId")
+                    .or_else(|| o.get("sourceTabId"))
+                    .and_then(|v| v.as_str())
+            })
             .map(String::from)
             .or_else(|| self.tab_state.active_tab_id.clone());
         let workspace_id = obj
@@ -516,15 +553,17 @@ impl BrowserEngine {
             favicon_url,
             opened_at: now_millis(),
         };
-        self.glance = Some(state.clone());
-        self.emit("event:glance-updated", json!(&state));
-        Ok(json!({ "ok": true, "glance": state }))
+        let ipc_state = state.to_ipc_json();
+        self.glance = Some(state);
+        self.emit("event:glance-updated", ipc_state.clone());
+        Ok(json!({ "ok": true, "glance": ipc_state }))
     }
 
     fn handle_glance_close(&mut self) -> Result<Value, String> {
         self.glance = None;
-        self.emit("event:glance-updated", Value::Null);
-        Ok(json!({ "ok": true }))
+        let closed = GlanceState::closed_ipc_json();
+        self.emit("event:glance-updated", closed.clone());
+        Ok(json!({ "ok": true, "glance": closed }))
     }
 
     fn handle_glance_promote_to_tab(
@@ -559,7 +598,7 @@ impl BrowserEngine {
             window,
         );
         self.glance = None;
-        self.emit("event:glance-updated", Value::Null);
+        self.emit("event:glance-updated", GlanceState::closed_ipc_json());
         Ok(json!({ "ok": true, "tab": tab }))
     }
 
@@ -607,7 +646,7 @@ impl BrowserEngine {
             window,
         );
         self.glance = None;
-        self.emit("event:glance-updated", Value::Null);
+        self.emit("event:glance-updated", GlanceState::closed_ipc_json());
         let split_res = self
             .handle_split_ipc(
                 "split:enable",
@@ -619,7 +658,6 @@ impl BrowserEngine {
     }
 
     /// Loads persisted `<data_dir>/pilot_memory.json` when Aether Pilot is active.
-    #[allow(dead_code)]
     pub(crate) fn load_pilot_memory_if_active(&mut self) {
         let data_dir = self.runtime.data_dir.clone();
         if let Some(rt) = self.pilot.runtime_mut() {
@@ -725,6 +763,8 @@ impl BrowserEngine {
         let mut settings = self.storage_lock().settings();
         settings.ai_posture = ai_posture;
         self.save_and_emit_settings(settings);
+        self.runtime
+            .sync_mcp_bridge_for_posture(ai_posture, &self.proxy);
         let status = self.pilot_status_json();
         self.emit("event:pilot-status-updated", status.clone());
         Ok(status)
@@ -944,10 +984,10 @@ impl BrowserEngine {
     }
 
     /// Handles a live authenticated MCP bridge command dispatched from `mcp_bridge::McpBridgeHandle`
-    /// via Wave 2 `UserEvent::McpBridgeRequest`.
+    /// via `UserEvent::McpBridgeRequest`.
     ///
     /// Resolves `responder` with `Ok(result_json)` or `Err((jsonrpc_code, message, optional_data))`.
-    #[allow(dead_code)]
+    #[allow(clippy::type_complexity)]
     pub fn handle_mcp_bridge_command(
         &mut self,
         method: &str,
@@ -1997,8 +2037,61 @@ impl BrowserEngine {
             self.installed_pwas.push(app.clone());
         }
         save_installed_pwas(&self.runtime.data_dir, &self.installed_pwas)?;
+        let shortcut_path = super::pwa_launcher::create_pwa_shortcut(&app)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
         self.emit("event:pwa-apps-updated", json!(&self.installed_pwas));
-        Ok(json!({ "ok": true, "app": app, "apps": self.installed_pwas }))
+        Ok(json!({
+            "ok": true,
+            "app": app,
+            "apps": self.installed_pwas,
+            "shortcutPath": shortcut_path,
+        }))
+    }
+
+    fn handle_pwa_launch_app(&self, args: &[Value]) -> Result<Value, String> {
+        let app_id = args
+            .first()
+            .and_then(|v| {
+                v.as_str().or_else(|| {
+                    v.get("appId")
+                        .or_else(|| v.get("id"))
+                        .and_then(|s| s.as_str())
+                })
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing appId for pwa:launch-app".to_string())?;
+        let Some(app) = self.installed_pwas.iter().find(|a| a.app_id == app_id) else {
+            return Err(format!("Installed PWA not found: {app_id}"));
+        };
+        super::pwa_launcher::launch_pwa_window(app)?;
+        Ok(json!({ "ok": true, "appId": app.app_id }))
+    }
+
+    fn handle_pwa_remove_app(&mut self, args: &[Value]) -> Result<Value, String> {
+        let app_id = args
+            .first()
+            .and_then(|v| {
+                v.as_str().or_else(|| {
+                    v.get("appId")
+                        .or_else(|| v.get("id"))
+                        .and_then(|s| s.as_str())
+                })
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing appId for pwa:remove-app".to_string())?;
+        let Some(pos) = self.installed_pwas.iter().position(|a| a.app_id == app_id) else {
+            return Err(format!("Installed PWA not found: {app_id}"));
+        };
+        let removed = self.installed_pwas.remove(pos);
+        if let Err(err) = super::pwa_launcher::remove_pwa_shortcut(&removed) {
+            eprintln!("[aether-pwa] warning: failed to remove shortcut: {err}");
+        }
+        save_installed_pwas(&self.runtime.data_dir, &self.installed_pwas)?;
+        self.emit("event:pwa-apps-updated", json!(&self.installed_pwas));
+        Ok(json!({ "ok": true, "removed": removed, "apps": self.installed_pwas }))
     }
 
     fn handle_mods_save(&mut self, args: &[Value]) -> Result<Value, String> {
@@ -2146,10 +2239,6 @@ impl BrowserEngine {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "../mcp_bridge.rs"]
-mod mcp_bridge_unit_check;
 
 #[cfg(test)]
 mod tests {
