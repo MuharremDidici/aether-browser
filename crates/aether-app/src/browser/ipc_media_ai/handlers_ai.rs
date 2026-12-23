@@ -1,10 +1,11 @@
 use super::super::{BrowserEngine, IpcMessage, IpcReply, PendingAiJob, AI_EXTRACT_PREFIX};
 use super::ai_core::{
     ai_concurrency_limit_error, ai_concurrency_saturated, ai_error_payload,
-    build_ai_messages_with_context, check_ai_page_context_allowed, mark_streaming_ipc_id,
-    parse_ai_messages, parse_ai_request_id, parse_draft_ai_config, resolve_effective_ai_config,
-    take_streaming_ipc_id, try_acquire_ai_request_slot, validate_ai_stream_preflight,
-    validate_ollama_list_models_endpoint, AiStreamPreflightRequest,
+    build_ai_messages_with_firewall, check_ai_page_context_allowed_strict, llm_endpoint_kind,
+    mark_streaming_ipc_id, mark_strict_isolation_ipc_id, parse_ai_messages, parse_ai_request_id,
+    parse_draft_ai_config, resolve_effective_ai_config, take_streaming_ipc_id,
+    take_strict_isolation_ipc_id, try_acquire_ai_request_slot, validate_ai_stream_preflight,
+    validate_ollama_list_models_endpoint, with_session_firewall, AiStreamPreflightRequest,
 };
 use super::ai_workers::{
     cancel_active_ai_requests, spawn_ai_stream_worker, spawn_ai_sync_worker, AiPageContextRequest,
@@ -13,6 +14,7 @@ use super::ai_workers::{
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
+use aether_pilot::TabPrivacyContext;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -32,6 +34,18 @@ impl BrowserEngine {
             draft_config,
         } = req;
         let is_stream = take_streaming_ipc_id(&ipc_id);
+        let tab_is_strict = take_strict_isolation_ipc_id(&ipc_id)
+            || self
+                .tabs
+                .iter()
+                .find(|t| !page_url.is_empty() && t.url == page_url)
+                .and_then(|t| {
+                    self.tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == t.workspace_id)
+                })
+                .is_some_and(|w| w.strict_isolation);
         let proxy = self.proxy.clone();
         if cancel_flag.load(Ordering::Acquire) {
             let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -44,31 +58,39 @@ impl BrowserEngine {
         let settings = self.storage_lock().settings();
         let (provider, endpoint, model, api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
-        let has_context = summarize_lang.is_some() || !page_text.trim().is_empty();
-        if has_context {
-            if let Err(err) = check_ai_page_context_allowed(
-                tab_is_private,
+        let is_forgetful = super::super::forgetful::is_url_forgetful(
+            &page_url,
+            &settings.shield.forgetful_domains,
+        );
+        let tab_privacy = TabPrivacyContext {
+            is_private: tab_is_private,
+            is_forgetful,
+            strict_isolation: tab_is_strict,
+        };
+        let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        let messages = match with_session_firewall(|fw| {
+            build_ai_messages_with_firewall(
+                messages,
+                &page_title,
                 &page_url,
-                &provider,
-                &endpoint,
-                &settings.shield.forgetful_domains,
-            ) {
+                &page_text,
+                summarize_lang.as_deref(),
+                &tab_privacy,
+                endpoint_kind,
+                fw,
+            )
+        }) {
+            Ok((msgs, _spotlight)) => msgs,
+            Err(_) => {
+                let err = "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.";
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: true,
-                    payload: ai_error_payload(is_stream, &request_id, &err, false),
+                    payload: ai_error_payload(is_stream, &request_id, err, false),
                 });
                 return;
             }
-        }
-
-        let messages = build_ai_messages_with_context(
-            messages,
-            &page_title,
-            &page_url,
-            &page_text,
-            summarize_lang.as_deref(),
-        );
+        };
         let concurrency_guard = match try_acquire_ai_request_slot() {
             Ok(guard) => guard,
             Err(err) => {
@@ -160,20 +182,28 @@ impl BrowserEngine {
         }
     }
 
-    fn resolve_ai_tab_context(&self, obj: &Value) -> (String, String, String, bool) {
+    fn resolve_ai_tab_context(&self, obj: &Value) -> (String, String, String, bool, bool) {
         let tab_id = obj
             .get("tabId")
             .and_then(|v| v.as_str())
             .map(String::from)
             .or_else(|| self.tab_state.active_tab_id.clone())
             .unwrap_or_default();
-        let (page_title, page_url, tab_is_private) = self
+        let (page_title, page_url, tab_is_private, tab_is_strict) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
-            .map(|t| (t.title.clone(), t.url.clone(), t.is_private))
+            .map(|t| {
+                let strict = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == t.workspace_id)
+                    .is_some_and(|w| w.strict_isolation);
+                (t.title.clone(), t.url.clone(), t.is_private, strict)
+            })
             .unwrap_or_default();
-        (tab_id, page_title, page_url, tab_is_private)
+        (tab_id, page_title, page_url, tab_is_private, tab_is_strict)
     }
 
     pub(super) fn handle_ai_chat_deferred(&mut self, msg: &IpcMessage) -> IpcReply {
@@ -196,7 +226,9 @@ impl BrowserEngine {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let draft_config = parse_draft_ai_config(&obj);
-        let (tab_id, page_title, page_url, tab_is_private) = self.resolve_ai_tab_context(&obj);
+        let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
+            self.resolve_ai_tab_context(&obj);
+        mark_strict_isolation_ipc_id(&msg.id, tab_is_strict);
 
         if include_ctx {
             let (provider, endpoint, forgetful_domains) = {
@@ -205,13 +237,15 @@ impl BrowserEngine {
                 let (p, ep, _, _) = resolve_effective_ai_config(s, draft_config.as_ref());
                 (p, ep, s.shield.forgetful_domains.clone())
             };
-            if let Err(err) = check_ai_page_context_allowed(
+            if let Err(err) = check_ai_page_context_allowed_strict(
                 tab_is_private,
+                tab_is_strict,
                 &page_url,
                 &provider,
                 &endpoint,
                 &forgetful_domains,
             ) {
+                let _ = take_strict_isolation_ipc_id(&msg.id);
                 return IpcReply::Immediate(
                     msg.id.clone(),
                     true,
@@ -269,7 +303,8 @@ impl BrowserEngine {
             .filter(|s| !s.is_empty())
             .map(String::from);
         let draft_config = parse_draft_ai_config(&obj);
-        let (tab_id, page_title, page_url, tab_is_private) = self.resolve_ai_tab_context(&obj);
+        let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
+            self.resolve_ai_tab_context(&obj);
 
         let settings = self.storage_lock().settings();
         let (provider, endpoint, effective_model, api_key) =
@@ -291,6 +326,23 @@ impl BrowserEngine {
                     );
                 }
             };
+        if include_ctx || summarize_lang.is_some() {
+            if let Err(err) = check_ai_page_context_allowed_strict(
+                tab_is_private,
+                tab_is_strict,
+                &page_url,
+                &provider,
+                &endpoint,
+                &settings.shield.forgetful_domains,
+            ) {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(true, &request_id, &err, false),
+                );
+            }
+        }
+        mark_strict_isolation_ipc_id(&msg.id, tab_is_strict);
 
         if ai_concurrency_saturated() {
             return IpcReply::Immediate(
@@ -386,7 +438,8 @@ impl BrowserEngine {
         self.session
             .active_ai_requests
             .retain(|_, (_, f)| Arc::strong_count(f) > 1);
-        let (tab_id, page_title, page_url, tab_is_private) = self.resolve_ai_tab_context(&obj);
+        let (tab_id, page_title, page_url, tab_is_private, tab_is_strict) =
+            self.resolve_ai_tab_context(&obj);
         let lang = obj
             .get("language")
             .and_then(|v| v.as_str())
@@ -402,8 +455,9 @@ impl BrowserEngine {
                 s.shield.forgetful_domains.clone(),
             )
         };
-        if let Err(err) = check_ai_page_context_allowed(
+        if let Err(err) = check_ai_page_context_allowed_strict(
             tab_is_private,
+            tab_is_strict,
             &page_url,
             &provider,
             &endpoint,
@@ -415,6 +469,7 @@ impl BrowserEngine {
                 ai_error_payload(false, &request_id, &err, false),
             );
         }
+        mark_strict_isolation_ipc_id(&msg.id, tab_is_strict);
 
         let job = PendingAiJob {
             ipc_id: msg.id.clone(),

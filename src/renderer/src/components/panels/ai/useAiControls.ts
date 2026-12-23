@@ -160,10 +160,12 @@ export function useAiControls({
     try {
       const res = await api.pilot.tidyTabs(activeWorkspace?.id);
       if (res.ok && res.groups.length > 0) {
-        for (const group of res.groups) {
-          const created = await api.groups?.create(group.name, group.color, activeWorkspace?.id);
-          if (created?.id) {
-            await Promise.all(group.tabIds.map((tid) => api.tabs?.setGroup(tid, created.id)));
+        if (!res.applied) {
+          for (const group of res.groups) {
+            const created = await api.groups?.create(group.name, group.color, activeWorkspace?.id);
+            if (created?.id) {
+              await Promise.all(group.tabIds.map((tid) => api.tabs?.setGroup(tid, created.id)));
+            }
           }
         }
         showToast(`${t('pilot.tidyTabs')}: ${res.groups.length}`, 'success');

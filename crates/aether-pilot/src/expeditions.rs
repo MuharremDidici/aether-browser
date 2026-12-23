@@ -262,6 +262,21 @@ impl ExpeditionManager {
     pub fn get(&self, id: &str) -> Option<&Expedition> {
         self.expeditions.get(id)
     }
+
+    /// Returns the number of active (`Pending`, `Running`, or `PausedForCheckpoint`) expeditions.
+    pub fn active_count(&self) -> usize {
+        self.expeditions
+            .values()
+            .filter(|exp| {
+                matches!(
+                    exp.status,
+                    ExpeditionStatus::Pending
+                        | ExpeditionStatus::Running
+                        | ExpeditionStatus::PausedForCheckpoint
+                )
+            })
+            .count()
+    }
 }
 
 /// Clickable source citation chip attached to a [`WorkCanvas`] cell.

@@ -49,6 +49,9 @@ export interface PilotStatus {
   activeSubprocessCount: number;
   activeExpeditions: number;
   pendingCheckpoint: CheckpointChallenge | null;
+  memoryCount?: number;
+  engineKind?: string;
+  activeThreads?: number;
 }
 
 export interface PilotTidyGroup {
@@ -59,7 +62,9 @@ export interface PilotTidyGroup {
 
 export interface PilotTidyResult {
   ok: boolean;
+  applied?: boolean;
   groups: PilotTidyGroup[];
+  payloads?: Array<{ tabId: string; origin: string; title: string }>;
   error?: string;
 }
 
@@ -67,6 +72,8 @@ export interface PilotBoostResult {
   ok: boolean;
   css: string;
   origin?: string;
+  domain?: string;
+  source?: 'ai' | 'template';
   error?: string;
 }
 

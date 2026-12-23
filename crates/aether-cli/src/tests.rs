@@ -56,6 +56,7 @@ fn sample_runtime() -> CliRuntime {
             little_window: false,
             has_auth_cookies: true,
             dom_snippet: Some("Top secret snippet".into()),
+            group_id: None,
         },
         CliTab {
             id: "tab-priv-1".into(),
@@ -66,6 +67,7 @@ fn sample_runtime() -> CliRuntime {
             little_window: false,
             has_auth_cookies: true,
             dom_snippet: None,
+            group_id: None,
         },
         CliTab {
             id: "tab-strict-1".into(),
@@ -76,6 +78,7 @@ fn sample_runtime() -> CliRuntime {
             little_window: false,
             has_auth_cookies: true,
             dom_snippet: None,
+            group_id: None,
         },
     ];
 
@@ -385,7 +388,7 @@ fn jsonrpc_stdio_server_handles_initialize_list_and_all_five_tools() {
     assert_eq!(lines[0]["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
 
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 9);
 
     // aether_tabs_list returns only tab-work-1.
     let listed = &lines[2]["result"]["structuredContent"];
@@ -452,4 +455,36 @@ fn resolve_sibling_browser_exe_prefers_browser_over_gpui_and_handles_missing() {
     assert_eq!(resolve_sibling_browser_exe(&self_exe), Some(browser_exe));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn offline_tidy_tabs_apply_updates_tab_groups_and_assignments() {
+    let mut rt = sample_runtime();
+    assert!(rt.state.tab_groups.is_empty());
+    assert!(rt.state.tabs[0].group_id.is_none());
+
+    let scope_id = "tidy:ws-work";
+    let grant = rt.checkpoint_authority.issue_grant(
+        scope_id,
+        ActionKind::ClickSafe,
+        compute_action_target_hash(scope_id),
+        1_700_000_000,
+        60,
+    );
+    let out = rt
+        .tidy_tabs(
+            Some("ws-work"),
+            true,
+            Some(ActionKind::ClickSafe),
+            Some(&grant),
+        )
+        .expect("apply tidy tabs with grant");
+    assert!(out.applied);
+    assert_eq!(out.groups.len(), 1);
+    assert_eq!(out.groups[0].tab_ids, vec!["tab-work-1".to_string()]);
+    assert_eq!(rt.state.tab_groups.len(), 1);
+    assert_eq!(
+        rt.state.tabs[0].group_id.as_deref(),
+        Some(rt.state.tab_groups[0].id.as_str())
+    );
 }

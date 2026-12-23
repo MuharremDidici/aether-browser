@@ -1,5 +1,6 @@
 //! Chrome DevTools Protocol (CDP), page extraction, capture, print-to-PDF, and find-in-page hooks.
 
+pub mod ax_tree;
 #[cfg(target_os = "windows")]
 mod capture;
 #[cfg(target_os = "windows")]

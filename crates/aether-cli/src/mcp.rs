@@ -1,5 +1,6 @@
 //! JSON-RPC 2.0 protocol types, MCP tool definitions, and stdio server loop.
 
+use crate::bridge_client::BridgeClient;
 use crate::{CliError, CliRuntime};
 use aether_pilot::checkpoints::{ActionKind, CheckpointGrant};
 use serde::{Deserialize, Serialize};
@@ -143,13 +144,79 @@ pub fn mcp_tool_definitions() -> Value {
                     },
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "aether_screenshot",
+                "description": "Capture a PNG screenshot of a non-private tab using CDP Page.captureScreenshot.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["tab_id"],
+                    "properties": {
+                        "tab_id": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "aether_navigate",
+                "description": "Navigate a non-private tab to an http/https URL. Enforces ExternalAgentPolicy and CheckpointGrant.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["tab_id", "url"],
+                    "properties": {
+                        "tab_id": { "type": "string" },
+                        "url": { "type": "string" },
+                        "action_kind": { "type": "string" },
+                        "checkpoint_grant": { "type": "object" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "aether_click",
+                "description": "Click an ephemeral AX handle (e1, e2, ...) after TOCTOU dom_node_hash verification. Enforces ExternalAgentPolicy and CheckpointGrant.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["tab_id", "handle"],
+                    "properties": {
+                        "tab_id": { "type": "string" },
+                        "handle": { "type": "string" },
+                        "action_kind": { "type": "string" },
+                        "checkpoint_grant": { "type": "object" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "aether_type",
+                "description": "Type text into an ephemeral AX input handle after TOCTOU dom_node_hash verification. Password fields are hard-blocked.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["tab_id", "handle", "text"],
+                    "properties": {
+                        "tab_id": { "type": "string" },
+                        "handle": { "type": "string" },
+                        "text": { "type": "string" },
+                        "checkpoint_grant": { "type": "object" }
+                    },
+                    "additionalProperties": false
+                }
             }
         ]
     })
 }
 
-/// Dispatches a single raw JSON-RPC 2.0 line. Returns `None` for notifications (no `id`).
+/// Dispatches a single raw JSON-RPC 2.0 line in offline mode.
 pub fn dispatch_jsonrpc_line(runtime: &mut CliRuntime, line: &str) -> Option<JsonRpcResponse> {
+    dispatch_jsonrpc_line_with_bridge(runtime, None, line)
+}
+
+/// Dispatches a single raw JSON-RPC 2.0 line, forwarding `tools/call` to `bridge` when connected.
+pub fn dispatch_jsonrpc_line_with_bridge(
+    runtime: &mut CliRuntime,
+    bridge: Option<&BridgeClient>,
+    line: &str,
+) -> Option<JsonRpcResponse> {
     let req: JsonRpcRequest = match serde_json::from_str(line) {
         Ok(r) => r,
         Err(e) => {
@@ -192,7 +259,7 @@ pub fn dispatch_jsonrpc_line(runtime: &mut CliRuntime, line: &str) -> Option<Jso
         ),
         "ping" => JsonRpcResponse::ok(id, json!({})),
         "tools/list" => JsonRpcResponse::ok(id, mcp_tool_definitions()),
-        "tools/call" => dispatch_tools_call(runtime, id, req.params),
+        "tools/call" => dispatch_tools_call(runtime, bridge, id, req.params),
         other => JsonRpcResponse::err(
             id,
             JSONRPC_METHOD_NOT_FOUND,
@@ -255,7 +322,46 @@ struct SpaceRouteTestArgs {
     opener_tab_id: Option<String>,
 }
 
-fn dispatch_tools_call(runtime: &mut CliRuntime, id: Value, params: Value) -> JsonRpcResponse {
+#[derive(Debug, Deserialize)]
+struct ScreenshotArgs {
+    tab_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct NavigateArgs {
+    tab_id: String,
+    url: String,
+    #[serde(default)]
+    action_kind: Option<ActionKind>,
+    #[serde(default)]
+    checkpoint_grant: Option<CheckpointGrant>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClickArgs {
+    tab_id: String,
+    handle: String,
+    #[serde(default)]
+    action_kind: Option<ActionKind>,
+    #[serde(default)]
+    checkpoint_grant: Option<CheckpointGrant>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TypeArgs {
+    tab_id: String,
+    handle: String,
+    text: String,
+    #[serde(default)]
+    checkpoint_grant: Option<CheckpointGrant>,
+}
+
+fn dispatch_tools_call(
+    runtime: &mut CliRuntime,
+    bridge: Option<&BridgeClient>,
+    id: Value,
+    params: Value,
+) -> JsonRpcResponse {
     let parsed: ToolsCallParams = match serde_json::from_value(params) {
         Ok(p) => p,
         Err(e) => {
@@ -273,6 +379,42 @@ fn dispatch_tools_call(runtime: &mut CliRuntime, id: Value, params: Value) -> Js
     } else {
         parsed.arguments
     };
+
+    if let Some(client) = bridge {
+        let method = match parsed.name.as_str() {
+            "aether_tabs_list" => "tabs_list",
+            "aether_open_url" => "open_url",
+            "aether_read_ax_tree" => "read_ax_tree",
+            "aether_tidy_tabs" => "tidy_tabs",
+            "aether_space_route_test" => "space_route_test",
+            "aether_screenshot" => "screenshot",
+            "aether_navigate" => "navigate",
+            "aether_click" => "click",
+            "aether_type" => "type",
+            unknown => {
+                return JsonRpcResponse::err(
+                    id,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    format!("unknown MCP tool '{unknown}'"),
+                    None,
+                );
+            }
+        };
+        return match client.call(method, args_val) {
+            Ok(payload) => {
+                let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                JsonRpcResponse::ok(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": payload,
+                        "isError": false
+                    }),
+                )
+            }
+            Err(err) => JsonRpcResponse::err(id, err.code, err.message, err.data),
+        };
+    }
 
     let outcome: Result<Value, CliError> = match parsed.name.as_str() {
         "aether_tabs_list" => match serde_json::from_value::<TabsListArgs>(args_val) {
@@ -322,6 +464,37 @@ fn dispatch_tools_call(runtime: &mut CliRuntime, id: Value, params: Value) -> Js
                 .and_then(|decision| {
                     serde_json::to_value(decision).map_err(|e| CliError::Io(e.to_string()))
                 }),
+            Err(e) => Err(CliError::InvalidArgs(e.to_string())),
+        },
+        "aether_screenshot" => match serde_json::from_value::<ScreenshotArgs>(args_val) {
+            Ok(args) => runtime.screenshot(&args.tab_id),
+            Err(e) => Err(CliError::InvalidArgs(e.to_string())),
+        },
+        "aether_navigate" => match serde_json::from_value::<NavigateArgs>(args_val) {
+            Ok(args) => runtime.navigate(
+                &args.tab_id,
+                &args.url,
+                args.action_kind,
+                args.checkpoint_grant.as_ref(),
+            ),
+            Err(e) => Err(CliError::InvalidArgs(e.to_string())),
+        },
+        "aether_click" => match serde_json::from_value::<ClickArgs>(args_val) {
+            Ok(args) => runtime.click_handle(
+                &args.tab_id,
+                &args.handle,
+                args.action_kind,
+                args.checkpoint_grant.as_ref(),
+            ),
+            Err(e) => Err(CliError::InvalidArgs(e.to_string())),
+        },
+        "aether_type" => match serde_json::from_value::<TypeArgs>(args_val) {
+            Ok(args) => runtime.type_handle(
+                &args.tab_id,
+                &args.handle,
+                &args.text,
+                args.checkpoint_grant.as_ref(),
+            ),
             Err(e) => Err(CliError::InvalidArgs(e.to_string())),
         },
         unknown => {
@@ -378,9 +551,20 @@ fn cli_error_to_jsonrpc(id: Value, err: CliError) -> JsonRpcResponse {
     }
 }
 
-/// Runs the line-delimited JSON-RPC 2.0 MCP server loop over `reader` and `writer`.
+/// Runs the line-delimited JSON-RPC 2.0 MCP server loop in offline mode.
 pub fn serve_stdio<R: BufRead, W: Write>(
     runtime: &mut CliRuntime,
+    reader: R,
+    writer: W,
+) -> Result<(), CliError> {
+    serve_stdio_with_bridge(runtime, None, reader, writer)
+}
+
+/// Runs the line-delimited JSON-RPC 2.0 MCP server loop, optionally forwarding `tools/call`
+/// requests to a live authenticated `aether-browser` bridge.
+pub fn serve_stdio_with_bridge<R: BufRead, W: Write>(
+    runtime: &mut CliRuntime,
+    bridge: Option<&BridgeClient>,
     reader: R,
     mut writer: W,
 ) -> Result<(), CliError> {
@@ -390,7 +574,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = dispatch_jsonrpc_line(runtime, trimmed) {
+        if let Some(resp) = dispatch_jsonrpc_line_with_bridge(runtime, bridge, trimmed) {
             let encoded = serde_json::to_string(&resp).map_err(|e| CliError::Io(e.to_string()))?;
             writeln!(writer, "{encoded}").map_err(|e| CliError::Io(e.to_string()))?;
             writer.flush().map_err(|e| CliError::Io(e.to_string()))?;

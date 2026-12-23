@@ -10,6 +10,8 @@ use url::Url;
 pub struct CliInvocation {
     /// Optional path to a JSON browser state snapshot (`--state <path>`).
     pub state_path: Option<String>,
+    /// Optional path to a live `mcp-bridge.json` discovery file (`--bridge <path>`).
+    pub bridge_path: Option<String>,
     /// Parsed subcommand.
     pub command: CliCommand,
 }
@@ -32,6 +34,18 @@ pub enum CliCommand {
         url: String,
         workspace_id: Option<String>,
         opener_tab_id: Option<String>,
+    },
+    /// `aether screenshot <tab_id>`
+    Screenshot { tab_id: String },
+    /// `aether navigate <tab_id> <url>`
+    Navigate { tab_id: String, url: String },
+    /// `aether click <tab_id> <handle>`
+    Click { tab_id: String, handle: String },
+    /// `aether type <tab_id> <handle> <text>`
+    Type {
+        tab_id: String,
+        handle: String,
+        text: String,
     },
     /// `aether mcp-serve`
     McpServe,
@@ -101,6 +115,7 @@ where
 {
     let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
     let mut state_path: Option<String> = None;
+    let mut bridge_path: Option<String> = None;
     let mut rest: Vec<String> = Vec::with_capacity(raw.len());
     let mut idx = 0usize;
     while idx < raw.len() {
@@ -113,6 +128,14 @@ where
             idx += 2;
             continue;
         }
+        if arg == "--bridge" {
+            let val = raw.get(idx + 1).ok_or_else(|| {
+                CliError::InvalidArgs("--bridge requires a file path".to_string())
+            })?;
+            bridge_path = Some(val.clone());
+            idx += 2;
+            continue;
+        }
         rest.push(arg.clone());
         idx += 1;
     }
@@ -120,6 +143,7 @@ where
     if rest.is_empty() {
         return Ok(CliInvocation {
             state_path,
+            bridge_path,
             command: CliCommand::Help,
         });
     }
@@ -131,6 +155,50 @@ where
         "open" => parse_open_subcommand(&rest[1..])?,
         "ax-tree" => parse_ax_tree_subcommand(&rest[1..])?,
         "route-test" => parse_route_test_subcommand(&rest[1..])?,
+        "screenshot" => {
+            if rest.len() != 2 || rest[1].starts_with('-') {
+                return Err(CliError::InvalidArgs(
+                    "`screenshot` requires exactly <tab_id>".to_string(),
+                ));
+            }
+            CliCommand::Screenshot {
+                tab_id: rest[1].clone(),
+            }
+        }
+        "navigate" => {
+            if rest.len() != 3 {
+                return Err(CliError::InvalidArgs(
+                    "`navigate` requires <tab_id> <url>".to_string(),
+                ));
+            }
+            CliCommand::Navigate {
+                tab_id: rest[1].clone(),
+                url: rest[2].clone(),
+            }
+        }
+        "click" => {
+            if rest.len() != 3 {
+                return Err(CliError::InvalidArgs(
+                    "`click` requires <tab_id> <handle>".to_string(),
+                ));
+            }
+            CliCommand::Click {
+                tab_id: rest[1].clone(),
+                handle: rest[2].clone(),
+            }
+        }
+        "type" => {
+            if rest.len() != 4 {
+                return Err(CliError::InvalidArgs(
+                    "`type` requires <tab_id> <handle> <text>".to_string(),
+                ));
+            }
+            CliCommand::Type {
+                tab_id: rest[1].clone(),
+                handle: rest[2].clone(),
+                text: rest[3].clone(),
+            }
+        }
         "mcp-serve" => {
             if rest.len() > 1 {
                 return Err(CliError::InvalidArgs(format!(
@@ -149,6 +217,7 @@ where
 
     Ok(CliInvocation {
         state_path,
+        bridge_path,
         command,
     })
 }
@@ -301,9 +370,13 @@ pub(super) fn validate_routable_url(raw_url: &str) -> Result<Url, CliError> {
 pub fn cli_help_text() -> &'static str {
     "aether — Aether Browser CLI & policy-gated MCP server\n\n\
      USAGE:\n  \
-     aether [--state <path>] tabs list [--workspace <id>]\n  \
-     aether [--state <path>] open <url> [--workspace <id>] [--little]\n  \
-     aether [--state <path>] ax-tree <tab_id>\n  \
-     aether [--state <path>] route-test <url> [--workspace <id>] [--opener <tab_id>]\n  \
-     aether [--state <path>] mcp-serve\n"
+     aether [--bridge <path> | --state <path>] tabs list [--workspace <id>]\n  \
+     aether [--bridge <path> | --state <path>] open <url> [--workspace <id>] [--little]\n  \
+     aether [--bridge <path> | --state <path>] ax-tree <tab_id>\n  \
+     aether [--bridge <path> | --state <path>] route-test <url> [--workspace <id>] [--opener <tab_id>]\n  \
+     aether [--bridge <path> | --state <path>] screenshot <tab_id>\n  \
+     aether [--bridge <path> | --state <path>] navigate <tab_id> <url>\n  \
+     aether [--bridge <path> | --state <path>] click <tab_id> <handle>\n  \
+     aether [--bridge <path> | --state <path>] type <tab_id> <handle> <text>\n  \
+     aether [--bridge <path> | --state <path>] mcp-serve\n"
 }

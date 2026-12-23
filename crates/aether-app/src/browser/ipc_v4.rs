@@ -2,17 +2,21 @@
 //! PWA manifest & installs, Aether Mods, and Tab Folders / Today archive.
 
 use super::{arg_str, BrowserEngine};
-use aether_core::models::{now_millis, AetherModManifest, AiPosture, Tab, TabFolder};
+use aether_core::models::{now_millis, AetherModManifest, AiPosture, Tab, TabFolder, TabGroup};
 use aether_core::pwa::{parse_web_app_manifest, validate_public_pwa_url, InstalledWebApp};
-use aether_core::storage::write_bytes_atomic;
+use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
 use aether_pilot::{
-    build_tidy_payloads, sanitize_boost_css, ActionKind, CheckpointGrant, PilotPosture,
-    RawTabMetadata,
+    build_tidy_payloads, classify_action, enforce_llm_policy, is_loopback_http_url,
+    sanitize_boost_css, ActionKind, AetherCliCommand, CheckpointGrant, ExternalAgentPolicy,
+    LlmEndpointKind, McpCommandRouter, McpDecision, MemoryStore, PilotPosture, RawTabMetadata,
+    SanitizedAxTree, TabPrivacyContext, WorkspacePolicyContext,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 use tao::window::Window;
 use uuid::Uuid;
 
@@ -30,12 +34,308 @@ pub struct GlanceState {
     pub opened_at: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PendingCheckpoint {
     pub grant: CheckpointGrant,
     pub tab_id: String,
+    pub origin: String,
     pub action_kind: ActionKind,
     pub dom_hash: [u8; 32],
+    pub summary: String,
+    pub target_label: Option<String>,
+    pub responder: Option<Sender<bool>>,
+}
+
+impl PendingCheckpoint {
+    pub fn to_challenge_json(&self) -> Value {
+        let mut obj = json!({
+            "id": self.grant.grant_id,
+            "tabId": self.tab_id,
+            "origin": self.origin,
+            "actionKind": format!("{:?}", self.action_kind),
+            "riskTier": classify_action(self.action_kind) as u8,
+            "summary": self.summary,
+            "domNodeHash": bytes_to_hex(&self.dom_hash),
+            "createdAt": self.grant.issued_at_unix.saturating_mul(1000),
+            "expiresAt": self.grant.expires_at_unix.saturating_mul(1000),
+        });
+        if let Some(ref label) = self.target_label {
+            obj["targetLabel"] = json!(label);
+        }
+        obj
+    }
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+const TIDY_GROUP_COLORS: &[&str] = &["indigo", "emerald", "amber", "rose", "cyan"];
+
+fn tidy_group_display_name(origin: &str) -> String {
+    if origin.is_empty() || origin == "opaque://invalid" {
+        return "General".to_string();
+    }
+    if let Ok(parsed) = url::Url::parse(origin) {
+        if let Some(host) = parsed.host_str() {
+            let trimmed = host.strip_prefix("www.").unwrap_or(host);
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    origin.to_string()
+}
+
+fn tidy_group_color(name: &str) -> &'static str {
+    let hash = name.bytes().fold(0u64, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(u64::from(b))
+    });
+    TIDY_GROUP_COLORS[(hash as usize) % TIDY_GROUP_COLORS.len()]
+}
+
+fn pilot_memory_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("pilot_memory.json")
+}
+
+pub(super) fn load_pilot_memory_from_disk(
+    data_dir: &Path,
+    store: &mut MemoryStore,
+) -> Result<usize, String> {
+    let path = pilot_memory_file_path(data_dir);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Ok(0);
+    };
+    if raw.trim().is_empty() {
+        return Ok(0);
+    }
+    store
+        .import_json(&raw)
+        .map_err(|e| format!("Failed to import pilot memory: {e}"))
+}
+
+pub(super) fn save_pilot_memory_to_disk(
+    data_dir: &Path,
+    store: &MemoryStore,
+) -> Result<(), String> {
+    let path = pilot_memory_file_path(data_dir);
+    let json = store
+        .export_json()
+        .map_err(|e| format!("Failed to export pilot memory: {e}"))?;
+    write_bytes_atomic(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to save pilot memory: {e}"))?;
+    if let Err(err) = harden_sensitive_file(&path) {
+        eprintln!(
+            "[aether-pilot] warning: could not harden ACL on {}: {err}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn is_local_ai_provider_endpoint(provider: &str, endpoint: &str) -> bool {
+    let prov = provider.trim().to_ascii_lowercase();
+    let ep = endpoint.trim();
+    if ep.is_empty() {
+        return matches!(prov.as_str(), "ollama" | "lmstudio" | "llamacpp");
+    }
+    is_loopback_http_url(ep)
+}
+
+fn parse_mcp_external_policy(raw: &str) -> ExternalAgentPolicy {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blocked" => ExternalAgentPolicy::Blocked,
+        "interactive" | "interactive-with-checkpoints" | "interactive_with_checkpoints" => {
+            ExternalAgentPolicy::InteractiveWithCheckpoints
+        }
+        "autonomous-localhost" | "autonomous_localhost" | "localhost" => {
+            ExternalAgentPolicy::AutonomousLocalhost
+        }
+        _ => ExternalAgentPolicy::ReadOnly,
+    }
+}
+
+fn compute_mcp_target_hash(target: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"aether-cli:target:v1:");
+    hasher.update(target.as_bytes());
+    hasher.finalize().into()
+}
+
+struct CachedAxSnapshot {
+    tree: SanitizedAxTree,
+}
+
+static LAST_AX_SNAPSHOTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, CachedAxSnapshot>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree) {
+    if let Ok(mut map) = LAST_AX_SNAPSHOTS.lock() {
+        map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
+    }
+}
+
+fn get_cached_ax_binding(
+    tab_id: &str,
+    handle: &str,
+) -> Option<(aether_pilot::NodeBinding, String)> {
+    let map = LAST_AX_SNAPSHOTS.lock().ok()?;
+    let snap = map.get(tab_id)?;
+    let binding = snap.tree.resolve(handle)?.clone();
+    let hash_hex = bytes_to_hex(&binding.dom_node_hash);
+    Some((binding, hash_hex))
+}
+
+fn deterministic_boost_css_template(prompt: &str) -> &'static str {
+    let lower = prompt.to_ascii_lowercase();
+    if lower.contains("dark") {
+        "html, body { background: #141418 !important; color: #ececf0 !important; }"
+    } else if lower.contains("focus") || lower.contains("clean") {
+        "aside, [role='banner'] { opacity: 0.25 !important; } main, article { max-width: 72ch; margin-inline: auto; }"
+    } else {
+        "body { font-size: 16px; line-height: 1.65; }"
+    }
+}
+
+fn extract_css_from_llm_reply(reply: &str) -> String {
+    let trimmed = reply.trim();
+    if let Some(start_idx) = trimmed.find("```") {
+        let after_open = &trimmed[start_idx + 3..];
+        let after_lang = after_open
+            .strip_prefix("css")
+            .or_else(|| after_open.strip_prefix("CSS"))
+            .unwrap_or(after_open);
+        if let Some(end_idx) = after_lang.find("```") {
+            return after_lang[..end_idx].trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn call_ai_provider_for_boost_css(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    domain: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    let trimmed_ep = endpoint.trim().trim_end_matches('/');
+    let model_name = crate::translator::effective_ai_model(&prov, model);
+    let system_prompt = "You generate safe CSS Site Boost rules only. Reply with raw valid CSS only (no markdown explanation, no @import, no url(http...), no expression(), no HTML tags).";
+    let user_prompt = format!("Domain: {domain}\nGoal: {prompt}\nReturn CSS only:");
+    let messages = vec![
+        ("system".to_string(), system_prompt.to_string()),
+        ("user".to_string(), user_prompt),
+    ];
+    crate::translator::validate_ai_chat_preflight(&prov, trimmed_ep, api_key, &messages, false)?;
+
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(6))
+        .timeout_write(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
+        .build();
+
+    let resp = match prov.as_str() {
+        "ollama" => {
+            let base = if trimmed_ep.is_empty() {
+                "http://127.0.0.1:11434".to_string()
+            } else {
+                trimmed_ep
+                    .strip_suffix("/api/chat")
+                    .or_else(|| trimmed_ep.strip_suffix("/api/tags"))
+                    .unwrap_or(trimmed_ep)
+                    .trim_end_matches('/')
+                    .to_string()
+            };
+            let target = format!("{base}/api/chat");
+            agent
+                .post(&target)
+                .set("Content-Type", "application/json")
+                .send_json(json!({
+                    "model": model_name,
+                    "messages": messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect::<Vec<_>>(),
+                    "stream": false,
+                    "think": false,
+                }))
+                .map_err(|e| format!("Ollama boost request failed: {e}"))?
+        }
+        "anthropic" => {
+            let target = if trimmed_ep.is_empty() {
+                "https://api.anthropic.com/v1/messages".to_string()
+            } else if trimmed_ep.ends_with("/v1/messages") {
+                trimmed_ep.to_string()
+            } else {
+                format!("{trimmed_ep}/v1/messages")
+            };
+            agent
+                .post(&target)
+                .set("Content-Type", "application/json")
+                .set("x-api-key", api_key.trim())
+                .set("anthropic-version", "2023-06-01")
+                .send_json(json!({
+                    "model": model_name,
+                    "max_tokens": 512,
+                    "system": system_prompt,
+                    "messages": [{ "role": "user", "content": messages[1].1 }],
+                }))
+                .map_err(|e| format!("Anthropic boost request failed: {e}"))?
+        }
+        _ => {
+            let target = if trimmed_ep.is_empty() {
+                "https://api.openai.com/v1/chat/completions".to_string()
+            } else if trimmed_ep.ends_with("/chat/completions") {
+                trimmed_ep.to_string()
+            } else if trimmed_ep.ends_with("/v1") {
+                format!("{trimmed_ep}/chat/completions")
+            } else {
+                format!("{trimmed_ep}/v1/chat/completions")
+            };
+            let mut req = agent.post(&target).set("Content-Type", "application/json");
+            if !api_key.trim().is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+            }
+            req.send_json(json!({
+                "model": model_name,
+                "messages": messages.iter().map(|(r, c)| json!({ "role": r, "content": c })).collect::<Vec<_>>(),
+                "stream": false,
+            }))
+            .map_err(|e| format!("AI boost request failed: {e}"))?
+        }
+    };
+
+    let body: Value = resp
+        .into_json()
+        .map_err(|e| format!("Invalid AI boost response JSON: {e}"))?;
+    let raw_reply = body
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            body.get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            body.get("content")
+                .and_then(|arr| arr.get(0))
+                .and_then(|b| b.get("text"))
+                .and_then(|v| v.as_str())
+        })
+        .ok_or_else(|| "AI boost response contained no text".to_string())?;
+    Ok(extract_css_from_llm_reply(raw_reply))
 }
 
 pub(super) fn ai_posture_to_pilot(posture: AiPosture) -> PilotPosture {
@@ -318,6 +618,65 @@ impl BrowserEngine {
         Ok(json!({ "ok": true, "tab": right_tab, "splitView": split_res }))
     }
 
+    /// Loads persisted `<data_dir>/pilot_memory.json` when Aether Pilot is active.
+    #[allow(dead_code)]
+    pub(crate) fn load_pilot_memory_if_active(&mut self) {
+        let data_dir = self.runtime.data_dir.clone();
+        if let Some(rt) = self.pilot.runtime_mut() {
+            if let Err(err) = load_pilot_memory_from_disk(&data_dir, &mut rt.memory) {
+                eprintln!("[aether-pilot] warning: {err}");
+            }
+        }
+    }
+
+    fn active_pending_checkpoint_json(&self) -> Value {
+        self.pending_checkpoints
+            .values()
+            .min_by_key(|p| (p.grant.issued_at_unix, p.grant.grant_id.as_str()))
+            .map(PendingCheckpoint::to_challenge_json)
+            .unwrap_or(Value::Null)
+    }
+
+    /// Issues a real HMAC-signed `CheckpointGrant`, stores it as pending, and notifies the shell modal.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn request_pilot_checkpoint(
+        &mut self,
+        tab_id: &str,
+        origin: &str,
+        action_kind: ActionKind,
+        dom_hash: [u8; 32],
+        summary: &str,
+        target_label: Option<String>,
+        ttl_secs: u64,
+        responder: Option<Sender<bool>>,
+    ) -> Result<Value, String> {
+        let now_secs = now_millis() / 1000;
+        let grant = {
+            let rt = self
+                .pilot
+                .runtime()
+                .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
+            rt.checkpoint_authority
+                .issue_grant(tab_id, action_kind, dom_hash, now_secs, ttl_secs)
+        };
+        let grant_id = grant.grant_id.clone();
+        let pending = PendingCheckpoint {
+            grant,
+            tab_id: tab_id.to_string(),
+            origin: origin.to_string(),
+            action_kind,
+            dom_hash,
+            summary: summary.to_string(),
+            target_label,
+            responder,
+        };
+        let challenge_json = pending.to_challenge_json();
+        self.pending_checkpoints.insert(grant_id, pending);
+        self.emit("event:pilot-checkpoint", challenge_json.clone());
+        self.emit("event:pilot-status-updated", self.pilot_status_json());
+        Ok(challenge_json)
+    }
+
     fn pilot_status_json(&self) -> Value {
         let posture = match self.pilot.posture() {
             PilotPosture::Pure => "pure",
@@ -325,15 +684,20 @@ impl BrowserEngine {
             PilotPosture::Pilot => "pilot",
         };
         let engine_kind = format!("{:?}", self.engine_kind);
-        let memory_count = self.pilot.runtime().map(|rt| rt.memory.len()).unwrap_or(0);
+        let (memory_count, active_expeditions) = self
+            .pilot
+            .runtime()
+            .map(|rt| (rt.memory.len(), rt.expeditions.active_count()))
+            .unwrap_or((0, 0));
         json!({
             "posture": posture,
-            "isDormant": self.pilot.is_dormant(),
-            "activeThreads": self.pilot.active_thread_count(),
-            "activeSubprocesses": self.pilot.active_subprocess_count(),
-            "pendingCheckpoints": self.pending_checkpoints.len(),
+            "dormant": self.pilot.is_dormant(),
+            "activeSubprocessCount": self.pilot.active_subprocess_count(),
+            "activeExpeditions": active_expeditions,
+            "pendingCheckpoint": self.active_pending_checkpoint_json(),
             "memoryCount": memory_count,
             "engineKind": engine_kind,
+            "activeThreads": self.pilot.active_thread_count(),
         })
     }
 
@@ -346,9 +710,17 @@ impl BrowserEngine {
             })
             .ok_or_else(|| "Missing posture string".to_string())?;
         let ai_posture = parse_ai_posture(raw)?;
+        let was_dormant = self.pilot.is_dormant();
         self.pilot.transition(ai_posture_to_pilot(ai_posture));
         if self.pilot.is_dormant() {
-            self.pending_checkpoints.clear();
+            for (_, pending) in self.pending_checkpoints.drain() {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(false);
+                }
+            }
+            self.emit("event:pilot-checkpoint", Value::Null);
+        } else if was_dormant {
+            self.load_pilot_memory_if_active();
         }
         let mut settings = self.storage_lock().settings();
         settings.ai_posture = ai_posture;
@@ -359,10 +731,9 @@ impl BrowserEngine {
     }
 
     fn handle_pilot_checkpoint_approve(&mut self, args: &[Value]) -> Result<Value, String> {
-        let rt = self
-            .pilot
-            .runtime_mut()
-            .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?;
+        if self.pilot.is_dormant() {
+            return Err("Aether Pilot is dormant in Pure mode".to_string());
+        }
         let obj = args.first().and_then(|v| v.as_object());
         let grant_id = obj
             .and_then(|o| {
@@ -375,38 +746,48 @@ impl BrowserEngine {
         if grant_id.trim().is_empty() {
             return Err("Missing checkpoint grantId".to_string());
         }
+        let Some(pending) = self.pending_checkpoints.remove(&grant_id) else {
+            return Err(format!("Unknown or expired checkpoint grantId: {grant_id}"));
+        };
         let now_secs = now_millis() / 1000;
-        if let Some(pending) = self.pending_checkpoints.remove(&grant_id) {
-            rt.checkpoint_authority
-                .verify_and_consume(
-                    &pending.grant,
-                    &pending.tab_id,
-                    pending.action_kind,
-                    &pending.dom_hash,
-                    now_secs,
-                )
-                .map_err(|e| format!("Checkpoint verification failed: {e:?}"))?;
-        } else {
-            let tab_id = obj
-                .and_then(|o| o.get("tabId").and_then(|v| v.as_str()))
-                .map(String::from)
-                .or_else(|| self.tab_state.active_tab_id.clone())
-                .unwrap_or_else(|| "active-tab".to_string());
-            let dom_hash = [0u8; 32];
-            let grant = rt.checkpoint_authority.issue_grant(
-                &tab_id,
-                ActionKind::FormSubmit,
-                dom_hash,
+        let verify_res = self
+            .pilot
+            .runtime_mut()
+            .ok_or_else(|| "Aether Pilot is dormant in Pure mode".to_string())?
+            .checkpoint_authority
+            .verify_and_consume(
+                &pending.grant,
+                &pending.tab_id,
+                pending.action_kind,
+                &pending.dom_hash,
                 now_secs,
-                60,
             );
-            rt.checkpoint_authority
-                .verify_and_consume(&grant, &tab_id, ActionKind::FormSubmit, &dom_hash, now_secs)
-                .map_err(|e| format!("Checkpoint verification failed: {e:?}"))?;
+        match verify_res {
+            Ok(()) => {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(true);
+                }
+                self.emit(
+                    "event:pilot-checkpoint",
+                    self.active_pending_checkpoint_json(),
+                );
+                let status = self.pilot_status_json();
+                self.emit("event:pilot-status-updated", status);
+                Ok(json!({ "ok": true, "approved": true, "grantId": grant_id }))
+            }
+            Err(e) => {
+                if let Some(tx) = pending.responder {
+                    let _ = tx.send(false);
+                }
+                self.emit(
+                    "event:pilot-checkpoint",
+                    self.active_pending_checkpoint_json(),
+                );
+                let status = self.pilot_status_json();
+                self.emit("event:pilot-status-updated", status);
+                Err(format!("Checkpoint verification failed: {e:?}"))
+            }
         }
-        let status = self.pilot_status_json();
-        self.emit("event:pilot-status-updated", status);
-        Ok(json!({ "ok": true, "approved": true, "grantId": grant_id }))
     }
 
     fn handle_pilot_checkpoint_reject(&mut self, args: &[Value]) -> Result<Value, String> {
@@ -419,25 +800,33 @@ impl BrowserEngine {
             })
             .map(String::from)
             .unwrap_or_else(|| arg_str(args, 0));
-        self.pending_checkpoints.remove(&grant_id);
+        if let Some(pending) = self.pending_checkpoints.remove(&grant_id) {
+            if let Some(tx) = pending.responder {
+                let _ = tx.send(false);
+            }
+        }
+        self.emit(
+            "event:pilot-checkpoint",
+            self.active_pending_checkpoint_json(),
+        );
         let status = self.pilot_status_json();
         self.emit("event:pilot-status-updated", status);
         Ok(json!({ "ok": true, "rejected": true, "grantId": grant_id }))
     }
 
-    fn handle_pilot_tidy_tabs(&self, args: &[Value]) -> Result<Value, String> {
+    pub(crate) fn tidy_tabs_with_apply(
+        &mut self,
+        ws_filter: Option<&str>,
+        apply: bool,
+    ) -> Result<Value, String> {
         if self.pilot.is_dormant() {
             return Err("Aether Pilot is dormant in Pure mode".to_string());
         }
-        let ws_filter = args
-            .first()
-            .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
-            })
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let locked = self.locked_workspace_ids();
+        let locked: std::collections::HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
         let raw_tabs: Vec<RawTabMetadata> = self
             .tabs
             .iter()
@@ -455,20 +844,849 @@ impl BrowserEngine {
             })
             .collect();
         let sanitized = build_tidy_payloads(&raw_tabs);
-        let mut by_origin: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        for item in &sanitized {
-            let group_key = if item.origin.is_empty() {
-                "General".to_string()
-            } else {
-                item.origin.clone()
-            };
-            by_origin.entry(group_key).or_default().push(json!(item));
-        }
-        let suggestions: Vec<Value> = by_origin
-            .into_iter()
-            .map(|(origin, tabs)| json!({ "origin": origin, "tabs": tabs }))
+        let tab_ws_map: BTreeMap<String, String> = self
+            .tabs
+            .iter()
+            .map(|t| (t.id.clone(), t.workspace_id.clone()))
             .collect();
-        Ok(json!({ "ok": true, "payloads": sanitized, "groups": suggestions }))
+
+        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for item in &sanitized {
+            let ws_id = tab_ws_map
+                .get(&item.tab_id)
+                .cloned()
+                .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+            let name = tidy_group_display_name(&item.origin);
+            grouped
+                .entry((ws_id, name))
+                .or_default()
+                .push(item.tab_id.clone());
+        }
+
+        let mut groups_json: Vec<Value> = Vec::with_capacity(grouped.len());
+        let mut groups_changed = false;
+        let mut tabs_changed = false;
+
+        for ((ws_id, name), tab_ids) in grouped {
+            let color = tidy_group_color(&name).to_string();
+            groups_json.push(json!({
+                "name": name,
+                "color": color,
+                "tabIds": tab_ids,
+            }));
+            if apply && !tab_ids.is_empty() {
+                let group_id = if let Some(existing) = self
+                    .tab_state
+                    .tab_groups
+                    .iter()
+                    .find(|g| g.workspace_id == ws_id && g.name.eq_ignore_ascii_case(&name))
+                {
+                    existing.id.clone()
+                } else {
+                    let gid = Uuid::new_v4().to_string();
+                    self.tab_state.tab_groups.push(TabGroup {
+                        id: gid.clone(),
+                        name: name.clone(),
+                        color,
+                        collapsed: false,
+                        workspace_id: ws_id.clone(),
+                    });
+                    groups_changed = true;
+                    gid
+                };
+                for tab in &mut self.tabs {
+                    if tab.workspace_id == ws_id
+                        && tab_ids.iter().any(|tid| tid == &tab.id)
+                        && tab.group_id.as_deref() != Some(group_id.as_str())
+                    {
+                        tab.group_id = Some(group_id.clone());
+                        tabs_changed = true;
+                    }
+                }
+            }
+        }
+
+        if apply && (groups_changed || tabs_changed) {
+            if groups_changed {
+                self.storage_lock()
+                    .save_tab_groups(self.tab_state.tab_groups.clone());
+                self.emit_and_broadcast_tab_groups_updated(None);
+            }
+            if tabs_changed {
+                self.emit_tabs_now();
+            }
+            self.persist_session();
+        }
+
+        Ok(json!({
+            "ok": true,
+            "applied": apply,
+            "groups": groups_json,
+            "payloads": sanitized,
+        }))
+    }
+
+    fn handle_pilot_tidy_tabs(&mut self, args: &[Value]) -> Result<Value, String> {
+        let ws_filter = args
+            .first()
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("workspaceId").and_then(|w| w.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let apply = args
+            .first()
+            .and_then(|v| v.get("apply").and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        self.tidy_tabs_with_apply(ws_filter.as_deref(), apply)
+    }
+
+    /// Handles a live authenticated MCP bridge command dispatched from `mcp_bridge::McpBridgeHandle`
+    /// via Wave 2 `UserEvent::McpBridgeRequest`.
+    ///
+    /// Resolves `responder` with `Ok(result_json)` or `Err((jsonrpc_code, message, optional_data))`.
+    #[allow(dead_code)]
+    pub fn handle_mcp_bridge_command(
+        &mut self,
+        method: &str,
+        params: &Value,
+        responder: Sender<Result<Value, (i64, String, Option<Value>)>>,
+        window: &Window,
+    ) {
+        const ERR_POLICY_DENIED: i64 = -32003;
+        const ERR_CHECKPOINT_REQUIRED: i64 = -32004;
+        const ERR_NOT_FOUND: i64 = -32005;
+        const ERR_METHOD_NOT_FOUND: i64 = -32601;
+        const ERR_INVALID_PARAMS: i64 = -32602;
+        const ERR_INTERNAL: i64 = -32603;
+
+        if self.pilot.is_dormant() {
+            let _ = responder.send(Err((
+                ERR_POLICY_DENIED,
+                "Aether Pilot is dormant in Pure mode".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+
+        let authorize = |engine: &mut Self,
+                         ws_id: &str,
+                         cmd: &AetherCliCommand,
+                         grant: Option<&CheckpointGrant>,
+                         scope_tab_id: &str,
+                         action_kind: ActionKind,
+                         target_hash: [u8; 32],
+                         origin: &str,
+                         summary: &str,
+                         target_label: Option<String>|
+         -> Result<(), (i64, String, Option<Value>)> {
+            if ws_id == "ws-private" {
+                return Err((
+                    ERR_POLICY_DENIED,
+                    "external agents are hard-blocked in 'ws-private'".to_string(),
+                    Some(json!({ "decision": "denied" })),
+                ));
+            }
+            let Some(ws) = engine.tab_state.workspaces.iter().find(|w| w.id == ws_id) else {
+                return Err((
+                    ERR_NOT_FOUND,
+                    format!("workspace '{ws_id}' not found"),
+                    None,
+                ));
+            };
+            let ctx = WorkspacePolicyContext {
+                is_private: ws.is_private || ws.id == "ws-private",
+                strict_isolation: ws.strict_isolation,
+                configured_policy: parse_mcp_external_policy(&ws.external_agent_policy),
+            };
+            let decision = McpCommandRouter::authorize(&ctx, cmd);
+            let tier = classify_action(action_kind);
+            let decision = if tier == aether_pilot::RiskTier::Tier3HardStop
+                && decision == McpDecision::Allowed
+            {
+                McpDecision::RequiresCheckpoint {
+                    tier,
+                    reason: "Tier-3 mutation requires a signed CheckpointGrant".to_string(),
+                }
+            } else {
+                decision
+            };
+            match decision {
+                McpDecision::Allowed => Ok(()),
+                McpDecision::Denied { reason } => Err((
+                    ERR_POLICY_DENIED,
+                    reason,
+                    Some(json!({ "decision": "denied" })),
+                )),
+                McpDecision::RequiresCheckpoint { tier, reason } => {
+                    if let Some(g) = grant {
+                        let now_secs = now_millis() / 1000;
+                        engine
+                            .pilot
+                            .runtime_mut()
+                            .ok_or_else(|| {
+                                (
+                                    ERR_POLICY_DENIED,
+                                    "Aether Pilot is dormant".to_string(),
+                                    None,
+                                )
+                            })?
+                            .checkpoint_authority
+                            .verify_and_consume(
+                                g,
+                                scope_tab_id,
+                                action_kind,
+                                &target_hash,
+                                now_secs,
+                            )
+                            .map_err(|e| {
+                                (
+                                    ERR_POLICY_DENIED,
+                                    e.to_string(),
+                                    Some(json!({ "decision": "checkpoint_invalid" })),
+                                )
+                            })?;
+                        return Ok(());
+                    }
+                    let challenge = engine
+                        .request_pilot_checkpoint(
+                            scope_tab_id,
+                            origin,
+                            action_kind,
+                            target_hash,
+                            summary,
+                            target_label,
+                            60,
+                            None,
+                        )
+                        .ok();
+                    Err((
+                        ERR_CHECKPOINT_REQUIRED,
+                        reason,
+                        Some(json!({
+                            "decision": "requires_checkpoint",
+                            "tier": tier,
+                            "challenge": challenge,
+                        })),
+                    ))
+                }
+            }
+        };
+
+        let locked: std::collections::HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let sync_res: Result<Option<Value>, (i64, String, Option<Value>)> = match method {
+            "tabs_list" => {
+                let ws_filter = params
+                    .get("workspace_id")
+                    .or_else(|| params.get("workspaceId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(ws_id) = ws_filter {
+                    if let Err(err) = authorize(
+                        self,
+                        ws_id,
+                        &AetherCliCommand::TabsList,
+                        None,
+                        "",
+                        ActionKind::ReadDom,
+                        [0u8; 32],
+                        "aether://tabs",
+                        "List tabs",
+                        None,
+                    ) {
+                        let _ = responder.send(Err(err));
+                        return;
+                    }
+                }
+                let tabs: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        if t.is_private
+                            || t.workspace_id == "ws-private"
+                            || locked.contains(t.workspace_id.as_str())
+                        {
+                            return false;
+                        }
+                        let ws_blocked = self
+                            .tab_state
+                            .workspaces
+                            .iter()
+                            .find(|w| w.id == t.workspace_id)
+                            .is_none_or(|w| {
+                                w.is_private
+                                    || w.strict_isolation
+                                    || parse_mcp_external_policy(&w.external_agent_policy)
+                                        == ExternalAgentPolicy::Blocked
+                            });
+                        !ws_blocked && ws_filter.is_none_or(|ws| t.workspace_id == ws)
+                    })
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "workspaceId": t.workspace_id,
+                            "url": t.url,
+                            "title": t.title,
+                            "isPrivate": t.is_private,
+                            "groupId": t.group_id,
+                        })
+                    })
+                    .collect();
+                Ok(Some(json!(tabs)))
+            }
+            "open_url" => {
+                let Some(raw_url) = params.get("url").and_then(|v| v.as_str()) else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'url' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(clean_url) = self.sanitize_and_validate_url(raw_url.to_string()) else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Invalid or blocked URL".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let ws_id = params
+                    .get("workspace_id")
+                    .or_else(|| params.get("workspaceId"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+                let action_kind = params
+                    .get("action_kind")
+                    .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
+                    .unwrap_or(ActionKind::NavigateCrossOrigin);
+                let grant = params
+                    .get("checkpoint_grant")
+                    .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
+                let scope_id = format!("open:{ws_id}");
+                let target_hash = compute_mcp_target_hash(&clean_url);
+                let cmd = AetherCliCommand::Navigate {
+                    tab_id: scope_id.clone(),
+                    url: clean_url.clone(),
+                };
+                if let Err(err) = authorize(
+                    self,
+                    &ws_id,
+                    &cmd,
+                    grant.as_ref(),
+                    &scope_id,
+                    action_kind,
+                    target_hash,
+                    &clean_url,
+                    &format!("Open URL {clean_url}"),
+                    None,
+                ) {
+                    let _ = responder.send(Err(err));
+                    return;
+                }
+                let tab = self.create_tab(
+                    Some(clean_url),
+                    Some(ws_id),
+                    None,
+                    true,
+                    false,
+                    Some(false),
+                    None,
+                    window,
+                );
+                Ok(Some(json!({ "ok": true, "tab": tab })))
+            }
+            "tidy_tabs" => {
+                let ws_filter = params
+                    .get("workspace_id")
+                    .or_else(|| params.get("workspaceId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let apply = params
+                    .get("apply")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if apply {
+                    let ws_scope = ws_filter
+                        .clone()
+                        .unwrap_or_else(|| self.tab_state.active_workspace_id.clone());
+                    let grant = params
+                        .get("checkpoint_grant")
+                        .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
+                    let action_kind = params
+                        .get("action_kind")
+                        .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
+                        .unwrap_or(ActionKind::ClickSafe);
+                    let scope_id = format!("tidy:{ws_scope}");
+                    let target_hash = compute_mcp_target_hash(&scope_id);
+                    let cmd = AetherCliCommand::Click {
+                        tab_id: scope_id.clone(),
+                        handle: "tidy".to_string(),
+                        page_url: "https://aether.local/tidy".to_string(),
+                        action_kind,
+                    };
+                    if let Err(err) = authorize(
+                        self,
+                        &ws_scope,
+                        &cmd,
+                        grant.as_ref(),
+                        &scope_id,
+                        action_kind,
+                        target_hash,
+                        "aether://tabs",
+                        "Apply tab tidy grouping",
+                        Some("Tidy Tabs".to_string()),
+                    ) {
+                        let _ = responder.send(Err(err));
+                        return;
+                    }
+                }
+                self.tidy_tabs_with_apply(ws_filter.as_deref(), apply)
+                    .map(Some)
+                    .map_err(|e| (ERR_INTERNAL, e, None))
+            }
+            "space_route_test" => {
+                let Some(raw_url) = params.get("url").and_then(|v| v.as_str()) else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'url' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let ws_id = params
+                    .get("workspace_id")
+                    .or_else(|| params.get("workspaceId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&self.tab_state.active_workspace_id);
+                let opener = params
+                    .get("opener_tab_id")
+                    .or_else(|| params.get("openerTabId"))
+                    .and_then(|v| v.as_str());
+                let mut rules = Vec::new();
+                for ws in &self.tab_state.workspaces {
+                    if !ws.is_private && !ws.strict_isolation {
+                        rules.extend(ws.routing_rules.clone());
+                    }
+                }
+                let decision = aether_core::space_router::SpaceRouter::evaluate(
+                    raw_url,
+                    ws_id,
+                    opener,
+                    &rules,
+                    &aether_core::space_router::OAuthGuardConfig::default(),
+                );
+                serde_json::to_value(decision)
+                    .map(Some)
+                    .map_err(|e| (ERR_INTERNAL, e.to_string(), None))
+            }
+            "read_ax_tree" => {
+                let Some(tab_id) = params
+                    .get("tab_id")
+                    .or_else(|| params.get("tabId"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'tab_id' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' not found"),
+                        None,
+                    )));
+                    return;
+                };
+                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                    let _ = responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        Some(json!({ "decision": "denied" })),
+                    )));
+                    return;
+                }
+                if let Err(err) = authorize(
+                    self,
+                    &tab.workspace_id,
+                    &AetherCliCommand::AxTree {
+                        tab_id: tab.id.clone(),
+                    },
+                    None,
+                    &tab.id,
+                    ActionKind::ReadDom,
+                    [0u8; 32],
+                    &tab.url,
+                    "Read sanitized AX tree",
+                    None,
+                ) {
+                    let _ = responder.send(Err(err));
+                    return;
+                }
+                let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' has no active WebView"),
+                        None,
+                    )));
+                    return;
+                };
+                let tx = responder.clone();
+                let tid = tab.id.clone();
+                crate::webview2_hooks::cdp::ax_tree::extract_ax_tree_async(wv, 500, move |res| {
+                    match res {
+                        Ok(tree) => {
+                            let val = serde_json::to_value(&tree).unwrap_or_else(|_| json!({}));
+                            cache_ax_snapshot(&tid, tree);
+                            let _ = tx.send(Ok(val));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err((ERR_INTERNAL, e, None)));
+                        }
+                    }
+                });
+                Ok(None)
+            }
+            "screenshot" => {
+                let Some(tab_id) = params
+                    .get("tab_id")
+                    .or_else(|| params.get("tabId"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'tab_id' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' not found"),
+                        None,
+                    )));
+                    return;
+                };
+                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                    let _ = responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        Some(json!({ "decision": "denied" })),
+                    )));
+                    return;
+                }
+                if let Err(err) = authorize(
+                    self,
+                    &tab.workspace_id,
+                    &AetherCliCommand::Screenshot {
+                        tab_id: tab.id.clone(),
+                    },
+                    None,
+                    &tab.id,
+                    ActionKind::ReadDom,
+                    [0u8; 32],
+                    &tab.url,
+                    "Capture tab screenshot",
+                    None,
+                ) {
+                    let _ = responder.send(Err(err));
+                    return;
+                }
+                let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' has no active WebView"),
+                        None,
+                    )));
+                    return;
+                };
+                let tx = responder.clone();
+                let tid = tab.id.clone();
+                crate::webview2_hooks::cdp::capture_fullpage_screenshot_raw_cdp(
+                    wv,
+                    move |raw_opt| {
+                        let Some(raw) = raw_opt else {
+                            let _ = tx.send(Err((
+                                ERR_INTERNAL,
+                                "CDP Page.captureScreenshot returned no payload".to_string(),
+                                None,
+                            )));
+                            return;
+                        };
+                        let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                        let b64 = parsed
+                            .get("data")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if b64.is_empty() {
+                            let _ = tx.send(Err((
+                                ERR_INTERNAL,
+                                "CDP Page.captureScreenshot returned empty image data".to_string(),
+                                None,
+                            )));
+                            return;
+                        }
+                        let _ = tx.send(Ok(json!({
+                            "ok": true,
+                            "tabId": tid,
+                            "format": "png",
+                            "dataUrl": format!("data:image/png;base64,{b64}"),
+                            "base64": b64,
+                        })));
+                    },
+                );
+                Ok(None)
+            }
+            "navigate" => {
+                let Some(tab_id) = params
+                    .get("tab_id")
+                    .or_else(|| params.get("tabId"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'tab_id' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(raw_url) = params.get("url").and_then(|v| v.as_str()) else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'url' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(clean_url) = self.sanitize_and_validate_url(raw_url.to_string()) else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Invalid or blocked URL".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' not found"),
+                        None,
+                    )));
+                    return;
+                };
+                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                    let _ = responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        Some(json!({ "decision": "denied" })),
+                    )));
+                    return;
+                }
+                let action_kind = params
+                    .get("action_kind")
+                    .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
+                    .unwrap_or(ActionKind::NavigateCrossOrigin);
+                let grant = params
+                    .get("checkpoint_grant")
+                    .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
+                let target_hash = compute_mcp_target_hash(&clean_url);
+                let cmd = AetherCliCommand::Navigate {
+                    tab_id: tab.id.clone(),
+                    url: clean_url.clone(),
+                };
+                if let Err(err) = authorize(
+                    self,
+                    &tab.workspace_id,
+                    &cmd,
+                    grant.as_ref(),
+                    &tab.id,
+                    action_kind,
+                    target_hash,
+                    &clean_url,
+                    &format!("Navigate tab to {clean_url}"),
+                    None,
+                ) {
+                    let _ = responder.send(Err(err));
+                    return;
+                }
+                self.navigate(&tab.id, &clean_url, window);
+                Ok(Some(
+                    json!({ "ok": true, "tabId": tab.id, "url": clean_url }),
+                ))
+            }
+            "click" | "type" => {
+                let is_click = method == "click";
+                let Some(tab_id) = params
+                    .get("tab_id")
+                    .or_else(|| params.get("tabId"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'tab_id' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let Some(handle) = params
+                    .get("handle")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    let _ = responder.send(Err((
+                        ERR_INVALID_PARAMS,
+                        "Missing 'handle' parameter".to_string(),
+                        None,
+                    )));
+                    return;
+                };
+                let text = if is_click {
+                    String::new()
+                } else {
+                    match params.get("text").and_then(|v| v.as_str()) {
+                        Some(t) => t.to_string(),
+                        None => {
+                            let _ = responder.send(Err((
+                                ERR_INVALID_PARAMS,
+                                "Missing 'text' parameter".to_string(),
+                                None,
+                            )));
+                            return;
+                        }
+                    }
+                };
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' not found"),
+                        None,
+                    )));
+                    return;
+                };
+                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                    let _ = responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        Some(json!({ "decision": "denied" })),
+                    )));
+                    return;
+                }
+                let Some((binding, hash_hex)) = get_cached_ax_binding(&tab.id, &handle) else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("Unknown AX handle '{handle}' for tab '{tab_id}'; call aether_read_ax_tree first"),
+                        None,
+                    )));
+                    return;
+                };
+                let action_kind = if is_click {
+                    params
+                        .get("action_kind")
+                        .and_then(|v| serde_json::from_value::<ActionKind>(v.clone()).ok())
+                        .unwrap_or(ActionKind::ClickSafe)
+                } else {
+                    ActionKind::FormInput
+                };
+                let grant = params
+                    .get("checkpoint_grant")
+                    .and_then(|v| serde_json::from_value::<CheckpointGrant>(v.clone()).ok());
+                let cmd = if is_click {
+                    AetherCliCommand::Click {
+                        tab_id: tab.id.clone(),
+                        handle: handle.clone(),
+                        page_url: tab.url.clone(),
+                        action_kind,
+                    }
+                } else {
+                    AetherCliCommand::Type {
+                        tab_id: tab.id.clone(),
+                        handle: handle.clone(),
+                        text: text.clone(),
+                        page_url: tab.url.clone(),
+                    }
+                };
+                if let Err(err) = authorize(
+                    self,
+                    &tab.workspace_id,
+                    &cmd,
+                    grant.as_ref(),
+                    &tab.id,
+                    action_kind,
+                    binding.dom_node_hash,
+                    &tab.url,
+                    &format!(
+                        "{} [{handle}] {}",
+                        if is_click { "Click" } else { "Type into" },
+                        binding.name
+                    ),
+                    Some(binding.name.clone()),
+                ) {
+                    let _ = responder.send(Err(err));
+                    return;
+                }
+                let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
+                    let _ = responder.send(Err((
+                        ERR_NOT_FOUND,
+                        format!("tab '{tab_id}' has no active WebView"),
+                        None,
+                    )));
+                    return;
+                };
+                let script = if is_click {
+                    crate::webview2_hooks::cdp::ax_tree::build_click_handle_script(
+                        &binding, &hash_hex, "0",
+                    )
+                } else {
+                    crate::webview2_hooks::cdp::ax_tree::build_type_handle_script(
+                        &binding, &hash_hex, "0", &text,
+                    )
+                };
+                match crate::webview2_hooks::AsWebViewRef::wv_eval(wv, &script) {
+                    Ok(()) => Ok(Some(json!({
+                        "ok": true,
+                        "action": method,
+                        "tabId": tab.id,
+                        "handle": handle,
+                        "verifiedDomHash": hash_hex,
+                    }))),
+                    Err(e) => Err((ERR_INTERNAL, e, None)),
+                }
+            }
+            other => Err((
+                ERR_METHOD_NOT_FOUND,
+                format!("Unknown MCP bridge method: {other}"),
+                None,
+            )),
+        };
+
+        match sync_res {
+            Ok(Some(val)) => {
+                let _ = responder.send(Ok(val));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = responder.send(Err(err));
+            }
+        }
     }
 
     fn handle_pilot_generate_boost(&self, args: &[Value]) -> Result<Value, String> {
@@ -477,34 +1695,121 @@ impl BrowserEngine {
         }
         let obj = args.first().and_then(|v| v.as_object());
         let domain = obj
-            .and_then(|o| o.get("domain").and_then(|v| v.as_str()))
-            .map(str::trim)
-            .unwrap_or("default")
-            .to_string();
-        let raw_css = obj
             .and_then(|o| {
-                o.get("css")
-                    .or_else(|| o.get("prompt"))
+                o.get("domain")
+                    .or_else(|| o.get("origin"))
                     .and_then(|v| v.as_str())
             })
             .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+        let explicit_css = obj
+            .and_then(|o| o.get("css").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let prompt = obj
+            .and_then(|o| o.get("prompt").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("body { line-height: 1.6; }");
-        let candidate_css = if raw_css.contains('{') {
-            raw_css.to_string()
-        } else {
-            // Deterministic safe CSS generation scaffold when given natural-language hint
-            let lower = raw_css.to_ascii_lowercase();
-            if lower.contains("dark") {
-                "html, body { background: #141418 !important; color: #ececf0 !important; }".into()
-            } else if lower.contains("focus") || lower.contains("clean") {
-                "aside, [role='banner'] { opacity: 0.25 !important; } main, article { max-width: 72ch; margin-inline: auto; }".into()
-            } else {
-                "body { font-size: 16px; line-height: 1.65; }".into()
-            }
+
+        if let Some(css) = explicit_css {
+            let sanitized_css = sanitize_boost_css(css)
+                .map_err(|e| format!("Boost CSS rejected by safety sanitizer: {e:?}"))?;
+            return Ok(json!({
+                "ok": true,
+                "domain": domain,
+                "origin": domain,
+                "css": sanitized_css,
+                "source": "template",
+            }));
+        }
+        if prompt.contains('{') {
+            let sanitized_css = sanitize_boost_css(prompt)
+                .map_err(|e| format!("Boost CSS rejected by safety sanitizer: {e:?}"))?;
+            return Ok(json!({
+                "ok": true,
+                "domain": domain,
+                "origin": domain,
+                "css": sanitized_css,
+                "source": "template",
+            }));
+        }
+
+        let settings = self.storage_lock().settings();
+        let provider = settings.ai_provider.trim().to_string();
+        let endpoint = settings.ai_endpoint.trim().to_string();
+        let model = settings.ai_model.trim().to_string();
+        let api_key = settings.ai_api_key.trim().to_string();
+        let is_local = is_local_ai_provider_endpoint(&provider, &endpoint);
+        let provider_configured = match provider.to_ascii_lowercase().as_str() {
+            "ollama" | "lmstudio" | "llamacpp" => !endpoint.is_empty() || !model.is_empty(),
+            "openai" | "anthropic" => !api_key.is_empty(),
+            "" => false,
+            _ => !endpoint.is_empty() && (!api_key.is_empty() || is_local),
         };
-        let sanitized_css = sanitize_boost_css(&candidate_css)
+        let active_tab_privacy = self
+            .tab_state
+            .active_tab_id
+            .as_deref()
+            .and_then(|aid| self.tabs.iter().find(|t| t.id == aid))
+            .map(|t| {
+                let strict_isolation = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == t.workspace_id)
+                    .is_some_and(|w| w.strict_isolation);
+                let is_forgetful =
+                    super::forgetful::is_url_forgetful(&t.url, &settings.shield.forgetful_domains);
+                TabPrivacyContext {
+                    is_private: t.is_private,
+                    is_forgetful,
+                    strict_isolation,
+                }
+            })
+            .unwrap_or(TabPrivacyContext {
+                is_private: false,
+                is_forgetful: false,
+                strict_isolation: false,
+            });
+        let endpoint_kind = if is_local {
+            LlmEndpointKind::LocalOllama
+        } else {
+            LlmEndpointKind::CloudByok
+        };
+
+        if provider_configured && enforce_llm_policy(&active_tab_privacy, endpoint_kind).is_ok() {
+            let ai_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                call_ai_provider_for_boost_css(
+                    &provider, &endpoint, &model, &api_key, &domain, prompt,
+                )
+            }))
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|raw| sanitize_boost_css(&raw).ok());
+            if let Some(sanitized_css) = ai_res {
+                return Ok(json!({
+                    "ok": true,
+                    "domain": domain,
+                    "origin": domain,
+                    "css": sanitized_css,
+                    "source": "ai",
+                }));
+            }
+        }
+
+        let fallback = deterministic_boost_css_template(prompt);
+        let sanitized_css = sanitize_boost_css(fallback)
             .map_err(|e| format!("Boost CSS rejected by safety sanitizer: {e:?}"))?;
-        Ok(json!({ "ok": true, "domain": domain, "css": sanitized_css }))
+        Ok(json!({
+            "ok": true,
+            "domain": domain,
+            "origin": domain,
+            "css": sanitized_css,
+            "source": "template",
+        }))
     }
 
     fn handle_pilot_memory_list(&self, args: &[Value]) -> Result<Value, String> {
@@ -523,6 +1828,7 @@ impl BrowserEngine {
     }
 
     fn handle_pilot_memory_upsert(&mut self, args: &[Value]) -> Result<Value, String> {
+        let data_dir = self.runtime.data_dir.clone();
         let rt = self
             .pilot
             .runtime_mut()
@@ -543,7 +1849,7 @@ impl BrowserEngine {
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(id) = obj
+        let fact = if let Some(id) = obj
             .get("id")
             .and_then(|v| v.as_str())
             .map(str::trim)
@@ -551,33 +1857,49 @@ impl BrowserEngine {
         {
             if rt.memory.get(id).is_some() {
                 let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                let fact = rt
-                    .memory
+                rt.memory
                     .edit_fact(id, value, Some(tags), now_unix)
-                    .map_err(|e| format!("Failed to update memory fact: {e:?}"))?;
-                return Ok(json!(fact));
+                    .map_err(|e| format!("Failed to update memory fact: {e:?}"))?
+            } else {
+                let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                let source_origin = obj
+                    .get("sourceOrigin")
+                    .or_else(|| obj.get("source_origin"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let verified = obj
+                    .get("userVerified")
+                    .or_else(|| obj.get("user_verified"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                rt.memory
+                    .add_fact(key, value, source_origin, tags, verified, now_unix)
+                    .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
             }
-        }
-        let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
-        let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
-        let source_origin = obj
-            .get("sourceOrigin")
-            .or_else(|| obj.get("source_origin"))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let verified = obj
-            .get("userVerified")
-            .or_else(|| obj.get("user_verified"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let fact = rt
-            .memory
-            .add_fact(key, value, source_origin, tags, verified, now_unix)
-            .map_err(|e| format!("Failed to add memory fact: {e:?}"))?;
+        } else {
+            let key = obj.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let source_origin = obj
+                .get("sourceOrigin")
+                .or_else(|| obj.get("source_origin"))
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let verified = obj
+                .get("userVerified")
+                .or_else(|| obj.get("user_verified"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            rt.memory
+                .add_fact(key, value, source_origin, tags, verified, now_unix)
+                .map_err(|e| format!("Failed to add memory fact: {e:?}"))?
+        };
+        save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
         Ok(json!(fact))
     }
 
     fn handle_pilot_memory_delete(&mut self, args: &[Value]) -> Result<Value, String> {
+        let data_dir = self.runtime.data_dir.clone();
         let rt = self
             .pilot
             .runtime_mut()
@@ -590,6 +1912,7 @@ impl BrowserEngine {
             .memory
             .delete_fact(id)
             .map_err(|e| format!("Failed to delete memory fact: {e:?}"))?;
+        save_pilot_memory_to_disk(&data_dir, &rt.memory)?;
         Ok(json!({ "ok": true, "deleted": removed }))
     }
 
@@ -825,6 +2148,10 @@ impl BrowserEngine {
 }
 
 #[cfg(test)]
+#[path = "../mcp_bridge.rs"]
+mod mcp_bridge_unit_check;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aether_pilot::PilotSlot;
@@ -896,5 +2223,95 @@ mod tests {
             Some("ws-default"),
         );
         assert_eq!(ids, vec!["old-today".to_string()]);
+    }
+
+    #[test]
+    fn pending_checkpoint_serializes_challenge_schema_and_tracks_responder() {
+        let auth = aether_pilot::CheckpointAuthority::from_key([0x22; 32]);
+        let dom_hash = [0xAB; 32];
+        let grant = auth.issue_grant("tab-9", ActionKind::PaymentCheckout, dom_hash, 1_000, 120);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = PendingCheckpoint {
+            grant: grant.clone(),
+            tab_id: "tab-9".into(),
+            origin: "https://shop.example".into(),
+            action_kind: ActionKind::PaymentCheckout,
+            dom_hash,
+            summary: "Click Pay Now ($49)".into(),
+            target_label: Some("Pay Now".into()),
+            responder: Some(tx),
+        };
+        let challenge = pending.to_challenge_json();
+        assert_eq!(challenge["id"], grant.grant_id);
+        assert_eq!(challenge["tabId"], "tab-9");
+        assert_eq!(challenge["origin"], "https://shop.example");
+        assert_eq!(challenge["actionKind"], "PaymentCheckout");
+        assert_eq!(challenge["riskTier"], 3);
+        assert_eq!(challenge["summary"], "Click Pay Now ($49)");
+        assert_eq!(challenge["targetLabel"], "Pay Now");
+        assert_eq!(challenge["createdAt"], 1_000_000);
+        assert_eq!(challenge["expiresAt"], 1_120_000);
+        assert_eq!(challenge["domNodeHash"].as_str().unwrap().len(), 64);
+
+        pending.responder.unwrap().send(true).unwrap();
+        assert!(rx.recv().unwrap());
+    }
+
+    #[test]
+    fn pilot_memory_persists_to_disk_and_reloads_after_pure_downgrade() {
+        let dir = std::env::temp_dir().join(format!("aether-pilot-mem-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut slot = PilotSlot::new(PilotPosture::Pilot);
+        {
+            let rt = slot.runtime_mut().unwrap();
+            rt.memory
+                .add_fact(
+                    "editor",
+                    "Neovim",
+                    Some("https://neovim.io".into()),
+                    vec!["tools".into()],
+                    true,
+                    1_700_000_000,
+                )
+                .unwrap();
+            save_pilot_memory_to_disk(&dir, &rt.memory).unwrap();
+        }
+        assert!(pilot_memory_file_path(&dir).is_file());
+
+        // Downgrading to Pure clears runtime memory WITHOUT deleting pilot_memory.json
+        slot.transition(PilotPosture::Pure);
+        assert!(slot.is_dormant());
+        assert!(pilot_memory_file_path(&dir).is_file());
+
+        // Re-activating loads persisted facts back
+        slot.transition(PilotPosture::Assist);
+        let loaded =
+            load_pilot_memory_from_disk(&dir, &mut slot.runtime_mut().unwrap().memory).unwrap();
+        assert_eq!(loaded, 1);
+        let facts = slot.runtime().unwrap().memory.search("neovim");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].key, "editor");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tidy_group_helpers_and_boost_css_fence_extraction() {
+        assert_eq!(
+            tidy_group_display_name("https://www.github.com"),
+            "github.com"
+        );
+        assert_eq!(tidy_group_display_name("opaque://invalid"), "General");
+        let color = tidy_group_color("github.com");
+        assert!(TIDY_GROUP_COLORS.contains(&color));
+
+        let fenced = "Here you go:\n```css\nbody { color: #eee; }\n```\nDone.";
+        assert_eq!(extract_css_from_llm_reply(fenced), "body { color: #eee; }");
+        assert!(sanitize_boost_css(&extract_css_from_llm_reply(fenced)).is_ok());
+
+        let template = deterministic_boost_css_template("make it dark mode");
+        assert!(sanitize_boost_css(template).is_ok());
+        assert!(template.contains("#141418"));
     }
 }

@@ -25,20 +25,24 @@ export const CheckpointModal: React.FC<CheckpointModalProps> = ({
   useEffect(() => {
     if (challengeProp !== undefined) return;
     let active = true;
-    const unsub = api.on.pilotCheckpoint?.((next) => {
+    const unsubCheckpoint = api.on.pilotCheckpoint?.((next) => {
       if (active) setIpcChallenge(next ?? null);
+    });
+    const unsubStatus = api.on.pilotStatusUpdated?.((status) => {
+      if (active) setIpcChallenge(status?.pendingCheckpoint ?? null);
     });
     api.pilot
       ?.getStatus()
       .then((status) => {
-        if (active && status?.pendingCheckpoint) {
-          setIpcChallenge(status.pendingCheckpoint);
+        if (active) {
+          setIpcChallenge(status?.pendingCheckpoint ?? null);
         }
       })
       .catch(() => {});
     return () => {
       active = false;
-      unsub?.();
+      unsubCheckpoint?.();
+      unsubStatus?.();
     };
   }, [api, challengeProp]);
 

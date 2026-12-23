@@ -53,6 +53,7 @@ fn stdio_mcp_binary_integration_test() {
         little_window: false,
         has_auth_cookies: true,
         dom_snippet: Some("sensitive".into()),
+        group_id: None,
     });
     state.ax_trees.insert(
         "tab-local".into(),
@@ -117,7 +118,7 @@ fn stdio_mcp_binary_integration_test() {
         "method": "tools/list",
         "params": {}
     }));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
 
     let tabs = send(json!({
         "jsonrpc": "2.0",
