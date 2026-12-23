@@ -12,44 +12,11 @@ import {
   XCircle,
 } from 'lucide-react';
 
-export type PilotRunStatus =
-  | 'running'
-  | 'paused-checkpoint'
-  | 'completed'
-  | 'budget-exhausted'
-  | 'cancelled'
-  | 'failed';
+import type { PilotRunState, PilotRunStatus, PilotStepRecord } from '@shared/types';
 
-export type PilotStepRiskTier =
-  | 0
-  | 1
-  | 2
-  | 3
-  | 'Tier0ReadOnly'
-  | 'Tier1LowRisk'
-  | 'Tier2MediumConfirm'
-  | 'Tier3HardStop';
+export type { PilotRunState, PilotRunStatus, PilotStepRecord };
 
-export interface PilotStepRecord {
-  stepIndex: number;
-  toolName?: string | null;
-  riskTier: PilotStepRiskTier;
-  summary: string;
-  status: string;
-  timestampMs: number;
-}
-
-export interface PilotRunState {
-  runId: string;
-  tabId: string;
-  goal: string;
-  stepsUsed: number;
-  maxSteps: number;
-  status: PilotRunStatus;
-  steps: PilotStepRecord[];
-  finalAnswer?: string | null;
-  error?: string | null;
-}
+export type PilotStepRiskTier = PilotStepRecord['riskTier'];
 
 export interface PilotRunTimelineProps {
   run: PilotRunState;
@@ -63,10 +30,7 @@ export function isPilotRunActive(status: PilotRunStatus): boolean {
 }
 
 function normalizeRiskTier(tier: PilotStepRiskTier): 0 | 1 | 2 | 3 {
-  if (tier === 0 || tier === 'Tier0ReadOnly') return 0;
-  if (tier === 1 || tier === 'Tier1LowRisk') return 1;
-  if (tier === 2 || tier === 'Tier2MediumConfirm') return 2;
-  return 3;
+  return tier;
 }
 
 function getRiskTierBadgeClass(tier: 0 | 1 | 2 | 3): string {

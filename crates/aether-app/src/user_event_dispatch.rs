@@ -360,6 +360,29 @@ fn handle_window_and_chrome_event(
             bw.engine
                 .handle_mcp_bridge_command(&req.method, &req.params, tx, &bw.window);
         }
+        UserEvent::PilotToolRequest(req) => {
+            let target_wid = state
+                .focused_window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .window_z_order
+                        .iter()
+                        .rev()
+                        .find(|wid| state.windows.contains_key(wid))
+                        .copied()
+                })
+                .or_else(|| state.windows.keys().next().copied());
+            let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) else {
+                let _ = req.responder.send(Err((
+                    -32603,
+                    "No browser window available".to_string(),
+                    None,
+                )));
+                return None;
+            };
+            bw.engine.handle_pilot_tool_dispatch(req, &bw.window);
+        }
         other => return Some(other),
     }
     None

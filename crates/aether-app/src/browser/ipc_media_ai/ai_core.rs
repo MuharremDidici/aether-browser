@@ -42,15 +42,16 @@ impl Drop for AiConcurrencyGuard<'_> {
     }
 }
 
-pub(super) fn try_acquire_ai_request_slot() -> Result<AiConcurrencyGuard<'static>, String> {
+pub(in crate::browser) fn try_acquire_ai_request_slot(
+) -> Result<AiConcurrencyGuard<'static>, String> {
     AiConcurrencyGuard::try_acquire_from(&IN_FLIGHT_AI_REQUESTS, MAX_CONCURRENT_AI_REQUESTS)
 }
 
-pub(super) fn ai_concurrency_saturated() -> bool {
+pub(in crate::browser) fn ai_concurrency_saturated() -> bool {
     IN_FLIGHT_AI_REQUESTS.load(Ordering::Acquire) >= MAX_CONCURRENT_AI_REQUESTS
 }
 
-pub(super) fn ai_concurrency_limit_error() -> String {
+pub(in crate::browser) fn ai_concurrency_limit_error() -> String {
     format!(
         "Too many concurrent AI requests (max {MAX_CONCURRENT_AI_REQUESTS} in flight). Please wait for an active request to finish."
     )

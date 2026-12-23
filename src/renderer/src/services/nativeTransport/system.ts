@@ -22,6 +22,9 @@ import type {
   MemoryFact,
   OverlayCutoutRect,
   PilotBoostResult,
+  PilotRunRpcResult,
+  PilotRunStartParams,
+  PilotRunStatusResult,
   PilotStatus,
   PilotTidyResult,
   ProfileSwitchResult,
@@ -281,6 +284,12 @@ export function createNativeSystemDomain(
         if (isRecord(raw)) return Boolean(raw.deleted ?? raw.ok);
         return Boolean(raw);
       },
+      runStart: (params: PilotRunStartParams) =>
+        invoke<PilotRunRpcResult>(IPC_INVOKE.PILOT_RUN_START, params),
+      runCancel: (runId: string) =>
+        invoke<PilotRunRpcResult>(IPC_INVOKE.PILOT_RUN_CANCEL, { runId }),
+      runStatus: (runId?: string) =>
+        invoke<PilotRunStatusResult>(IPC_INVOKE.PILOT_RUN_STATUS, runId ? { runId } : {}),
     },
     pwa: {
       inspectManifest: (url: string) =>

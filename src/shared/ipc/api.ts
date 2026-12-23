@@ -6,7 +6,8 @@ import type {
   DetectedBrowser, DownloadItem, EcoMode, EcoPolicy, ExtensionInstallResult,
   ExtensionsManifest, FilterListInfo, FilterListsStatus, GlanceState, HistoryEntry,
   ImportOptions, ImportResult, MediaSessionInfo, MemoryFact, OmniboxSuggestion,
-  OverlayCutoutRect, PasskeyAlgorithm, PilotBoostResult, PilotStatus, PilotTidyResult, ProfilesManifest,
+  OverlayCutoutRect, PasskeyAlgorithm, PilotBoostResult, PilotRunRpcResult,
+  PilotRunStartParams, PilotRunStatusResult, PilotStatus, PilotTidyResult, ProfilesManifest,
   ProfileSwitchResult, PwaManifestSummary, ReaderModeContent, ReadingListItem,
   ResourceLimiterConfig, ScreenshotClip, ScreenshotMode, ScreenshotResult,
   SessionSnapshot, SidebarAppState, SiteBoostConfig, SpaceRouteTestResult,
@@ -618,6 +619,9 @@ export interface AetherAPI {
       fact: Partial<MemoryFact> & { key: string; value: string }
     ): Promise<MemoryFact>;
     memoryDelete(id: string): Promise<boolean>;
+    runStart?(params: PilotRunStartParams): Promise<PilotRunRpcResult>;
+    runCancel?(runId: string): Promise<PilotRunRpcResult>;
+    runStatus?(runId?: string): Promise<PilotRunStatusResult>;
   };
   pwa?: {
     inspectManifest(url: string): Promise<PwaManifestSummary | null>;

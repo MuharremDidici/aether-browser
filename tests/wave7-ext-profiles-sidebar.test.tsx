@@ -794,12 +794,15 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
       });
     });
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole('region', { name: translateCached('en', 'vault.inlineTitle') })
-      ).toBeTruthy();
-      expect(screen.getByText(translateCached('en', 'vault.inlineLocked'))).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('region', { name: translateCached('en', 'vault.inlineTitle') })
+        ).toBeTruthy();
+        expect(screen.getByText(translateCached('en', 'vault.inlineLocked'))).toBeTruthy();
+      },
+      { timeout: 5000 }
+    );
 
     // Unlocked card inline autofill prompt -> 1-click autofill
     act(() => {

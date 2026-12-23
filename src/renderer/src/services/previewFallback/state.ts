@@ -24,6 +24,7 @@ import type {
   HistoryEntry,
   InstalledExtension,
   MemoryFact,
+  PilotRunState,
   PilotStatus,
   ProfilesManifest,
   PwaManifestSummary,
@@ -92,6 +93,7 @@ export interface PreviewListeners {
   spaceRoutePrompt: Set<(p: SpaceRouteEventPayload) => void>;
   pilotCheckpoint: Set<(c: CheckpointChallenge | null) => void>;
   pilotStatus: Set<(s: PilotStatus) => void>;
+  pilotStepUpdated: Set<(s: PilotRunState) => void>;
   window: Set<(s: WindowState) => void>;
   settings: Set<(s: BrowserSettings) => void>;
   metrics: Set<(m: SystemMetrics) => void>;
@@ -135,6 +137,7 @@ export interface PreviewFallbackState {
   pilotPosture: AiPosture;
   pendingCheckpoint: CheckpointChallenge | null;
   pilotMemories: MemoryFact[];
+  pilotRuns: Map<string, PilotRunState>;
   closedTabs: ClosedTabEntry[];
   tabs: Tab[];
   activeTabId: string | null;
@@ -400,6 +403,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     spaceRoutePrompt: new Set(),
     pilotCheckpoint: new Set(),
     pilotStatus: new Set(),
+    pilotStepUpdated: new Set(),
     window: new Set(),
     settings: new Set(),
     metrics: new Set(),
@@ -451,6 +455,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pilotPosture: settings.aiPosture ?? 'pure',
     pendingCheckpoint: null,
     pilotMemories: [],
+    pilotRuns: new Map(),
     closedTabs: [],
     tabs,
     activeTabId: tabs[0]?.id ?? null,

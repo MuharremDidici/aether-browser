@@ -12,19 +12,22 @@ use super::ipc_v4::{
 };
 use super::{BrowserEngine, TabWebView};
 use crate::events::UserEvent;
-use crate::translator;
+use crate::translator::{self, ai_chat_with_tools_cancellable, LlmTurnMessage, LlmTurnOutcome};
 use crate::webview2_hooks::cdp::ax_tree::{
     build_click_handle_script, build_type_handle_script, extract_ax_tree_async,
     verify_handle_live_async,
 };
 use crate::webview2_hooks::AsWebViewRef;
 use aether_core::models::now_millis;
+use aether_pilot::agent_loop::{
+    canonical_pilot_tools, classify_pilot_tool_action, validate_tool_call_arguments, PilotRunState,
+    PilotRunStatus, PilotToolCall, PilotToolResult, DEFAULT_PILOT_MAX_STEPS, HARD_PILOT_MAX_STEPS,
+};
 use aether_pilot::{
     canonical_origin, classify_action, enforce_llm_policy, ActionKind, ExternalAgentPolicy,
     LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree, TabPrivacyContext,
     TaintTracker,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,16 +37,6 @@ use std::time::{Duration, Instant};
 use tao::window::Window;
 use uuid::Uuid;
 
-// ============================================================================
-// WAVE-2: swap with aether_pilot::agent_loop::* & crate::translator::ai_tools::*
-// ============================================================================
-
-/// Default maximum agent steps per Pilot run.
-pub(crate) const DEFAULT_PILOT_MAX_STEPS: u32 = 8;
-/// Hard upper bound on agent steps per Pilot run.
-pub(crate) const HARD_PILOT_MAX_STEPS: u32 = 12;
-
-const MAX_TOOL_TEXT_ARG_CHARS: usize = 4_096;
 const MAX_GOAL_CHARS: usize = 2_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
 const MAX_RETAINED_RUNS: usize = 20;
@@ -58,413 +51,21 @@ const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL: i64 = -32603;
 
-// WAVE-2: swap with aether_pilot::agent_loop::PilotToolSpec
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PilotToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub input_schema: Value,
-    pub default_action_kind: ActionKind,
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::PilotToolCall
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PilotToolCall {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub arguments: Value,
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::PilotToolResult
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PilotToolResult {
-    pub call_id: String,
-    pub name: String,
-    pub ok: bool,
-    pub output: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tainted_origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::PilotRunStatus
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum PilotRunStatus {
-    Running,
-    PausedCheckpoint,
-    Completed,
-    BudgetExhausted,
-    Cancelled,
-    Failed,
-}
-
-impl PilotRunStatus {
-    pub(crate) fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::BudgetExhausted | Self::Cancelled | Self::Failed
-        )
-    }
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::PilotStepRecord
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PilotStepRecord {
-    pub step_index: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    pub risk_tier: RiskTier,
-    pub summary: String,
-    pub status: String,
-    pub timestamp_ms: u64,
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::PilotRunState
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PilotRunState {
-    pub run_id: String,
-    pub tab_id: String,
-    pub goal: String,
-    pub steps_used: u32,
-    pub max_steps: u32,
-    pub status: PilotRunStatus,
-    pub steps: Vec<PilotStepRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub final_answer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl PilotRunState {
-    pub(crate) fn new(run_id: String, tab_id: String, goal: String, max_steps: u32) -> Self {
-        Self {
-            run_id,
-            tab_id,
-            goal,
-            steps_used: 0,
-            max_steps: clamp_pilot_max_steps(max_steps),
-            status: PilotRunStatus::Running,
-            steps: Vec::new(),
-            final_answer: None,
-            error: None,
-        }
-    }
-
-    pub(crate) fn record_step(&mut self, record: PilotStepRecord) {
-        self.steps_used = self.steps_used.saturating_add(1);
-        self.steps.push(record);
-    }
-
-    pub(crate) fn can_step(&self) -> bool {
-        self.steps_used < self.max_steps
-            && matches!(
-                self.status,
-                PilotRunStatus::Running | PilotRunStatus::PausedCheckpoint
-            )
-    }
-}
-
-// WAVE-2: swap with crate::translator::ai_tools::LlmTurnMessage
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub(crate) enum LlmTurnMessage {
-    System(String),
-    User(String),
-    Assistant {
-        text: Option<String>,
-        tool_calls: Vec<PilotToolCall>,
-    },
-    ToolResult {
-        call_id: String,
-        name: String,
-        content: String,
-    },
-}
-
-// WAVE-2: swap with crate::translator::ai_tools::LlmTurnOutcome
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub(crate) enum LlmTurnOutcome {
-    FinalText(String),
-    ToolCalls {
-        text: Option<String>,
-        calls: Vec<PilotToolCall>,
-    },
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::canonical_pilot_tools
-pub(crate) fn canonical_pilot_tools() -> Vec<PilotToolSpec> {
-    vec![
-        PilotToolSpec {
-            name: "list_tabs",
-            description: "List non-private, unlocked browser tabs visible to Aether Pilot.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "workspace_id": { "type": "string", "description": "Optional workspace ID filter." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::ReadDom,
-        },
-        PilotToolSpec {
-            name: "read_ax_tree",
-            description: "Read the sanitized accessibility tree and ephemeral [eN] handles for a tab.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::ReadDom,
-        },
-        PilotToolSpec {
-            name: "screenshot",
-            description: "Capture a PNG screenshot of a tab viewport.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::ReadDom,
-        },
-        PilotToolSpec {
-            name: "navigate",
-            description: "Navigate a tab to an http:// or https:// URL.",
-            input_schema: json!({
-                "type": "object",
-                "required": ["url"],
-                "properties": {
-                    "url": { "type": "string", "description": "Destination http/https URL." },
-                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::NavigateCrossOrigin,
-        },
-        PilotToolSpec {
-            name: "click",
-            description: "Click a live interactive element handle from the latest read_ax_tree snapshot.",
-            input_schema: json!({
-                "type": "object",
-                "required": ["handle"],
-                "properties": {
-                    "handle": { "type": "string", "description": "Ephemeral handle such as e1." },
-                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
-                    "action_kind": { "type": "string", "description": "Optional ActionKind hint (never downgrades sensitive labels)." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::ClickSafe,
-        },
-        PilotToolSpec {
-            name: "type_text",
-            description: "Type text into a live non-password input handle from the latest read_ax_tree snapshot.",
-            input_schema: json!({
-                "type": "object",
-                "required": ["handle", "text"],
-                "properties": {
-                    "handle": { "type": "string", "description": "Ephemeral handle such as e2." },
-                    "text": { "type": "string", "description": "Text to enter (max 4096 chars)." },
-                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." }
-                },
-                "additionalProperties": false
-            }),
-            default_action_kind: ActionKind::FormInput,
-        },
-    ]
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::validate_tool_call_arguments
-pub(crate) fn validate_tool_call_arguments(call: &PilotToolCall) -> Result<(), String> {
-    let Some(obj) = call.arguments.as_object() else {
-        return Err(format!(
-            "Tool '{}' arguments must be a JSON object",
-            call.name
-        ));
-    };
-
-    let check_allowed_keys = |allowed: &[&str]| -> Result<(), String> {
-        for key in obj.keys() {
-            if !allowed.contains(&key.as_str()) {
-                return Err(format!(
-                    "Unexpected argument '{key}' for tool '{}'",
-                    call.name
-                ));
-            }
-        }
-        Ok(())
-    };
-
-    let check_opt_nonempty_str = |key: &str| -> Result<(), String> {
-        if let Some(val) = obj.get(key) {
-            let s = val
-                .as_str()
-                .ok_or_else(|| format!("Argument '{key}' for '{}' must be a string", call.name))?;
-            if s.trim().is_empty() {
-                return Err(format!(
-                    "Argument '{key}' for '{}' must not be empty",
-                    call.name
-                ));
-            }
-        }
-        Ok(())
-    };
-
-    match call.name.as_str() {
-        "list_tabs" => {
-            check_allowed_keys(&["workspace_id"])?;
-            check_opt_nonempty_str("workspace_id")?;
-        }
-        "read_ax_tree" | "screenshot" => {
-            check_allowed_keys(&["tab_id"])?;
-            check_opt_nonempty_str("tab_id")?;
-        }
-        "navigate" => {
-            check_allowed_keys(&["url", "tab_id"])?;
-            check_opt_nonempty_str("tab_id")?;
-            let url_str = obj
-                .get("url")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Tool 'navigate' requires string argument 'url'".to_string())?;
-            let parsed = url::Url::parse(url_str.trim())
-                .map_err(|e| format!("Invalid navigate URL '{url_str}': {e}"))?;
-            if !matches!(parsed.scheme(), "http" | "https") {
-                return Err(format!(
-                    "Tool 'navigate' only allows http/https URLs (got '{}')",
-                    parsed.scheme()
-                ));
-            }
-        }
-        "click" => {
-            check_allowed_keys(&["handle", "tab_id", "action_kind"])?;
-            check_opt_nonempty_str("tab_id")?;
-            check_opt_nonempty_str("action_kind")?;
-            let handle = obj
-                .get("handle")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Tool 'click' requires string argument 'handle'".to_string())?;
-            if handle.trim().is_empty() {
-                return Err("Tool 'click' argument 'handle' must not be empty".to_string());
-            }
-        }
-        "type_text" => {
-            check_allowed_keys(&["handle", "text", "tab_id"])?;
-            check_opt_nonempty_str("tab_id")?;
-            let handle = obj
-                .get("handle")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Tool 'type_text' requires string argument 'handle'".to_string())?;
-            if handle.trim().is_empty() {
-                return Err("Tool 'type_text' argument 'handle' must not be empty".to_string());
-            }
-            let text = obj
-                .get("text")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Tool 'type_text' requires string argument 'text'".to_string())?;
-            if text.chars().count() > MAX_TOOL_TEXT_ARG_CHARS {
-                return Err(format!(
-                    "Tool 'type_text' argument 'text' exceeds {MAX_TOOL_TEXT_ARG_CHARS} characters"
-                ));
-            }
-        }
-        other => return Err(format!("Unknown Pilot tool '{other}'")),
-    }
-    Ok(())
-}
-
-// WAVE-2: swap with aether_pilot::agent_loop::classify_pilot_tool_action
-pub(crate) fn classify_pilot_tool_action(
-    call: &PilotToolCall,
-    current_origin: Option<&str>,
-    target_label: Option<&str>,
-) -> ActionKind {
-    match call.name.as_str() {
-        "list_tabs" | "read_ax_tree" | "screenshot" => ActionKind::ReadDom,
-        "type_text" => ActionKind::FormInput,
-        "navigate" => {
-            let target_url = call
-                .arguments
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if let (Some(cur), Ok(dest)) = (current_origin, canonical_origin(target_url)) {
-                if cur == dest {
-                    return ActionKind::NavigateSameOrigin;
-                }
-            }
-            ActionKind::NavigateCrossOrigin
-        }
-        "click" => {
-            let label_lower = target_label.unwrap_or("").to_ascii_lowercase();
-            let label_kind = if contains_any(
-                &label_lower,
-                &["buy", "checkout", "pay", "purchase", "place order"],
-            ) {
-                ActionKind::PaymentCheckout
-            } else if contains_any(&label_lower, &["delete", "remove", "destroy", "erase"]) {
-                ActionKind::DeleteResource
-            } else if contains_any(
-                &label_lower,
-                &["login", "log in", "sign in", "signin", "authorize", "oauth"],
-            ) {
-                ActionKind::LoginOAuth
-            } else if label_lower.contains("upload") {
-                ActionKind::FileUpload
-            } else if contains_any(&label_lower, &["submit", "transfer", "send"]) {
-                ActionKind::FormSubmit
-            } else {
-                ActionKind::ClickSafe
-            };
-
-            if let Some(hint_val) = call.arguments.get("action_kind") {
-                if let Ok(hint_kind) = serde_json::from_value::<ActionKind>(hint_val.clone()) {
-                    if classify_action(hint_kind) > classify_action(label_kind) {
-                        return hint_kind;
-                    }
-                }
-            }
-            label_kind
-        }
-        _ => ActionKind::ExternalNetworkPost,
-    }
-}
-
-// WAVE-2: swap with crate::translator::ai_tools::ai_chat_with_tools_cancellable
-#[allow(clippy::too_many_arguments)]
-fn ai_chat_with_tools_cancellable(
-    _provider: &str,
-    _endpoint: &str,
-    _model: &str,
-    _api_key: &str,
-    _messages: &[LlmTurnMessage],
-    _tools: &[PilotToolSpec],
-    _cancel_flag: Option<&AtomicBool>,
-) -> Result<LlmTurnOutcome, String> {
-    Err("WAVE-2: wire crate::translator::ai_tools::ai_chat_with_tools_cancellable".to_string())
-}
-
 // ============================================================================
 // Public dispatch request & active run registry
 // ============================================================================
 
+type PilotToolRpcError = (i64, String, Option<Value>);
+type PilotToolReply = Result<Value, PilotToolRpcError>;
+
 /// Cross-thread request carrying a single Pilot tool invocation to the UI STA thread.
+#[derive(Debug)]
 pub struct PilotToolDispatchRequest {
     pub run_id: String,
     pub tool_name: String,
     pub arguments: Value,
     pub default_tab_id: String,
-    pub responder: mpsc::Sender<Result<Value, (i64, String, Option<Value>)>>,
+    pub responder: mpsc::Sender<PilotToolReply>,
 }
 
 pub(crate) struct ActivePilotRunEntry {
@@ -477,10 +78,11 @@ pub(crate) static ACTIVE_PILOT_RUNS: LazyLock<Mutex<HashMap<String, ActivePilotR
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 type VerifiedToctouKey = (String, String, String);
+type VerifiedToctouMap = HashMap<VerifiedToctouKey, ([u8; 32], Instant)>;
 
 /// Single-use in-process record written ONLY by `verify_handle_live_async`'s completion callback
 /// so the re-dispatched UI event cannot bypass live DOM verification or be forged by an LLM.
-static VERIFIED_TOCTOU_HANDLES: LazyLock<Mutex<HashMap<VerifiedToctouKey, ([u8; 32], Instant)>>> =
+static VERIFIED_TOCTOU_HANDLES: LazyLock<Mutex<VerifiedToctouMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn record_verified_toctou(run_id: &str, tab_id: &str, handle: &str, dom_hash: [u8; 32]) {
@@ -573,10 +175,6 @@ fn emit_run_state(
             payload: json!(state),
         });
     }
-}
-
-fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| haystack.contains(needle))
 }
 
 fn truncate_chars(raw: &str, max_chars: usize) -> String {
@@ -744,10 +342,10 @@ fn extract_run_id_arg(args: &[Value]) -> Option<String> {
 }
 
 fn wait_for_tool_response(
-    rx: &mpsc::Receiver<Result<Value, (i64, String, Option<Value>)>>,
+    rx: &mpsc::Receiver<PilotToolReply>,
     cancel_flag: &AtomicBool,
     run_deadline: Instant,
-) -> Result<Result<Value, (i64, String, Option<Value>)>, PilotRunStatus> {
+) -> Result<PilotToolReply, PilotRunStatus> {
     let tool_deadline = (Instant::now() + PILOT_TOOL_DISPATCH_TIMEOUT).min(run_deadline);
     loop {
         if cancel_flag.load(Ordering::Acquire) {
@@ -887,16 +485,14 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
 
                 match outcome {
                     LlmTurnOutcome::FinalText(answer) => {
-                        step_counter = step_counter.saturating_add(1);
                         if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                            s.record_step(PilotStepRecord {
-                                step_index: step_counter,
-                                tool_name: None,
-                                risk_tier: RiskTier::Tier0ReadOnly,
-                                summary: "Completed with final answer".to_string(),
-                                status: "completed".to_string(),
-                                timestamp_ms: now_millis(),
-                            });
+                            s.record_step(
+                                None,
+                                RiskTier::Tier0ReadOnly,
+                                "Completed with final answer",
+                                "completed",
+                                now_millis(),
+                            );
                             s.status = PilotRunStatus::Completed;
                             s.final_answer = Some(answer);
                             s.error = None;
@@ -951,14 +547,13 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                                     content: json!(tool_res).to_string(),
                                 });
                                 if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                    s.record_step(PilotStepRecord {
-                                        step_index: step_counter,
-                                        tool_name: Some(call.name.clone()),
-                                        risk_tier: RiskTier::Tier0ReadOnly,
-                                        summary: format!("Rejected invalid args: {err}"),
-                                        status: "error".to_string(),
-                                        timestamp_ms: now_millis(),
-                                    });
+                                    s.record_step(
+                                        Some(call.name.clone()),
+                                        RiskTier::Tier0ReadOnly,
+                                        format!("Rejected invalid args: {err}"),
+                                        "error",
+                                        now_millis(),
+                                    );
                                 }) {
                                     emit_run_state(&cfg.proxy, cfg.window_id, &st);
                                 }
@@ -1056,14 +651,13 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                                                 content: spot.wrapped_payload,
                                             });
                                             if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                                s.record_step(PilotStepRecord {
-                                                    step_index: step_counter,
-                                                    tool_name: Some(call.name.clone()),
+                                                s.record_step(
+                                                    Some(call.name.clone()),
                                                     risk_tier,
-                                                    summary: format!("Executed {}", call.name),
-                                                    status: "ok".to_string(),
-                                                    timestamp_ms: now_millis(),
-                                                });
+                                                    format!("Executed {}", call.name),
+                                                    "ok",
+                                                    now_millis(),
+                                                );
                                             }) {
                                                 emit_run_state(&cfg.proxy, cfg.window_id, &st);
                                             }
@@ -1080,17 +674,13 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                                                 .to_string(),
                                             });
                                             if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                                s.record_step(PilotStepRecord {
-                                                    step_index: step_counter,
-                                                    tool_name: Some(call.name.clone()),
-                                                    risk_tier: RiskTier::Tier3HardStop,
-                                                    summary: format!(
-                                                        "Firewall blocked {} output",
-                                                        call.name
-                                                    ),
-                                                    status: "blocked".to_string(),
-                                                    timestamp_ms: now_millis(),
-                                                });
+                                                s.record_step(
+                                                    Some(call.name.clone()),
+                                                    RiskTier::Tier3HardStop,
+                                                    format!("Firewall blocked {} output", call.name),
+                                                    "blocked",
+                                                    now_millis(),
+                                                );
                                             }) {
                                                 emit_run_state(&cfg.proxy, cfg.window_id, &st);
                                             }
@@ -1112,14 +702,13 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                                         content: json!(tool_res).to_string(),
                                     });
                                     if let Some(st) = update_run_state(&cfg.run_id, |s| {
-                                        s.record_step(PilotStepRecord {
-                                            step_index: step_counter,
-                                            tool_name: Some(call.name.clone()),
+                                        s.record_step(
+                                            Some(call.name.clone()),
                                             risk_tier,
-                                            summary: truncate_chars(&err_msg, 180),
-                                            status: "error".to_string(),
-                                            timestamp_ms: now_millis(),
-                                        });
+                                            truncate_chars(&err_msg, 180),
+                                            "error",
+                                            now_millis(),
+                                        );
                                     }) {
                                         emit_run_state(&cfg.proxy, cfg.window_id, &st);
                                     }
@@ -1133,6 +722,11 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
             if let Some(st) = update_run_state(&cfg.run_id, |s| {
                 if !s.status.is_terminal() {
                     s.status = PilotRunStatus::BudgetExhausted;
+                    s.error = Some(format!(
+                        "Step budget exhausted ({}/{})",
+                        s.steps_used, s.max_steps
+                    ));
+                } else if s.status == PilotRunStatus::BudgetExhausted && s.error.is_none() {
                     s.error = Some(format!(
                         "Step budget exhausted ({}/{})",
                         s.steps_used, s.max_steps
@@ -1223,7 +817,6 @@ impl BrowserEngine {
     }
 
     /// Starts a bounded background ReAct Pilot agent run (`PilotPosture::Pilot` strictly required).
-    #[allow(dead_code)]
     pub(crate) fn handle_pilot_run_start(&mut self, args: &[Value]) -> Result<Value, String> {
         ensure_pilot_posture_allows_runner(self.pilot.is_dormant(), self.pilot.posture())?;
 
@@ -1345,7 +938,6 @@ impl BrowserEngine {
     }
 
     /// Cancels an active Pilot run by `runId` and emits an updated `event:pilot-step-updated`.
-    #[allow(dead_code)]
     pub(crate) fn handle_pilot_run_cancel(&mut self, args: &[Value]) -> Result<Value, String> {
         let run_id = extract_run_id_arg(args)
             .ok_or_else(|| "Missing runId for pilot:run-cancel".to_string())?;
@@ -1368,7 +960,6 @@ impl BrowserEngine {
     }
 
     /// Returns status for a single `runId`, or all retained Pilot runs when omitted.
-    #[allow(dead_code)]
     pub(crate) fn handle_pilot_run_status(&self, args: &[Value]) -> Result<Value, String> {
         if let Some(run_id) = extract_run_id_arg(args) {
             let Some(state) = snapshot_run_state(&run_id) else {
@@ -1386,7 +977,6 @@ impl BrowserEngine {
 
     /// Executes a single Pilot tool invocation on the UI STA thread, enforcing privacy,
     /// Layer-3 taint escalation, HITL `CheckpointModal` pauses, and live TOCTOU probes.
-    #[allow(dead_code)]
     pub(crate) fn handle_pilot_tool_dispatch(
         &mut self,
         req: PilotToolDispatchRequest,
@@ -1681,7 +1271,7 @@ impl BrowserEngine {
                         effective_kind,
                         target_hash,
                         &summary,
-                        Some(clean_url),
+                        Some(clean_url.clone()),
                         60,
                         None,
                         Some(deferred),
@@ -1914,22 +1504,22 @@ mod tests {
         assert_eq!(clamp_pilot_max_steps(6), 6);
         assert_eq!(clamp_pilot_max_steps(99), HARD_PILOT_MAX_STEPS);
 
-        let mut state = PilotRunState::new("r1".into(), "t1".into(), "test".into(), 99);
+        let state = PilotRunState::new("r1", "t1", "test", 99);
         assert_eq!(state.max_steps, HARD_PILOT_MAX_STEPS);
         assert_eq!(state.status, PilotRunStatus::Running);
         assert!(state.can_step());
 
-        let mut capped = PilotRunState::new("r2".into(), "t1".into(), "tiny".into(), 1);
+        let mut capped = PilotRunState::new("r2", "t1", "tiny", 1);
         assert!(capped.can_step());
-        capped.record_step(PilotStepRecord {
-            step_index: 1,
-            tool_name: Some("read_ax_tree".into()),
-            risk_tier: RiskTier::Tier0ReadOnly,
-            summary: "Read page".into(),
-            status: "ok".into(),
-            timestamp_ms: 10,
-        });
+        capped.record_step(
+            Some("read_ax_tree".into()),
+            RiskTier::Tier0ReadOnly,
+            "Read page",
+            "ok",
+            10,
+        );
         assert!(!capped.can_step());
+        assert_eq!(capped.status, PilotRunStatus::BudgetExhausted);
         assert_eq!(
             serde_json::to_value(PilotRunStatus::PausedCheckpoint).unwrap(),
             json!("paused-checkpoint")
@@ -1950,7 +1540,7 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         let run_id = format!("test-cancel-{}", Uuid::new_v4().simple());
         insert_active_run(
-            PilotRunState::new(run_id.clone(), "tab-1".into(), "goal".into(), 4),
+            PilotRunState::new(run_id.clone(), "tab-1", "goal", 4),
             Arc::clone(&flag),
         );
         cancel_all_pilot_runs();

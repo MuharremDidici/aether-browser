@@ -3,6 +3,56 @@ import type { TabGroupColor } from './tabs';
 
 export type PilotRiskTier = 0 | 1 | 2 | 3;
 
+export type PilotRunStatus =
+  | 'running'
+  | 'paused-checkpoint'
+  | 'completed'
+  | 'budget-exhausted'
+  | 'cancelled'
+  | 'failed';
+
+export interface PilotStepRecord {
+  stepIndex: number;
+  toolName?: string | null;
+  riskTier: PilotRiskTier;
+  summary: string;
+  status: string;
+  timestampMs: number;
+}
+
+export interface PilotRunState {
+  runId: string;
+  tabId: string;
+  goal: string;
+  stepsUsed: number;
+  maxSteps: number;
+  status: PilotRunStatus;
+  steps: PilotStepRecord[];
+  finalAnswer?: string | null;
+  error?: string | null;
+}
+
+export interface PilotRunStartParams {
+  goal: string;
+  tabId?: string;
+  maxSteps?: number;
+}
+
+export interface PilotRunRpcResult {
+  ok: boolean;
+  run?: PilotRunState;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface PilotRunStatusResult {
+  ok: boolean;
+  run?: PilotRunState;
+  runs?: PilotRunState[];
+  activeRun?: PilotRunState | null;
+  error?: string;
+}
+
 export type PilotActionKind =
   | 'ReadDom'
   | 'Scroll'

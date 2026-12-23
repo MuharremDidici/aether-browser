@@ -141,7 +141,7 @@ impl PendingCheckpoint {
     }
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
+pub(super) fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write;
@@ -235,7 +235,7 @@ fn escalate_decision_on_taint(decision: McpDecision, target_url: &str) -> McpDec
     }
 }
 
-fn parse_mcp_external_policy(raw: &str) -> ExternalAgentPolicy {
+pub(super) fn parse_mcp_external_policy(raw: &str) -> ExternalAgentPolicy {
     match raw.trim().to_ascii_lowercase().as_str() {
         "blocked" => ExternalAgentPolicy::Blocked,
         "interactive" | "interactive-with-checkpoints" | "interactive_with_checkpoints" => {
@@ -264,10 +264,18 @@ static LAST_AX_SNAPSHOTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, CachedAxSnapshot>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree) {
+pub(super) fn cache_ax_snapshot(tab_id: &str, tree: SanitizedAxTree) {
     if let Ok(mut map) = LAST_AX_SNAPSHOTS.lock() {
         map.insert(tab_id.to_string(), CachedAxSnapshot { tree });
     }
+}
+
+pub(super) fn get_cached_ax_snapshot(tab_id: &str) -> Option<SanitizedAxTree> {
+    LAST_AX_SNAPSHOTS
+        .lock()
+        .ok()?
+        .get(tab_id)
+        .map(|s| s.tree.clone())
 }
 
 fn get_cached_ax_binding(
@@ -563,6 +571,9 @@ impl BrowserEngine {
             "pilot:memory-list" => self.handle_pilot_memory_list(args),
             "pilot:memory-upsert" => self.handle_pilot_memory_upsert(args),
             "pilot:memory-delete" => self.handle_pilot_memory_delete(args),
+            "pilot:run-start" => self.handle_pilot_run_start(args),
+            "pilot:run-cancel" => self.handle_pilot_run_cancel(args),
+            "pilot:run-status" => self.handle_pilot_run_status(args),
 
             // --- PWA ---
             "pwa:inspect-manifest" => self.handle_pwa_inspect_manifest(args),
@@ -832,6 +843,9 @@ impl BrowserEngine {
         let ai_posture = parse_ai_posture(raw)?;
         let was_dormant = self.pilot.is_dormant();
         self.pilot.transition(ai_posture_to_pilot(ai_posture));
+        if ai_posture != AiPosture::Pilot {
+            super::pilot_runner::cancel_all_pilot_runs();
+        }
         crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
         if self.pilot.is_dormant() {
             BrowserEngine::ai_reset_session_firewall();

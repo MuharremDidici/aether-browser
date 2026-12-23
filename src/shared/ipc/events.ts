@@ -10,6 +10,7 @@ import type {
   ExtensionsManifest,
   FindInPageResult,
   GlanceState,
+  PilotRunState,
   PilotStatus,
   ProfilesManifest,
   PwaManifestSummary,
@@ -80,6 +81,7 @@ export const IPC_EVENTS = {
   GLANCE_UPDATED: 'event:glance-updated',
   PILOT_CHECKPOINT: 'event:pilot-checkpoint',
   PILOT_STATUS_UPDATED: 'event:pilot-status-updated',
+  PILOT_STEP_UPDATED: 'event:pilot-step-updated',
   PWA_APPS_UPDATED: 'event:pwa-apps-updated',
   MODS_UPDATED: 'event:mods-updated',
   FOLDERS_UPDATED: 'event:folders-updated',
@@ -143,6 +145,7 @@ export interface AetherEventsAPI {
   modsUpdated?(cb: (mods: AetherModManifest[]) => void): () => void;
   pilotCheckpoint?(cb: (challenge: CheckpointChallenge | null) => void): () => void;
   pilotStatusUpdated?(cb: (status: PilotStatus) => void): () => void;
+  pilotStepUpdated?(cb: (state: PilotRunState) => void): () => void;
   pwaAppsUpdated?(cb: (apps: PwaManifestSummary[]) => void): () => void;
   spaceRouted?(cb: (payload: SpaceRouteEventPayload) => void): () => void;
   spaceRoutePrompt?(cb: (payload: SpaceRouteEventPayload) => void): () => void;

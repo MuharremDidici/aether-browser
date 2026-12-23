@@ -12,6 +12,7 @@ import type {
   ExtensionsManifest,
   FindInPageResult,
   GlanceState,
+  PilotRunState,
   PilotStatus,
   ProfilesManifest,
   PwaManifestSummary,
@@ -129,6 +130,7 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
     pilotCheckpoint: (cb) =>
       subscribe<CheckpointChallenge | null>(IPC_EVENTS.PILOT_CHECKPOINT, cb),
     pilotStatusUpdated: (cb) => subscribe<PilotStatus>(IPC_EVENTS.PILOT_STATUS_UPDATED, cb),
+    pilotStepUpdated: (cb) => subscribe<PilotRunState>(IPC_EVENTS.PILOT_STEP_UPDATED, cb),
     pwaAppsUpdated: (cb) => subscribe<PwaManifestSummary[]>(IPC_EVENTS.PWA_APPS_UPDATED, cb),
     spaceRouted: (cb) => subscribe<SpaceRouteEventPayload>(IPC_EVENTS.SPACE_ROUTED, cb),
     spaceRoutePrompt: (cb) =>

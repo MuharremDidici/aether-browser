@@ -80,6 +80,51 @@ pub enum PilotRunStatus {
     Failed,
 }
 
+impl PilotRunStatus {
+    /// Returns `true` when the run has reached a terminal lifecycle state.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::BudgetExhausted | Self::Cancelled | Self::Failed
+        )
+    }
+}
+
+mod risk_tier_u8 {
+    use crate::checkpoints::RiskTier;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(tier: &RiskTier, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u8(*tier as u8)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<RiskTier, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RiskTierWire {
+            Num(u8),
+            Variant(RiskTier),
+        }
+
+        match RiskTierWire::deserialize(deserializer)? {
+            RiskTierWire::Num(0) => Ok(RiskTier::Tier0ReadOnly),
+            RiskTierWire::Num(1) => Ok(RiskTier::Tier1LowRisk),
+            RiskTierWire::Num(2) => Ok(RiskTier::Tier2MediumConfirm),
+            RiskTierWire::Num(3) => Ok(RiskTier::Tier3HardStop),
+            RiskTierWire::Num(other) => Err(serde::de::Error::custom(format!(
+                "invalid RiskTier numeric value: {other}"
+            ))),
+            RiskTierWire::Variant(v) => Ok(v),
+        }
+    }
+}
+
 /// Recorded execution step in a Pilot run log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +133,8 @@ pub struct PilotStepRecord {
     pub step_index: u32,
     /// Tool executed during this step, if any.
     pub tool_name: Option<String>,
-    /// Risk tier assigned to this step.
+    /// Risk tier assigned to this step (serialized as `0 | 1 | 2 | 3`).
+    #[serde(with = "risk_tier_u8")]
     pub risk_tier: RiskTier,
     /// Short human-readable summary of the step.
     pub summary: String,
@@ -799,7 +845,14 @@ mod tests {
         assert_eq!(json_val["status"], "budget-exhausted");
         assert_eq!(json_val["steps"][0]["stepIndex"], 1);
         assert_eq!(json_val["steps"][0]["toolName"], "read_ax_tree");
+        assert_eq!(json_val["steps"][0]["riskTier"], 0);
+        assert_eq!(json_val["steps"][1]["riskTier"], 1);
         assert_eq!(json_val["steps"][0]["timestampMs"], 1000);
+        assert!(PilotRunStatus::Completed.is_terminal());
+        assert!(!PilotRunStatus::Running.is_terminal());
+        assert!(!PilotRunStatus::PausedCheckpoint.is_terminal());
+        let roundtrip: PilotRunState = serde_json::from_value(json_val).unwrap();
+        assert_eq!(roundtrip, state);
         assert_eq!(
             serde_json::to_string(&PilotRunStatus::PausedCheckpoint).unwrap(),
             "\"paused-checkpoint\""

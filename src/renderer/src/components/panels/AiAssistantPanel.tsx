@@ -3,14 +3,11 @@ import {
   AlertCircle,
   Bot,
   Brain,
-  Check,
   Columns2,
-  Copy,
   Database,
   EyeOff,
   Layers,
   Loader2,
-  PenLine,
   Settings,
   Sparkles,
   Square,
@@ -54,6 +51,7 @@ import { AiComposer } from './ai/AiComposer';
 import { AiMemoryDrawer } from './ai/AiMemoryDrawer';
 import { AiMessageBubble } from './ai/AiMessageBubble';
 import { AiModelSwitcher } from './ai/AiModelSwitcher';
+import { AiRewriteBar } from './ai/AiRewriteBar';
 import { PilotRunTimeline } from './ai/PilotRunTimeline';
 import { useAiControls } from './ai/useAiControls';
 import { useAiStreams } from './ai/useAiStreams';
@@ -875,71 +873,19 @@ const AiAssistantPanelInner: React.FC = () => {
           </div>
         )}
         {rewriteState && (
-          <div
-            data-testid="ai-rewrite-bar"
-            className="rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-chrome truncate">
-                <PenLine className="w-3 h-3 text-[var(--aether-tonal-indigo)] shrink-0" />
-                <span>{tl('ai.rewriteTitle', 'Rewrite Selection')}</span>
-              </span>
-              <button
-                type="button"
-                aria-label={t('common.dismiss')}
-                onClick={handleDismissRewrite}
-                className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-            <p className="px-2 py-1 rounded-[6px] bg-[var(--aether-tonal-surface)] text-chrome-secondary line-clamp-2 break-words">
-              {rewriteState.text}
-            </p>
-            <div className="flex flex-wrap gap-1">
-              {rewriteModes.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={rewriteState.loading || configIncomplete}
-                  onClick={() => void handleRunRewrite(item.id)}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors disabled:opacity-45 ${
-                    rewriteState.mode === item.id && (rewriteState.loading || rewriteState.result)
-                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
-                      : 'bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            {rewriteState.loading && (
-              <div className="flex items-center gap-1.5 text-chrome-muted">
-                <Loader2 className="w-3 h-3 animate-spin text-[var(--aether-tonal-teal)]" />
-                <span>{tl('ai.rewriting', 'Rewriting...')}</span>
-              </div>
-            )}
-            {rewriteState.error && (
-              <p className="text-[var(--aether-danger-fg)] break-words">{rewriteState.error}</p>
-            )}
-            {rewriteState.result && (
-              <div className="space-y-1.5 pt-1 border-t border-[var(--aether-border)]">
-                <p className="px-2 py-1.5 rounded-[6px] bg-[var(--aether-tonal-surface)] text-chrome whitespace-pre-wrap break-words max-h-28 overflow-y-auto select-text">
-                  {rewriteState.result}
-                </p>
-                <div className="flex items-center justify-end gap-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyRewrite()}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold hover:opacity-90"
-                  >
-                    {rewriteState.copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                    <span>{rewriteState.copied ? copiedLabel : commonCopyLabel}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          <AiRewriteBar
+            state={rewriteState}
+            modes={rewriteModes}
+            configIncomplete={configIncomplete}
+            titleLabel={tl('ai.rewriteTitle', 'Rewrite Selection')}
+            dismissLabel={t('common.dismiss')}
+            rewritingLabel={tl('ai.rewriting', 'Rewriting...')}
+            copiedLabel={copiedLabel}
+            copyLabel={commonCopyLabel}
+            onDismiss={handleDismissRewrite}
+            onRunMode={(mode) => void handleRunRewrite(mode)}
+            onCopy={() => void handleCopyRewrite()}
+          />
         )}
       </div>
 

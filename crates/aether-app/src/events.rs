@@ -376,5 +376,6 @@ pub enum UserEvent {
         stopped: bool,
     },
     McpBridgeRequest(crate::mcp_bridge::McpBridgeRequest),
+    PilotToolRequest(crate::browser::PilotToolDispatchRequest),
     QuitApp,
 }

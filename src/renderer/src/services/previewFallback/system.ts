@@ -653,6 +653,10 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.pilotStatus.add(cb);
         return () => state.listeners.pilotStatus.delete(cb);
       },
+      pilotStepUpdated(cb) {
+        state.listeners.pilotStepUpdated.add(cb);
+        return () => state.listeners.pilotStepUpdated.delete(cb);
+      },
       pwaAppsUpdated(cb) {
         state.listeners.pwaApps.add(cb);
         return () => state.listeners.pwaApps.delete(cb);

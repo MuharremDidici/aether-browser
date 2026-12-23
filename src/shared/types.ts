@@ -27,8 +27,9 @@ export type {
   AiChatMessage, AiChatResponse, AiInlineActionPayload, AiModelsResponse,
   AiRewriteMode, AiRewriteResponse, AiStreamChunkPayload,
   AiStreamDonePayload, AiStreamStartResponse, CheckpointChallenge, MemoryFact,
-  PilotActionKind, PilotBoostResult, PilotRiskTier, PilotStatus, PilotTidyGroup,
-  PilotTidyResult,
+  PilotActionKind, PilotBoostResult, PilotRiskTier, PilotRunRpcResult,
+  PilotRunStartParams, PilotRunState, PilotRunStatus, PilotRunStatusResult,
+  PilotStatus, PilotStepRecord, PilotTidyGroup, PilotTidyResult,
 } from './types/ai';
 export type {
   Bookmark, BrowserSnapshot, BrowserSnapshotBootstrap, DetectedBrowser, DownloadItem,

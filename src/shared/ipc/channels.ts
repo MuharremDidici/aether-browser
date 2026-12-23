@@ -335,6 +335,9 @@ export const IPC_INVOKE = {
   PILOT_MEMORY_LIST: 'pilot:memory-list',
   PILOT_MEMORY_UPSERT: 'pilot:memory-upsert',
   PILOT_MEMORY_DELETE: 'pilot:memory-delete',
+  PILOT_RUN_START: 'pilot:run-start',
+  PILOT_RUN_CANCEL: 'pilot:run-cancel',
+  PILOT_RUN_STATUS: 'pilot:run-status',
 
   // PWA Installer & Declarative Aether Mods
   PWA_INSPECT_MANIFEST: 'pwa:inspect-manifest',

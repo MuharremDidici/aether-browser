@@ -633,6 +633,7 @@ fn handle_drag_broadcast_and_exit_event(
             }
         }
         UserEvent::QuitApp => {
+            crate::browser::cancel_all_pilot_runs();
             state.quit_all_windows();
             *control_flow = ControlFlow::Exit;
         }

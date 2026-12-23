@@ -3,6 +3,7 @@ import type {
   AiPosture,
   MemoryFact,
   PilotBoostResult,
+  PilotRunState,
   PilotTidyResult,
   TabGroupColor,
 } from '@shared/types';
@@ -250,6 +251,57 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
         const before = state.pilotMemories.length;
         state.pilotMemories = state.pilotMemories.filter((m) => m.id !== id);
         return state.pilotMemories.length < before;
+      },
+      async runStart(params) {
+        const goal = params.goal.trim();
+        if (!goal) {
+          return { ok: false, error: 'Goal is required' };
+        }
+        const runId = state.nextId('pilot-run');
+        const maxSteps = Math.max(1, Math.min(12, Math.round(params.maxSteps ?? 8)));
+        const run: PilotRunState = {
+          runId,
+          tabId: params.tabId || state.activeTabId || 'tab-preview-1',
+          goal,
+          stepsUsed: 1,
+          maxSteps,
+          status: 'completed',
+          steps: [
+            {
+              stepIndex: 1,
+              toolName: 'read_ax_tree',
+              riskTier: 0,
+              summary: 'Preview mode completed without live WebView actions',
+              status: 'completed',
+              timestampMs: Date.now(),
+            },
+          ],
+          finalAnswer: `Preview Pilot answer for: ${goal.slice(0, 80)}`,
+        };
+        state.pilotRuns.set(runId, run);
+        state.listeners.pilotStepUpdated.forEach((cb) => cb(run));
+        return { ok: true, run };
+      },
+      async runCancel(runId: string) {
+        const existing = state.pilotRuns.get(runId);
+        if (!existing) return { ok: false, error: `Unknown pilot runId: ${runId}` };
+        const updated: PilotRunState =
+          existing.status === 'running' || existing.status === 'paused-checkpoint'
+            ? { ...existing, status: 'cancelled', error: 'Cancelled by user' }
+            : existing;
+        state.pilotRuns.set(runId, updated);
+        state.listeners.pilotStepUpdated.forEach((cb) => cb(updated));
+        return { ok: true, cancelled: true, run: updated };
+      },
+      async runStatus(runId?: string) {
+        if (runId) {
+          const run = state.pilotRuns.get(runId);
+          return run ? { ok: true, run } : { ok: false, error: `Unknown pilot runId: ${runId}` };
+        }
+        const runs = Array.from(state.pilotRuns.values());
+        const activeRun =
+          runs.find((r) => r.status === 'running' || r.status === 'paused-checkpoint') ?? null;
+        return { ok: true, runs, activeRun };
       },
     },
   };

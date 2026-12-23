@@ -18,6 +18,7 @@ mod ipc_v4;
 mod ipc_vault;
 mod ipc_workspaces;
 mod layout_chrome;
+mod pilot_runner;
 mod process_attribution;
 mod proxy_record;
 pub(super) mod pwa_launcher;
@@ -119,6 +120,7 @@ pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 
 pub use ipc_media_ai::AiPageContextRequest;
 use ipc_media_ai::TranslateJobState;
+pub use pilot_runner::{cancel_all_pilot_runs, PilotToolDispatchRequest};
 
 #[derive(Debug, Clone, Default)]
 pub struct DraftAiConfig {

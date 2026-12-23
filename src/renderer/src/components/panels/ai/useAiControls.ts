@@ -1,34 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { AiPosture, BrowserSettings, MemoryFact, Workspace } from '@shared/types';
+import type {
+  AiPosture,
+  BrowserSettings,
+  MemoryFact,
+  PilotRunState,
+  Workspace,
+} from '@shared/types';
 import { AI_PROVIDER_DEFAULTS } from './aiChatUtils';
 import type { AiProviderId } from './AiModelSwitcher';
-import { isPilotRunActive, type PilotRunState } from './PilotRunTimeline';
-
-type PilotRunStartParams = {
-  goal: string;
-  tabId?: string;
-  maxSteps: number;
-};
-
-type PilotRunRpcResult = {
-  ok?: boolean;
-  run?: PilotRunState | null;
-  error?: string;
-};
-
-type PilotRunEventsExt = {
-  pilotStepUpdated?: (cb: (state: PilotRunState) => void) => () => void;
-};
-
-type PilotRunApiExt = {
-  runStart?: (
-    params: PilotRunStartParams
-  ) => Promise<PilotRunRpcResult | PilotRunState | null | undefined>;
-  runCancel?: (
-    runId: string
-  ) => Promise<PilotRunRpcResult | PilotRunState | null | undefined>;
-};
+import { isPilotRunActive } from './PilotRunTimeline';
 
 function isPilotRunState(value: unknown): value is PilotRunState {
   if (!value || typeof value !== 'object') return false;
@@ -81,8 +62,7 @@ export function useAiControls({
   pilotRunRef.current = pilotRun;
 
   useEffect(() => {
-    const eventsApi = api.on as unknown as PilotRunEventsExt | undefined;
-    const unsub = eventsApi?.pilotStepUpdated?.((state) => {
+    const unsub = api.on.pilotStepUpdated?.((state) => {
       if (!isPilotRunState(state)) return;
       setPilotRun(state);
     });
@@ -310,7 +290,7 @@ export function useAiControls({
     async (goal: string, tabId?: string | null): Promise<boolean> => {
       const trimmed = goal.trim();
       if (!trimmed || startingPilotRun) return false;
-      const runStart = (api.pilot as unknown as PilotRunApiExt | undefined)?.runStart;
+      const runStart = api.pilot?.runStart;
       if (typeof runStart !== 'function') {
         showToast(t('common.actionFailed'), 'error');
         return false;
@@ -351,7 +331,7 @@ export function useAiControls({
   const cancelPilotRun = useCallback(async () => {
     const current = pilotRunRef.current;
     if (!current?.runId) return;
-    const runCancel = (api.pilot as unknown as PilotRunApiExt | undefined)?.runCancel;
+    const runCancel = api.pilot?.runCancel;
     if (typeof runCancel !== 'function') return;
     try {
       const res = await runCancel(current.runId);
