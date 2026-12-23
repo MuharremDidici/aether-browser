@@ -1,4 +1,4 @@
-import type { AiChatMessage } from '@shared/types';
+import type { AiChatMessage, AiImageAttachment } from '@shared/types';
 
 export const AI_CHAT_STORAGE_KEY = 'aether:ai-chat-history:v1';
 export const LEGACY_AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
@@ -46,6 +46,7 @@ export interface ExtendedAiRequestOptions {
   requestId?: string;
   contextTabIds?: string[];
   includeMemory?: boolean;
+  attachments?: AiImageAttachment[];
 }
 
 export interface AtMentionRange {
@@ -74,6 +75,7 @@ export interface PanelChatMessage extends AiChatMessage {
   summarizeLang?: string;
   isStreaming?: boolean;
   requestId?: string;
+  attachmentCount?: number;
 }
 
 export interface ActiveStreamMeta {
@@ -241,7 +243,21 @@ export function parseStoredMessages(raw: string | null): PanelChatMessage[] {
       ) {
         return false;
       }
+      if (
+        candidate.attachmentCount !== undefined &&
+        (typeof candidate.attachmentCount !== 'number' ||
+          !Number.isFinite(candidate.attachmentCount) ||
+          candidate.attachmentCount < 0)
+      ) {
+        return false;
+      }
       return true;
+    })
+    .map((item) => {
+      const { attachments: _dropped, ...safe } = item as PanelChatMessage & {
+        attachments?: unknown;
+      };
+      return safe;
     })
     .slice(-AI_CHAT_MAX_MESSAGES);
 }
@@ -296,7 +312,11 @@ export function persistNormalMessages(messages: PanelChatMessage[]): void {
     }
     const serializable = messages
       .filter((m) => !(m.isStreaming && !m.content))
-      .map(({ isStreaming: _s, requestId: _r, ...rest }) => rest)
+      .map((m) => {
+        const { isStreaming: _s, requestId: _r, attachments: _a, ...rest } =
+          m as PanelChatMessage & { attachments?: unknown };
+        return rest;
+      })
       .slice(-AI_CHAT_MAX_MESSAGES);
     localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(serializable));
   } catch {

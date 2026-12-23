@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AtSign, Check, Cpu, FileText, Send, Square, X } from 'lucide-react';
-import type { AiPosture, Tab } from '@shared/types';
+import type { AiImageAttachment, AiPosture, Tab } from '@shared/types';
 import { getHostname } from '../../../utils/format';
 import { Checkbox } from '../../Checkbox';
 import {
@@ -8,6 +8,7 @@ import {
   extractAtMentionQuery,
   stripAtMentionToken,
 } from './aiChatUtils';
+import { AiVisionPreviewStrip, AiVisionToolbarButtons } from './AiVisionAttachments';
 
 export interface AiComposerProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -31,6 +32,12 @@ export interface AiComposerProps {
   onChangePilotAgentMode?: (enabled: boolean) => void;
   pilotMaxSteps?: number;
   onChangePilotMaxSteps?: (maxSteps: number) => void;
+  attachments?: AiImageAttachment[];
+  capturingTab?: boolean;
+  canCaptureTab?: boolean;
+  onCaptureTab?: () => void;
+  onAddImageFiles?: (files: File[]) => void;
+  onRemoveAttachment?: (index: number) => void;
   lang?: string;
   t: (key: string, vars?: Record<string, string | number>) => string;
   tl?: (key: string, fallback: string) => string;
@@ -59,6 +66,12 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     onChangePilotAgentMode,
     pilotMaxSteps = 8,
     onChangePilotMaxSteps,
+    attachments = [],
+    capturingTab = false,
+    canCaptureTab,
+    onCaptureTab,
+    onAddImageFiles,
+    onRemoveAttachment,
     lang,
     t,
     tl,
@@ -178,7 +191,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
         onSubmit={onSubmit}
         className="p-3 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)] space-y-2 shrink-0"
       >
-        {(canUsePageContext || canAttachTabs) && (
+        {(canUsePageContext || canAttachTabs || onCaptureTab || onAddImageFiles) && (
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               {canUsePageContext && (
@@ -194,11 +207,22 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 />
               )}
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1 flex-wrap shrink-0">
               {canUsePageContext && includeContext && activeHost && selectedTabs.length === 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-tonal-tile shadow-[var(--aether-shadow-rest)] text-[11px] text-[var(--aether-tonal-teal)] font-mono truncate max-w-[120px] shrink-0">
                   {t('ai.contextAttached', { host: activeHost })}
                 </span>
+              )}
+              {(onCaptureTab || onAddImageFiles) && (
+                <AiVisionToolbarButtons
+                  disabled={configIncomplete || loading}
+                  capturing={capturingTab}
+                  canCaptureTab={canCaptureTab ?? Boolean(activeHost || canUsePageContext)}
+                  attachmentCount={attachments.length}
+                  onCaptureTab={onCaptureTab}
+                  onSelectFiles={onAddImageFiles}
+                  tl={label}
+                />
               )}
               {canAttachTabs && (
                 <button
@@ -295,6 +319,15 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
           </div>
         )}
 
+        {attachments.length > 0 && onRemoveAttachment && (
+          <AiVisionPreviewStrip
+            attachments={attachments}
+            isPrivateMode={isPrivateMode}
+            onRemove={onRemoveAttachment}
+            tl={label}
+          />
+        )}
+
         <div ref={pickerContainerRef} className="relative">
           {pickerOpen && (
             <div
@@ -381,6 +414,28 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
               onKeyUp={(e) => {
                 setCaretPos(e.currentTarget.selectionStart ?? input.length);
               }}
+              onPaste={(e) => {
+                if (!onAddImageFiles || !e.clipboardData) return;
+                const imageFiles: File[] = [];
+                if (e.clipboardData.items) {
+                  for (const item of Array.from(e.clipboardData.items)) {
+                    if (item.kind === 'file' && item.type.startsWith('image/')) {
+                      const file = item.getAsFile();
+                      if (file) imageFiles.push(file);
+                    }
+                  }
+                }
+                if (imageFiles.length === 0 && e.clipboardData.files) {
+                  for (const file of Array.from(e.clipboardData.files)) {
+                    if (file.type.startsWith('image/')) imageFiles.push(file);
+                  }
+                }
+                if (imageFiles.length > 0) {
+                  const hasText = Boolean(e.clipboardData.getData('text/plain'));
+                  if (!hasText) e.preventDefault();
+                  onAddImageFiles(imageFiles);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (pickerOpen) {
@@ -437,7 +492,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim() || configIncomplete}
+                disabled={(!input.trim() && attachments.length === 0) || configIncomplete}
                 aria-label={t('ai.send')}
                 title={t('ai.send')}
                 className="p-2.5 rounded-r-lg bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] hover:opacity-95 transition-opacity shrink-0 disabled:opacity-45"

@@ -1,20 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  Bot,
-  Brain,
-  Columns2,
-  Database,
-  EyeOff,
-  Layers,
-  Loader2,
-  Settings,
-  Sparkles,
-  Square,
-  Trash2,
-  X,
+  AlertCircle, Bot, Brain, Columns2, Compass, Database, EyeOff,
+  Layers, Loader2, Settings, Sparkles, Square, Trash2, Workflow, X,
 } from 'lucide-react';
-import type { AiPosture } from '@shared/types';
+import type { AiImageAttachment, AiPosture, PilotRunState } from '@shared/types';
 import {
   isCapabilityEnabled,
   useApi,
@@ -52,7 +41,9 @@ import { AiMemoryDrawer } from './ai/AiMemoryDrawer';
 import { AiMessageBubble } from './ai/AiMessageBubble';
 import { AiModelSwitcher } from './ai/AiModelSwitcher';
 import { AiRewriteBar } from './ai/AiRewriteBar';
-import { PilotRunTimeline } from './ai/PilotRunTimeline';
+import { AiSkillsDrawer } from './ai/AiSkillsDrawer';
+import { useAiVisionAttachments } from './ai/AiVisionAttachments';
+import { PilotRunTimeline, isPilotRunActive } from './ai/PilotRunTimeline';
 import { useAiControls } from './ai/useAiControls';
 import { useAiStreams } from './ai/useAiStreams';
 
@@ -127,6 +118,8 @@ const AiAssistantPanelInner: React.FC = () => {
   const [includeMemory, setIncludeMemory] = useState(true);
   const [selectedContextTabIds, setSelectedContextTabIds] = useState<string[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillPilotRun, setSkillPilotRun] = useState<PilotRunState | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [rewriteState, setRewriteState] = useState<{
     text: string;
@@ -163,14 +156,9 @@ const AiAssistantPanelInner: React.FC = () => {
     });
   }, [isPrivateMode, eligibleContextTabs]);
 
+  const vision = useAiVisionAttachments({ api, activeTabId, sessionKey, showToast, tl });
   const controls = useAiControls({
-    api,
-    settings,
-    activeWorkspace,
-    activePosture,
-    provider,
-    showToast,
-    t,
+    api, settings, activeWorkspace, activePosture, provider, showToast, t,
   });
 
   const {
@@ -225,6 +213,10 @@ const AiAssistantPanelInner: React.FC = () => {
       controls.setPilotAgentMode(false);
     }
   }, [activePosture, isPrivateMode, controls.pilotAgentMode, controls.setPilotAgentMode]);
+
+  useEffect(() => {
+    if (controls.pilotRun) setSkillPilotRun(null);
+  }, [controls.pilotRun]);
 
   useEffect(() => {
     const run = controls.pilotRun;
@@ -290,36 +282,61 @@ const AiAssistantPanelInner: React.FC = () => {
     async (
       e?: React.FormEvent,
       overrideText?: string,
-      opts?: { includeContext?: boolean; contextTabIds?: readonly string[]; includeMemory?: boolean }
+      opts?: {
+        includeContext?: boolean;
+        contextTabIds?: readonly string[];
+        includeMemory?: boolean;
+        attachments?: AiImageAttachment[];
+      }
     ) => {
       e?.preventDefault();
-      const text = (overrideText ?? input).trim();
+      const pendingAttachments =
+        opts?.attachments ?? (overrideText === undefined ? vision.attachments : []);
+      const rawText = (overrideText ?? input).trim();
+      const text =
+        rawText ||
+        (pendingAttachments.length > 0
+          ? tl('ai.visionDefaultPrompt', 'Analyze the attached image(s).')
+          : '');
       if (!text || loadingRef.current || configIncompleteRef.current) return;
       const targetSessionKey = sessionKeyRef.current;
       const targetPrivate = isPrivateRef.current;
-      const launchPilotAgent = activePosture === 'pilot' && !targetPrivate && controls.pilotAgentMode;
+      const launchPilotAgent =
+        pendingAttachments.length === 0 &&
+        activePosture === 'pilot' &&
+        !targetPrivate &&
+        controls.pilotAgentMode;
       if (launchPilotAgent && controls.startingPilotRun) return;
-      const nextHistory = [
+      const nextHistory: PanelChatMessage[] = [
         ...messagesRef.current,
-        { role: 'user' as const, content: text, timestamp: Date.now() },
+        {
+          role: 'user' as const,
+          content: text,
+          timestamp: Date.now(),
+          ...(pendingAttachments.length > 0
+            ? { attachmentCount: pendingAttachments.length }
+            : {}),
+        },
       ];
       setSessionMessages(targetSessionKey, nextHistory);
-      if (!overrideText) setInput('');
+      if (overrideText === undefined) {
+        setInput('');
+        if (pendingAttachments.length > 0) vision.clearAttachments();
+      }
       setConfirmClear(false);
       if (launchPilotAgent) {
         await controls.startPilotRun(text, activeTabIdRef.current);
         return;
       }
-      await runChatRequest(nextHistory, targetSessionKey, targetPrivate, opts);
+      await runChatRequest(nextHistory, targetSessionKey, targetPrivate, {
+        ...opts,
+        ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
+      });
     },
     [
-      input,
-      activePosture,
-      controls.pilotAgentMode,
-      controls.startingPilotRun,
-      controls.startPilotRun,
-      setSessionMessages,
-      runChatRequest,
+      input, vision.attachments, vision.clearAttachments, tl, activePosture,
+      controls.pilotAgentMode, controls.startingPilotRun, controls.startPilotRun,
+      setSessionMessages, runChatRequest,
     ]
   );
 
@@ -520,107 +537,65 @@ const AiAssistantPanelInner: React.FC = () => {
     [setSessionMessages, runSummarizeRequest, runChatRequest]
   );
 
-  const handleCopyMessage = useCallback(
-    async (idx: number, content: string) => {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(content);
-          setCopiedIdx(idx);
-          showToast(t('ai.copied'), 'success');
-          if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-          copyTimerRef.current = window.setTimeout(() => {
-            copyTimerRef.current = null;
-            setCopiedIdx((cur) => (cur === idx ? null : cur));
-          }, 1500);
-        }
-      } catch {
-        showToast(t('common.actionFailed'), 'error');
+  const handleCopyMessage = useCallback(async (idx: number, content: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+        setCopiedIdx(idx);
+        showToast(t('ai.copied'), 'success');
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedIdx((cur) => (cur === idx ? null : cur));
+        }, 1500);
       }
-    },
-    [showToast, t]
-  );
+    } catch { showToast(t('common.actionFailed'), 'error'); }
+  }, [showToast, t]);
 
-  const handleOpenLink = useCallback(
-    (url: string) => {
-      if (!isSafeNavigationUrl(url)) return;
-      void api.tabs.create({ url, activate: true }).catch(() => showToast(t('common.actionFailed'), 'error'));
-    },
-    [api, showToast, t]
-  );
+  const handleOpenLink = useCallback((url: string) => {
+    if (!isSafeNavigationUrl(url)) return;
+    void api.tabs.create({ url, activate: true }).catch(() => showToast(t('common.actionFailed'), 'error'));
+  }, [api, showToast, t]);
 
-  const handleToggleContextTab = useCallback(
-    (tabId: string) => {
-      if (isPrivateModeRef.current) return;
-      setSelectedContextTabIds((prev) => {
-        if (prev.includes(tabId)) return prev.filter((id) => id !== tabId);
-        if (prev.length >= AI_MAX_CONTEXT_TABS) return prev;
-        return sanitizeContextTabIds(
-          [...prev, tabId],
-          eligibleContextTabsRef.current,
-          AI_MAX_CONTEXT_TABS
-        );
-      });
-    },
-    []
-  );
+  const handleToggleContextTab = useCallback((tabId: string) => {
+    if (isPrivateModeRef.current) return;
+    setSelectedContextTabIds((prev) => {
+      if (prev.includes(tabId)) return prev.filter((id) => id !== tabId);
+      if (prev.length >= AI_MAX_CONTEXT_TABS) return prev;
+      return sanitizeContextTabIds([...prev, tabId], eligibleContextTabsRef.current, AI_MAX_CONTEXT_TABS);
+    });
+  }, []);
 
   const handleRemoveContextTab = useCallback((tabId: string) => {
     setSelectedContextTabIds((prev) => prev.filter((id) => id !== tabId));
   }, []);
 
-  const handleRunRewrite = useCallback(
-    async (mode: AiRewriteMode) => {
-      if (!rewriteState || rewriteState.loading || configIncompleteRef.current) return;
-      const rewriteApi = api.ai as unknown as {
-        rewriteSelection?: (opts: AiRewriteRequestOptions) => Promise<AiRewriteResponse>;
-      };
-      if (typeof rewriteApi.rewriteSelection !== 'function') {
-        const fallbackPrompt = buildRewriteInstruction(rewriteState.text, mode, langRef.current);
-        setRewriteState(null);
-        await handleSendRef.current(undefined, fallbackPrompt, {
-          includeContext: false,
-          contextTabIds: [],
-        });
+  const handleRunRewrite = useCallback(async (mode: AiRewriteMode) => {
+    if (!rewriteState || rewriteState.loading || configIncompleteRef.current) return;
+    const rewriteApi = api.ai as unknown as {
+      rewriteSelection?: (opts: AiRewriteRequestOptions) => Promise<AiRewriteResponse>;
+    };
+    if (typeof rewriteApi.rewriteSelection !== 'function') {
+      const fallbackPrompt = buildRewriteInstruction(rewriteState.text, mode, langRef.current);
+      setRewriteState(null);
+      await handleSendRef.current(undefined, fallbackPrompt, { includeContext: false, contextTabIds: [] });
+      return;
+    }
+    const seq = ++rewriteReqSeqRef.current;
+    setRewriteState((prev) => (prev ? { ...prev, mode, loading: true, error: null, copied: false } : null));
+    try {
+      const res = await rewriteApi.rewriteSelection({ text: rewriteState.text, mode, tabId: rewriteState.tabId, lang: langRef.current });
+      if (rewriteReqSeqRef.current !== seq) return;
+      if (!res?.ok || !res.message?.trim()) {
+        setRewriteState((prev) => (prev ? { ...prev, loading: false, error: res?.error || t('ai.requestFailed') } : null));
         return;
       }
-      const seq = ++rewriteReqSeqRef.current;
-      setRewriteState((prev) =>
-        prev ? { ...prev, mode, loading: true, error: null, copied: false } : null
-      );
-      try {
-        const res = await rewriteApi.rewriteSelection({
-          text: rewriteState.text,
-          mode,
-          tabId: rewriteState.tabId,
-          lang: langRef.current,
-        });
-        if (rewriteReqSeqRef.current !== seq) return;
-        if (!res?.ok || !res.message?.trim()) {
-          setRewriteState((prev) =>
-            prev
-              ? { ...prev, loading: false, error: res?.error || t('ai.requestFailed') }
-              : null
-          );
-          return;
-        }
-        setRewriteState((prev) =>
-          prev ? { ...prev, loading: false, result: res.message ?? '', error: null } : null
-        );
-      } catch (err) {
-        if (rewriteReqSeqRef.current !== seq) return;
-        setRewriteState((prev) =>
-          prev
-            ? {
-                ...prev,
-                loading: false,
-                error: err instanceof Error ? err.message : t('ai.requestFailed'),
-              }
-            : null
-        );
-      }
-    },
-    [api, rewriteState, t]
-  );
+      setRewriteState((prev) => (prev ? { ...prev, loading: false, result: res.message ?? '', error: null } : null));
+    } catch (err) {
+      if (rewriteReqSeqRef.current !== seq) return;
+      setRewriteState((prev) => (prev ? { ...prev, loading: false, error: err instanceof Error ? err.message : t('ai.requestFailed') } : null));
+    }
+  }, [api, rewriteState, t]);
 
   const handleCopyRewrite = useCallback(async () => {
     if (!rewriteState?.result) return;
@@ -659,12 +634,33 @@ const AiAssistantPanelInner: React.FC = () => {
   );
   const handleStopClick = useCallback(() => handleStop(), [handleStop]);
   const handleSubmitForm = useCallback((e?: React.FormEvent) => void handleSend(e), [handleSend]);
+  const displayedPilotRun = skillPilotRun ?? controls.pilotRun;
   const handleCancelPilotRun = useCallback(() => {
+    if (skillPilotRun && (!controls.pilotRun || controls.pilotRun.runId !== skillPilotRun.runId)) {
+      void api.pilot?.runCancel?.(skillPilotRun.runId).catch(() => showToast(t('common.actionFailed'), 'error'));
+      setSkillPilotRun((prev) =>
+        prev && isPilotRunActive(prev.status) ? { ...prev, status: 'cancelled' } : prev
+      );
+      return;
+    }
     void controls.cancelPilotRun();
-  }, [controls.cancelPilotRun]);
+  }, [api, skillPilotRun, controls.pilotRun, controls.cancelPilotRun, showToast, t]);
   const handleDismissPilotRun = useCallback(() => {
+    setSkillPilotRun(null);
     controls.dismissPilotRun();
   }, [controls.dismissPilotRun]);
+  const handleSkillExecuted = useCallback(
+    (res: { kind?: 'expedition' | 'pilotRun'; run?: PilotRunState }) => {
+      if (res.kind === 'expedition') {
+        void openInternalPage('aether://work');
+        showToast(tl('skills.runStartedExpedition', 'Opened Aether Work for skill expedition.'), 'success');
+      } else if (res.kind === 'pilotRun' && res.run) {
+        setSkillPilotRun(res.run);
+        showToast(tl('skills.runStartedPilot', 'Skill run started.'), 'success');
+      }
+    },
+    [openInternalPage, showToast, tl]
+  );
 
   const rewriteModes: ReadonlyArray<{ id: AiRewriteMode; label: string }> = [
     { id: 'improve', label: tl('ai.rewriteImprove', 'Improve') },
@@ -755,22 +751,14 @@ const AiAssistantPanelInner: React.FC = () => {
 
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <AiModelSwitcher
-            switcherRef={controls.switcherRef}
-            switcherOpen={controls.switcherOpen}
-            onToggleOpen={handleToggleSwitcher}
-            provider={provider}
-            providerLabel={providerLabel}
-            model={model}
-            updatingModel={controls.updatingModel}
-            ollamaModels={controls.ollamaModels}
-            loadingModels={controls.loadingModels}
-            modelsError={controls.modelsError}
+            switcherRef={controls.switcherRef} switcherOpen={controls.switcherOpen}
+            onToggleOpen={handleToggleSwitcher} provider={provider} providerLabel={providerLabel}
+            model={model} updatingModel={controls.updatingModel} ollamaModels={controls.ollamaModels}
+            loadingModels={controls.loadingModels} modelsError={controls.modelsError}
             onRefreshModels={() => void controls.fetchOllamaModels()}
             onSelectProvider={(p) => void controls.handleSelectProvider(p)}
             onSelectModel={(m, p) => void controls.handleSelectModel(m, p)}
-            onOpenSettings={handleOpenAiSettings}
-            t={t}
-            tl={tl}
+            onOpenSettings={handleOpenAiSettings} t={t} tl={tl}
           />
           <button
             type="button"
@@ -828,26 +816,36 @@ const AiAssistantPanelInner: React.FC = () => {
               <Columns2 className="w-3 h-3 text-[var(--aether-tonal-indigo)]" />
               <span>Aether Work</span>
             </button>
-            <button type="button" aria-expanded={controls.memoryOpen} onClick={() => controls.setMemoryOpen((v) => !v)} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${controls.memoryOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
+            <button type="button" onClick={() => void openInternalPage('aether://work')} title={tl('work.openCanvasTitle', 'Open Aether Work Canvas')} aria-label={tl('work.openCanvasTitle', 'Open Aether Work Canvas')} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-medium text-chrome">
+              <Compass className="w-3 h-3 text-[var(--aether-tonal-teal)]" />
+              <span>{tl('work.openCanvas', 'Canvas')}</span>
+            </button>
+            <button type="button" aria-expanded={skillsOpen} onClick={() => { setSkillsOpen((v) => !v); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${skillsOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
+              <Workflow className="w-3 h-3" />
+              <span>{tl('skills.title', 'Skills')}</span>
+            </button>
+            <button type="button" aria-expanded={controls.memoryOpen} onClick={() => { controls.setMemoryOpen((v) => !v); setSkillsOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${controls.memoryOpen ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]' : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome shadow-[var(--aether-shadow-rest)]'}`}>
               <Brain className="w-3 h-3" />
               <span>{t('pilot.memoryTitle')}</span>
             </button>
           </div>
         </div>
 
+        {skillsOpen && (
+          <AiSkillsDrawer
+            api={api} activePosture={activePosture} activeTabId={activeTabId}
+            activeTabTitle={activeTab?.title} onClose={() => setSkillsOpen(false)}
+            onSkillExecuted={handleSkillExecuted} showToast={showToast} tl={tl}
+          />
+        )}
+
         {controls.memoryOpen && (
           <AiMemoryDrawer
-            memories={controls.memories}
-            loadingMemories={controls.loadingMemories}
-            savingMemory={controls.savingMemory}
-            includeMemory={effectiveIncludeMemory}
-            isPrivateMode={isPrivateMode}
-            onChangeIncludeMemory={setIncludeMemory}
-            onClose={handleCloseMemory}
-            onSaveMemory={handleSaveMemory}
-            onDeleteMemory={(id) => void controls.handleDeleteMemory(id)}
-            t={t}
-            tl={tl}
+            memories={controls.memories} loadingMemories={controls.loadingMemories}
+            savingMemory={controls.savingMemory} includeMemory={effectiveIncludeMemory}
+            isPrivateMode={isPrivateMode} onChangeIncludeMemory={setIncludeMemory}
+            onClose={handleCloseMemory} onSaveMemory={handleSaveMemory}
+            onDeleteMemory={(id) => void controls.handleDeleteMemory(id)} t={t} tl={tl}
           />
         )}
 
@@ -874,17 +872,11 @@ const AiAssistantPanelInner: React.FC = () => {
         )}
         {rewriteState && (
           <AiRewriteBar
-            state={rewriteState}
-            modes={rewriteModes}
-            configIncomplete={configIncomplete}
-            titleLabel={tl('ai.rewriteTitle', 'Rewrite Selection')}
-            dismissLabel={t('common.dismiss')}
-            rewritingLabel={tl('ai.rewriting', 'Rewriting...')}
-            copiedLabel={copiedLabel}
-            copyLabel={commonCopyLabel}
-            onDismiss={handleDismissRewrite}
-            onRunMode={(mode) => void handleRunRewrite(mode)}
-            onCopy={() => void handleCopyRewrite()}
+            state={rewriteState} modes={rewriteModes} configIncomplete={configIncomplete}
+            titleLabel={tl('ai.rewriteTitle', 'Rewrite Selection')} dismissLabel={t('common.dismiss')}
+            rewritingLabel={tl('ai.rewriting', 'Rewriting...')} copiedLabel={copiedLabel}
+            copyLabel={commonCopyLabel} onDismiss={handleDismissRewrite}
+            onRunMode={(mode) => void handleRunRewrite(mode)} onCopy={() => void handleCopyRewrite()}
           />
         )}
       </div>
@@ -907,20 +899,13 @@ const AiAssistantPanelInner: React.FC = () => {
           messages.map((m, idx) => (
             <AiMessageBubble
               key={m.requestId ? `${m.requestId}-${idx}` : `${m.timestamp ?? idx}-${idx}`}
-              message={m}
-              index={idx}
-              isCopied={copiedIdx === idx}
+              message={m} index={idx} isCopied={copiedIdx === idx}
               isLastAssistant={m.role !== 'user' && idx === messages.length - 1}
               actionDisabled={loading || configIncomplete}
-              copyCodeLabel={copyCodeLabel}
-              copiedCodeLabel={copiedCodeLabel}
-              copyLabel={copyLabel}
-              copiedLabel={copiedLabel}
-              commonCopyLabel={commonCopyLabel}
-              regenerateLabel={regenerateLabel}
-              onOpenLink={handleOpenLink}
-              onCopy={handleCopyMessage}
-              onRegenerate={handleRegenerate}
+              copyCodeLabel={copyCodeLabel} copiedCodeLabel={copiedCodeLabel}
+              copyLabel={copyLabel} copiedLabel={copiedLabel}
+              commonCopyLabel={commonCopyLabel} regenerateLabel={regenerateLabel}
+              onOpenLink={handleOpenLink} onCopy={handleCopyMessage} onRegenerate={handleRegenerate}
             />
           ))
         )}
@@ -933,10 +918,10 @@ const AiAssistantPanelInner: React.FC = () => {
         <div ref={bottomRef} />
       </div>
 
-      {controls.pilotRun && (
+      {displayedPilotRun && (
         <div className="px-3 py-2 shrink-0 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)]">
           <PilotRunTimeline
-            run={controls.pilotRun}
+            run={displayedPilotRun}
             onCancel={handleCancelPilotRun}
             onDismiss={handleDismissPilotRun}
             tl={tl}
@@ -945,30 +930,21 @@ const AiAssistantPanelInner: React.FC = () => {
       )}
 
       <AiComposer
-        textareaRef={textareaRef}
-        input={input}
-        onChangeInput={setInput}
-        onSubmit={handleSubmitForm}
-        onStop={handleStopClick}
-        loading={loading}
-        configIncomplete={configIncomplete}
-        canUsePageContext={canUsePageContext}
-        includeContext={includeContext}
-        onChangeIncludeContext={setIncludeContext}
-        activeHost={activeHost}
-        eligibleContextTabs={eligibleContextTabs}
+        textareaRef={textareaRef} input={input} onChangeInput={setInput}
+        onSubmit={handleSubmitForm} onStop={handleStopClick} loading={loading}
+        configIncomplete={configIncomplete} canUsePageContext={canUsePageContext}
+        includeContext={includeContext} onChangeIncludeContext={setIncludeContext}
+        activeHost={activeHost} eligibleContextTabs={eligibleContextTabs}
         selectedContextTabIds={selectedContextTabIds}
-        onToggleContextTab={handleToggleContextTab}
-        onRemoveContextTab={handleRemoveContextTab}
-        isPrivateMode={isPrivateMode}
-        activePosture={activePosture}
-        pilotAgentMode={controls.pilotAgentMode}
-        onChangePilotAgentMode={controls.setPilotAgentMode}
-        pilotMaxSteps={controls.pilotMaxSteps}
-        onChangePilotMaxSteps={controls.setPilotMaxSteps}
-        lang={lang}
-        t={t}
-        tl={tl}
+        onToggleContextTab={handleToggleContextTab} onRemoveContextTab={handleRemoveContextTab}
+        isPrivateMode={isPrivateMode} activePosture={activePosture}
+        pilotAgentMode={controls.pilotAgentMode} onChangePilotAgentMode={controls.setPilotAgentMode}
+        pilotMaxSteps={controls.pilotMaxSteps} onChangePilotMaxSteps={controls.setPilotMaxSteps}
+        attachments={vision.attachments} capturingTab={vision.capturing} canCaptureTab={isWebPage}
+        onCaptureTab={() => void vision.captureActiveTab()}
+        onAddImageFiles={(files) => void vision.addFiles(files)}
+        onRemoveAttachment={vision.removeAttachment}
+        lang={lang} t={t} tl={tl}
       />
     </div>
   );

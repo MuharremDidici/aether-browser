@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { Tab, Workspace } from '@shared/types';
+import type { AiImageAttachment, Tab, Workspace } from '@shared/types';
 import { isInternalUrl } from '../../../utils/format';
 import {
   AI_MAX_CONTEXT_TABS,
@@ -22,6 +22,7 @@ export interface RunChatOverrides {
   includeContext?: boolean;
   contextTabIds?: readonly string[];
   includeMemory?: boolean;
+  attachments?: AiImageAttachment[];
 }
 
 export interface UseAiStreamsOptions {
@@ -351,6 +352,9 @@ export function useAiStreams({
       const effectiveIncludeMemory = isTargetPrivate
         ? false
         : (overrides?.includeMemory ?? includeMemory);
+      const effectiveAttachments = overrides?.attachments?.length
+        ? overrides.attachments
+        : undefined;
       const requestOptions: ExtendedAiRequestOptions = {
         tabId: allowActiveTabContext
           ? (activeTabId ?? undefined)
@@ -359,6 +363,7 @@ export function useAiStreams({
         requestId,
         ...(contextTabIds.length > 0 ? { contextTabIds } : {}),
         includeMemory: effectiveIncludeMemory,
+        ...(effectiveAttachments ? { attachments: effectiveAttachments } : {}),
       };
       const canStream =
         typeof api.ai.chatStream === 'function' &&

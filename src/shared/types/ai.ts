@@ -198,3 +198,91 @@ export interface AiStreamDonePayload {
   model?: string;
   error?: string;
 }
+
+export interface AiImageAttachment {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  base64Data: string;
+  sourceTabId?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface AiCaptureTabScreenshotResult {
+  ok: boolean;
+  attachment?: AiImageAttachment;
+  isPrivate?: boolean;
+  error?: string;
+}
+
+export interface PilotSkillManifest {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  maxSteps: number;
+  allowedTools: string[];
+  promptTemplate: string;
+  requiredPosture: Exclude<AiPosture, 'pure'>;
+  minTierOverride?: 0 | 1 | 2 | 3 | string;
+  builtIn?: boolean;
+}
+
+export type WorkExpeditionStatus =
+  | 'Pending'
+  | 'Running'
+  | 'PausedForCheckpoint'
+  | 'Completed'
+  | 'BudgetExhausted'
+  | 'Cancelled';
+
+export interface WorkExpeditionStep {
+  stepIndex: number;
+  action: string;
+  targetUrl: string;
+  summary: string;
+  timestampUnix: number;
+}
+
+export interface WorkExpedition {
+  id: string;
+  containerId: string;
+  goal: string;
+  maxSteps: number;
+  stepsUsed: number;
+  status: WorkExpeditionStatus;
+  visitedOrigins: string[];
+  steps: WorkExpeditionStep[];
+}
+
+export interface WorkSourceCitation {
+  tabId: string;
+  url: string;
+  title: string;
+  quote: string;
+}
+
+export interface WorkComparisonCell {
+  value: string;
+  citations: WorkSourceCitation[];
+}
+
+export interface WorkComparisonRow {
+  entity: string;
+  cells: Record<string, WorkComparisonCell>;
+}
+
+export interface WorkCanvas {
+  id: string;
+  title: string;
+  columns: string[];
+  rows: WorkComparisonRow[];
+  createdAtUnix: number;
+}
+
+export interface WorkUpdatedPayload {
+  expedition?: WorkExpedition | null;
+  canvas?: WorkCanvas | null;
+  expeditions: WorkExpedition[];
+  activeExpeditionId?: string | null;
+  error?: string;
+}
