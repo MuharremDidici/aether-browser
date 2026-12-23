@@ -247,6 +247,16 @@ pub(super) fn check_visual_attachment_policy(
     Ok(())
 }
 
+pub(super) fn is_http_or_https_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
 /// Enforces Layer-2 privacy for image attachments, taints resolved `source_tab_id` origins in the
 /// prompt-injection firewall, and prepends a system-level visual untrusted-data guard.
 pub(super) fn apply_visual_attachment_policy_and_guard(
@@ -268,7 +278,7 @@ pub(super) fn apply_visual_attachment_policy_and_guard(
         endpoint_kind,
     )?;
     for url in taint_urls {
-        if url.starts_with("http://") || url.starts_with("https://") {
+        if is_http_or_https_url(url) {
             let _ = firewall.taint_tracker.mark_tainted(url);
         }
     }
@@ -518,7 +528,7 @@ pub(crate) fn build_ai_messages_with_firewall(
     }
 
     let raw_context = format!("Title: {page_title}\nURL: {page_url}\n\n{excerpt}");
-    let mark_tainted = page_url.starts_with("http://") || page_url.starts_with("https://");
+    let mark_tainted = is_http_or_https_url(page_url);
     let spotlight = firewall.inspect_and_spotlight(
         tab_privacy,
         endpoint_kind,
@@ -613,8 +623,7 @@ pub(crate) fn build_ai_messages_with_multi_tab_firewall(
             "Title: {}\nURL: {}\n\n{excerpt}",
             tab.page_title, tab.page_url
         );
-        let mark_tainted =
-            tab.page_url.starts_with("http://") || tab.page_url.starts_with("https://");
+        let mark_tainted = is_http_or_https_url(&tab.page_url);
         let spotlight = firewall.inspect_and_spotlight(
             &tab.privacy,
             endpoint_kind,
@@ -728,7 +737,7 @@ pub(crate) fn build_rewrite_messages_with_firewall(
     }
     let instruction = rewrite_mode_instruction(mode, custom_prompt)?;
     let excerpt: String = trimmed.chars().take(MAX_REWRITE_TEXT_CHARS).collect();
-    let mark_tainted = page_url.starts_with("http://") || page_url.starts_with("https://");
+    let mark_tainted = is_http_or_https_url(page_url);
     let spotlight = firewall
         .inspect_and_spotlight(tab_privacy, endpoint_kind, page_url, &excerpt, mark_tainted)
         .map_err(|_| {
@@ -1084,4 +1093,21 @@ pub(crate) fn validate_ollama_list_models_endpoint(endpoint: &str) -> Result<Str
         }
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::is_http_or_https_url;
+
+    #[test]
+    fn http_scheme_check_is_case_insensitive_and_utf8_safe() {
+        assert!(is_http_or_https_url("http://example.com"));
+        assert!(is_http_or_https_url("HTTP://EXAMPLE.COM"));
+        assert!(is_http_or_https_url("HtTpS://example.com/path"));
+        assert!(is_http_or_https_url("  https://example.com  "));
+        assert!(!is_http_or_https_url("javascript:alert(1)"));
+        assert!(!is_http_or_https_url("aether://settings"));
+        assert!(!is_http_or_https_url("http:"));
+        assert!(!is_http_or_https_url("üüüüü"));
+    }
 }

@@ -400,6 +400,16 @@ fn summarize_tool_output_for_llm(tool_name: &str, output: &Value) -> String {
     truncate_chars(&output.to_string(), MAX_TOOL_OUTPUT_CHARS)
 }
 
+fn is_http_or_https_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
 fn extract_origin_from_tool_result(
     tool_name: &str,
     args: &Value,
@@ -414,7 +424,7 @@ fn extract_origin_from_tool_result(
         _ => None,
     }?;
     let trimmed = candidate.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if is_http_or_https_url(trimmed) {
         Some(trimmed.to_string())
     } else {
         None
@@ -519,8 +529,7 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
 
             let (system_prompt, initial_spot_ok) = {
                 let raw_meta = format!("Title: {}\nURL: {}", cfg.tab_title, cfg.tab_url);
-                let mark_tainted =
-                    cfg.tab_url.starts_with("http://") || cfg.tab_url.starts_with("https://");
+                let mark_tainted = is_http_or_https_url(&cfg.tab_url);
                 match BrowserEngine::ai_with_session_firewall(|fw| {
                     fw.inspect_and_spotlight(
                         &cfg.tab_privacy,
@@ -1368,7 +1377,7 @@ impl BrowserEngine {
                 let tab_url = tab.url.clone();
                 extract_ax_tree_async(wv, 500, move |res| match res {
                     Ok(tree) => {
-                        if tab_url.starts_with("http://") || tab_url.starts_with("https://") {
+                        if is_http_or_https_url(&tab_url) {
                             let url_for_taint = tab_url.clone();
                             BrowserEngine::ai_with_session_firewall(|fw| {
                                 let _ = fw.taint_tracker.mark_tainted(&url_for_taint);
@@ -2025,5 +2034,33 @@ mod tests {
             escalate_action_kind_for_tier(ActionKind::PaymentCheckout, floor_tier),
             ActionKind::PaymentCheckout
         );
+    }
+
+    #[test]
+    fn extract_origin_from_tool_result_is_case_insensitive() {
+        assert_eq!(
+            extract_origin_from_tool_result(
+                "read_ax_tree",
+                &json!({}),
+                &json!({ "url": "HTTPS://Example.COM/app" })
+            )
+            .as_deref(),
+            Some("HTTPS://Example.COM/app")
+        );
+        assert_eq!(
+            extract_origin_from_tool_result(
+                "navigate",
+                &json!({ "url": "  HtTp://localhost:3000/" }),
+                &json!({})
+            )
+            .as_deref(),
+            Some("HtTp://localhost:3000/")
+        );
+        assert!(extract_origin_from_tool_result(
+            "read_ax_tree",
+            &json!({}),
+            &json!({ "url": "javascript:alert(1)" })
+        )
+        .is_none());
     }
 }

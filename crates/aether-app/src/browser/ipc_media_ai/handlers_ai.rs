@@ -7,7 +7,7 @@ use super::ai_core::{
     build_ai_messages_with_firewall, build_ai_messages_with_multi_tab_firewall,
     build_rewrite_messages_with_firewall, check_ai_page_context_allowed_strict,
     check_visual_attachment_policy, clear_ai_attachments, format_memory_preferences_block,
-    is_external_ai_provider, llm_endpoint_kind, mark_streaming_ipc_id,
+    is_external_ai_provider, is_http_or_https_url, llm_endpoint_kind, mark_streaming_ipc_id,
     mark_strict_isolation_ipc_id, parse_ai_attachments, parse_ai_messages, parse_ai_request_id,
     parse_captured_viewport_png, parse_draft_ai_config, reset_session_firewall,
     resolve_effective_ai_config, store_ai_attachments, take_ai_attachments, take_streaming_ipc_id,
@@ -51,7 +51,6 @@ struct MultiTabCollector {
     summarize_lang: Option<String>,
     memory_block: Option<String>,
     messages: Vec<(String, String)>,
-    attachments: Vec<AiImageAttachment>,
     draft_config: Option<DraftAiConfig>,
     tabs: Vec<MultiTabSlot>,
     received_count: usize,
@@ -309,7 +308,7 @@ impl BrowserEngine {
                 ),
                 strict_isolation: ws_strict,
             });
-            if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
+            if is_http_or_https_url(&tab.url) {
                 taint_urls.push(tab.url.clone());
             }
         }
@@ -502,9 +501,12 @@ impl BrowserEngine {
             }
             let ready_collector = {
                 let Ok(mut map) = MULTI_TAB_COLLECTORS.lock() else {
+                    clear_ai_attachments(&ipc_id);
                     return;
                 };
                 let Some(collector) = map.get_mut(&ipc_id) else {
+                    drop(map);
+                    clear_ai_attachments(&ipc_id);
                     return;
                 };
                 let char_limit = if collector.tabs.len() > 1 {
@@ -530,12 +532,7 @@ impl BrowserEngine {
             };
             let _ = take_streaming_ipc_id(&ipc_id);
             let _ = take_strict_isolation_ipc_id(&ipc_id);
-            let map_attachments = take_ai_attachments(&ipc_id);
-            let attachments = if !collector.attachments.is_empty() {
-                collector.attachments
-            } else {
-                map_attachments
-            };
+            let attachments = take_ai_attachments(&ipc_id);
             let tabs = collector
                 .tabs
                 .into_iter()
@@ -766,16 +763,16 @@ impl BrowserEngine {
         memory_block: Option<String>,
         draft_config: Option<DraftAiConfig>,
         is_stream: bool,
-    ) -> bool {
+    ) -> Result<(), Vec<AiImageAttachment>> {
         let live_tabs: Vec<&ResolvedTabContext> = tabs
             .iter()
             .filter(|t| self.tab_state.tab_webviews.contains_key(&t.tab_id))
             .collect();
         if live_tabs.is_empty() {
             clear_ai_attachments(&ipc_id);
-            return false;
+            return Err(attachments);
         }
-        store_ai_attachments(&ipc_id, attachments.clone());
+        store_ai_attachments(&ipc_id, attachments);
         let slots: Vec<MultiTabSlot> = live_tabs
             .iter()
             .map(|t| MultiTabSlot {
@@ -801,7 +798,6 @@ impl BrowserEngine {
                 summarize_lang: summarize_lang.clone(),
                 memory_block,
                 messages: messages.clone(),
-                attachments,
                 draft_config: draft_config.clone(),
                 tabs: slots,
                 received_count: 0,
@@ -842,7 +838,7 @@ impl BrowserEngine {
                 );
             }
         }
-        true
+        Ok(())
     }
 
     fn resolve_ai_tab_context(&self, obj: &Value) -> (String, String, String, bool, bool) {
@@ -1000,23 +996,26 @@ impl BrowserEngine {
             }
         }
 
-        if !context_tabs.is_empty()
-            && self.queue_multi_tab_dom_extractions(
+        let attachments = if !context_tabs.is_empty() {
+            match self.queue_multi_tab_dom_extractions(
                 msg.id.clone(),
                 request_id.clone(),
                 Arc::clone(&cancel_flag),
                 messages.clone(),
-                attachments.clone(),
+                attachments,
                 &context_tabs,
                 &forgetful_domains,
                 None,
                 memory_block.clone(),
                 draft_config.clone(),
                 false,
-            )
-        {
-            return IpcReply::Deferred;
-        }
+            ) {
+                Ok(()) => return IpcReply::Deferred,
+                Err(returned_attachments) => returned_attachments,
+            }
+        } else {
+            attachments
+        };
 
         self.session.active_ai_requests.insert(
             request_id.clone(),
@@ -1187,13 +1186,13 @@ impl BrowserEngine {
             .active_ai_requests
             .retain(|_, (_, f)| Arc::strong_count(f) > 1);
 
-        if !context_tabs.is_empty() {
-            if self.queue_multi_tab_dom_extractions(
+        let attachments = if !context_tabs.is_empty() {
+            match self.queue_multi_tab_dom_extractions(
                 msg.id.clone(),
                 request_id.clone(),
                 Arc::clone(&cancel_flag),
                 messages.clone(),
-                attachments.clone(),
+                attachments,
                 &context_tabs,
                 &settings.shield.forgetful_domains,
                 summarize_lang.clone(),
@@ -1201,16 +1200,26 @@ impl BrowserEngine {
                 draft_config,
                 true,
             ) {
-                return IpcReply::Deferred;
+                Ok(()) => return IpcReply::Deferred,
+                Err(returned_attachments) => {
+                    if summarize_lang.is_some() {
+                        return IpcReply::Immediate(
+                            msg.id.clone(),
+                            true,
+                            ai_error_payload(
+                                true,
+                                &request_id,
+                                "No active web page to summarize",
+                                false,
+                            ),
+                        );
+                    }
+                    returned_attachments
+                }
             }
-            if summarize_lang.is_some() {
-                return IpcReply::Immediate(
-                    msg.id.clone(),
-                    true,
-                    ai_error_payload(true, &request_id, "No active web page to summarize", false),
-                );
-            }
-        }
+        } else {
+            attachments
+        };
 
         let messages = match with_session_firewall(|fw| {
             apply_visual_attachment_policy_and_guard(
@@ -1637,5 +1646,63 @@ impl BrowserEngine {
             });
         }
         IpcReply::Immediate(msg.id.clone(), true, json!(any_cancelled))
+    }
+}
+
+#[cfg(test)]
+mod collector_tests {
+    use super::*;
+
+    fn sample_attachment() -> AiImageAttachment {
+        AiImageAttachment {
+            mime_type: "image/png".to_string(),
+            base64_data: "AAAA".to_string(),
+            source_tab_id: Some("tab-1".to_string()),
+            width: Some(1),
+            height: Some(1),
+        }
+    }
+
+    fn make_collector(request_id: &str, created_at: Instant) -> MultiTabCollector {
+        MultiTabCollector {
+            request_id: request_id.to_string(),
+            is_stream: false,
+            summarize_lang: None,
+            memory_block: None,
+            messages: Vec::new(),
+            draft_config: None,
+            tabs: Vec::new(),
+            received_count: 0,
+            created_at,
+        }
+    }
+
+    #[test]
+    fn expired_collector_eviction_clears_single_attachment_store() {
+        let expired_id = format!("ipc-mt-expired-{}", uuid::Uuid::new_v4());
+        let fresh_id = format!("ipc-mt-fresh-{}", uuid::Uuid::new_v4());
+        let att = vec![sample_attachment()];
+
+        store_ai_attachments(&expired_id, att.clone());
+        insert_multi_tab_collector(
+            expired_id.clone(),
+            make_collector(
+                "req-expired",
+                Instant::now() - MT_COLLECTOR_TTL - Duration::from_secs(1),
+            ),
+        );
+
+        store_ai_attachments(&fresh_id, att.clone());
+        insert_multi_tab_collector(
+            fresh_id.clone(),
+            make_collector("req-fresh", Instant::now()),
+        );
+
+        assert!(remove_multi_tab_collector(&expired_id).is_none());
+        assert!(take_ai_attachments(&expired_id).is_empty());
+
+        assert!(remove_multi_tab_collector(&fresh_id).is_some());
+        assert_eq!(take_ai_attachments(&fresh_id), att);
+        assert!(take_ai_attachments(&fresh_id).is_empty());
     }
 }
