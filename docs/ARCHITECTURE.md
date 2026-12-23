@@ -1,339 +1,231 @@
 # Aether Browser — System Architecture
 
-**Version:** 3.1.0 (Single-Engine Aura Shell · Quiet Native Craft v3.1 · Verified)  
-**Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `ed25519-dalek` · `arti-client` · `sysinfo` · `rust-embed`)  
-**Chrome UI Stack:** Unified Single-Engine Aura WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, Hardware DWM Mica `html.aether-mica`, Quiet Native Craft v3.1)  
-**Platform:** Windows 10 / 11 (x64)
+**Version:** 4.4.1  
+**Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
+**Chrome UI Stack:** Unified Single-Engine WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, DWM Mica/Acrylic)  
+**Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development
 
 ---
 
-## 1. Single-Engine Multi-Process Native Rust Architecture
+## 1. Multi-Process Native Rust + Unified WebView2 Architecture
 
-Aether Browser runs as a **21.27 MB (`22,298,112` bytes) native Rust executable (`target/release/aether-browser.exe`, `tao` + `http = "1"` + `webview2-com`)** using a single unified WebView2 engine (`SharedTabEnvManager`) paired with pure-Rust Win32 frame & DWM composition (`crates/aether-shell-native`, zero Direct2D/D3D11 chrome renderer):
-- **Unified `direct_env` (`chrome_webview` + Web Tabs):** `SharedTabEnvManager` runs `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` scheme registered ONLY on `direct_env`) alongside web tabs (`WebView2Profile` non-destructively reused in-place for v2.6.8 continuity or `Profiles/shared-tabs/direct`, unified Direct/Tunneled UDF with `BrowserProcessExited` flush wait).
-- **Verified Live Footprint:** Idle NTP passes **8/8 UI E2E Gate** checks (`618.3 ms` cold visible HWND `5505180`, `7` processes, `55.54 MB` Host WS, `445.43 MB` Total WS; `S1-warm`: `391.04 MB` Total WS / `243.13 MB` Private; clean teardown `leftovers=0`, `profileLockReleased=true`, `exitCode=0`). Active `example.com` drops to **8 processes (`-38.5%`) / `483.78 MB` Total WS (`-38.5%`) / `281.20 MB` Private (`-47.1%`)**; active `wikipedia.org` drops to **8 processes (`-38.5%`) / `575.21 MB` Total WS (`-36.3%`) / `350.96 MB` Private (`-44.4%`)**.
-
-All legacy Electron v1 code (`src/main/`, `src/preload/`, `electron`, `electron-vite`) and separate Chrome/Tab WebView2 wrappers have been purged.
+Aether Browser compiles to a native Rust host executable (`target/release/aether-browser.exe`, built on `tao` + `http = "1"` + `webview2-com`) with **zero Electron and zero Node.js**. UI chrome is rendered by React 19 + TypeScript + Vite 6 + Tailwind inside `chrome_webview`, hosted in the same **`SharedTabEnvManager` `direct_env`** as user web tabs while remaining isolated by profile name, custom scheme registration, and IPC dispatch guards. **`aether-shell-native`** is a lean Win32 frame & layout crate providing DWM Mica/Acrylic, Rounded Corners, `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds.
 
 ```mermaid
 flowchart TB
     subgraph OS["Windows 10 / 11 OS Process Space"]
-        subgraph RustHost["Native Rust Host Process (aether-browser.exe — 21.27 MB · 55.54 MB Host WS)"]
-            MAIN["crates/aether-app/src/main.rs & app_runtime.rs<br/>tao Event Loop, --profile=<id> Dispatch, Adaptive Condvar Ticker"]
-            BROWSER["crates/aether-app/src/browser/<br/>SharedTabEnvManager (direct_env + Lazy Tunneled), SidebarAppWebView (260..=640px),<br/>MV3 Extension Extractor/COM, Suspension/EcoQoS, Telemetry Worker, IPC Router"]
-            HOOKS["crates/aether-app/src/webview2_hooks/<br/>4-Layer Chrome Isolation, Shield, Closed Shadow-DOM Autofill, CapturePreview,<br/>F12 DevTools Toggle, Certs, Permissions, 5,000-Match Find, CDP GC/Screenshot, Cutouts"]
-            LIMITER["crates/aether-app/src/limiter.rs, installer.rs, updater.rs, vault_hello.rs<br/>Win32 Job CPU Cap, EcoQoS, PID-Filtered EmptyWorkingSet, MOTW, Ed25519 Updater, TPM-CNG Hello"]
-            CORE["crates/aether-core<br/>models/, storage/ (O(1) History), secrets.rs (DPAPI + NTFS DACLs), sync.rs (BYOS E2EE),<br/>Hibernation, Importer, Omnibox, Telemetry (DXGI VRAM + PDH GPU)"]
-            SHIELD["crates/aether-shield<br/>4-Engine adblock-rust, evaluate_network_request_fast, Surrogates, Built-in Scriptlets, Off-Thread Recompile, Snapshot"]
-            TUNNEL["crates/aether-tunnel<br/>start_lazy_off_with_preferred_port (0-thread), 64 KiB Relay, DohConnPool, DPI,<br/>Arti/Tor (.onion v3 + bridges + Ephemeral Private Tor), SSRF Defense"]
-            VAULT["crates/aether-vault<br/>Vault v2: Passwords + VaultCard/VaultAddress (card:/address: AAD) + Legacy Compat + scrypt + HMAC-SHA256 + zeroize + TOTP"]
-            SHELL["crates/aether-shell-native (Win32 Frame & DWM Compositor)<br/>WM_NCHITTEST / Snap Layouts, Layout, Theme Tokens, Win32DwmCompositor / DwmWindowPolicy (Mica + Corners)"]
-            EMBED["crates/aether-app/src/assets.rs<br/>rust-embed out/renderer/ over aether-chrome://localhost + Strict CSP + 256-entry Favicon LRU + 24-entry/6 MB Thumb LRU"]
+        subgraph RustHost["Native Rust Host Process (aether-browser.exe)"]
+            MAIN["crates/aether-app/src/main.rs & app_runtime/<br/>tao Event Loop, --profile/--app/--pwa/--workspace, Condvar Ticker"]
+            BROWSER["crates/aether-app/src/browser/<br/>SharedTabEnvManager, SidebarAppWebView, CRX2/CRX3 Extensions,<br/>PWA Launcher (.lnk), EcoQoS/Suspension, Telemetry, IPC Router"]
+            HOOKS["crates/aether-app/src/webview2_hooks/<br/>4-Layer Chrome Isolation, Shield + CNAME DoH Worker, BounceTracker,<br/>Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools, Cutouts, AX Tree"]
+            MCPBRIDGE["crates/aether-app/src/mcp_bridge.rs<br/>Local Named Pipe (aether-mcp-{16hex}) + CSPRNG Bearer Token"]
+            CORE["crates/aether-core<br/>models/, storage/, secrets.rs (DPAPI+DACLs), sync/ (v1+v2 Relay/BYOC/BYOS),<br/>hibernation, importer, layout, net/SSRF, omnibox, DXGI/PDH telemetry"]
+            SHIELD["crates/aether-shield<br/>2 adblock::Engine (content + malware) + tracker/annoyance hashes,<br/>CNAME Uncloaking, BounceTracker, Surrogates, Built-in Scriptlets, Updater"]
+            TUNNEL["crates/aether-tunnel<br/>Lazy 0-thread TunnelManager, DohConnPool, Fast-DPI SNI Split,<br/>Arti Tor 0.49 (default `tor`), WorkspaceLaneRouter, SSRF Defense"]
+            VAULT["crates/aether-vault<br/>Vault v4: Passwords, TOTP, Cards, Addresses, Passkeys (ES256/EdDSA),<br/>SSH Keys (Ed25519/P-256), Workspace API/Env Secrets"]
+            PILOT["crates/aether-pilot<br/>PilotSlot (Pure/Assist/Pilot), 4-Layer PromptInjectionFirewall,<br/>SanitizedAxTree, HMAC CheckpointAuthority, MemoryStore, Expeditions"]
+            SHELL["crates/aether-shell-native<br/>Win32 DWM Mica/Acrylic/Corners, WM_NCHITTEST / Snap Layouts,<br/>Theme Tokens & Multi-Pane Split Bounds"]
+            EMBED["crates/aether-app/src/assets.rs<br/>rust-embed out/renderer/ over aether-chrome://localhost + Strict CSP<br/>256-entry Favicon LRU + 24-entry/6 MB Thumb LRU"]
         end
 
-        subgraph DirectEnv["SharedTabEnvManager Unified direct_env (OS AppContainer Sandbox · --enable-quic)"]
+        subgraph DirectEnv["SharedTabEnvManager direct_env (AppContainer Sandbox · --enable-quic)"]
             subgraph ChromeWV["chrome_webview (SetProfileName('aether-chrome') · aether-chrome://localhost ONLY)"]
-                REACT["React 19 + Tailwind Quiet Native Craft v3.1 + Hardware DWM Mica (html.aether-mica)<br/>Granular Split Contexts (incl. TabMetricsContext) + Docked SidebarAppWebView + OverlayCutoutSync"]
-                CLIENT["aetherClient.ts<br/>Native WebView2 JSON-RPC Bridge (window.ipc)"]
+                REACT["React 19 + Vite 6 + Tailwind (8 locales)<br/>Split Contexts + Docked Sidebar + SpaceRoute Prompt + GlanceOverlay"]
+                CLIENT["nativeTransport / aetherClient.ts<br/>window.ipc JSON-RPC Bridge"]
                 REACT <--> CLIENT
             end
-            C1["Workspace Web Tabs (In-Place WebView2Profile or Profiles/shared-tabs/direct)<br/>ICoreWebView2Environment10 -> SetProfileName per Workspace"]
-            C3["Private Tabs (SetIsInPrivateModeEnabled)<br/>& Background TrySuspend() + Windows EcoQoS"]
-            C4["Hibernated Tabs<br/>DESTROYED — 0 MB Renderer RAM"]
-            C5["Docked Right SidebarAppWebView (260..=640 px)<br/>Live Web Panel Integrated in Chrome Layout"]
+            TABS["Workspace Web Tabs (SetProfileName per workspace)<br/>Private Tabs (SetIsInPrivateModeEnabled) · TrySuspend + EcoQoS"]
+            HIB["Hibernated Tabs (DESTROYED — 0 MB Renderer RAM)"]
+            SIDEBAR["Docked Right SidebarAppWebView (260..=640 px)"]
         end
 
-        C2["Lazy tunneled_env (Shared UDF + Live Migration + Lazy Spare Pre-Warming)<br/>Created Only When Tunnel Active / Requested"]
+        TUNENV["Lazy tunneled_env (Shared UDF · Created Only When Tunnel/Lane Active)"]
+        CLI["aether-cli (`aether mcp-serve`)<br/>9 MCP Tools (Live Pipe or Offline --state)"]
     end
 
-    EMBED -->|"aether-chrome://localhost/index.html + /favicon/<hash> + /thumb/<tab_id> (direct_env ONLY)"| ChromeWV
-    CLIENT <-->|"JSON-RPC postMessage (expose_window_ipc + should_dispatch_chrome_ipc) / __aetherResolve / __aetherEmit"| BROWSER
+    EMBED -->|"aether-chrome://localhost (direct_env ONLY)"| ChromeWV
+    CLIENT <-->|"JSON-RPC postMessage / __aetherResolve / __aetherEmit"| BROWSER
+    CLI <-->|"Named Pipe + mcp-bridge.json Bearer Token"| MCPBRIDGE
+    MCPBRIDGE --> MAIN
     MAIN --> BROWSER
     BROWSER --> CORE
     BROWSER --> SHIELD
     BROWSER --> TUNNEL
     BROWSER --> VAULT
-    BROWSER --> LIMITER
-    BROWSER --> HOOKS
-    BROWSER -.->|"Win32 WM_NCHITTEST / Snap Layouts / Win32DwmCompositor"| SHELL
-    HOOKS -->|"add_WebResourceRequested (evaluate_network_request_fast / Surrogates)<br/>CapturePreview, Closed Shadow-DOM Autofill, SetWindowRgn Cutouts, CDP"| DirectEnv
-    HOOKS -->|"Tunnel Active"| C2
+    BROWSER --> PILOT
+    BROWSER -.->|"WM_NCHITTEST / DWM Policy / Split Bounds"| SHELL
+    HOOKS --> DirectEnv
+    HOOKS -->|"Tunnel / Workspace Lane Active"| TUNENV
 ```
 
-### Key Architectural Pillars
-1. **Single-Engine Aura Shell (`SharedTabEnvManager`) & Pure-Rust Win32/DWM Frame (`aether-shell-native`):**
-   - **Unified `direct_env` (`chrome_webview` + Web Tabs):** `SharedTabEnvManager::create_chrome_webview` hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` custom scheme registered **only** on `direct_env`, `SetIsReputationCheckingRequired(false)`, `build_chrome_boot_script` instant-paint injection) inside the same shared WebView2 `direct_env` (`--enable-quic`) used by web tabs, eliminating an entire duplicate WebView2 browser/GPU/network/storage process tree (**13 → 8** processes on active pages).
-   - **4-Layer Chrome Isolation:** `AddWebResourceRequestedFilterWithRequestSourceKinds("aether-chrome://*")`, `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach **strictly** to `chrome_webview`, while `navigation_gate.rs` and `resource_filter.rs` block `aether-chrome:` / `aether-chrome.localhost` (and nested `blob:`/`view-source:`) with `403 Forbidden` on all web tabs.
-   - **Non-Destructive Profile Continuity & Clean Teardown:** `resolve_shared_tab_storage_layout` reuses v2.6.8 `WebView2Profile` in-place (`ws-default` on `Default`) or `Profiles/shared-tabs/direct`, unifies Direct/Tunneled UDFs, uses `BrowserProcessExited` flush waits (`DEFAULT_ENV_SHUTDOWN_TIMEOUT`), and drains bounded slices (`MAX_PUMP_MSGS_PER_SLICE = 64`) on close to prevent `WM_PAINT` teardown livelocks (`leftovers=0`, `profileLockReleased=true`, `exitCode=0`).
-   - **Win32 Frame & DWM Compositor (`crates/aether-shell-native`):** Pure-Rust `WM_NCHITTEST` / Snap Layouts, deterministic shell layout, theme tokens, and `Win32DwmCompositor` / `DwmWindowPolicy` (Windows 11 DWM Mica + Rounded Corners) with zero Direct2D/D3D11 chrome renderer.
-2. **Event-Driven `Condvar` Ticker, EcoQoS, `CapturePreview` & Real DXGI/PDH GPU Telemetry:**
-   - `app_runtime.rs` / `main.rs` replaces fixed high-frequency polling with an adaptive `Condvar` ticker (**120 ms** dirty / **2 s** active telemetry / **20 s** background-tab / **60 s** single-tab idle).
-   - `ICoreWebView2_3::TrySuspend()` freezes idle background tabs (`Balanced: 30 s`, `Eco: 10 s`, `Ultra-Eco: 5 s`, sparing active/split/pinned/audible/loading/internal/`about:blank` tabs), paired with Windows **EcoQoS**, `filter_chrome_process_pids` (sparing non-renderer shared processes + `aether-chrome` renderers without sparing web tabs), PID-filtered working-set trimming, CDP `HeapProfiler.collectGarbage`, Job Object CPU caps, and CDP Network throttling.
-   - `CapturePreview` streams live PNG tab thumbnails via `aether-chrome://localhost/thumb/<tab_id>` (**24-entry / 6 MB LRU** in `assets.rs`), while `telemetry.rs` enriches Aether-PID-scoped `sysinfo` metrics (filtering out `is_chrome_ui_renderer` from `tab_map`) with real Windows **DXGI (`IDXGIAdapter3::QueryVideoMemoryInfo`) VRAM**, **PDH GPU engine `%`**, and **GPU adapter name**.
-3. **4-Engine Network + Scriptlet Shield with Single-Pass Fast Path:**
-   - `aether-shield` isolates four `adblock-rust` engines behind a `RwLock`, exposes single-pass **`ShieldEngine::evaluate_network_request_fast`**, verifies warm binary snapshot metadata on startup, and runs filter list updates/recompilations off the UI thread.
-   - `scriptlets.rs` strips `TRUSTED_SCRIPTLET_PERMISSION` from unsigned remote/custom filter lists (bundled built-in lists only), eliminates all page-visible `window.__aether*` JS globals (`WeakSet`/`WeakMap`/non-registered `Symbol()`), and enforces safe `WEBGL_debug_renderer_info` normalization.
-4. **Lazy `aether-tunnel` with Arti/Tor `.onion` v3, Pluggable Transports & Ephemeral Private Tor:**
-   - Starts lazily with zero background threads via `TunnelManager::start_lazy_off_with_preferred_port`.
-   - Local HTTP/CONNECT proxy enforces `subtle::ConstantTimeEq` Basic `Proxy-Authorization` (`407` + per-peer failure rate limiting), `BasicAuthenticationRequested` gated on both `uri_matches_local_proxy` (`127.0.0.1:<port>`) and `auth_realm`, persistent TLS `DohConnPool` (max 4 idle streams/endpoint, 45 s TTL), 64 KiB relay buffers (`flush_per_chunk` only on Tor `DataStream`), and Fast Access DPI SNI splitting.
-   - Embedded Arti/Tor (`arti-client` `onion-service-client` + `bridge-client`) supports **`.onion` v3 hidden services** (`is_onion_supported() == true`, strictly gated to `TunnelMode::Tor`), **pluggable transport bridge lines (`tor_bridges`)**, **Ephemeral Private Tor (`tor_ephemeral_private`)**, and first-party circuit isolation (`X-Aether-First-Party`). Whenever any proxy is active (`X-Aether-No-Lan: 1`), OS clearnet DNS resolution is skipped.
-5. **Vault v2 (Passwords, Cards & Addresses), Closed Shadow-DOM Autofill, TPM-CNG Hello & BYOS E2EE Sync:**
-   - `aether-vault` enforces `scrypt` (`log_n = 17`), per-entry AES-256-GCM + AAD (including `VaultCard` and `VaultAddress` with **`card:` / `address:` AAD domain separation**), whole-vault HMAC-SHA256, `zeroize`, and a DPAPI-pepper-bound `vault.lockout.json` MAC. Inline autofill uses a **closed Shadow-DOM pill** with zero `window.__aether*` globals.
-   - `vault_hello.rs` wraps the Vault unlock secret via **TPM-CNG** (`MS_PLATFORM_CRYPTO_PROVIDER` RSA-2048 OAEP) with DPAPI fallback and CredUI `EqualSid` verification.
-   - `aether-core::sync` delivers deterministic LWW + Tombstone CRDT sync across `.aethersync` bundles and SSRF-guarded BYOS HTTPS endpoints (no hosted cloud sync server exists).
-6. **Multi-Profile Manifests, Docked Sidebar App & Zip-Slip-Safe MV3/Chrome Extensions:**
-   - Multi-profile manifests + `--profile=<id>` switcher (`aether://profiles`), `StorageManager::try_new` exclusive `profile.lock` + protected NTFS user-only DACLs (`harden_path_user_only_acl`), real docked right **`SidebarAppWebView` (`260..=640` px)**, real **`F12` DevTools close toggle**, and a **pure-Rust zip-slip-safe MV3/Chrome extension extractor** (**64 MB / 2,048 file caps**, `CRX2`/`CRX3`/`ZIP`) + COM extension lifecycle (`aether://extensions`).
+### Core Architectural Pillars
+1. **Unified `SharedTabEnvManager` & Lean `aether-shell-native`:**
+   - `SharedTabEnvManager` hosts `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` custom scheme registered **only** on `direct_env`, `SetIsReputationCheckingRequired(false)`) alongside workspace web tabs inside `direct_env` (`--enable-quic`), plus a lazy `tunneled_env` instantiated only when needed.
+   - **4-Layer Chrome Isolation:** `aether-chrome://*` resource filtering, `NewWindowRequested`, `expose_window_ipc`, and `add_WebMessageReceived` (`should_dispatch_chrome_ipc`) attach exclusively to `chrome_webview`. Web tabs are blocked from navigating or requesting `aether-chrome:` / `aether-chrome.localhost` (`403 Forbidden`).
+   - `aether-shell-native` handles Win32 DWM Mica/Acrylic/Rounded Corners (`Win32DwmCompositor`, `DwmWindowPolicy`), `WM_NCHITTEST` / Snap Layouts, theme tokens, and multi-pane split bounds (`compute_split_bounds_n`).
+2. **2-Engine `aether-shield`, CNAME Uncloaking & `BounceTracker`:**
+   - Compiles **2** `adblock::Engine` instances (`content_engine` + `malware_engine`) alongside **`tracker_rule_hashes`** and **`annoyance_rule_hashes`** for per-category toggling without duplicating full engines.
+   - **CNAME Uncloaking (`resource_filter.rs`, `cname.rs`):** Bounded TTL `CnameCache` (`2,048` entries, `300 s` TTL / `60 s` error backoff) + `CloakedCookieHostSet` + non-blocking `"aether-cname-doh"` DoH worker (`sync_channel(256)` via `try_send`, Cloudflare/Google JSON & RFC 8484 wire format). Synchronously evaluates chains via `shield.evaluate_cname_chain(...)`, returning `204` on block and stripping outgoing `Cookie` headers on cloaked cookie hosts (note: WebView2 COM response headers are read-only for `Set-Cookie`).
+   - **Bounce-Tracking Defense (`bounce.rs`, `navigation_gate/`):** Records tab redirect hops with `IsUserInitiated()` gesture flags, identifies automated `< 2000 ms` bounce chains, and purges due origins via `BrowserEngine::purge_due_bounce_origins` (`clear_origin_storage_cdp` or pending origin burns), triggered on `UserEvent::TabNavigated` and explicit IPC commands; prunes tab state on close.
+   - **Live Filter Updater:** SSRF-safe HTTPS (`15 MiB` cap, 5-hop redirect checks, ETag/304) including **AdGuard Turkish** and core community lists; remote/custom lists are stripped of `TRUSTED_SCRIPTLET_PERMISSION`.
+3. **Lazy `aether-tunnel` + Per-Workspace `WorkspaceLaneRouter`:**
+   - Zero background threads when `TunnelMode::Off` via `TunnelManager::start_lazy_off_with_preferred_port`.
+   - `arti-client 0.49` (default feature `tor`) powers embedded Arti Tor with bridges, exit country, circuit rotation, Ephemeral Private Tor, and `.onion` v3 strictly gated to `TunnelMode::Tor`.
+   - **`WorkspaceLaneRouter`** is shared inside `ProxySharedState`, extracting `ws-<id>` from the single `Proxy-Authorization` header to enforce per-workspace policies (`direct`, `doh3-only`, `dpi-ech-bypass`, `tor`, `wire-guard`, `custom-proxy`), custom upstream proxies, and workspace-prefixed Tor first-party isolation keys.
+4. **Vault v4 & Windows Hello v2:**
+   - `aether-vault` (`VAULT_VERSION_V4`) extends encrypted storage beyond passwords/TOTP/cards/addresses to **Passkeys** (`ES256`/`EdDSA`), **SSH Keys** (`Ed25519`/`P-256` generate/import/sign), and **Workspace API/Env Secrets** (`.env` export), all encrypted with per-entry AES-256-GCM + domain-separated AAD, `scrypt` (`log_n = 17` prod / `12` test), whole-vault HMAC-SHA256, and `zeroize`.
+   - `vault_hello.rs` wraps unlock payloads using TPM-CNG (`MS_PLATFORM_CRYPTO_PROVIDER` RSA-2048 OAEP) with DPAPI fallback and CredUI `EqualSid` verification.
+5. **Multi-Tier E2EE Sync (`crates/aether-core/src/sync/`, `aether-sync-server`, `workers/sync-relay`):**
+   - Local `.aethersync` bundles, **Tier 1 Sync v2 Relay** (`SyncRelayV2Client` speaking the wire protocol of `aether-sync-server` and Cloudflare Workers + R2/D1 `workers/sync-relay` with honest E2EE pairing code-room key transfer using `scrypt + AES-256-GCM`, delta push/pull, checkpoint ETag CAS, and Send-Tab inbox), **Tier 2 BYOC** (`ByocFsTransport` folder + **`ByocWebDavTransport`** with DPAPI-sealed auth), and **Tier 3 BYOS HTTPS** (`ETag`/`If-Match` + SSRF DNS pinning).
+6. **Dual-Posture `PilotSlot` & Live Named Pipe MCP Bridge:**
+   - `PilotSlot` guarantees zero heap allocation, zero background threads, and zero pipes/sockets in `Pure`; `AppRuntime::sync_mcp_bridge_for_posture` starts `mcp_bridge` only in `Assist`/`Pilot` and tears it down on `Pure` or last-window shutdown.
+   - `mcp_bridge.rs` exposes a local Named Pipe (`\\.\pipe\aether-mcp-<16hex>`, user-only DACL, `PIPE_REJECT_REMOTE_CLIENTS`) / Unix socket authenticated by a 256-bit CSPRNG bearer token written atomically to owner-only `<data_dir>/mcp-bridge.json`. Dispatches `UserEvent::McpBridgeRequest` to `BrowserEngine::handle_mcp_bridge_command(...)` covering **9 MCP tools** with `ExternalAgentPolicy`, `CheckpointAuthority`, and `dom_node_hash` TOCTOU enforcement.
+7. **Workspace Hardening, PWA Launcher & Extensions:**
+   - Strict fail-closed biometric workspace unlock (`bypassForTest` gated behind `#[cfg(test)]` only; Vault master-password fallback when OS Hello is unavailable), validated `externalAgentPolicy` per-workspace CRUD, `SpaceRouteBehavior::Ask` floating confirmation prompt, and Windows Start Menu `.lnk` PWA shortcuts (`pwa_launcher.rs`) + `--app`/`--pwa`/`--workspace` standalone launch.
+   - Extensions unpack via pure-Rust zip-slip-safe extractor (`64 MB` / `2,048` files) and verify **CRX2/CRX3 cryptographic signatures** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match) in `webview2_hooks/extensions/crx.rs` before WebView2 `AddBrowserExtension` registration.
 
 ---
 
-## 2. Cargo Workspace & Repository Structure
+## 2. Cargo Workspace Layout (14 Active Crates + 1 Excluded)
 
 ```text
 aether-browser/
-├── Cargo.toml                                # Rust Cargo workspace root (v3.0.0, 6 crates)
-├── vite.config.ts                            # Pure Vite 6 config -> out/renderer/ (zero Electron deps)
-├── vitest.config.ts                          # Vitest test runner config
-├── tsconfig.json / tsconfig.web.json / tsconfig.test.json / tsconfig.node.json
-├── package.json                              # Zero Electron deps (React 19, Vite 6, Tailwind, Vitest)
+├── Cargo.toml                                # Workspace root (v4.4.1, 14 members + 1 excluded)
+├── LICENSE                                   # MIT License
+├── vite.config.ts                            # Pure Vite 6 build -> out/renderer/
 ├── crates/
-│   ├── aether-core/                          # Pure-Rust browser engine logic (104 tests: 95 unit + 5 adversarial + 4 wave5)
-│   │   ├── Cargo.toml
-│   │   ├── tests/adversarial_regression.rs   # Property & adversarial regression suite
-│   │   ├── tests/wave5_models_telemetry.rs   # Wave 5 models & DXGI/PDH telemetry tests
+│   ├── aether-core/                          # models/, storage/, secrets.rs, sync/ (mod, byos, crypto, delta_v2, merge, persistence, reconcile, relay_v2, sanitize, types), hibernation, importer, layout, net, omnibox, telemetry
+│   ├── aether-shield/                        # lib, engine, matching, bounce, cname, cosmetic, threat, url_utils, scriptlets/, snapshot/, updater/ (incl. AdGuard Turkish)
+│   ├── aether-vault/                         # Vault v4: lib, auth, cards_addresses, crypto/, dev_secrets, dev_secrets_store, entries, lockout, passkeys, passkeys_store, totp
+│   ├── aether-tunnel/                        # lib, proxy/, doh, dpi, tor (arti-client 0.49 default `tor`), upstream, security, WorkspaceLaneRouter
+│   ├── aether-app/                           # Primary Windows host (`aether-browser.exe`, features: `require-release-signing`, `cef`)
 │   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── models/                       # CamelCase Serde models (data, security, settings, tabs, telemetry)
-│   │       ├── storage/                      # 250ms debounced writer, crash sentinel, O(1) indexed record_history()
-│   │       ├── secrets.rs                    # DPAPI secret envelope + protected NTFS user-only DACLs
-│   │       ├── sync.rs                       # Zero-knowledge BYOS E2EE Sync (v1 envelope + LWW/Tombstone CRDT)
-│   │       ├── hibernation.rs                # Smart TrySuspend, Hibernation & RAM-limit selection
-│   │       ├── importer.rs                   # Multi-profile (Default + Profile 1..N) Chromium/Firefox + CSV importer
-│   │       ├── layout.rs                     # compute_split_bounds() single & dual pane geometry
-│   │       ├── net.rs                        # Shared PUBLIC_SUFFIXES, IP/CIDR/SSRF & host normalization helpers
-│   │       ├── omnibox.rs                    # Strict URL/localhost/custom-engine/bangs + safe calc
-│   │       └── telemetry.rs                  # Aether-PID-scoped sysinfo CPU/RAM + DXGI VRAM & PDH GPU engine % telemetry
-│   ├── aether-shield/                        # 4-engine adblock-rust Shield & Privacy engine (61 tests: 55 unit + 4 threat + 2 fast_path)
-│   │   ├── Cargo.toml
-│   │   ├── filters/                          # Bundled EasyList, EasyPrivacy, Malware, Annoyances, Cosmetic, TR
-│   │   ├── tests/adversarial_threat.rs       # IDN/protocol/threat adversarial suite
-│   │   ├── tests/fast_path.rs                # Single-pass evaluate_network_request_fast tests
-│   │   └── src/
-│   │       ├── lib.rs                        # 4-engine facade, fast-path evaluator, surrogates & off-thread recompilation
-│   │       ├── cosmetic.rs                   # Domain cosmetic CSS rules
-│   │       ├── scriptlets.rs                 # Built-in TRUSTED_SCRIPTLET_PERMISSION scriptlets, Anti-FP, zero window.__aether*
-│   │       ├── snapshot.rs                   # Fast warm binary snapshot metadata check & serialization
-│   │       ├── threat.rs                     # Safe Browsing, RFC 3492 IDN guard & view-source/file guards
-│   │       └── updater.rs                    # SSRF-safe 5-hop HTTPS redirect, 15 MiB bounded ETag/304 updater (X-Aether-No-Lan: 1)
-│   ├── aether-tunnel/                        # Local HTTP/CONNECT proxy, DoH, DPI & Arti/Tor (67 tests: 44 unit + 23 integration)
-│   │   ├── Cargo.toml
-│   │   ├── tests/integration_tests.rs
-│   │   └── src/
-│   │       ├── lib.rs                        # Lazy 0-thread start_lazy_off_with_preferred_port & HTTPS exit-IP probes
-│   │       ├── proxy.rs                      # Local proxy, 64 KiB relay buffers, constant-time 407 auth & rate limiter
-│   │       ├── doh.rs                        # Fail-closed DoH resolver + persistent HTTP/1.1 TLS DohConnPool
-│   │       ├── dpi.rs                        # Fast Access DPI SNI splitting
-│   │       ├── tor.rs                        # Embedded Arti/Tor (.onion v3 + bridges + Ephemeral Private Tor + X-Aether-First-Party)
-│   │       ├── upstream.rs                   # Custom upstream proxy & fail-closed DoH dialer
-│   │       └── security.rs                   # Short/octal/hex IPv4, Teredo, self-loop & cloud metadata defense
-│   ├── aether-vault/                         # Pure-Rust Encrypted Password, Card & Address Vault v2 (37 tests: 27 unit + 4 envelope + 5 legacy compat + 1 wave5)
-│   │   ├── Cargo.toml
-│   │   ├── tests/adversarial_envelope.rs
-│   │   ├── tests/legacy_backwards_compat.rs
-│   │   ├── tests/wave5_cards_addresses.rs
-│   │   └── src/
-│   │       ├── lib.rs                        # Vault API, VaultCard/VaultAddress (card:/address: AAD), DPAPI-pepper lockout MAC, legacy->v2
-│   │       ├── crypto.rs                     # AES-256-GCM + AAD + scrypt (log_n=17) + HMAC-SHA256 + zeroize
-│   │       └── totp.rs                       # RFC 6238 TOTP 2FA generator
-│   ├── aether-shell-native/                  # Pure-Rust Win32 WM_NCHITTEST / Snap Layouts & DWM Mica / Rounded Corners (8 tests: 6 unit + 2 integration; zero D2D/D3D11)
-│   │   ├── Cargo.toml
-│   │   ├── tests/dwm_compositor_integration.rs
-│   │   └── src/
-│   │       ├── lib.rs, layout.rs, hit_test.rs, compositor.rs, theme.rs, bench.rs
-│   └── aether-app/                           # Native Windows executable (aether-browser.exe — 21.27 MB — 314 unit tests)
-│       ├── Cargo.toml                        # Features: `require-release-signing`
-│       ├── build.rs                          # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
-│       └── src/
-│           ├── main.rs                       # Entry point, CLI dispatch (--profile=<id>) & adaptive Condvar ticker
-│           ├── app_runtime.rs                # tao event loop orchestration & Condvar wakeup
-│           ├── assets.rs                     # rust-embed aether-chrome://localhost + strict CSP + 256-entry favicon & 24-entry/6 MB thumb LRU
-│           ├── browser/                      # SharedTabEnvManager, SidebarAppWebView, MV3 extension extractor/COM, multi-profile manifests, suspension/EcoQoS, telemetry & IPC
-│           ├── compositor.rs                 # Native DWM Mica/corner/GDI brush compositor
-│           ├── events.rs                     # Typed UserEvent channel for async callbacks -> main thread
-│           ├── event_dispatch.rs             # Window & tray event dispatcher
-│           ├── installer.rs                  # Native Windows per-user installer, shortcuts & registry registration
-│           ├── instance_bootstrap.rs         # Single-instance named pipe (user-only DACL) & CLI handoff
-│           ├── limiter.rs                    # Win32 Job CPU cap, EcoQoS, PID-filtered EmptyWorkingSet, MOTW, ShellExecuteW
-│           ├── locale_strings.rs             # Native OS UI localized strings (GetUserDefaultUILanguage)
-│           ├── translator.rs                 # In-place page & snippet translator + streaming AI client
-│           ├── updater.rs                    # GitHub Releases checker, FILE_SHARE_READ TOCTOU-safe & ed25519-dalek::verify_strict updater
-│           ├── vault_hello.rs                # Windows Hello v2 TPM-CNG (MS_PLATFORM_CRYPTO_PROVIDER) + DPAPI fallback + EqualSid
-│           ├── user_event_dispatch.rs        # Typed UserEvent dispatcher
-│           ├── user_event_ops.rs             # Async UserEvent operation handlers
-│           ├── webview2_hooks/               # Modular WebView2 COM hooks (SharedTabEnvManager, Shield, Closed Shadow-DOM Autofill, CapturePreview, F12 DevTools toggle, Cutouts, CDP)
-│           ├── window_manager.rs             # Multi-window manager (unified chrome_webview + BrowserEngine)
-│           └── window_subclass.rs            # Win32 HWND subclassing (`subclass_tab_webview_child<W: AsWebViewRef + ?Sized>`) & Snap Layouts
-├── fuzz/                                     # 4 cargo-fuzz / libFuzzer targets + corpora
-│   ├── Cargo.toml
-│   ├── corpus/                               # Seed corpora for all 4 targets
-│   └── fuzz_targets/                         # fuzz_net_ssrf.rs, fuzz_omnibox.rs, fuzz_shield_threat.rs, fuzz_vault_envelope.rs
-├── scripts/
-│   ├── ui-e2e-gate.ps1                       # Automated 8/8 real-window Windows UI E2E gate (out/ui-e2e-report.json)
-│   └── sign-release-ed25519.mjs              # Ed25519 SHA256SUMS.txt release signing helper
+│   │       ├── main.rs, app_runtime/, events.rs, event_dispatch.rs, user_event_dispatch.rs, user_event_ops.rs
+│   │       ├── assets.rs, compositor.rs, installer/, instance_bootstrap.rs, limiter.rs, locale_strings.rs, mcp_bridge.rs, translator/, updater.rs, vault_hello/, window_manager/, window_subclass/
+│   │       ├── browser/                      # SharedTabEnvManager integration, focus_cutouts, forgetful, fullscreen_split, ipc_{data,extensions,media_ai,profiles,router,security,sync,tab_groups,tabs,tunnel,v4,vault,workspaces}, layout_chrome, process_attribution, proxy_record, pwa_launcher, session_*, shortcuts_handler, sidebar_app, state, tab_*, telemetry_worker, window_bounds
+│   │       └── webview2_hooks/               # env_manager/, cdp/ (incl. ax_tree.rs), extensions/ (incl. crx.rs), navigation_gate/ (incl. BounceTracker), resource_filter.rs (incl. CNAME worker), autofill, cutouts, downloads, ipc_bridge
+│   ├── aether-shell-native/                  # compositor.rs (DWM Mica/Acrylic/Corners), hit_test.rs (WM_NCHITTEST/Snap), layout.rs (split bounds), theme.rs
+│   ├── aether-platform/                      # Zero-OS-dependency platform trait contracts, DTOs & mocks
+│   ├── aether-platform-win/                  # Windows 11 implementation (backdrop, governor, secure_store, telemetry)
+│   ├── aether-platform-linux/                # Experimental Linux implementation (procfs/PSI/DRM-fdinfo, systemd, POSIX/oo7, Wayland/X11)
+│   ├── aether-engine-api/                    # Canonical BrowserEngineBackend, extension host traits & CompositeEngineRouter
+│   ├── aether-engine-cef/                    # Experimental CEF Chrome Runtime backend (`cef-native` optional; cws/, runtime/, bootstrap, native_bridge)
+│   ├── aether-pilot/                         # lib (PilotSlot), checkpoints, expeditions, firewall, mcp, memory, perception, tidy_boost
+│   ├── aether-sync-server/                   # Self-hosted Sync v2 & opaque pairing code-room server (http_proto, namespace, pairing, storage)
+│   ├── aether-cli/                           # Standalone `aether` CLI & stdio MCP server (args, bridge_client, lib, main, mcp)
+│   └── aether-chrome-gpui/                   # [EXCLUDED] Standalone experimental GPUI outer chrome prototype
+├── workers/sync-relay/                       # Cloudflare Workers + R2 + D1 Sync v2 relay (requires SYNC_HMAC_PEPPER)
+├── installer/linux/                          # Experimental AppImage/Flatpak packaging scripts & desktop/metainfo
+├── fuzz/                                     # 4 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope)
+├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                               # Canonical domain, security, IPC & shortcut contracts (APP_VERSION 3.0.0)
-│   └── renderer/
-│       └── src/
-│           ├── App.tsx                       # Shell, html.aether-mica, shortcuts, gestures, OverlayCutoutSync, docked sidebar & autofill banner
-│           ├── index.css                     # Quiet Native Craft v3.1 + Hardware DWM Mica (zero backdrop-filter: blur, zero transition-all / transition-[width])
-│           ├── store/                        # Granular split React contexts (incl. TabMetricsContext, BookmarksActionsContext)
-│           ├── services/                     # aetherClient.ts, nativeTransport.ts, previewFallback.ts, boostUtils.ts
-│           ├── hooks/                        # Custom React hooks
-│           ├── utils/                        # Theme (applyMicaBackdrop), clipboard, downloads, navigation, workspace helpers
-│           ├── i18n/                         # 5-locale (EN/TR/DE/FR/ES) 100%-parity localization (1,427 keys each)
-│           └── components/                   # ExtensionsPage, ProfileSwitcherPopover, Sidebar (260..=640px), VaultPage (Cards/Addresses), PerformancePage (DXGI/PDH), TunnelPopover (.onion/bridges), etc.
-├── tests/                                    # 45 Vitest test files (361 tests)
-└── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance documentation
+│   ├── shared/                               # Canonical TS types, IPC channels/events/api (`APP_VERSION` 4.4.1)
+│   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
+├── tests/                                    # 58 Vitest test files (463 tests)
+└── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
 ```
+
+### Platform & Backend Status
+- **Windows 10/11 `x64`:** Full primary target.
+- **Linux (`aether-platform-linux`, `.github/workflows/linux-ci.yml`, `installer/linux/`):** Experimental/in-development. Linux CI verifies format, tests, and Clippy across the 12 Linux-portable crates (`aether-core`, `aether-shield`, `aether-vault`, `aether-tunnel`, `aether-platform`, `aether-platform-linux`, `aether-engine-api`, `aether-engine-cef`, `aether-pilot`, `aether-shell-native`, `aether-sync-server`, `aether-cli`).
+- **CEF (`aether-engine-cef`):** Experimental/in-development optional backend (`--features aether-app/cef`).
+- **macOS / iOS / iPadOS / Android:** Not yet supported.
 
 ---
 
-## 3. Canonical JSON-RPC IPC Contract & React Store Architecture
+## 3. IPC Architecture & Newly Wired v4.4.1 Channels
 
-### 3.1 Native Rust ↔ Chrome UI Transport (`aetherClient.ts` / `nativeTransport.ts` ↔ `crates/aether-app/src/browser/ipc_router.rs`)
-1. **Request (Renderer → Rust):**
-   `aetherClient.ts` delegates to `nativeTransport.ts`, which assigns a unique request ID (`rpc_<seq>`) with a 30 s timeout and sends:
-   ```ts
-   window.ipc.postMessage(JSON.stringify({ id, channel, args }));
-   ```
-2. **Dispatch (Rust WebView2 `WebMessageReceived` — `expose_window_ipc` + `should_dispatch_chrome_ipc`):**
-   - Strictly attached **only** to the privileged `chrome_webview` (`SetProfileName("aether-chrome")` inside `direct_env`, loading `aether-chrome://localhost/index.html`). Untrusted web tabs **never** have `expose_window_ipc` attached or `aether-chrome://` access (`navigation_gate.rs` + `resource_filter.rs` 403 block).
-   - Dispatches `channel` to `aether-core`, `aether-shield`, `aether-tunnel`, `aether-vault`, `vault_hello.rs`, `limiter.rs`, `updater.rs`, `installer.rs`, or `webview2_hooks/`.
-3. **Response (Rust → Renderer):**
-   Rust resolves the promise on the Chrome UI WebView:
-   ```ts
-   window.__aetherResolve(id, ok, payload);
-   ```
-4. **Push Events (Rust → Renderer):**
-   Live state updates push via `window.__aetherEmit(channel, payload)`, including `event:tabs-updated`, `event:metrics-updated`, `event:tab-metrics-updated` (decoupled per-tab CPU/RAM stream), `event:ai-stream-chunk`, `event:ai-stream-done`, and `event:sync-status-updated`.
-5. **Standalone Preview Fallback:** Outside WebView2 (during `pnpm dev` or Vitest), `aetherClient.ts` lazily provides an in-memory `createPreviewFallbackAPI()` from `previewFallback.ts` (tree-shaken out of production `out/renderer/` bundles).
+### 3.1 Renderer ↔ Rust Transport (`window.ipc` JSON-RPC)
+- **Request:** `nativeTransport/*` sends `window.ipc.postMessage(JSON.stringify({ id, channel, args }))` exclusively from `chrome_webview` (`aether-chrome://localhost`).
+- **Dispatch:** `browser/ipc_router.rs` routes by domain prefix to modular handlers (`ipc_tabs`, `ipc_workspaces`, `ipc_security`, `ipc_tunnel`, `ipc_vault`, `ipc_sync`, `ipc_extensions`, `ipc_media_ai`, `ipc_v4`, etc.).
+- **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-metrics-updated`, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
+- **Preview Fallback:** Outside WebView2, `previewFallback/*` supplies matching mock implementations for `pnpm dev` and Vitest.
 
-### 3.2 Canonical IPC Channel Domains (`src/shared/ipc.ts`)
-| Namespace | Canonical `IPC_INVOKE` Channels |
+### 3.2 Key IPC Domains (Including v4.4.1 Additions)
+| Domain | Key Channels |
 | :--- | :--- |
-| `app:*` / `chrome:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `app:install-status`, `app:install-windows`, `app:open-default-apps`, `window:new`, `window:start-drag`, `window:minimize`, `window:maximize-toggle`, `window:close`, `window:fullscreen-toggle`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:get-state`, `updater:check`, `updater:download`, `updater:install-and-restart` |
-| `tab:*` / `tabs:*` / `zoom:*` / `screenshot:*` / `translate:*` | `tab:create`, `tab:close`, `tabs:close-to-right`, `tabs:close-many`, `tab:activate`, `tab:reopen-closed`, `tabs:get-closed`, `tab:duplicate`, `tab:pin-toggle`, `tab:mute-toggle`, `tab:reorder`, `tab:detach-to-window`, `tab:drag-hover`, `tab:navigate`, `tab:go-back`, `tab:go-forward`, `tab:get-nav-history`, `tab:reload`, `tab:stop`, `tab:set-zoom`, `zoom:set`, `zoom:get`, `tabs:set-scroll-y`, `tab:hibernate`, `tab:wake`, `tab:hibernate-inactive`, `tab:find-in-page`, `tab:stop-find`, `tab:toggle-devtools`, `tab:capture-screenshot`, `screenshot:capture`, `tab:print`, `tab:save-pdf`, `tab:get-reader-content`, `tab:set-group`, `tab:move-to-workspace`, `tab:pip`, `tab:translate`, `tab:translate-in-place`, `tab:translate-restore`, `translate:text`, `tab:context-action`, `tab:apply-boost`, `tab:copy-clean-url`, `tab:view-source` |
-| `group:*` / `workspace:*` / `split:*` / `omnibox:*` | `group:create`, `group:update`, `group:delete`, `workspace:create`, `workspace:switch`, `workspace:update`, `workspace:delete`, `split:enable`, `split:disable`, `split:set-ratio`, `split:swap`, `split:set-active-pane`, `omnibox:suggest` |
-| `perf:*` | `perf:get-metrics`, `perf:set-eco-mode`, `perf:update-eco-policy`, `perf:update-limiter`, `perf:trim-memory`, `perf:kill-tab`, `perf:set-telemetry-active` |
-| `security:*` / `shield:*` / `privacy:*` / `shortcuts:*` | `security:get-shield-config`, `security:update-shield-config`, `security:set-site-override`, `security:toggle-whitelist`, `security:toggle-forgetful-domain`, `security:get-shield-stats`, `security:reset-shield-stats`, `security:get-site-info`, `security:get-permissions`, `security:set-permission`, `security:respond-permission-prompt`, `security:clear-permissions`, `security:allow-cert-bypass`, `security:clear-site-data`, `privacy:clear-browsing-data`, `security:panic-burn`, `security:get-audit`, `shield:get-filter-lists`, `shield:update-filter-lists`, `shield:set-filter-list-enabled`, `shield:add-custom-filter-url`, `shield:remove-custom-filter-url`, `shortcuts:set-recording` |
-| `tunnel:*` | `tunnel:get-status`, `tunnel:set-mode`, `tunnel:update-config`, `tunnel:new-tor-circuit`, `tunnel:test-connection` |
-| `vault:*` / `clipboard:*` | `vault:get-status`, `vault:setup`, `vault:unlock`, `vault:lock`, `vault:set-auto-lock`, `vault:change-master-password`, `vault:list`, `vault:get`, `vault:save`, `vault:delete`, `vault:generate-password`, `vault:totp`, `vault:health`, `vault:check-breaches`, `vault:commit-prompt`, `vault:dismiss-prompt`, `vault:fill-tab`, `vault:autofill-state`, `vault:hello-status`, `vault:hello-enable`, `vault:hello-disable`, `vault:unlock-hello`, `clipboard:write-sensitive`, `clipboard:clear-if-matches` |
-| `sync:*` | `sync:get-status`, `sync:setup-key`, `sync:configure`, `sync:export-bundle`, `sync:import-bundle`, `sync:run-now`, `sync:disconnect` |
-| `bookmarks:*` / `history:*` / `downloads:*` / `shell:*` / `dialog:*` / `settings:*` | `bookmarks:list/add/remove/update/reorder/rename-folder/delete-folder/is-bookmarked/export-html/import-html`, `history:query/delete/delete-domain/delete-batch/clear`, `downloads:list/pause/resume/cancel/delete/open/show-in-folder/clear-completed`, `shell:show-file-in-folder`, `dialog:pick-folder`, `settings:get`, `settings:update` |
-| `boosts:*` / `reading-list:*` / `notes:*` / `sessions:*` / `session:*` | `boosts:list/save/delete`, `reading-list:list/add/toggle-read/delete`, `notes:get`, `notes:save`, `sessions:list/save/restore/delete`, `session:restore-crash` |
-| `importer:*` / `media:*` / `ai:*` | `importer:detect`, `importer:run`, `media:list`, `media:control`, `ai:chat`, `ai:chat-stream`, `ai:summarize-tab`, `ai:list-models`, `ai:cancel` |
+| `app:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:{get-state,check,download,install-and-restart}` |
+| `tab:*` / `tabs:*` / `group:*` / `split:*` / `glance:*` | Tab lifecycle, hibernation, split view, thumbnails, reader view, 5,000-match find-in-page, `F12` DevTools toggle, normalized `GlanceState` open/close |
+| `workspace:*` | `workspace:{create,update,switch,delete}`, fail-closed biometric `workspace:unlock` (optional `masterPassword` fallback), validated `externalAgentPolicy` CRUD, `SpaceRouteBehavior::Ask` prompt payloads |
+| `security:*` / `shield:*` | Shield config/overrides/stats/filter-lists, `security:get-audit`, **`security:get-bounce-status`**, **`security:purge-bounce-trackers`**, **`security:add-bounce-protected-origin`**, **`security:remove-bounce-protected-origin`** |
+| `tunnel:*` | `tunnel:{get-status,set-mode,update-config,new-tor-circuit,test-connection}`, **`tunnel:get-workspace-lanes`**, **`tunnel:set-workspace-lane`**, **`tunnel:remove-workspace-lane`** |
+| `vault:*` | Session/Hello/passwords/cards/addresses/TOTP/HIBP, **`vault:passkeys-{list,create,delete}`**, **`vault:ssh-{list,generate,import,sign,delete}`**, **`vault:api-secrets-{list,save,get,export-env,delete}`** |
+| `sync:*` | `sync:{get-status,setup-key,configure,export-bundle,import-bundle,run-now,disconnect,create-pairing,join-pairing,set-tier,byoc-sync-now}`, **`sync:send-tab`**, **`sync:poll-sent-tabs`** |
+| `pilot:*` / `ai:*` | `pilot:{status,set-posture,tidy-tabs,generate-boost,checkpoint-approve,checkpoint-reject,memory-*}`, `ai:{chat,chat-stream,summarize-tab,list-models,cancel}` |
+| `pwa:*` / `extensions:*` | `pwa:{inspect-manifest,install-app,launch-app,remove-app}` (returning `shortcutPath`), `extensions:*` (CRX2/CRX3 verified install/manage/remove) |
 
-### 3.3 Granular Split React Contexts & Chrome Rendering (`src/renderer/src/store/contexts.ts`)
-To keep high-frequency telemetry, per-tab metrics, status-bar hover text, and omnibox/cutout updates isolated from chrome layout subtrees, renderer state is split across granular slice contexts (including `SettingsCoreContext`, `MetricsContext`, `TabMetricsContext`, `BookmarksContext`, `BookmarksActionsContext`, `VaultAutofillContext`, `TabsCoreContext`, `OverlayCoreContext`, `TunnelContext`, `ApiContext`, `I18nContext`, etc.; there is **no** monolithic `TelemetryContext`):
+### 3.3 Live MCP Bridge (`mcp_bridge.rs` ↔ `aether-cli`)
+```mermaid
+sequenceDiagram
+    participant Agent as MCP Client (stdio)
+    participant CLI as aether-cli (aether mcp-serve)
+    participant Pipe as Named Pipe (aether-mcp-{16hex})
+    participant App as aether-browser (UserEvent::McpBridgeRequest)
+    participant Pilot as PilotSlot + Firewall + CheckpointAuthority
 
-- Decoupling **`TabMetricsContext`** (`event:tab-metrics-updated`) from `TabsCoreContext` ensures background CPU/RAM updates never trigger full tab-strip or toolbar re-renders.
-- **`aether-chrome://localhost/favicon/<hash>`** (256-entry LRU) and **`aether-chrome://localhost/thumb/<tab_id>`** (24-entry / 6 MB LRU backed by `CapturePreview`) eliminate base64 image JSON churn across tab snapshots.
-- **Hardware DWM Mica & Quiet Native Craft v3.1 (`env_manager.rs`, `index.css`):** `build_chrome_boot_script` injects `data-theme`, `html.aether-mica`, `.dark`/`.theme-*`, `.eco-reduced-motion` (for `ultra-eco`), `--aether-accent` (`'cobalt'` default), and `window.__AETHER_BOOT__` before first paint, paired with native Windows 11 DWM Mica composition, **zero `backdrop-filter: blur`**, and **zero `transition-all` / `transition-[width]` animations** (enforced by `tests/v31-quiet-native-craft.test.tsx`).
-- **Docked Right `SidebarAppWebView` (`Sidebar.tsx`):** Supports live docked web panels clamped to `260..=640` px with synchronized layout insets/cutouts.
+    CLI->>CLI: Read data_dir/mcp-bridge.json (256-bit token)
+    Agent->>CLI: JSON-RPC 2.0 tools/call
+    CLI->>Pipe: { token, id, method, params }
+    Pipe->>Pipe: Constant-time bearer check (-32001 on mismatch)
+    Pipe->>App: Forward UserEvent::McpBridgeRequest
+    App->>Pilot: Check posture (!Pure), ExternalAgentPolicy, CheckpointGrant, dom_node_hash
+    Pilot-->>App: Allowed result or -32003 / -32004 / -32005 error
+    App-->>Pipe: McpBridgeResponse
+    Pipe-->>CLI: JSON-RPC line
+    CLI-->>Agent: JSON-RPC 2.0 response
+```
+- **9 MCP Tools:** `aether_tabs_list`, `aether_open_url`, `aether_read_ax_tree`, `aether_tidy_tabs`, `aether_space_route_test`, `aether_screenshot`, `aether_navigate`, `aether_click`, `aether_type`.
+- **Offline Fallback:** Passing `--state <path>` or setting `AETHER_STATE_FILE` runs `aether-cli` offline against a state file without connecting to a running browser pipe.
 
 ---
 
 ## 4. Data Persistence Schemas
 
-All persistent state is stored under `%APPDATA%\AetherBrowser\` by `crates/aether-core/src/storage/` using a **250 ms debounced background writer thread** (`aether-storage-writer`) with **atomic write-then-rename** (`*.tmp` → `std::fs::rename`), protected **NTFS user-only DACLs** (`harden_path_user_only_acl`) on the profile directory and sensitive files, and synchronous `flush()` on clean shutdown. All JSON keys use `#[serde(rename_all = "camelCase")]`.
+All state resides under `%APPDATA%\AetherBrowser\` managed by `aether-core::storage` with a 250 ms debounced writer, atomic temp-file renames, exclusive `profile.lock`, and NTFS user-only DACLs (`harden_path_user_only_acl`) on sensitive files.
 
-| File | Owner Crate | Format / Encryption |
+| File | Owner | Format / Security |
 | :--- | :--- | :--- |
-| `settings.json` | `aether-core` | Plaintext JSON (`BrowserSettings`, incl. `eco`, `shield`, `tunnel`, `resourceLimiter`, `ntpWidgets`, `sidebarApps`, `onboardingCompleted`; `aiApiKey` encrypted via Windows **DPAPI** in `secrets.rs`) |
-| `workspaces.json` | `aether-core` | Plaintext JSON (`Workspace[]`: Personal, Work, Research, Private + user containers) |
-| `groups.json` | `aether-core` | Plaintext JSON (`TabGroup[]`) |
-| `session.json` | `aether-core` | Plaintext JSON (`SessionData` with `closedTabs`, excludes Private workspaces) |
-| `session.active` | `aether-core` | Crash-recovery sentinel file created on startup and deleted on clean exit |
-| `profile.lock` | `aether-core` | Exclusive OS file lock held by `StorageManager::try_new` while the profile is active |
-| `session-snapshots.json` | `aether-core` | Plaintext JSON (`SessionSnapshot[]` user-saved sessions) |
-| `bookmarks.json` | `aether-core` | Plaintext JSON (`Bookmark[]`, plus Netscape HTML import/export) |
-| `history.json` | `aether-core` | Plaintext JSON (`HistoryEntry[]`, capped at 5,000, O(1) indexed `record_history()`, excludes Private) |
-| `permissions.json` | `aether-core` | Plaintext JSON (`SitePermissionEntry[]` per-origin allow/deny/ask decisions) |
-| `downloads.json` | `aether-core` | Plaintext JSON (`DownloadItem[]` with SHA-256 digests and danger metadata) |
-| `boosts.json` | `aether-core` | Plaintext JSON (`Record<host, SiteBoostConfig>` with compiled CSS snapshot) |
-| `reading-list.json` | `aether-core` | Plaintext JSON (`ReadingListItem[]`) |
-| `notes.json` | `aether-core` | Plaintext JSON string (Quick Notes) |
-| `vault.enc.json` | `aether-vault` | **AES-256-GCM Encrypted (v2)** — Base64 `kdf.salt`, `verifier.{iv,ciphertext}`, per-entry `encrypted.{iv,ciphertext}` with AAD (passwords, `VaultCard` with `card:` AAD, `VaultAddress` with `address:` AAD), and whole-vault HMAC-SHA256 `integrityMac` (NTFS user-only DACL) |
-| `vault.hello.json` | `aether-app` | **Windows Hello v2** — `MS_PLATFORM_CRYPTO_PROVIDER` TPM-CNG RSA-2048 OAEP (`protection: "tpm-cng"`) or DPAPI fallback (`"dpapi-fallback"`), vault-salt-bound unlock payload |
-| `vault.lockout.json` + local pepper | `aether-vault` | Persistent failed-attempt & lockout tracker protected by HMAC-SHA256 bound to a **DPAPI-sealed local pepper + vault header tag** |
-| `sync` state (`AETHERSYNCSTATE1:`) | `aether-core` | DPAPI-sealed E2EE Sync passphrase/endpoint config & CRDT tombstones |
-| `filter_lists/` & snapshot cache | `aether-shield` | Downloaded filter lists + fast binary snapshot cache with metadata verification |
-| `SharedTabEnvManager` dirs | `aether-app` | Unified `direct_env` (`--enable-quic`) hosting `chrome_webview` (`SetProfileName("aether-chrome")`, `aether-chrome://` scheme ONLY on `direct_env`) alongside web tabs (`WebView2Profile` non-destructively reused in-place for v2.6.8 continuity or `Profiles/shared-tabs/direct`), plus lazy `tunneled_env` sharing the primary UDF with `BrowserProcessExited` flush wait (`Profiles/shared-tabs/tunneled` fallback) |
+| `settings.json`, `workspaces.json`, `groups.json`, `bookmarks.json`, `history.json`, `permissions.json`, `downloads.json`, `boosts.json`, `reading-list.json`, `notes.json`, `session.json`, `session-snapshots.json` | `aether-core` | CamelCase JSON (`aiApiKey` sealed via Windows DPAPI; Private workspaces excluded from `session.json` and `history.json`) |
+| `session.active`, `profile.lock` | `aether-core` | Crash-recovery sentinel & exclusive OS profile lock |
+| `vault.enc.json` | `aether-vault` | **AES-256-GCM Encrypted (v4)** — Passwords, TOTP, Cards (`card:` AAD), Addresses (`address:` AAD), Passkeys (`ES256`/`EdDSA`), SSH Keys (`Ed25519`/`P-256`), Workspace API/Env Secrets; whole-vault HMAC-SHA256; NTFS user-only DACL |
+| `vault.hello.json` | `aether-app` | Windows Hello v2 (`tpm-cng` RSA-2048 OAEP or `dpapi-fallback`) |
+| `vault.lockout.json` + local pepper | `aether-vault` | Lockout counter MAC bound to DPAPI-sealed pepper + vault header tag |
+| `sync` state & tier config | `aether-core` / `aether-app` | DPAPI-sealed root key, bearer token, WebDAV password/token, relay cursors (`relayLastDeltaSeq`, `relayCheckpointEtag`, `relayLastSendTabSeq`), CRDT tombstones |
+| `pilot_memory.json` | `aether-pilot` / `aether-app` | Atomic owner-only hardened `MemoryStore` JSON persisted on upsert/delete; retained on `Pure` downgrade without loading |
+| `mcp-bridge.json` | `aether-app` | Owner-only hardened discovery file (`version`, `pipePath`, 256-bit `token`, `pid`, `dataDir`, `createdAtMs`); removed on `Pure` downgrade / exit |
+| `filter_lists/` & snapshot cache | `aether-shield` | Cached community filter lists + warm binary engine snapshot |
+| `extensions/` | `aether-app` | Verified unpacked MV3 extension directories (`64 MB` / `2,048` file caps) |
+| `SharedTabEnvManager` dirs | `aether-app` | Unified `direct_env` (`chrome_webview` `aether-chrome` + web tabs) and lazy `tunneled_env` |
 
 ---
 
 ## 5. Core State Machines
 
-### 5.1 Two-Tier Tab Suspension, EcoQoS & Hibernation Lifecycle
+### 5.1 Two-Tier Tab Suspension, EcoQoS & Hibernation
 
 ```mermaid
 stateDiagram-v2
     [*] --> Active: Tab Created / Focused
-
     Active --> BackgroundLive: Another Tab Focused
     BackgroundLive --> Active: User Clicks Tab
 
-    BackgroundLive --> Suspended: Idle >= trySuspendDelaySecs (30s / 10s / 5s)\n(Not Active, Split, Pinned, Audible, Loading, Internal, about:blank)\nICoreWebView2_3::TrySuspend() + Windows EcoQoS + HeapProfiler.collectGarbage
-    Suspended --> Active: User Clicks Tab\nICoreWebView2_3::Resume() (<25ms) & Normal QoS
+    BackgroundLive --> Suspended: Idle >= delay (30s / 10s / 5s)\n(Not Active, Split, Pinned, Audible, Loading, Internal, about:blank)\nTrySuspend() + EcoQoS + HeapProfiler.collectGarbage
+    Suspended --> Active: Resume() & Normal QoS
 
-    Suspended --> Hibernated: Idle >= hibernateAfterMinutes OR RAM Hard Limit\n(Eligible Background Tab)
+    Suspended --> Hibernated: Idle >= hibernateAfterMinutes OR RAM Hard Limit
     BackgroundLive --> Hibernated: Manual Hibernate (Ctrl+Shift+E)
+    Hibernated --> Restoring: User Clicks Tab (New WebView2 in Workspace Container)
+    Restoring --> Active
 
-    note right of Hibernated
-        Child WebView2 controller destroyed.
-        0 MB renderer RAM, 0 OS PIDs.
-        Metadata (~2 KB Rust struct) retained.
-    end note
-
-    Hibernated --> Restoring: User Clicks Tab
-    Restoring --> Active: New Child WebView2 Created in Workspace Container
-
-    Active --> Closed: Close Tab
-    BackgroundLive --> Closed: Close Tab
-    Suspended --> Closed: Close Tab
-    Hibernated --> Closed: Close Tab
+    Active --> Closed
+    BackgroundLive --> Closed
+    Suspended --> Closed
+    Hibernated --> Closed
     Closed --> [*]
 ```
 
-### 5.2 Split View Layout & Bounds State Machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> SinglePane
-
-    SinglePane --> SplitActive: Enable Split View (Ctrl+\\)\nAssign leftTabId & rightTabId
-
-    state SplitActive {
-        [*] --> LeftFocused
-        LeftFocused --> RightFocused: Focus Right WebView2
-        RightFocused --> LeftFocused: Focus Left WebView2
-
-        LeftFocused --> Resizing: Drag Divider
-        RightFocused --> Resizing: Drag Divider
-        Resizing --> LeftFocused: Clamp ratio [0.20..0.80] &\ncompute_split_bounds() -> set_bounds()
-    }
-
-    SplitActive --> SplitActive: Swap Panes (leftTabId <-> rightTabId)
-    SplitActive --> SinglePane: Disable Split View OR Pane Closed
-```
-
-#### Deterministic Bounds & Win32 Cutout Region Clipping (`layout.rs`, `layout_chrome.rs`, `cutouts.rs`)
-- **Viewport Insets (`window:set-insets`):** The Chrome UI reports content insets `{ top, bottom, left, right, cornerRadius, maxButtonRect }` via `window:set-insets`.
-- **Win32 Cutout Region Clipping (`window:set-overlay-cutouts`):** Floating Chrome UI overlays (popovers, omnibox dropdown, context menus, status pill, toasts, Zen command island) remain live over 60 FPS video without hiding child WebViews. `OverlayCutoutSync` (`App.tsx`) tracks `[data-aether-cutout="true"]` rects via `ResizeObserver` / `MutationObserver` and sends them over `window:set-overlay-cutouts`; Rust (`webview2_hooks/cutouts.rs` & `browser/focus_cutouts.rs`) applies GDI `CreateRoundRectRgn` / `CombineRgn(RGN_DIFF)` / `SetWindowRgn` cutouts directly on visible child WebView2 HWNDs (skipping redundant updates via signature caching).
-- **Full-Viewport Overlays (`window:set-overlay-visible`):** Full-viewport modal overlays (`ReaderOverlay`, `RegionCaptureOverlay`, and `OnboardingModal`) hide child WebView2 surfaces via `window:set-overlay-visible(true)`.
-- **Cancellable AI Streaming (`ai:chat-stream` & `ai:cancel`):** `ipc_media_ai.rs` + `translator.rs` stream incremental tokens (`event:ai-stream-chunk`, `event:ai-stream-done`) with per-request `Arc<AtomicBool>` flags so `ai:cancel` aborts pending HTTP calls and chunked stream reads cleanly without leaking state.
-- **Single Pane:** Active child `WebView2` receives `{ x, y, width, height }`.
-- **Split View (`divider = 4px`):**
-  - `left_w = floor((width - 4) * clamp(ratio, 0.20, 0.80))`
-  - `right_w = width - 4 - left_w`
-  - Left `WebView2`: `{ x, y, width: left_w, height }`
-  - Right `WebView2`: `{ x: x + left_w + 4, y, width: right_w, height }`
+### 5.2 Split View Bounds & Win32 Cutouts
+- Chrome reports `{ top, bottom, left, right, cornerRadius, maxButtonRect }` via `window:set-insets`.
+- `OverlayCutoutSync` tracks `[data-aether-cutout="true"]` rects (popovers, omnibox dropdown, context menus, Space Route confirmation card, toasts) and applies GDI `SetWindowRgn` cutouts on visible child WebView2 HWNDs so overlays remain crisp over live video.
+- Full-viewport overlays (`ReaderOverlay`, `RegionCaptureOverlay`, `OnboardingModal`) hide child WebViews via `window:set-overlay-visible(true)`.
+- Split View clamps pane ratio to `[0.20..0.80]` with a `4 px` divider using deterministic `compute_split_bounds()` / `compute_split_bounds_n()`.
