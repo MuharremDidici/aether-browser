@@ -33,6 +33,12 @@ where
     on_done(false);
     false
 }
+pub fn capture_viewport_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(_webview: &W, callback: F)
+where
+    F: FnOnce(Option<String>) + Send + 'static,
+{
+    callback(None);
+}
 pub fn capture_fullpage_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(_webview: &W, callback: F)
 where
     F: FnOnce(Option<String>) + Send + 'static,

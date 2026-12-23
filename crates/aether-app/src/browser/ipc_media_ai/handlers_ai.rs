@@ -3,25 +3,30 @@ use super::super::{
 };
 use super::ai_core::{
     ai_concurrency_limit_error, ai_concurrency_saturated, ai_error_payload,
-    attach_memory_to_messages, build_ai_messages_with_firewall,
-    build_ai_messages_with_multi_tab_firewall, build_rewrite_messages_with_firewall,
-    check_ai_page_context_allowed_strict, format_memory_preferences_block, is_external_ai_provider,
-    llm_endpoint_kind, mark_streaming_ipc_id, mark_strict_isolation_ipc_id, parse_ai_messages,
-    parse_ai_request_id, parse_draft_ai_config, reset_session_firewall,
-    resolve_effective_ai_config, take_streaming_ipc_id, take_strict_isolation_ipc_id,
-    try_acquire_ai_request_slot, validate_ai_stream_preflight,
+    apply_visual_attachment_policy_and_guard, attach_memory_to_messages,
+    build_ai_messages_with_firewall, build_ai_messages_with_multi_tab_firewall,
+    build_rewrite_messages_with_firewall, check_ai_page_context_allowed_strict,
+    check_visual_attachment_policy, clear_ai_attachments, format_memory_preferences_block,
+    is_external_ai_provider, llm_endpoint_kind, mark_streaming_ipc_id,
+    mark_strict_isolation_ipc_id, parse_ai_attachments, parse_ai_messages, parse_ai_request_id,
+    parse_captured_viewport_png, parse_draft_ai_config, reset_session_firewall,
+    resolve_effective_ai_config, store_ai_attachments, take_ai_attachments, take_streaming_ipc_id,
+    take_strict_isolation_ipc_id, try_acquire_ai_request_slot, validate_ai_stream_preflight,
     validate_ollama_list_models_endpoint, with_session_firewall, AiStreamPreflightRequest,
-    TabContextInput, MAX_CONTEXT_TABS, MULTI_TAB_CONTEXT_CHAR_LIMIT, SINGLE_TAB_CONTEXT_CHAR_LIMIT,
+    TabContextInput, CAPTURE_PRIVACY_CLOUD_ERROR, MAX_CONTEXT_TABS, MULTI_TAB_CONTEXT_CHAR_LIMIT,
+    SINGLE_TAB_CONTEXT_CHAR_LIMIT,
 };
 use super::ai_workers::{
     cancel_active_ai_requests, spawn_ai_stream_worker, spawn_ai_sync_worker, AiPageContextRequest,
     AiWorkerContext,
 };
 use crate::events::UserEvent;
-use crate::translator;
+use crate::translator::{self, AiImageAttachment};
 use crate::webview2_hooks;
 use aether_core::models::AiPosture;
-use aether_pilot::{LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext};
+use aether_pilot::{
+    enforce_llm_policy, LlmEndpointKind, PromptInjectionFirewall, TabPrivacyContext,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +51,7 @@ struct MultiTabCollector {
     summarize_lang: Option<String>,
     memory_block: Option<String>,
     messages: Vec<(String, String)>,
+    attachments: Vec<AiImageAttachment>,
     draft_config: Option<DraftAiConfig>,
     tabs: Vec<MultiTabSlot>,
     received_count: usize,
@@ -64,10 +70,20 @@ static MULTI_TAB_COLLECTORS: LazyLock<Mutex<HashMap<String, MultiTabCollector>>>
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn insert_multi_tab_collector(ipc_id: String, collector: MultiTabCollector) {
+    let mut expired_ids = Vec::new();
     if let Ok(mut map) = MULTI_TAB_COLLECTORS.lock() {
         let now = Instant::now();
-        map.retain(|_, c| now.duration_since(c.created_at) < MT_COLLECTOR_TTL);
+        map.retain(|id, c| {
+            let keep = now.duration_since(c.created_at) < MT_COLLECTOR_TTL;
+            if !keep {
+                expired_ids.push(id.clone());
+            }
+            keep
+        });
         map.insert(ipc_id, collector);
+    }
+    for expired in expired_ids {
+        clear_ai_attachments(&expired);
     }
 }
 
@@ -114,6 +130,15 @@ fn is_skippable_context_url(url: &str) -> bool {
         || trimmed.starts_with("about:")
         || trimmed.starts_with("chrome://")
         || trimmed.starts_with("edge://")
+}
+
+fn is_internal_screenshot_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed.starts_with("aether://")
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("chrome:")
+        || trimmed.starts_with("edge:")
 }
 
 impl BrowserEngine {
@@ -204,6 +229,93 @@ impl BrowserEngine {
         out
     }
 
+    fn resolve_attachment_privacy_and_taints(
+        &self,
+        attachments: &[AiImageAttachment],
+        active_tab_is_private: bool,
+        active_tab_is_strict: bool,
+        active_page_url: &str,
+        forgetful_domains: &[String],
+    ) -> (Vec<TabPrivacyContext>, Vec<String>, Vec<String>) {
+        if attachments.is_empty() {
+            return (Vec::new(), Vec::new(), Vec::new());
+        }
+        let mut privacy_contexts = Vec::new();
+        let mut taint_urls = Vec::new();
+        let mut unresolved = Vec::new();
+        let locked: HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        let active_ws_private = self.is_active_workspace_private();
+        let active_ws_strict = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.tab_state.active_workspace_id)
+            .is_some_and(|w| w.strict_isolation);
+        let active_is_private = active_tab_is_private || active_ws_private;
+        let active_is_strict = active_tab_is_strict || active_ws_strict;
+        let active_is_forgetful =
+            super::super::forgetful::is_url_forgetful(active_page_url, forgetful_domains);
+        let any_untagged = attachments.iter().any(|a| {
+            a.source_tab_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        });
+        if active_is_private || active_is_strict || (any_untagged && active_is_forgetful) {
+            privacy_contexts.push(TabPrivacyContext {
+                is_private: active_is_private,
+                is_forgetful: active_is_forgetful,
+                strict_isolation: active_is_strict,
+            });
+        }
+
+        let mut seen_ids = HashSet::new();
+        for att in attachments {
+            let Some(sid) = att
+                .source_tab_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen_ids.insert(sid.to_string()) {
+                continue;
+            }
+            let Some(tab) = self.tabs.iter().find(|t| t.id == sid) else {
+                unresolved.push(sid.to_string());
+                continue;
+            };
+            if locked.contains(tab.workspace_id.as_str()) {
+                unresolved.push(sid.to_string());
+                continue;
+            }
+            let (ws_private, ws_strict) = self
+                .tab_state
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace_id)
+                .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
+                .unwrap_or((tab.workspace_id == "ws-private", false));
+            privacy_contexts.push(TabPrivacyContext {
+                is_private: tab.is_private || ws_private,
+                is_forgetful: super::super::forgetful::is_url_forgetful(
+                    &tab.url,
+                    forgetful_domains,
+                ),
+                strict_isolation: ws_strict,
+            });
+            if tab.url.starts_with("http://") || tab.url.starts_with("https://") {
+                taint_urls.push(tab.url.clone());
+            }
+        }
+        (privacy_contexts, taint_urls, unresolved)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn dispatch_ai_request_ready(
         &self,
@@ -213,10 +325,12 @@ impl BrowserEngine {
         cancel_flag: Arc<AtomicBool>,
         draft_config: Option<DraftAiConfig>,
         messages: Vec<(String, String)>,
+        attachments: Vec<AiImageAttachment>,
         tabs: Vec<TabContextInput>,
         summarize_lang: Option<String>,
         memory_block: Option<String>,
     ) {
+        clear_ai_attachments(&ipc_id);
         let proxy = self.proxy.clone();
         if cancel_flag.load(Ordering::Acquire) {
             let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -238,13 +352,32 @@ impl BrowserEngine {
         let (provider, endpoint, model, api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
-        let effective_memory = if tabs.iter().any(|t| t.privacy.is_private) {
+        let (_, _, active_url, active_private, active_strict) =
+            self.resolve_ai_tab_context(&json!({}));
+        let (img_privacy, img_taint_urls, img_unresolved) = self
+            .resolve_attachment_privacy_and_taints(
+                &attachments,
+                active_private,
+                active_strict,
+                &active_url,
+                &settings.shield.forgetful_domains,
+            );
+        let effective_memory = if tabs.iter().any(|t| t.privacy.is_private)
+            || img_privacy.iter().any(|p| p.is_private)
+        {
             None
         } else {
             memory_block.as_deref()
         };
         let messages = match with_session_firewall(|fw| {
-            build_ai_messages_with_multi_tab_firewall(
+            // Check attachment Layer-2 policy up front before tainting any tab origin.
+            check_visual_attachment_policy(
+                &attachments,
+                &img_privacy,
+                &img_unresolved,
+                endpoint_kind,
+            )?;
+            let (msgs, _spotlights) = build_ai_messages_with_multi_tab_firewall(
                 messages,
                 &tabs,
                 summarize_lang.as_deref(),
@@ -252,14 +385,25 @@ impl BrowserEngine {
                 endpoint_kind,
                 fw,
             )
+            .map_err(|_| {
+                "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.".to_string()
+            })?;
+            apply_visual_attachment_policy_and_guard(
+                msgs,
+                &attachments,
+                &img_privacy,
+                &img_taint_urls,
+                &img_unresolved,
+                endpoint_kind,
+                fw,
+            )
         }) {
-            Ok((msgs, _spotlights)) => msgs,
-            Err(_) => {
-                let err = "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.";
+            Ok(msgs) => msgs,
+            Err(err) => {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: true,
-                    payload: ai_error_payload(is_stream, &request_id, err, false),
+                    payload: ai_error_payload(is_stream, &request_id, &err, false),
                 });
                 return;
             }
@@ -287,6 +431,7 @@ impl BrowserEngine {
                     model: effective_model.clone(),
                     api_key,
                     messages,
+                    attachments,
                     concurrency_guard,
                 },
                 self.window_id,
@@ -315,6 +460,7 @@ impl BrowserEngine {
                 model,
                 api_key,
                 messages,
+                attachments,
                 concurrency_guard,
             },
             ipc_id,
@@ -339,6 +485,7 @@ impl BrowserEngine {
             if cancel_flag.load(Ordering::Acquire) {
                 let _ = take_streaming_ipc_id(&ipc_id);
                 let _ = take_strict_isolation_ipc_id(&ipc_id);
+                clear_ai_attachments(&ipc_id);
                 if let Some(collector) = remove_multi_tab_collector(&ipc_id) {
                     let _ = self.proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
@@ -383,6 +530,12 @@ impl BrowserEngine {
             };
             let _ = take_streaming_ipc_id(&ipc_id);
             let _ = take_strict_isolation_ipc_id(&ipc_id);
+            let map_attachments = take_ai_attachments(&ipc_id);
+            let attachments = if !collector.attachments.is_empty() {
+                collector.attachments
+            } else {
+                map_attachments
+            };
             let tabs = collector
                 .tabs
                 .into_iter()
@@ -400,6 +553,7 @@ impl BrowserEngine {
                 cancel_flag,
                 collector.draft_config,
                 collector.messages,
+                attachments,
                 tabs,
                 collector.summarize_lang,
                 collector.memory_block,
@@ -408,6 +562,7 @@ impl BrowserEngine {
         }
 
         let is_stream = take_streaming_ipc_id(&ipc_id);
+        let attachments = take_ai_attachments(&ipc_id);
         let tab_is_strict = take_strict_isolation_ipc_id(&ipc_id)
             || self
                 .tabs
@@ -456,8 +611,22 @@ impl BrowserEngine {
             strict_isolation: tab_is_strict || active_ws_strict,
         };
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        let (img_privacy, img_taint_urls, img_unresolved) = self
+            .resolve_attachment_privacy_and_taints(
+                &attachments,
+                tab_is_private,
+                tab_is_strict,
+                &page_url,
+                &settings.shield.forgetful_domains,
+            );
         let messages = match with_session_firewall(|fw| {
-            build_ai_messages_with_firewall(
+            check_visual_attachment_policy(
+                &attachments,
+                &img_privacy,
+                &img_unresolved,
+                endpoint_kind,
+            )?;
+            let (msgs, _spotlight) = build_ai_messages_with_firewall(
                 messages,
                 &page_title,
                 &page_url,
@@ -467,14 +636,25 @@ impl BrowserEngine {
                 endpoint_kind,
                 fw,
             )
+            .map_err(|_| {
+                "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.".to_string()
+            })?;
+            apply_visual_attachment_policy_and_guard(
+                msgs,
+                &attachments,
+                &img_privacy,
+                &img_taint_urls,
+                &img_unresolved,
+                endpoint_kind,
+                fw,
+            )
         }) {
-            Ok((msgs, _spotlight)) => msgs,
-            Err(_) => {
-                let err = "Page context from private or forgetful (or strict-isolation) tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead.";
+            Ok(msgs) => msgs,
+            Err(err) => {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: true,
-                    payload: ai_error_payload(is_stream, &request_id, err, false),
+                    payload: ai_error_payload(is_stream, &request_id, &err, false),
                 });
                 return;
             }
@@ -502,6 +682,7 @@ impl BrowserEngine {
                     model: effective_model.clone(),
                     api_key,
                     messages,
+                    attachments,
                     concurrency_guard,
                 },
                 self.window_id,
@@ -530,6 +711,7 @@ impl BrowserEngine {
                 model,
                 api_key,
                 messages,
+                attachments,
                 concurrency_guard,
             },
             ipc_id,
@@ -577,6 +759,7 @@ impl BrowserEngine {
         request_id: String,
         cancel_flag: Arc<AtomicBool>,
         messages: Vec<(String, String)>,
+        attachments: Vec<AiImageAttachment>,
         tabs: &[ResolvedTabContext],
         forgetful_domains: &[String],
         summarize_lang: Option<String>,
@@ -589,8 +772,10 @@ impl BrowserEngine {
             .filter(|t| self.tab_state.tab_webviews.contains_key(&t.tab_id))
             .collect();
         if live_tabs.is_empty() {
+            clear_ai_attachments(&ipc_id);
             return false;
         }
+        store_ai_attachments(&ipc_id, attachments.clone());
         let slots: Vec<MultiTabSlot> = live_tabs
             .iter()
             .map(|t| MultiTabSlot {
@@ -616,6 +801,7 @@ impl BrowserEngine {
                 summarize_lang: summarize_lang.clone(),
                 memory_block,
                 messages: messages.clone(),
+                attachments,
                 draft_config: draft_config.clone(),
                 tabs: slots,
                 received_count: 0,
@@ -711,6 +897,16 @@ impl BrowserEngine {
             .active_ai_requests
             .retain(|_, (_, f)| Arc::strong_count(f) > 1);
         let messages = parse_ai_messages(&obj);
+        let attachments = match parse_ai_attachments(&obj) {
+            Ok(list) => list,
+            Err(err) => {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(false, &request_id, &err, false),
+                );
+            }
+        };
         let include_ctx = obj
             .get("includePageContext")
             .and_then(|v| v.as_bool())
@@ -744,9 +940,46 @@ impl BrowserEngine {
             Vec::new()
         };
 
+        let (img_privacy, _img_taint_urls, img_unresolved) = self
+            .resolve_attachment_privacy_and_taints(
+                &attachments,
+                tab_is_private,
+                tab_is_strict,
+                &page_url,
+                &forgetful_domains,
+            );
+        if !attachments.is_empty() {
+            let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+            if let Err(err) = check_visual_attachment_policy(
+                &attachments,
+                &img_privacy,
+                &img_unresolved,
+                endpoint_kind,
+            ) {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(false, &request_id, &err, false),
+                );
+            }
+            if context_tabs.is_empty() && !messages.iter().any(|(r, _)| r == "user") {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(
+                        false,
+                        &request_id,
+                        "At least one user message is required when attaching images",
+                        false,
+                    ),
+                );
+            }
+        }
+
         let any_private = tab_is_private
             || self.is_active_workspace_private()
-            || context_tabs.iter().any(|t| t.is_private);
+            || context_tabs.iter().any(|t| t.is_private)
+            || img_privacy.iter().any(|p| p.is_private);
         let memory_block = self.collect_memory_block(&obj, any_private);
 
         // Enforce Layer-2 privacy across EVERY context tab before dispatching or extracting.
@@ -773,6 +1006,7 @@ impl BrowserEngine {
                 request_id.clone(),
                 Arc::clone(&cancel_flag),
                 messages.clone(),
+                attachments.clone(),
                 &context_tabs,
                 &forgetful_domains,
                 None,
@@ -795,6 +1029,7 @@ impl BrowserEngine {
             cancel_flag,
             draft_config,
             messages,
+            attachments,
             Vec::new(),
             None,
             memory_block,
@@ -813,6 +1048,16 @@ impl BrowserEngine {
             );
         }
         let messages = parse_ai_messages(&obj);
+        let attachments = match parse_ai_attachments(&obj) {
+            Ok(list) => list,
+            Err(err) => {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(true, &request_id, &err, false),
+                );
+            }
+        };
         let include_ctx = obj
             .get("includePageContext")
             .and_then(|v| v.as_bool())
@@ -868,6 +1113,45 @@ impl BrowserEngine {
             Vec::new()
         };
 
+        let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        let (img_privacy, img_taint_urls, img_unresolved) = self
+            .resolve_attachment_privacy_and_taints(
+                &attachments,
+                tab_is_private,
+                tab_is_strict,
+                &page_url,
+                &settings.shield.forgetful_domains,
+            );
+        if !attachments.is_empty() {
+            if let Err(err) = check_visual_attachment_policy(
+                &attachments,
+                &img_privacy,
+                &img_unresolved,
+                endpoint_kind,
+            ) {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(true, &request_id, &err, false),
+                );
+            }
+            if context_tabs.is_empty()
+                && summarize_lang.is_none()
+                && !messages.iter().any(|(r, _)| r == "user")
+            {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(
+                        true,
+                        &request_id,
+                        "At least one user message is required when attaching images",
+                        false,
+                    ),
+                );
+            }
+        }
+
         for t in &context_tabs {
             if let Err(err) = check_ai_page_context_allowed_strict(
                 t.is_private,
@@ -886,7 +1170,8 @@ impl BrowserEngine {
         }
         let any_private = tab_is_private
             || self.is_active_workspace_private()
-            || context_tabs.iter().any(|t| t.is_private);
+            || context_tabs.iter().any(|t| t.is_private)
+            || img_privacy.iter().any(|p| p.is_private);
         let memory_block = self.collect_memory_block(&obj, any_private);
 
         if ai_concurrency_saturated() {
@@ -908,6 +1193,7 @@ impl BrowserEngine {
                 request_id.clone(),
                 Arc::clone(&cancel_flag),
                 messages.clone(),
+                attachments.clone(),
                 &context_tabs,
                 &settings.shield.forgetful_domains,
                 summarize_lang.clone(),
@@ -926,7 +1212,26 @@ impl BrowserEngine {
             }
         }
 
-        let messages = attach_memory_to_messages(messages, memory_block.as_deref());
+        let messages = match with_session_firewall(|fw| {
+            apply_visual_attachment_policy_and_guard(
+                attach_memory_to_messages(messages, memory_block.as_deref()),
+                &attachments,
+                &img_privacy,
+                &img_taint_urls,
+                &img_unresolved,
+                endpoint_kind,
+                fw,
+            )
+        }) {
+            Ok(msgs) => msgs,
+            Err(err) => {
+                return IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    ai_error_payload(true, &request_id, &err, false),
+                );
+            }
+        };
         let concurrency_guard = match try_acquire_ai_request_slot() {
             Ok(guard) => guard,
             Err(err) => {
@@ -950,6 +1255,7 @@ impl BrowserEngine {
                 model: effective_model.clone(),
                 api_key,
                 messages,
+                attachments,
                 concurrency_guard,
             },
             self.window_id,
@@ -1147,10 +1453,121 @@ impl BrowserEngine {
                 model,
                 api_key,
                 messages,
+                attachments: Vec::new(),
                 concurrency_guard,
             },
             msg.id.clone(),
         );
+        IpcReply::Deferred
+    }
+
+    #[allow(dead_code)] // Wired in Faz 3 Wave-2 integration
+    pub(in crate::browser) fn handle_ai_capture_tab_screenshot_deferred(
+        &mut self,
+        msg: &IpcMessage,
+    ) -> IpcReply {
+        if self.is_ai_disabled_in_pure() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": AI_DISABLED_PURE_ERROR }),
+            );
+        }
+        let obj = msg.args.first();
+        let tab_id = obj
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("tabId").and_then(|t| t.as_str()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| self.tab_state.active_tab_id.clone())
+            .unwrap_or_default();
+        let draft_config = obj.and_then(parse_draft_ai_config);
+
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": "Tab not found" }),
+            );
+        };
+        let locked_ids = self.locked_workspace_ids();
+        if locked_ids.iter().any(|id| *id == tab.workspace_id.as_str()) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": "Cannot capture screenshot from a locked workspace" }),
+            );
+        }
+        if is_internal_screenshot_url(&tab.url) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": "Cannot capture screenshot of an internal browser page" }),
+            );
+        }
+
+        let (ws_private, ws_strict) = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == tab.workspace_id)
+            .map(|w| (w.is_private || w.id == "ws-private", w.strict_isolation))
+            .unwrap_or((tab.workspace_id == "ws-private", false));
+        let is_private = tab.is_private || ws_private;
+        let tab_url = tab.url.clone();
+        let (provider, endpoint, forgetful_domains) = {
+            let storage = self.storage_lock();
+            let s = storage.settings_ref();
+            let (p, ep, _, _) = resolve_effective_ai_config(s, draft_config.as_ref());
+            (p, ep, s.shield.forgetful_domains.clone())
+        };
+        let is_forgetful = super::super::forgetful::is_url_forgetful(&tab_url, &forgetful_domains);
+        let privacy = TabPrivacyContext {
+            is_private,
+            is_forgetful,
+            strict_isolation: ws_strict,
+        };
+        let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
+        if enforce_llm_policy(&privacy, endpoint_kind).is_err() {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": CAPTURE_PRIVACY_CLOUD_ERROR }),
+            );
+        }
+
+        if !self.tab_state.tab_webviews.contains_key(&tab_id) {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": "Tab has no active WebView to capture" }),
+            );
+        }
+        self.resume_suspended_tab_if_needed(&tab_id);
+        let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) else {
+            return IpcReply::Immediate(
+                msg.id.clone(),
+                true,
+                json!({ "ok": false, "error": "Tab has no active WebView to capture" }),
+            );
+        };
+
+        let proxy = self.proxy.clone();
+        let ipc_id = msg.id.clone();
+        let source_tab_id = tab_id;
+        webview2_hooks::cdp::capture_viewport_screenshot_raw_cdp(wv, move |raw_opt| {
+            std::thread::spawn(move || {
+                let payload = parse_captured_viewport_png(raw_opt, &source_tab_id, is_private);
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload,
+                });
+            });
+        });
         IpcReply::Deferred
     }
 
@@ -1206,6 +1623,7 @@ impl BrowserEngine {
         let any_cancelled = !cancelled_ids.is_empty();
         for cid in cancelled_ids {
             let _ = remove_multi_tab_collector(&cid);
+            clear_ai_attachments(&cid);
             let _ = take_strict_isolation_ipc_id(&cid);
             let is_stream = take_streaming_ipc_id(&cid);
             let _ = self.proxy.send_event(UserEvent::ResolveIpc {

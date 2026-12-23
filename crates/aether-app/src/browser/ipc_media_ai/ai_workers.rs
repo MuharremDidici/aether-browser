@@ -3,7 +3,7 @@ use super::ai_core::{
     format_ai_stream_chunk_payload, format_ai_stream_done_payload, AiConcurrencyGuard,
 };
 use crate::events::UserEvent;
-use crate::translator;
+use crate::translator::{self, AiImageAttachment};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,7 @@ pub(super) struct AiWorkerContext {
     pub(super) model: String,
     pub(super) api_key: String,
     pub(super) messages: Vec<(String, String)>,
+    pub(super) attachments: Vec<AiImageAttachment>,
     pub(super) concurrency_guard: AiConcurrencyGuard<'static>,
 }
 
@@ -34,17 +35,19 @@ pub(super) fn spawn_ai_stream_worker(
             model,
             api_key,
             messages,
+            attachments,
             concurrency_guard,
         } = ctx;
         let _concurrency_guard = concurrency_guard;
         let mut seq: u64 = 0;
         let mut last_full_text = String::new();
-        let result = translator::ai_chat_stream_cancellable(
+        let result = translator::ai_chat_stream_cancellable_with_images(
             &provider,
             &endpoint,
             &model,
             &api_key,
             &messages,
+            &attachments,
             Some(&cancel_flag),
             |delta, full_text| {
                 last_full_text.clear();
@@ -99,15 +102,17 @@ pub(super) fn spawn_ai_sync_worker(ctx: AiWorkerContext, ipc_id: String) {
             model,
             api_key,
             messages,
+            attachments,
             concurrency_guard,
         } = ctx;
         let _concurrency_guard = concurrency_guard;
-        let payload = match translator::ai_chat_sync_cancellable(
+        let payload = match translator::ai_chat_sync_cancellable_with_images(
             &provider,
             &endpoint,
             &model,
             &api_key,
             &messages,
+            &attachments,
             Some(&cancel_flag),
         ) {
             Ok(reply) => json!({

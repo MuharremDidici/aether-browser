@@ -8,11 +8,271 @@ use super::net::{
     active_ai_agent, active_proxy_url, ai_public_tags_agent, ai_tags_agent, apply_no_lan_header,
     build_proxy_ureq_agent,
 };
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_AI_RESPONSE_BYTES: u64 = 1024 * 1024;
+pub const MAX_AI_IMAGE_ATTACHMENTS: usize = 4;
+pub const MAX_AI_IMAGE_DECODED_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_AI_IMAGE_TOTAL_DECODED_BYTES: usize = 10 * 1024 * 1024;
+const MAX_AI_IMAGE_BASE64_BYTES: usize = MAX_AI_IMAGE_DECODED_BYTES.div_ceil(3) * 4;
+
+const PNG_MAGIC: &[u8; 8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const JPEG_MAGIC: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
+
+/// Validated raster image attachment for multimodal AI chat requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiImageAttachment {
+    pub mime_type: String,
+    pub base64_data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+fn is_allowed_ai_image_mime(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+}
+
+fn verify_image_magic_bytes(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(PNG_MAGIC),
+        "image/jpeg" => bytes.starts_with(JPEG_MAGIC),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// Validates multimodal image attachments, enforcing count, MIME allowlist, optional `data:`
+/// prefix agreement, strict base64 decoding, per-image/total byte caps, and magic-byte matching.
+/// Returns canonical attachments with clean whitespace-free base64 (no `data:` URL prefix).
+pub fn validate_image_attachments(
+    attachments: &[AiImageAttachment],
+) -> Result<Vec<AiImageAttachment>, String> {
+    if attachments.is_empty() {
+        return Ok(Vec::new());
+    }
+    if attachments.len() > MAX_AI_IMAGE_ATTACHMENTS {
+        return Err(format!(
+            "Too many image attachments (max {MAX_AI_IMAGE_ATTACHMENTS})"
+        ));
+    }
+
+    let mut validated = Vec::with_capacity(attachments.len());
+    let mut total_decoded_bytes = 0usize;
+
+    for (idx, att) in attachments.iter().enumerate() {
+        let label = format!("Image attachment {}", idx + 1);
+        let declared_mime = att.mime_type.trim().to_ascii_lowercase();
+        if !is_allowed_ai_image_mime(&declared_mime) {
+            return Err(format!(
+                "{label} uses unsupported MIME type '{}'; allowed types are image/png, image/jpeg, image/webp",
+                att.mime_type.trim()
+            ));
+        }
+
+        let trimmed = att.base64_data.trim();
+        let raw_b64 = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+            let Some(comma_idx) = trimmed.find(',') else {
+                return Err(format!(
+                    "{label} has an invalid data URL (missing comma separator)"
+                ));
+            };
+            let header = &trimmed[5..comma_idx];
+            if header.len() < 7 || !header[header.len() - 7..].eq_ignore_ascii_case(";base64") {
+                return Err(format!("{label} data URL must declare ';base64' encoding"));
+            }
+            let prefix_mime = header[..header.len() - 7].trim().to_ascii_lowercase();
+            if !prefix_mime.is_empty() && prefix_mime != declared_mime {
+                return Err(format!(
+                    "{label} data URL MIME '{prefix_mime}' does not match declared MIME '{declared_mime}'"
+                ));
+            }
+            &trimmed[comma_idx + 1..]
+        } else {
+            trimmed
+        };
+
+        let clean_b64: String = raw_b64
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if clean_b64.is_empty() {
+            return Err(format!("{label} is empty"));
+        }
+        if clean_b64.len() > MAX_AI_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "{label} exceeds the {} MiB decoded size limit",
+                MAX_AI_IMAGE_DECODED_BYTES / (1024 * 1024)
+            ));
+        }
+
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&clean_b64)
+            .map_err(|e| format!("{label} contains invalid base64 data: {e}"))?;
+
+        if decoded.is_empty() {
+            return Err(format!("{label} decoded to zero bytes"));
+        }
+        if decoded.len() > MAX_AI_IMAGE_DECODED_BYTES {
+            return Err(format!(
+                "{label} exceeds the {} MiB decoded size limit",
+                MAX_AI_IMAGE_DECODED_BYTES / (1024 * 1024)
+            ));
+        }
+        total_decoded_bytes = total_decoded_bytes.saturating_add(decoded.len());
+        if total_decoded_bytes > MAX_AI_IMAGE_TOTAL_DECODED_BYTES {
+            return Err(format!(
+                "Combined image attachments exceed the {} MiB total decoded size limit",
+                MAX_AI_IMAGE_TOTAL_DECODED_BYTES / (1024 * 1024)
+            ));
+        }
+
+        if !verify_image_magic_bytes(&declared_mime, &decoded) {
+            return Err(format!(
+                "{label} content does not match declared MIME type '{declared_mime}'"
+            ));
+        }
+
+        let source_tab_id = att
+            .source_tab_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        validated.push(AiImageAttachment {
+            mime_type: declared_mime,
+            base64_data: clean_b64,
+            source_tab_id,
+            width: att.width,
+            height: att.height,
+        });
+    }
+
+    Ok(validated)
+}
+
+/// Builds provider-specific JSON chat request payloads for Ollama, OpenAI-compatible, and
+/// Anthropic endpoints, preserving the exact legacy format when `attachments` is empty.
+pub fn build_provider_chat_request_body(
+    provider: &str,
+    model: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    stream: bool,
+    include_ollama_think: bool,
+) -> Result<Value, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    let model_name = effective_ai_model(&prov, model);
+    let last_user_idx = if attachments.is_empty() {
+        None
+    } else {
+        let Some(idx) = messages.iter().rposition(|(r, _)| r == "user") else {
+            return Err("At least one user message is required when attaching images".into());
+        };
+        Some(idx)
+    };
+
+    match prov.as_str() {
+        "ollama" => {
+            let msg_json: Vec<Value> = messages
+                .iter()
+                .enumerate()
+                .map(|(i, (r, c))| {
+                    if last_user_idx == Some(i) {
+                        let imgs: Vec<&str> =
+                            attachments.iter().map(|a| a.base64_data.as_str()).collect();
+                        json!({ "role": r, "content": c, "images": imgs })
+                    } else {
+                        json!({ "role": r, "content": c })
+                    }
+                })
+                .collect();
+            let mut body = json!({
+                "model": model_name,
+                "messages": msg_json,
+                "stream": stream,
+            });
+            if include_ollama_think {
+                body["think"] = json!(false);
+            }
+            Ok(body)
+        }
+        "anthropic" => {
+            let mut system_parts = Vec::new();
+            let mut conv_msgs = Vec::new();
+            for (i, (r, c)) in messages.iter().enumerate() {
+                if r == "system" {
+                    system_parts.push(c.as_str());
+                } else if last_user_idx == Some(i) {
+                    let mut blocks = Vec::with_capacity(attachments.len() + 1);
+                    for att in attachments {
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": att.mime_type,
+                                "data": att.base64_data,
+                            }
+                        }));
+                    }
+                    blocks.push(json!({ "type": "text", "text": c }));
+                    conv_msgs.push(json!({ "role": r, "content": blocks }));
+                } else {
+                    conv_msgs.push(json!({ "role": r, "content": c }));
+                }
+            }
+            let mut body = json!({
+                "model": model_name,
+                "max_tokens": 1024,
+                "messages": conv_msgs,
+            });
+            if stream {
+                body["stream"] = json!(true);
+            }
+            if !system_parts.is_empty() {
+                body["system"] = json!(system_parts.join("\n"));
+            }
+            Ok(body)
+        }
+        _ => {
+            let msg_json: Vec<Value> = messages
+                .iter()
+                .enumerate()
+                .map(|(i, (r, c))| {
+                    if last_user_idx == Some(i) {
+                        let mut blocks = Vec::with_capacity(attachments.len() + 1);
+                        blocks.push(json!({ "type": "text", "text": c }));
+                        for att in attachments {
+                            blocks.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", att.mime_type, att.base64_data),
+                                }
+                            }));
+                        }
+                        json!({ "role": r, "content": blocks })
+                    } else {
+                        json!({ "role": r, "content": c })
+                    }
+                })
+                .collect();
+            Ok(json!({
+                "model": model_name,
+                "messages": msg_json,
+                "stream": stream,
+            }))
+        }
+    }
+}
 
 /// Strips `<think>...</think>` reasoning blocks emitted by reasoning models.
 /// If stripping leaves nothing non-whitespace, returns the trimmed original input.
@@ -236,6 +496,7 @@ pub fn validate_ai_chat_preflight(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(super) fn open_ai_chat_response(
     provider: &str,
     endpoint: &str,
@@ -244,7 +505,20 @@ pub(super) fn open_ai_chat_response(
     messages: &[(String, String)],
     stream: bool,
 ) -> Result<ureq::Response, String> {
+    open_ai_chat_response_with_images(provider, endpoint, model, api_key, messages, &[], stream)
+}
+
+pub(super) fn open_ai_chat_response_with_images(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    stream: bool,
+) -> Result<ureq::Response, String> {
     validate_ai_chat_preflight(provider, endpoint, api_key, messages, false)?;
+    let validated_attachments = validate_image_attachments(attachments)?;
     let prov = provider.trim().to_ascii_lowercase();
     let trimmed_ep = endpoint.trim().trim_end_matches('/');
     let model_name = effective_ai_model(&prov, model);
@@ -253,17 +527,15 @@ pub(super) fn open_ai_chat_response(
         "ollama" => {
             let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
             let target = format!("{base}/api/chat");
-            let msg_json: Vec<Value> = messages
-                .iter()
-                .map(|(r, c)| json!({ "role": r, "content": c }))
-                .collect();
             let agent = active_ai_agent(is_loopback);
-            let body_with_think = json!({
-                "model": model_name,
-                "messages": msg_json,
-                "stream": stream,
-                "think": false,
-            });
+            let body_with_think = build_provider_chat_request_body(
+                &prov,
+                &model_name,
+                messages,
+                &validated_attachments,
+                stream,
+                true,
+            )?;
             match apply_no_lan_header(agent.post(&target), is_loopback)
                 .set("Content-Type", "application/json")
                 .send_json(body_with_think)
@@ -273,11 +545,14 @@ pub(super) fn open_ai_chat_response(
                     let reason = resp.status_text().to_string();
                     let err_body = read_ureq_status_body(resp);
                     if err_body.to_ascii_lowercase().contains("think") {
-                        let fallback_body = json!({
-                            "model": model_name,
-                            "messages": msg_json,
-                            "stream": stream,
-                        });
+                        let fallback_body = build_provider_chat_request_body(
+                            &prov,
+                            &model_name,
+                            messages,
+                            &validated_attachments,
+                            stream,
+                            false,
+                        )?;
                         apply_no_lan_header(agent.post(&target), is_loopback)
                             .set("Content-Type", "application/json")
                             .send_json(fallback_body)
@@ -296,15 +571,6 @@ pub(super) fn open_ai_chat_response(
         }
         "anthropic" => {
             let (target, is_local) = normalize_ai_chat_endpoint("anthropic", trimmed_ep)?;
-            let mut system_parts = Vec::new();
-            let mut conv_msgs = Vec::new();
-            for (r, c) in messages {
-                if r == "system" {
-                    system_parts.push(c.as_str());
-                } else {
-                    conv_msgs.push(json!({ "role": r, "content": c }));
-                }
-            }
             let mut req = apply_no_lan_header(active_ai_agent(is_local).post(&target), is_local)
                 .set("Content-Type", "application/json")
                 .set("x-api-key", api_key.trim())
@@ -312,17 +578,14 @@ pub(super) fn open_ai_chat_response(
             if stream {
                 req = req.set("Accept", "text/event-stream");
             }
-            let mut body = json!({
-                "model": model_name,
-                "max_tokens": 1024,
-                "messages": conv_msgs,
-            });
-            if stream {
-                body["stream"] = json!(true);
-            }
-            if !system_parts.is_empty() {
-                body["system"] = json!(system_parts.join("\n"));
-            }
+            let body = build_provider_chat_request_body(
+                &prov,
+                &model_name,
+                messages,
+                &validated_attachments,
+                stream,
+                false,
+            )?;
             req.send_json(body)
                 .map_err(|e| format_ureq_error(&target, e))
         }
@@ -336,15 +599,14 @@ pub(super) fn open_ai_chat_response(
             if !api_key.trim().is_empty() {
                 req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
             }
-            let msg_json: Vec<Value> = messages
-                .iter()
-                .map(|(r, c)| json!({ "role": r, "content": c }))
-                .collect();
-            let body = json!({
-                "model": model_name,
-                "messages": msg_json,
-                "stream": stream,
-            });
+            let body = build_provider_chat_request_body(
+                &prov,
+                &model_name,
+                messages,
+                &validated_attachments,
+                stream,
+                false,
+            )?;
             req.send_json(body)
                 .map_err(|e| format_ureq_error(&target, e))
         }
@@ -361,11 +623,41 @@ pub fn ai_chat_sync_cancellable(
     messages: &[(String, String)],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    ai_chat_sync_cancellable_with_images(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        &[],
+        cancel_flag,
+    )
+}
+
+/// Multimodal variant of [`ai_chat_sync_cancellable`] attaching validated raster images to the
+/// last user message.
+pub fn ai_chat_sync_cancellable_with_images(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<String, String> {
     if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
         return Err("Request cancelled".into());
     }
 
-    let response = open_ai_chat_response(provider, endpoint, model, api_key, messages, false)?;
+    let response = open_ai_chat_response_with_images(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        attachments,
+        false,
+    )?;
 
     let mut reader = response.into_reader().take(MAX_AI_RESPONSE_BYTES);
     let mut raw_bytes = Vec::new();

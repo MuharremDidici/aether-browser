@@ -1,6 +1,6 @@
 //! Streaming AI parsers (Ollama NDJSON, OpenAI SSE, Anthropic SSE) with `<think>` filtering.
 
-use super::ai_chat::open_ai_chat_response;
+use super::ai_chat::{open_ai_chat_response_with_images, AiImageAttachment};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -507,6 +507,7 @@ pub(super) fn parse_anthropic_sse_stream<R: BufRead, F: FnMut(&str, &str)>(
 /// Streaming variant of [`super::ai_chat_sync_cancellable`] parsing Ollama NDJSON and
 /// OpenAI/Anthropic SSE line-by-line, filtering `<think>...</think>` blocks safely across
 /// chunk boundaries, coalescing high-frequency tokens, and honoring `cancel_flag`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ai_chat_stream_cancellable<F>(
     provider: &str,
     endpoint: &str,
@@ -519,10 +520,46 @@ pub fn ai_chat_stream_cancellable<F>(
 where
     F: FnMut(&str, &str),
 {
+    ai_chat_stream_cancellable_with_images(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        &[],
+        cancel_flag,
+        on_chunk,
+    )
+}
+
+/// Multimodal variant of [`ai_chat_stream_cancellable`] attaching validated raster images to
+/// the last user message.
+#[allow(clippy::too_many_arguments)]
+pub fn ai_chat_stream_cancellable_with_images<F>(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    cancel_flag: Option<&AtomicBool>,
+    on_chunk: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str, &str),
+{
     if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
         return Err("Request cancelled".into());
     }
-    let response = open_ai_chat_response(provider, endpoint, model, api_key, messages, true)?;
+    let response = open_ai_chat_response_with_images(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        attachments,
+        true,
+    )?;
     let reader = BufReader::new(response.into_reader());
     match provider.trim().to_ascii_lowercase().as_str() {
         "ollama" => parse_ollama_ndjson_stream(reader, cancel_flag, on_chunk),

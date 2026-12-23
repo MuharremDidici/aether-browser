@@ -1280,3 +1280,381 @@ fn cancel_active_ai_requests_cleans_up_multi_tab_sub_jobs() {
     assert!(active.is_empty());
     assert!(pending.is_empty());
 }
+
+static SESSION_FW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn make_valid_test_png_b64(width: u32, height: u32) -> String {
+    use base64::Engine;
+    let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(&13u32.to_be_bytes());
+    b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&width.to_be_bytes());
+    b.extend_from_slice(&height.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    b.extend_from_slice(&[0; 4]);
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+#[test]
+fn vision_attachments_enforce_layer2_privacy_on_chat_stream_and_capture() {
+    use crate::browser::{IpcMessage, IpcReply};
+    use aether_core::models::AiPosture;
+    use aether_pilot::PilotPosture;
+    use serde_json::json;
+
+    let png_b64 = make_valid_test_png_b64(4, 4);
+    let (temp_dir, _event_loop, mut engine) = make_ai_test_engine();
+
+    // Pure mode rejects screenshot capture immediately
+    let pure_cap = IpcMessage {
+        id: "cap-pure".into(),
+        channel: "ai:capture-tab-screenshot".into(),
+        args: vec![json!({})],
+    };
+    match engine.handle_ai_capture_tab_screenshot_deferred(&pure_cap) {
+        IpcReply::Immediate(_, ok, payload) => {
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+            assert_eq!(payload["error"], "AI Assistant is disabled in Pure mode");
+        }
+        IpcReply::Deferred => panic!("capture must fail closed in Pure mode"),
+    }
+
+    // Activate Assist with CloudByok OpenAI provider + forgetful domain
+    engine.pilot.transition(PilotPosture::Assist);
+    let mut settings = engine.storage_lock().settings();
+    settings.ai_posture = AiPosture::Assist;
+    settings.ai_provider = "openai".into();
+    settings.ai_endpoint = "https://api.openai.com/v1".into();
+    settings.ai_api_key = "sk-test".into();
+    settings.shield.forgetful_domains = vec!["bank.example".into()];
+    engine.save_and_emit_settings(settings);
+
+    let ws_id = engine.tab_state.active_workspace_id.clone();
+    let strict_ws_id = "ws-strict-vision".to_string();
+    engine.tab_state.workspaces.push(
+        serde_json::from_value(json!({
+            "id": strict_ws_id,
+            "name": "Strict",
+            "icon": "shield",
+            "color": "#ff0000",
+            "partition": "persist:strict",
+            "isPrivate": false,
+            "strictIsolation": true
+        }))
+        .expect("valid workspace json"),
+    );
+
+    engine.tabs.push(make_ai_test_tab(
+        "t-priv",
+        &ws_id,
+        "https://docs.example/a",
+        true,
+    ));
+    engine.tabs.push(make_ai_test_tab(
+        "t-forget",
+        &ws_id,
+        "https://portal.bank.example/home",
+        false,
+    ));
+    engine.tabs.push(make_ai_test_tab(
+        "t-strict",
+        &strict_ws_id,
+        "https://internal.example/page",
+        false,
+    ));
+    engine.tabs.push(make_ai_test_tab(
+        "t-internal",
+        &ws_id,
+        "aether://newtab",
+        false,
+    ));
+    engine
+        .tabs
+        .push(make_ai_test_tab("t-about", &ws_id, "about:blank", false));
+
+    for (tab_id, label) in [
+        ("t-priv", "private"),
+        ("t-forget", "forgetful"),
+        ("t-strict", "strict"),
+        ("unknown-tab", "unknown"),
+    ] {
+        let att = json!([{
+            "mimeType": "image/png",
+            "base64Data": png_b64,
+            "sourceTabId": tab_id,
+        }]);
+
+        let chat_msg = IpcMessage {
+            id: format!("vis-chat-{label}"),
+            channel: "ai:chat".into(),
+            args: vec![json!({
+                "messages": [{ "role": "user", "content": "What is shown?" }],
+                "attachments": att,
+            })],
+        };
+        match engine.handle_ai_chat_deferred(&chat_msg) {
+            IpcReply::Immediate(_, ok, payload) => {
+                assert!(ok);
+                assert_eq!(payload["ok"], false, "ai:chat must block {label} on cloud");
+                assert!(payload["error"].as_str().unwrap_or("").contains("Ollama"));
+            }
+            IpcReply::Deferred => panic!("ai:chat must reject {label} immediately"),
+        }
+
+        let stream_msg = IpcMessage {
+            id: format!("vis-stream-{label}"),
+            channel: "ai:chat-stream".into(),
+            args: vec![json!({
+                "messages": [{ "role": "user", "content": "What is shown?" }],
+                "attachments": att,
+            })],
+        };
+        match engine.handle_ai_chat_stream_deferred(&stream_msg) {
+            IpcReply::Immediate(_, ok, payload) => {
+                assert!(ok);
+                assert_eq!(
+                    payload["ok"], false,
+                    "ai:chat-stream must block {label} on cloud"
+                );
+                assert_eq!(payload["streaming"], false);
+            }
+            IpcReply::Deferred => panic!("ai:chat-stream must reject {label} immediately"),
+        }
+    }
+
+    // Capture preflight blocks private / forgetful / strict tabs on CloudByok
+    for tab_id in ["t-priv", "t-forget", "t-strict"] {
+        let cap_msg = IpcMessage {
+            id: format!("cap-block-{tab_id}"),
+            channel: "ai:capture-tab-screenshot".into(),
+            args: vec![json!({ "tabId": tab_id })],
+        };
+        match engine.handle_ai_capture_tab_screenshot_deferred(&cap_msg) {
+            IpcReply::Immediate(_, ok, payload) => {
+                assert!(ok);
+                assert_eq!(payload["ok"], false);
+                assert_eq!(
+                    payload["error"],
+                    "Layer-2 privacy policy blocks capturing screenshots from private/forgetful/strict tabs for cloud AI providers. Switch to a local vision model (Ollama)."
+                );
+            }
+            IpcReply::Deferred => panic!("capture must block {tab_id} on cloud"),
+        }
+    }
+
+    // Internal pages and missing tab rejected cleanly
+    for bad_tab in ["t-internal", "t-about", "does-not-exist"] {
+        let cap_msg = IpcMessage {
+            id: format!("cap-bad-{bad_tab}"),
+            channel: "ai:capture-tab-screenshot".into(),
+            args: vec![json!(bad_tab)],
+        };
+        match engine.handle_ai_capture_tab_screenshot_deferred(&cap_msg) {
+            IpcReply::Immediate(_, ok, payload) => {
+                assert!(ok);
+                assert_eq!(payload["ok"], false);
+            }
+            IpcReply::Deferred => panic!("capture must reject {bad_tab}"),
+        }
+    }
+
+    // Invalid attachment payload fails closed immediately
+    let bad_att_msg = IpcMessage {
+        id: "vis-bad-att".into(),
+        channel: "ai:chat".into(),
+        args: vec![json!({
+            "messages": [{ "role": "user", "content": "check" }],
+            "attachments": [{ "mimeType": "image/png", "base64Data": "AAAA" }],
+        })],
+    };
+    match engine.handle_ai_chat_deferred(&bad_att_msg) {
+        IpcReply::Immediate(_, ok, payload) => {
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+        }
+        IpcReply::Deferred => panic!("invalid attachment must fail closed"),
+    }
+
+    // Missing user message with valid attachment rejected on both chat and stream
+    let no_user_chat = IpcMessage {
+        id: "vis-no-user-chat".into(),
+        channel: "ai:chat".into(),
+        args: vec![json!({
+            "messages": [{ "role": "system", "content": "sys only" }],
+            "attachments": [{ "mimeType": "image/png", "base64Data": png_b64 }],
+        })],
+    };
+    match engine.handle_ai_chat_deferred(&no_user_chat) {
+        IpcReply::Immediate(_, ok, payload) => {
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+            assert!(payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("user message"));
+        }
+        IpcReply::Deferred => panic!("attachment without user message must fail closed"),
+    }
+    let no_user_stream = IpcMessage {
+        id: "vis-no-user-stream".into(),
+        channel: "ai:chat-stream".into(),
+        args: vec![json!({
+            "messages": [{ "role": "system", "content": "sys only" }],
+            "attachments": [{ "mimeType": "image/png", "base64Data": png_b64 }],
+        })],
+    };
+    match engine.handle_ai_chat_stream_deferred(&no_user_stream) {
+        IpcReply::Immediate(_, ok, payload) => {
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+            assert_eq!(payload["streaming"], false);
+            assert!(payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("user message"));
+        }
+        IpcReply::Deferred => panic!("stream attachment without user message must fail closed"),
+    }
+
+    // Local Ollama passes Layer-2 privacy preflight on private tab and hits missing-webview error
+    let ollama_cap = IpcMessage {
+        id: "cap-ollama-priv".into(),
+        channel: "ai:capture-tab-screenshot".into(),
+        args: vec![json!({
+            "tabId": "t-priv",
+            "draftConfig": { "provider": "ollama", "endpoint": "http://127.0.0.1:11434" }
+        })],
+    };
+    match engine.handle_ai_capture_tab_screenshot_deferred(&ollama_cap) {
+        IpcReply::Immediate(_, ok, payload) => {
+            assert!(ok);
+            assert_eq!(payload["ok"], false);
+            assert!(payload["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("no active WebView"));
+        }
+        IpcReply::Deferred => panic!("expected missing-webview response in headless test"),
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn visual_prompt_injection_guard_taints_source_origin_and_attachment_store_clears() {
+    use super::ai_core::{
+        apply_visual_attachment_policy_and_guard, clear_ai_attachments,
+        parse_captured_viewport_png, reset_session_firewall, store_ai_attachments,
+        take_ai_attachments, with_session_firewall, SYSTEM_UNTRUSTED_IMAGE_CONTEXT_GUARD,
+    };
+    use crate::translator::{AiImageAttachment, MAX_AI_IMAGE_DECODED_BYTES};
+    use aether_pilot::{LlmEndpointKind, TabPrivacyContext};
+    use base64::Engine;
+    use serde_json::json;
+
+    let _fw_guard = SESSION_FW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    reset_session_firewall();
+
+    let att = vec![AiImageAttachment {
+        mime_type: "image/png".into(),
+        base64_data: make_valid_test_png_b64(16, 9),
+        source_tab_id: Some("tab-src".into()),
+        width: Some(16),
+        height: Some(9),
+    }];
+
+    // Store / take / clear lifecycle
+    store_ai_attachments("ipc-att-1", att.clone());
+    assert_eq!(take_ai_attachments("ipc-att-1"), att);
+    assert!(take_ai_attachments("ipc-att-1").is_empty());
+    store_ai_attachments("ipc-att-2", att.clone());
+    clear_ai_attachments("ipc-att-2");
+    assert!(take_ai_attachments("ipc-att-2").is_empty());
+
+    // Prepend visual guard without existing system message + taint source origin
+    let guarded = with_session_firewall(|fw| {
+        apply_visual_attachment_policy_and_guard(
+            vec![("user".into(), "Read screenshot".into())],
+            &att,
+            &[TabPrivacyContext {
+                is_private: false,
+                is_forgetful: false,
+                strict_isolation: false,
+            }],
+            &["https://untrusted-docs.example/invoice?secret=1".into()],
+            &[],
+            LlmEndpointKind::CloudByok,
+            fw,
+        )
+    })
+    .expect("normal tab allowed");
+    assert_eq!(guarded[0].0, "system");
+    assert_eq!(guarded[0].1, SYSTEM_UNTRUSTED_IMAGE_CONTEXT_GUARD);
+    assert!(with_session_firewall(|fw| {
+        fw.taint_tracker
+            .tainted_origins()
+            .contains("https://untrusted-docs.example")
+    }));
+
+    // Calling again with existing system message prepends once without duplicating
+    let guarded_twice = with_session_firewall(|fw| {
+        apply_visual_attachment_policy_and_guard(
+            guarded.clone(),
+            &att,
+            &[],
+            &[],
+            &[],
+            LlmEndpointKind::LocalOllama,
+            fw,
+        )
+    })
+    .unwrap();
+    assert_eq!(guarded_twice[0].1, SYSTEM_UNTRUSTED_IMAGE_CONTEXT_GUARD);
+
+    // parse_captured_viewport_png validates valid PNG, rejects None/bad/oversized
+    let valid_b64 = make_valid_test_png_b64(320, 240);
+    let ok = parse_captured_viewport_png(
+        Some(json!({ "data": format!(" {valid_b64}\n") }).to_string()),
+        "tab-cap",
+        true,
+    );
+    assert_eq!(ok["ok"], true);
+    assert_eq!(ok["isPrivate"], true);
+    assert_eq!(ok["attachment"]["mimeType"], "image/png");
+    assert_eq!(ok["attachment"]["base64Data"], valid_b64);
+    assert_eq!(ok["attachment"]["sourceTabId"], "tab-cap");
+    assert_eq!(ok["attachment"]["width"], 320);
+    assert_eq!(ok["attachment"]["height"], 240);
+
+    assert_eq!(
+        parse_captured_viewport_png(None, "tab-cap", false)["ok"],
+        false
+    );
+    assert_eq!(
+        parse_captured_viewport_png(Some("not-json".into()), "tab-cap", false)["ok"],
+        false
+    );
+    let not_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"hello world");
+    assert_eq!(
+        parse_captured_viewport_png(
+            Some(json!({ "data": not_png_b64 }).to_string()),
+            "tab-cap",
+            false
+        )["ok"],
+        false
+    );
+    let huge_b64 = "A".repeat(MAX_AI_IMAGE_DECODED_BYTES.div_ceil(3) * 4 + 4);
+    assert_eq!(
+        parse_captured_viewport_png(
+            Some(json!({ "data": huge_b64 }).to_string()),
+            "tab-cap",
+            false
+        )["ok"],
+        false
+    );
+
+    reset_session_firewall();
+}

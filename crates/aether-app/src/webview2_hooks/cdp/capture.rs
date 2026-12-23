@@ -89,6 +89,15 @@ fn capture_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(
     }
 }
 
+/// Captures a fast viewport-only PNG screenshot via CDP and delivers the raw JSON response string
+/// so JSON parsing and base64 decoding happen off the UI STA thread without writing to disk.
+pub fn capture_viewport_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(webview: &W, callback: F)
+where
+    F: FnOnce(Option<String>) + Send + 'static,
+{
+    capture_screenshot_raw_cdp(webview, None, false, callback);
+}
+
 /// Captures a full-page PNG screenshot via CDP and delivers the raw JSON response string so
 /// JSON parsing, base64 decoding, and disk writes happen off the UI STA thread.
 pub fn capture_fullpage_screenshot_raw_cdp<W: AsWebViewRef + ?Sized, F>(webview: &W, callback: F)

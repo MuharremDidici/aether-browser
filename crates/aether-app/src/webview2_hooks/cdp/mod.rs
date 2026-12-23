@@ -119,7 +119,7 @@ pub(crate) use find::build_find_in_page_script;
 #[cfg(target_os = "windows")]
 pub use capture::{
     capture_fullpage_screenshot_raw_cdp, capture_region_screenshot_raw_cdp,
-    capture_screenshot_async_opt, print_to_pdf_async,
+    capture_screenshot_async_opt, capture_viewport_screenshot_raw_cdp, print_to_pdf_async,
 };
 #[cfg(target_os = "windows")]
 pub use control::{
@@ -137,7 +137,8 @@ pub use translate_reader::{
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
     apply_network_throttle_cdp, apply_translated_chunk, capture_fullpage_screenshot_raw_cdp,
-    capture_region_screenshot_raw_cdp, capture_screenshot_async_opt, clear_origin_storage_cdp,
+    capture_region_screenshot_raw_cdp, capture_screenshot_async_opt,
+    capture_viewport_screenshot_raw_cdp, clear_origin_storage_cdp,
     clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_page_segments_async,
     extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
     print_to_pdf_async, restore_page_translation, set_page_translate_mode, stop_find,

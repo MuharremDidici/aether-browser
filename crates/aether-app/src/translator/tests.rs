@@ -1184,3 +1184,275 @@ fn ai_chat_with_tools_cancellable_retries_ollama_think_and_honors_cancel() {
     }
     handle.join().unwrap();
 }
+
+fn minimal_png_bytes() -> Vec<u8> {
+    let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(&13u32.to_be_bytes());
+    b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&2u32.to_be_bytes());
+    b.extend_from_slice(&3u32.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    b.extend_from_slice(&[0; 4]);
+    b
+}
+
+fn minimal_jpeg_bytes() -> Vec<u8> {
+    vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F']
+}
+
+fn minimal_webp_bytes() -> Vec<u8> {
+    b"RIFF\x0c\x00\x00\x00WEBPVP8 ".to_vec()
+}
+
+#[test]
+fn validate_image_attachments_normalizes_and_enforces_mime_magic_and_limits() {
+    use base64::Engine;
+    let std_b64 = base64::engine::general_purpose::STANDARD;
+
+    // Empty is ok
+    assert!(validate_image_attachments(&[]).unwrap().is_empty());
+
+    // Valid PNG (with uppercase MIME, data URL prefix, and ASCII whitespace), JPEG, and WebP
+    let png_b64 = std_b64.encode(minimal_png_bytes());
+    let jpg_b64 = std_b64.encode(minimal_jpeg_bytes());
+    let webp_b64 = std_b64.encode(minimal_webp_bytes());
+    let inputs = vec![
+        AiImageAttachment {
+            mime_type: " IMAGE/PNG ".into(),
+            base64_data: format!("data:image/png;base64, {} \r\n", png_b64),
+            source_tab_id: Some("  tab-1  ".into()),
+            width: Some(2),
+            height: Some(3),
+        },
+        AiImageAttachment {
+            mime_type: "image/jpeg".into(),
+            base64_data: jpg_b64.clone(),
+            source_tab_id: Some("   ".into()),
+            width: None,
+            height: None,
+        },
+        AiImageAttachment {
+            mime_type: "image/webp".into(),
+            base64_data: webp_b64.clone(),
+            source_tab_id: None,
+            width: Some(1),
+            height: Some(1),
+        },
+    ];
+    let out = validate_image_attachments(&inputs).expect("valid raster images");
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[0].mime_type, "image/png");
+    assert_eq!(out[0].base64_data, png_b64);
+    assert_eq!(out[0].source_tab_id.as_deref(), Some("tab-1"));
+    assert_eq!(out[1].mime_type, "image/jpeg");
+    assert_eq!(out[1].base64_data, jpg_b64);
+    assert_eq!(out[1].source_tab_id, None);
+    assert_eq!(out[2].mime_type, "image/webp");
+    assert_eq!(out[2].base64_data, webp_b64);
+
+    // camelCase serialization omits None fields
+    let serialized = serde_json::to_value(&out[1]).unwrap();
+    assert_eq!(serialized["mimeType"], "image/jpeg");
+    assert!(serialized.get("sourceTabId").is_none());
+    assert!(serialized.get("width").is_none());
+    assert!(serialized.get("height").is_none());
+
+    // Unsupported MIME rejected
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/svg+xml".into(),
+        base64_data: std_b64.encode(b"<svg/>"),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/gif".into(),
+        base64_data: std_b64.encode(b"GIF89a"),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+
+    // Data-URL MIME mismatch rejected
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/png".into(),
+        base64_data: format!("data:image/jpeg;base64,{png_b64}"),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+
+    // Magic-byte mismatches rejected
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/png".into(),
+        base64_data: jpg_b64.clone(),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/jpeg".into(),
+        base64_data: png_b64.clone(),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/webp".into(),
+        base64_data: std_b64.encode(b"RIFF\x04\x00\x00\x00AVI "),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .is_err());
+
+    // > MAX_AI_IMAGE_ATTACHMENTS rejected
+    let five: Vec<AiImageAttachment> = (0..=MAX_AI_IMAGE_ATTACHMENTS)
+        .map(|_| AiImageAttachment {
+            mime_type: "image/png".into(),
+            base64_data: png_b64.clone(),
+            source_tab_id: None,
+            width: None,
+            height: None,
+        })
+        .collect();
+    assert!(validate_image_attachments(&five)
+        .unwrap_err()
+        .contains("Too many image attachments"));
+
+    // > MAX_AI_IMAGE_DECODED_BYTES (4 MiB) single image rejected
+    let mut oversized_png = minimal_png_bytes();
+    oversized_png.resize(MAX_AI_IMAGE_DECODED_BYTES + 1, 0);
+    assert!(validate_image_attachments(&[AiImageAttachment {
+        mime_type: "image/png".into(),
+        base64_data: std_b64.encode(&oversized_png),
+        source_tab_id: None,
+        width: None,
+        height: None,
+    }])
+    .unwrap_err()
+    .contains("4 MiB"));
+
+    // > MAX_AI_IMAGE_TOTAL_DECODED_BYTES (10 MiB) cumulative rejected (3 x 3.5 MiB = 10.5 MiB)
+    let mut chunk_png = minimal_png_bytes();
+    chunk_png.resize(3 * 1024 * 1024 + 512 * 1024, 0);
+    let chunk_b64 = std_b64.encode(&chunk_png);
+    let three_big: Vec<AiImageAttachment> = (0..3)
+        .map(|_| AiImageAttachment {
+            mime_type: "image/png".into(),
+            base64_data: chunk_b64.clone(),
+            source_tab_id: None,
+            width: None,
+            height: None,
+        })
+        .collect();
+    assert!(three_big.len() <= MAX_AI_IMAGE_ATTACHMENTS);
+    assert!(
+        chunk_png.len() <= MAX_AI_IMAGE_DECODED_BYTES
+            && chunk_png.len() * 3 > MAX_AI_IMAGE_TOTAL_DECODED_BYTES
+    );
+    assert!(validate_image_attachments(&three_big)
+        .unwrap_err()
+        .contains("10 MiB"));
+}
+
+#[test]
+fn build_provider_chat_request_body_shapes_legacy_and_multimodal_payloads() {
+    let msgs = vec![
+        ("system".to_string(), "Be concise".to_string()),
+        ("user".to_string(), "First question".to_string()),
+        ("assistant".to_string(), "First answer".to_string()),
+        ("user".to_string(), "Describe this".to_string()),
+    ];
+    let att = vec![AiImageAttachment {
+        mime_type: "image/png".into(),
+        base64_data: "iVBORw0KGgo=".into(),
+        source_tab_id: Some("tab-1".into()),
+        width: Some(10),
+        height: Some(20),
+    }];
+
+    // Empty attachments preserve exact legacy format for every provider
+    let ollama_legacy =
+        build_provider_chat_request_body("ollama", "llama3.2", &msgs, &[], true, true).unwrap();
+    assert_eq!(ollama_legacy["think"], false);
+    assert_eq!(ollama_legacy["stream"], true);
+    assert_eq!(ollama_legacy["messages"][3]["content"], "Describe this");
+    assert!(ollama_legacy["messages"][3].get("images").is_none());
+
+    let openai_legacy =
+        build_provider_chat_request_body("openai", "gpt-4o-mini", &msgs, &[], false, false)
+            .unwrap();
+    assert_eq!(openai_legacy["messages"][3]["content"], "Describe this");
+    assert_eq!(openai_legacy["stream"], false);
+
+    let anth_legacy =
+        build_provider_chat_request_body("anthropic", "", &msgs, &[], true, false).unwrap();
+    assert_eq!(anth_legacy["system"], "Be concise");
+    assert_eq!(anth_legacy["stream"], true);
+    assert_eq!(anth_legacy["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(anth_legacy["messages"][2]["content"], "Describe this");
+
+    // Non-empty attachments attach ONLY to the LAST user message
+    let ollama_vis =
+        build_provider_chat_request_body("ollama", "qwen3.5:9b", &msgs, &att, false, false)
+            .unwrap();
+    assert!(ollama_vis.get("think").is_none());
+    assert!(ollama_vis["messages"][1].get("images").is_none());
+    assert_eq!(ollama_vis["messages"][3]["content"], "Describe this");
+    assert_eq!(ollama_vis["messages"][3]["images"], json!(["iVBORw0KGgo="]));
+
+    for compat in ["openai", "lmstudio", "llamacpp", "custom"] {
+        let vis =
+            build_provider_chat_request_body(compat, "gpt-4o", &msgs, &att, true, false).unwrap();
+        assert_eq!(vis["messages"][1]["content"], "First question");
+        assert_eq!(
+            vis["messages"][3]["content"],
+            json!([
+                { "type": "text", "text": "Describe this" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgo=" } }
+            ])
+        );
+    }
+
+    let anth_vis = build_provider_chat_request_body(
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        &msgs,
+        &att,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(anth_vis["system"], "Be concise");
+    assert_eq!(anth_vis["messages"][0]["content"], "First question");
+    assert_eq!(
+        anth_vis["messages"][2]["content"],
+        json!([
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "iVBORw0KGgo="
+                }
+            },
+            { "type": "text", "text": "Describe this" }
+        ])
+    );
+
+    // Rejects attachments when no user message exists
+    let sys_only = vec![("system".to_string(), "sys".to_string())];
+    for prov in ["ollama", "openai", "anthropic"] {
+        assert!(
+            build_provider_chat_request_body(prov, "", &sys_only, &att, false, false)
+                .unwrap_err()
+                .contains("user message")
+        );
+    }
+}
