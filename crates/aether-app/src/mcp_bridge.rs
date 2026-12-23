@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub const MCP_BRIDGE_FILE_NAME: &str = "mcp-bridge.json";
 pub const MCP_BRIDGE_VERSION: u32 = 1;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// Error codes shared with `aether-cli`.
 pub const BRIDGE_ERR_UNAUTHORIZED: i64 = -32001;

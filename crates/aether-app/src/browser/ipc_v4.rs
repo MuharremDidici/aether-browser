@@ -65,6 +65,48 @@ impl GlanceState {
     }
 }
 
+const ERR_POLICY_DENIED: i64 = -32003;
+const ERR_CHECKPOINT_REQUIRED: i64 = -32004;
+const ERR_NOT_FOUND: i64 = -32005;
+const ERR_METHOD_NOT_FOUND: i64 = -32601;
+const ERR_INVALID_PARAMS: i64 = -32602;
+const ERR_INTERNAL: i64 = -32603;
+
+#[allow(clippy::type_complexity)]
+pub type McpBridgeResponder = Sender<Result<Value, (i64, String, Option<Value>)>>;
+
+#[derive(Debug)]
+pub enum DeferredMcpCommand {
+    OpenUrl {
+        url: String,
+        ws_id: String,
+    },
+    Navigate {
+        tab_id: String,
+        url: String,
+    },
+    Click {
+        tab_id: String,
+        handle: String,
+        dom_hash: [u8; 32],
+    },
+    Type {
+        tab_id: String,
+        handle: String,
+        text: String,
+        dom_hash: [u8; 32],
+    },
+    TidyTabs {
+        ws_filter: Option<String>,
+    },
+}
+
+#[derive(Debug)]
+pub struct DeferredMcpAction {
+    pub command: DeferredMcpCommand,
+    pub mcp_responder: McpBridgeResponder,
+}
+
 #[derive(Debug)]
 pub struct PendingCheckpoint {
     pub grant: CheckpointGrant,
@@ -75,6 +117,7 @@ pub struct PendingCheckpoint {
     pub summary: String,
     pub target_label: Option<String>,
     pub responder: Option<Sender<bool>>,
+    pub deferred_mcp: Option<DeferredMcpAction>,
 }
 
 impl PendingCheckpoint {
@@ -476,7 +519,7 @@ impl BrowserEngine {
             // --- Aether Pilot & Pure Mode ---
             "pilot:set-posture" => self.handle_pilot_set_posture(args),
             "pilot:get-status" => Ok(self.pilot_status_json()),
-            "pilot:checkpoint-approve" => self.handle_pilot_checkpoint_approve(args),
+            "pilot:checkpoint-approve" => self.handle_pilot_checkpoint_approve(args, window),
             "pilot:checkpoint-reject" => self.handle_pilot_checkpoint_reject(args),
             "pilot:tidy-tabs" => self.handle_pilot_tidy_tabs(args),
             "pilot:generate-boost" => self.handle_pilot_generate_boost(args),
@@ -687,6 +730,7 @@ impl BrowserEngine {
         target_label: Option<String>,
         ttl_secs: u64,
         responder: Option<Sender<bool>>,
+        deferred_mcp: Option<DeferredMcpAction>,
     ) -> Result<Value, String> {
         let now_secs = now_millis() / 1000;
         let grant = {
@@ -707,6 +751,7 @@ impl BrowserEngine {
             summary: summary.to_string(),
             target_label,
             responder,
+            deferred_mcp,
         };
         let challenge_json = pending.to_challenge_json();
         self.pending_checkpoints.insert(grant_id, pending);
@@ -755,6 +800,13 @@ impl BrowserEngine {
                 if let Some(tx) = pending.responder {
                     let _ = tx.send(false);
                 }
+                if let Some(deferred) = pending.deferred_mcp {
+                    let _ = deferred.mcp_responder.send(Err((
+                        ERR_CHECKPOINT_REQUIRED,
+                        "Aether Pilot entered Pure mode".to_string(),
+                        Some(json!({ "decision": "rejected" })),
+                    )));
+                }
             }
             self.emit("event:pilot-checkpoint", Value::Null);
         } else if was_dormant {
@@ -770,7 +822,160 @@ impl BrowserEngine {
         Ok(status)
     }
 
-    fn handle_pilot_checkpoint_approve(&mut self, args: &[Value]) -> Result<Value, String> {
+    fn execute_mcp_ax_action(
+        &self,
+        tab_id: &str,
+        handle: &str,
+        expected_dom_hash: [u8; 32],
+        text: Option<&str>,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        let locked: std::collections::HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None));
+        };
+        if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+            return Err((
+                ERR_POLICY_DENIED,
+                "external agents are hard-blocked on private or locked tabs".to_string(),
+                Some(json!({ "decision": "denied" })),
+            ));
+        }
+        let Some((binding, hash_hex)) = get_cached_ax_binding(&tab.id, handle) else {
+            return Err((
+                ERR_NOT_FOUND,
+                format!("Unknown AX handle '{handle}' for tab '{tab_id}'; call aether_read_ax_tree first"),
+                None,
+            ));
+        };
+        if binding.dom_node_hash != expected_dom_hash {
+            return Err((
+                ERR_POLICY_DENIED,
+                "TOCTOU check failed: target DOM node hash changed".to_string(),
+                Some(json!({ "decision": "checkpoint_invalid" })),
+            ));
+        }
+        let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
+            return Err((
+                ERR_NOT_FOUND,
+                format!("tab '{tab_id}' has no active WebView"),
+                None,
+            ));
+        };
+        let (action_name, script) = match text {
+            None => (
+                "click",
+                crate::webview2_hooks::cdp::ax_tree::build_click_handle_script(
+                    &binding, &hash_hex, "0",
+                ),
+            ),
+            Some(input_text) => (
+                "type",
+                crate::webview2_hooks::cdp::ax_tree::build_type_handle_script(
+                    &binding, &hash_hex, "0", input_text,
+                ),
+            ),
+        };
+        match crate::webview2_hooks::AsWebViewRef::wv_eval(wv, &script) {
+            Ok(()) => Ok(json!({
+                "ok": true,
+                "action": action_name,
+                "tabId": tab.id,
+                "handle": handle,
+                "verifiedDomHash": hash_hex,
+            })),
+            Err(e) => Err((ERR_INTERNAL, e, None)),
+        }
+    }
+
+    fn execute_deferred_mcp_action(
+        &mut self,
+        command: DeferredMcpCommand,
+        window: &Window,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        let locked: std::collections::HashSet<String> = self
+            .locked_workspace_ids()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        match command {
+            DeferredMcpCommand::OpenUrl { url, ws_id } => {
+                if ws_id == "ws-private" || locked.contains(ws_id.as_str()) {
+                    return Err((
+                        ERR_POLICY_DENIED,
+                        format!("external agents are hard-blocked in '{ws_id}'"),
+                        Some(json!({ "decision": "denied" })),
+                    ));
+                }
+                let ws_blocked = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == ws_id)
+                    .is_none_or(|w| {
+                        w.is_private
+                            || w.strict_isolation
+                            || parse_mcp_external_policy(&w.external_agent_policy)
+                                == ExternalAgentPolicy::Blocked
+                    });
+                if ws_blocked {
+                    return Err((
+                        ERR_POLICY_DENIED,
+                        format!("workspace '{ws_id}' no longer allows external agent actions"),
+                        Some(json!({ "decision": "denied" })),
+                    ));
+                }
+                let tab = self.create_tab(
+                    Some(url),
+                    Some(ws_id),
+                    None,
+                    true,
+                    false,
+                    Some(false),
+                    None,
+                    window,
+                );
+                Ok(json!({ "ok": true, "tab": tab }))
+            }
+            DeferredMcpCommand::Navigate { tab_id, url } => {
+                let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+                    return Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None));
+                };
+                if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
+                    return Err((
+                        ERR_POLICY_DENIED,
+                        "external agents are hard-blocked on private or locked tabs".to_string(),
+                        Some(json!({ "decision": "denied" })),
+                    ));
+                }
+                self.navigate(&tab.id, &url, window);
+                Ok(json!({ "ok": true, "tabId": tab.id, "url": url }))
+            }
+            DeferredMcpCommand::Click {
+                tab_id,
+                handle,
+                dom_hash,
+            } => self.execute_mcp_ax_action(&tab_id, &handle, dom_hash, None),
+            DeferredMcpCommand::Type {
+                tab_id,
+                handle,
+                text,
+                dom_hash,
+            } => self.execute_mcp_ax_action(&tab_id, &handle, dom_hash, Some(&text)),
+            DeferredMcpCommand::TidyTabs { ws_filter } => self
+                .tidy_tabs_with_apply(ws_filter.as_deref(), true)
+                .map_err(|e| (ERR_INTERNAL, e, None)),
+        }
+    }
+
+    fn handle_pilot_checkpoint_approve(
+        &mut self,
+        args: &[Value],
+        window: &Window,
+    ) -> Result<Value, String> {
         if self.pilot.is_dormant() {
             return Err("Aether Pilot is dormant in Pure mode".to_string());
         }
@@ -807,17 +1012,38 @@ impl BrowserEngine {
                 if let Some(tx) = pending.responder {
                     let _ = tx.send(true);
                 }
+                let exec_res = pending.deferred_mcp.map(|deferred| {
+                    let res = self.execute_deferred_mcp_action(deferred.command, window);
+                    let _ = deferred.mcp_responder.send(res.clone());
+                    res
+                });
                 self.emit(
                     "event:pilot-checkpoint",
                     self.active_pending_checkpoint_json(),
                 );
                 let status = self.pilot_status_json();
                 self.emit("event:pilot-status-updated", status);
-                Ok(json!({ "ok": true, "approved": true, "grantId": grant_id }))
+                match exec_res {
+                    Some(Ok(result)) => Ok(json!({
+                        "ok": true,
+                        "approved": true,
+                        "grantId": grant_id,
+                        "result": result,
+                    })),
+                    Some(Err((_, msg, _))) => Err(msg),
+                    None => Ok(json!({ "ok": true, "approved": true, "grantId": grant_id })),
+                }
             }
             Err(e) => {
                 if let Some(tx) = pending.responder {
                     let _ = tx.send(false);
+                }
+                if let Some(deferred) = pending.deferred_mcp {
+                    let _ = deferred.mcp_responder.send(Err((
+                        ERR_POLICY_DENIED,
+                        format!("Checkpoint verification failed: {e:?}"),
+                        Some(json!({ "decision": "checkpoint_invalid" })),
+                    )));
                 }
                 self.emit(
                     "event:pilot-checkpoint",
@@ -843,6 +1069,13 @@ impl BrowserEngine {
         if let Some(pending) = self.pending_checkpoints.remove(&grant_id) {
             if let Some(tx) = pending.responder {
                 let _ = tx.send(false);
+            }
+            if let Some(deferred) = pending.deferred_mcp {
+                let _ = deferred.mcp_responder.send(Err((
+                    ERR_CHECKPOINT_REQUIRED,
+                    "Checkpoint rejected by user".to_string(),
+                    Some(json!({ "decision": "rejected" })),
+                )));
             }
         }
         self.emit(
@@ -992,15 +1225,13 @@ impl BrowserEngine {
         &mut self,
         method: &str,
         params: &Value,
-        responder: Sender<Result<Value, (i64, String, Option<Value>)>>,
+        responder: McpBridgeResponder,
         window: &Window,
     ) {
-        const ERR_POLICY_DENIED: i64 = -32003;
-        const ERR_CHECKPOINT_REQUIRED: i64 = -32004;
-        const ERR_NOT_FOUND: i64 = -32005;
-        const ERR_METHOD_NOT_FOUND: i64 = -32601;
-        const ERR_INVALID_PARAMS: i64 = -32602;
-        const ERR_INTERNAL: i64 = -32603;
+        enum AuthorizeOutcome {
+            Allowed,
+            Deferred,
+        }
 
         if self.pilot.is_dormant() {
             let _ = responder.send(Err((
@@ -1011,6 +1242,9 @@ impl BrowserEngine {
             return;
         }
 
+        let no_wait_checkpoint =
+            params.get("no_wait_checkpoint").and_then(|v| v.as_bool()) == Some(true);
+
         let authorize = |engine: &mut Self,
                          ws_id: &str,
                          cmd: &AetherCliCommand,
@@ -1020,8 +1254,9 @@ impl BrowserEngine {
                          target_hash: [u8; 32],
                          origin: &str,
                          summary: &str,
-                         target_label: Option<String>|
-         -> Result<(), (i64, String, Option<Value>)> {
+                         target_label: Option<String>,
+                         deferred_mcp: Option<DeferredMcpAction>|
+         -> Result<AuthorizeOutcome, (i64, String, Option<Value>)> {
             if ws_id == "ws-private" {
                 return Err((
                     ERR_POLICY_DENIED,
@@ -1054,7 +1289,7 @@ impl BrowserEngine {
                 decision
             };
             match decision {
-                McpDecision::Allowed => Ok(()),
+                McpDecision::Allowed => Ok(AuthorizeOutcome::Allowed),
                 McpDecision::Denied { reason } => Err((
                     ERR_POLICY_DENIED,
                     reason,
@@ -1088,7 +1323,31 @@ impl BrowserEngine {
                                     Some(json!({ "decision": "checkpoint_invalid" })),
                                 )
                             })?;
-                        return Ok(());
+                        return Ok(AuthorizeOutcome::Allowed);
+                    }
+                    if !no_wait_checkpoint {
+                        if let Some(deferred) = deferred_mcp {
+                            engine
+                                .request_pilot_checkpoint(
+                                    scope_tab_id,
+                                    origin,
+                                    action_kind,
+                                    target_hash,
+                                    summary,
+                                    target_label,
+                                    60,
+                                    None,
+                                    Some(deferred),
+                                )
+                                .map_err(|err_msg| {
+                                    (
+                                        ERR_POLICY_DENIED,
+                                        err_msg,
+                                        Some(json!({ "decision": "denied" })),
+                                    )
+                                })?;
+                            return Ok(AuthorizeOutcome::Deferred);
+                        }
                     }
                     let challenge = engine
                         .request_pilot_checkpoint(
@@ -1099,6 +1358,7 @@ impl BrowserEngine {
                             summary,
                             target_label,
                             60,
+                            None,
                             None,
                         )
                         .ok();
@@ -1139,6 +1399,7 @@ impl BrowserEngine {
                         [0u8; 32],
                         "aether://tabs",
                         "List tabs",
+                        None,
                         None,
                     ) {
                         let _ = responder.send(Err(err));
@@ -1217,7 +1478,14 @@ impl BrowserEngine {
                     tab_id: scope_id.clone(),
                     url: clean_url.clone(),
                 };
-                if let Err(err) = authorize(
+                let deferred = DeferredMcpAction {
+                    command: DeferredMcpCommand::OpenUrl {
+                        url: clean_url.clone(),
+                        ws_id: ws_id.clone(),
+                    },
+                    mcp_responder: responder.clone(),
+                };
+                match authorize(
                     self,
                     &ws_id,
                     &cmd,
@@ -1228,9 +1496,14 @@ impl BrowserEngine {
                     &clean_url,
                     &format!("Open URL {clean_url}"),
                     None,
+                    Some(deferred),
                 ) {
-                    let _ = responder.send(Err(err));
-                    return;
+                    Ok(AuthorizeOutcome::Allowed) => {}
+                    Ok(AuthorizeOutcome::Deferred) => return,
+                    Err(err) => {
+                        let _ = responder.send(Err(err));
+                        return;
+                    }
                 }
                 let tab = self.create_tab(
                     Some(clean_url),
@@ -1275,7 +1548,13 @@ impl BrowserEngine {
                         page_url: "https://aether.local/tidy".to_string(),
                         action_kind,
                     };
-                    if let Err(err) = authorize(
+                    let deferred = DeferredMcpAction {
+                        command: DeferredMcpCommand::TidyTabs {
+                            ws_filter: ws_filter.clone(),
+                        },
+                        mcp_responder: responder.clone(),
+                    };
+                    match authorize(
                         self,
                         &ws_scope,
                         &cmd,
@@ -1286,9 +1565,14 @@ impl BrowserEngine {
                         "aether://tabs",
                         "Apply tab tidy grouping",
                         Some("Tidy Tabs".to_string()),
+                        Some(deferred),
                     ) {
-                        let _ = responder.send(Err(err));
-                        return;
+                        Ok(AuthorizeOutcome::Allowed) => {}
+                        Ok(AuthorizeOutcome::Deferred) => return,
+                        Err(err) => {
+                            let _ = responder.send(Err(err));
+                            return;
+                        }
                     }
                 }
                 self.tidy_tabs_with_apply(ws_filter.as_deref(), apply)
@@ -1373,6 +1657,7 @@ impl BrowserEngine {
                     &tab.url,
                     "Read sanitized AX tree",
                     None,
+                    None,
                 ) {
                     let _ = responder.send(Err(err));
                     return;
@@ -1443,6 +1728,7 @@ impl BrowserEngine {
                     [0u8; 32],
                     &tab.url,
                     "Capture tab screenshot",
+                    None,
                     None,
                 ) {
                     let _ = responder.send(Err(err));
@@ -1552,7 +1838,14 @@ impl BrowserEngine {
                     tab_id: tab.id.clone(),
                     url: clean_url.clone(),
                 };
-                if let Err(err) = authorize(
+                let deferred = DeferredMcpAction {
+                    command: DeferredMcpCommand::Navigate {
+                        tab_id: tab.id.clone(),
+                        url: clean_url.clone(),
+                    },
+                    mcp_responder: responder.clone(),
+                };
+                match authorize(
                     self,
                     &tab.workspace_id,
                     &cmd,
@@ -1563,9 +1856,14 @@ impl BrowserEngine {
                     &clean_url,
                     &format!("Navigate tab to {clean_url}"),
                     None,
+                    Some(deferred),
                 ) {
-                    let _ = responder.send(Err(err));
-                    return;
+                    Ok(AuthorizeOutcome::Allowed) => {}
+                    Ok(AuthorizeOutcome::Deferred) => return,
+                    Err(err) => {
+                        let _ = responder.send(Err(err));
+                        return;
+                    }
                 }
                 self.navigate(&tab.id, &clean_url, window);
                 Ok(Some(
@@ -1630,7 +1928,7 @@ impl BrowserEngine {
                     )));
                     return;
                 }
-                let Some((binding, hash_hex)) = get_cached_ax_binding(&tab.id, &handle) else {
+                let Some((binding, _hash_hex)) = get_cached_ax_binding(&tab.id, &handle) else {
                     let _ = responder.send(Err((
                         ERR_NOT_FOUND,
                         format!("Unknown AX handle '{handle}' for tab '{tab_id}'; call aether_read_ax_tree first"),
@@ -1664,7 +1962,24 @@ impl BrowserEngine {
                         page_url: tab.url.clone(),
                     }
                 };
-                if let Err(err) = authorize(
+                let deferred = DeferredMcpAction {
+                    command: if is_click {
+                        DeferredMcpCommand::Click {
+                            tab_id: tab.id.clone(),
+                            handle: handle.clone(),
+                            dom_hash: binding.dom_node_hash,
+                        }
+                    } else {
+                        DeferredMcpCommand::Type {
+                            tab_id: tab.id.clone(),
+                            handle: handle.clone(),
+                            text: text.clone(),
+                            dom_hash: binding.dom_node_hash,
+                        }
+                    },
+                    mcp_responder: responder.clone(),
+                };
+                match authorize(
                     self,
                     &tab.workspace_id,
                     &cmd,
@@ -1679,37 +1994,22 @@ impl BrowserEngine {
                         binding.name
                     ),
                     Some(binding.name.clone()),
+                    Some(deferred),
                 ) {
-                    let _ = responder.send(Err(err));
-                    return;
+                    Ok(AuthorizeOutcome::Allowed) => {}
+                    Ok(AuthorizeOutcome::Deferred) => return,
+                    Err(err) => {
+                        let _ = responder.send(Err(err));
+                        return;
+                    }
                 }
-                let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
-                    let _ = responder.send(Err((
-                        ERR_NOT_FOUND,
-                        format!("tab '{tab_id}' has no active WebView"),
-                        None,
-                    )));
-                    return;
-                };
-                let script = if is_click {
-                    crate::webview2_hooks::cdp::ax_tree::build_click_handle_script(
-                        &binding, &hash_hex, "0",
-                    )
-                } else {
-                    crate::webview2_hooks::cdp::ax_tree::build_type_handle_script(
-                        &binding, &hash_hex, "0", &text,
-                    )
-                };
-                match crate::webview2_hooks::AsWebViewRef::wv_eval(wv, &script) {
-                    Ok(()) => Ok(Some(json!({
-                        "ok": true,
-                        "action": method,
-                        "tabId": tab.id,
-                        "handle": handle,
-                        "verifiedDomHash": hash_hex,
-                    }))),
-                    Err(e) => Err((ERR_INTERNAL, e, None)),
-                }
+                self.execute_mcp_ax_action(
+                    &tab.id,
+                    &handle,
+                    binding.dom_node_hash,
+                    if is_click { None } else { Some(text.as_str()) },
+                )
+                .map(Some)
             }
             other => Err((
                 ERR_METHOD_NOT_FOUND,
@@ -2329,6 +2629,7 @@ mod tests {
             summary: "Click Pay Now ($49)".into(),
             target_label: Some("Pay Now".into()),
             responder: Some(tx),
+            deferred_mcp: None,
         };
         let challenge = pending.to_challenge_json();
         assert_eq!(challenge["id"], grant.grant_id);
@@ -2402,5 +2703,208 @@ mod tests {
         let template = deterministic_boost_css_template("make it dark mode");
         assert!(sanitize_boost_css(template).is_ok());
         assert!(template.contains("#141418"));
+    }
+
+    fn make_test_event_loop() -> tao::event_loop::EventLoop<crate::events::UserEvent> {
+        let mut builder =
+            tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        builder.build()
+    }
+
+    fn make_test_tab(id: &str, ws: &str, last_active_at: u64) -> Tab {
+        Tab {
+            id: id.to_string(),
+            url: format!("https://{id}.example"),
+            title: id.to_string(),
+            favicon: String::new(),
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_pinned: false,
+            is_muted: false,
+            is_audible: false,
+            is_hibernated: false,
+            group_id: None,
+            workspace_id: ws.to_string(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at,
+            is_private: false,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+            thumbnail_url: None,
+            pin_tier: "none".into(),
+            essential_container_id: None,
+            folder_id: None,
+            last_touched_at: last_active_at,
+        }
+    }
+
+    fn make_interactive_mcp_test_engine() -> (
+        std::path::PathBuf,
+        tao::event_loop::EventLoop<crate::events::UserEvent>,
+        tao::window::Window,
+        BrowserEngine,
+    ) {
+        use crate::app_runtime::AppRuntime;
+        use std::sync::Arc;
+
+        let temp_dir = std::env::temp_dir().join(format!("aether-ipc-v4-mcp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let event_loop = make_test_event_loop();
+        let window = tao::window::WindowBuilder::new()
+            .with_visible(false)
+            .with_title("aether-ipc-v4-test")
+            .build(&event_loop)
+            .expect("headless hidden window");
+        let window_id = window.id();
+        let proxy = event_loop.create_proxy();
+        let runtime = AppRuntime::initialize(temp_dir.clone(), proxy.clone(), false);
+        let mut engine =
+            BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, Some(window_id));
+        engine.pilot.transition(PilotPosture::Pilot);
+        if let Some(ws) = engine
+            .tab_state
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == engine.tab_state.active_workspace_id)
+        {
+            ws.external_agent_policy = "interactive-with-checkpoints".to_string();
+        }
+        (temp_dir, event_loop, window, engine)
+    }
+
+    #[test]
+    fn deferred_mcp_checkpoint_approve_executes_tidy_tabs_and_resolves_responder() {
+        let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+        let ws_id = engine.tab_state.active_workspace_id.clone();
+        engine.tabs.push(make_test_tab("t-a", &ws_id, 1));
+        engine.tabs.push(make_test_tab("t-b", &ws_id, 2));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        engine.handle_mcp_bridge_command(
+            "tidy_tabs",
+            &json!({ "workspace_id": ws_id, "apply": true }),
+            tx,
+            &window,
+        );
+
+        // Bridge responder must remain pending until the user approves the modal.
+        assert!(rx.try_recv().is_err());
+        let grant_id = engine
+            .pending_checkpoints
+            .keys()
+            .next()
+            .cloned()
+            .expect("pending checkpoint must be queued");
+
+        let approve_res = engine
+            .handle_pilot_checkpoint_approve(&[json!({ "grantId": grant_id })], &window)
+            .expect("checkpoint approval must succeed");
+        assert_eq!(approve_res["approved"], true);
+
+        let bridge_res = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("responder must receive execution result")
+            .expect("deferred tidy_tabs must succeed");
+        assert_eq!(bridge_res["ok"], true);
+        assert_eq!(bridge_res["applied"], true);
+        assert_eq!(bridge_res["groups"].as_array().unwrap().len(), 2);
+        assert!(engine.pending_checkpoints.is_empty());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn deferred_mcp_checkpoint_reject_and_pure_downgrade_resolve_with_32004() {
+        let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+        let ws_id = engine.tab_state.active_workspace_id.clone();
+
+        // 1. User rejects checkpoint in modal.
+        let (tx_rej, rx_rej) = std::sync::mpsc::channel();
+        engine.handle_mcp_bridge_command(
+            "open_url",
+            &json!({ "url": "https://example.com", "workspace_id": ws_id }),
+            tx_rej,
+            &window,
+        );
+        assert!(rx_rej.try_recv().is_err());
+        let grant_id = engine
+            .pending_checkpoints
+            .keys()
+            .next()
+            .cloned()
+            .expect("pending checkpoint must be queued");
+        let _ = engine
+            .handle_pilot_checkpoint_reject(&[json!({ "grantId": grant_id })])
+            .expect("reject must succeed");
+        let err_rej = rx_rej
+            .recv_timeout(Duration::from_secs(2))
+            .expect("responder must receive rejection")
+            .expect_err("rejection must send error");
+        assert_eq!(err_rej.0, ERR_CHECKPOINT_REQUIRED);
+        assert!(err_rej.1.contains("rejected"));
+        assert_eq!(err_rej.2.unwrap()["decision"], "rejected");
+
+        // 2. Downgrading to Pure mode drains pending checkpoints with -32004.
+        let (tx_pure, rx_pure) = std::sync::mpsc::channel();
+        engine.handle_mcp_bridge_command(
+            "open_url",
+            &json!({ "url": "https://example.org", "workspace_id": ws_id }),
+            tx_pure,
+            &window,
+        );
+        assert!(rx_pure.try_recv().is_err());
+        let _ = engine
+            .handle_pilot_set_posture(&[json!("pure")])
+            .expect("pure downgrade must succeed");
+        let err_pure = rx_pure
+            .recv_timeout(Duration::from_secs(2))
+            .expect("responder must receive Pure-mode drain error")
+            .expect_err("Pure downgrade must send error");
+        assert_eq!(err_pure.0, ERR_CHECKPOINT_REQUIRED);
+        assert!(err_pure.1.contains("Pure mode"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn no_wait_checkpoint_returns_immediate_32004_with_challenge() {
+        let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
+        let ws_id = engine.tab_state.active_workspace_id.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        engine.handle_mcp_bridge_command(
+            "open_url",
+            &json!({
+                "url": "https://example.com",
+                "workspace_id": ws_id,
+                "no_wait_checkpoint": true
+            }),
+            tx,
+            &window,
+        );
+
+        let err = rx
+            .try_recv()
+            .expect("no_wait_checkpoint must respond immediately")
+            .expect_err("must return -32004");
+        assert_eq!(err.0, ERR_CHECKPOINT_REQUIRED);
+        let data = err.2.expect("error data must contain challenge");
+        assert_eq!(data["decision"], "requires_checkpoint");
+        assert!(data["challenge"]["id"].as_str().is_some());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

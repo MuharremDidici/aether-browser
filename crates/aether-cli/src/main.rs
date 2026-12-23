@@ -1,7 +1,8 @@
 use aether_cli::{
     cli_help_text, parse_cli_args, resolve_bridge_config_path, resolve_sibling_browser_exe,
-    serve_stdio_with_bridge, BridgeClient, CliCommand, CliError, CliRuntime,
+    serve_stdio_with_bridge, BridgeClient, BridgeErrorPayload, CliCommand, CliError, CliRuntime,
 };
+use aether_pilot::checkpoints::RiskTier;
 use serde_json::json;
 use std::io::{self, Write};
 use std::path::Path;
@@ -94,6 +95,37 @@ fn load_bridge_if_selected(
     }
 }
 
+fn map_bridge_error(err: BridgeErrorPayload) -> CliError {
+    match err.code {
+        -32003 => {
+            let msg = if err.message.contains("ReadOnly") {
+                format!(
+                    "{} — open Workspaces settings in Aether Browser and set External Agent Policy to 'interactive-with-checkpoints' (or 'autonomous-localhost').",
+                    err.message
+                )
+            } else {
+                err.message
+            };
+            CliError::PolicyDenied(msg)
+        }
+        -32004 => {
+            let tier = err
+                .data
+                .as_ref()
+                .and_then(|d| d.get("tier"))
+                .and_then(|v| serde_json::from_value::<RiskTier>(v.clone()).ok())
+                .unwrap_or(RiskTier::Tier2MediumConfirm);
+            CliError::CheckpointRequired {
+                tier,
+                reason: err.message,
+            }
+        }
+        -32005 => CliError::NotFound(err.message),
+        -32602 => CliError::InvalidInput(err.message),
+        code => CliError::Io(format!("bridge error ({code}): {}", err.message)),
+    }
+}
+
 fn forward_cli_to_bridge(
     client: &BridgeClient,
     command: CliCommand,
@@ -153,9 +185,7 @@ fn forward_cli_to_bridge(
             ));
         }
     };
-    client
-        .call(method, params)
-        .map_err(|e| CliError::Io(format!("bridge error ({}): {}", e.code, e.message)))
+    client.call(method, params).map_err(map_bridge_error)
 }
 
 fn run() -> Result<(), CliError> {
@@ -213,5 +243,96 @@ fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_bridge_error_maps_policy_denied_with_readonly_guidance() {
+        let err = map_bridge_error(BridgeErrorPayload {
+            code: -32003,
+            message: "workspace policy is ReadOnly; mutating commands are forbidden".to_string(),
+            data: None,
+        });
+        match err {
+            CliError::PolicyDenied(msg) => {
+                assert!(msg.contains("ReadOnly"));
+                assert!(msg.contains("interactive-with-checkpoints"));
+                assert!(msg.contains("autonomous-localhost"));
+            }
+            other => panic!("expected PolicyDenied, got {other:?}"),
+        }
+
+        let blocked = map_bridge_error(BridgeErrorPayload {
+            code: -32003,
+            message: "external agents are hard-blocked in 'ws-private'".to_string(),
+            data: None,
+        });
+        assert_eq!(
+            blocked,
+            CliError::PolicyDenied("external agents are hard-blocked in 'ws-private'".to_string())
+        );
+    }
+
+    #[test]
+    fn map_bridge_error_maps_checkpoint_required_tier_and_default() {
+        let explicit = map_bridge_error(BridgeErrorPayload {
+            code: -32004,
+            message: "approval needed".to_string(),
+            data: Some(json!({ "tier": "Tier3HardStop" })),
+        });
+        assert_eq!(
+            explicit,
+            CliError::CheckpointRequired {
+                tier: RiskTier::Tier3HardStop,
+                reason: "approval needed".to_string(),
+            }
+        );
+
+        let fallback = map_bridge_error(BridgeErrorPayload {
+            code: -32004,
+            message: "confirm navigation".to_string(),
+            data: None,
+        });
+        assert_eq!(
+            fallback,
+            CliError::CheckpointRequired {
+                tier: RiskTier::Tier2MediumConfirm,
+                reason: "confirm navigation".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn map_bridge_error_maps_not_found_invalid_input_and_other() {
+        assert_eq!(
+            map_bridge_error(BridgeErrorPayload {
+                code: -32005,
+                message: "tab 't1' not found".to_string(),
+                data: None,
+            }),
+            CliError::NotFound("tab 't1' not found".to_string())
+        );
+
+        assert_eq!(
+            map_bridge_error(BridgeErrorPayload {
+                code: -32602,
+                message: "Missing 'url' parameter".to_string(),
+                data: None,
+            }),
+            CliError::InvalidInput("Missing 'url' parameter".to_string())
+        );
+
+        assert_eq!(
+            map_bridge_error(BridgeErrorPayload {
+                code: -32603,
+                message: "internal boom".to_string(),
+                data: None,
+            }),
+            CliError::Io("bridge error (-32603): internal boom".to_string())
+        );
     }
 }
