@@ -30,6 +30,7 @@ import {
   type OverlayContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
+import { resolveFeatureCapabilities } from '../src/renderer/src/store/CapabilityGate';
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { translateCached } from '../src/renderer/src/i18n/localeCache';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
@@ -685,5 +686,38 @@ describe('v4 Panels, Onboarding Personas, Boosts v2, Sync v2 & Studio Settings',
     for (const source of ['Zen', 'Arc', 'Ardia', 'Compass', 'Bitwarden', '1Password', 'KeePass']) {
       expect(screen.getByText(source)).toBeTruthy();
     }
+  });
+
+  it('10. resolveFeatureCapabilities respects settings.aiPosture across all persona presets without featureCapabilitiesOverride', () => {
+    expect(
+      resolveFeatureCapabilities({ personaPreset: 'minimal', aiPosture: 'pilot' }).aiPosture
+    ).toBe('pilot');
+    expect(
+      resolveFeatureCapabilities({ personaPreset: 'privacy', aiPosture: 'assist' }).aiPosture
+    ).toBe('assist');
+    expect(
+      resolveFeatureCapabilities({
+        personaPreset: 'minimal',
+        aiPosture: 'pure',
+        featureCapabilitiesOverride: { aiPosture: 'pilot' },
+      }).aiPosture
+    ).toBe('pilot');
+
+    // Exact state returned by Rust roundtrip: minimal preset, pilot posture, no override
+    const pilotRender = render(
+      <TestProviders
+        settings={{
+          personaPreset: 'minimal',
+          aiPosture: 'pilot',
+          featureCapabilitiesOverride: undefined,
+        }}
+      >
+        <AiAssistantPanel />
+      </TestProviders>
+    );
+    expect(pilotRender.container.innerHTML).not.toBe('');
+    expect(screen.getByRole('button', { name: 'Assist' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Pilot' }).getAttribute('aria-pressed')).toBe('true');
+    pilotRender.unmount();
   });
 });

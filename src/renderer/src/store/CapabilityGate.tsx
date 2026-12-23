@@ -44,10 +44,10 @@ export function resolveFeatureCapabilities(
     ...(overrides ?? {}),
     persona: preset,
   };
-  if (settings.aiPosture && (preset === 'custom' || overrides?.aiPosture === undefined)) {
-    if (preset === 'custom') {
-      resolved.aiPosture = settings.aiPosture;
-    }
+  if (overrides?.aiPosture !== undefined) {
+    resolved.aiPosture = overrides.aiPosture;
+  } else if (settings.aiPosture) {
+    resolved.aiPosture = settings.aiPosture;
   }
   return resolved;
 }
