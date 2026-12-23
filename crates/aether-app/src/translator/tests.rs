@@ -843,3 +843,344 @@ fn non_tor_proxy_skips_os_dns_while_preserving_literal_ssrf_and_no_lan_header() 
     let local_req = apply_no_lan_header(agent.get("http://127.0.0.1:11434"), true);
     assert_eq!(local_req.header("X-Aether-No-Lan"), None);
 }
+
+#[test]
+fn ai_tools_builds_provider_specific_request_bodies() {
+    use aether_pilot::{canonical_pilot_tools, PilotToolCall};
+
+    let tools = canonical_pilot_tools();
+    let msgs = vec![
+        LlmTurnMessage::System("You are Pilot.".to_string()),
+        LlmTurnMessage::User("List tabs and read tree".to_string()),
+        LlmTurnMessage::Assistant {
+            text: Some("Inspecting now.".to_string()),
+            tool_calls: vec![
+                PilotToolCall {
+                    id: "call-a".to_string(),
+                    name: "list_tabs".to_string(),
+                    arguments: json!({}),
+                },
+                PilotToolCall {
+                    id: "call-b".to_string(),
+                    name: "read_ax_tree".to_string(),
+                    arguments: json!({ "tab_id": "tab-1" }),
+                },
+            ],
+        },
+        LlmTurnMessage::ToolResult {
+            call_id: "call-a".to_string(),
+            name: "list_tabs".to_string(),
+            content: r#"{"tabs":["tab-1"]}"#.to_string(),
+        },
+        LlmTurnMessage::ToolResult {
+            call_id: "call-b".to_string(),
+            name: "read_ax_tree".to_string(),
+            content: r#"{"nodes":[]}"#.to_string(),
+        },
+    ];
+
+    // Ollama /api/chat
+    let ollama = build_tool_request_body("ollama", "qwen3.5:9b", &msgs, &tools).unwrap();
+    assert_eq!(ollama["model"], "qwen3.5:9b");
+    assert_eq!(ollama["stream"], false);
+    assert_eq!(ollama["think"], false);
+    assert_eq!(ollama["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(ollama["tools"][0]["type"], "function");
+    assert_eq!(ollama["tools"][0]["function"]["name"], "list_tabs");
+    assert_eq!(
+        ollama["messages"][2]["tool_calls"][1]["function"]["arguments"]["tab_id"],
+        "tab-1"
+    );
+    assert_eq!(ollama["messages"][3]["role"], "tool");
+    assert_eq!(ollama["messages"][3]["tool_name"], "list_tabs");
+
+    // OpenAI /v1/chat/completions
+    let openai = build_tool_request_body("openai", "gpt-4o-mini", &msgs, &tools).unwrap();
+    assert_eq!(openai["stream"], false);
+    assert_eq!(openai["tools"][0]["type"], "function");
+    assert_eq!(openai["messages"][2]["tool_calls"][0]["id"], "call-a");
+    assert_eq!(
+        openai["messages"][2]["tool_calls"][1]["function"]["arguments"],
+        r#"{"tab_id":"tab-1"}"#
+    );
+    assert_eq!(openai["messages"][3]["role"], "tool");
+    assert_eq!(openai["messages"][3]["tool_call_id"], "call-a");
+
+    // OpenAI Assistant with None text and tool calls sends content: null
+    let openai_null = build_tool_request_body(
+        "openai",
+        "",
+        &[LlmTurnMessage::Assistant {
+            text: None,
+            tool_calls: vec![PilotToolCall {
+                id: "c1".to_string(),
+                name: "screenshot".to_string(),
+                arguments: json!({}),
+            }],
+        }],
+        &tools,
+    )
+    .unwrap();
+    assert!(openai_null["messages"][0]["content"].is_null());
+
+    // Anthropic /v1/messages (merges consecutive tool_result blocks into one user turn)
+    let anth = build_tool_request_body("anthropic", "", &msgs, &tools).unwrap();
+    assert_eq!(anth["system"], "You are Pilot.");
+    assert_eq!(anth["tools"][0]["name"], "list_tabs");
+    assert!(anth["tools"][0].get("input_schema").is_some());
+    assert_eq!(anth["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(anth["messages"][1]["content"][0]["type"], "text");
+    assert_eq!(anth["messages"][1]["content"][1]["type"], "tool_use");
+    assert_eq!(anth["messages"][1]["content"][1]["id"], "call-a");
+    assert_eq!(anth["messages"][2]["role"], "user");
+    assert_eq!(anth["messages"][2]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(anth["messages"][2]["content"][0]["type"], "tool_result");
+    assert_eq!(anth["messages"][2]["content"][0]["tool_use_id"], "call-a");
+    assert_eq!(anth["messages"][2]["content"][1]["tool_use_id"], "call-b");
+
+    // Anthropic rejects system-only messages
+    let sys_only = vec![LlmTurnMessage::System("Only system".to_string())];
+    assert!(build_tool_request_body("anthropic", "", &sys_only, &tools).is_err());
+    assert!(build_tool_request_body("ollama", "", &[], &tools).is_err());
+}
+
+#[test]
+fn ai_tools_parses_ollama_openai_anthropic_and_qwen_xml_fallback() {
+    // Ollama native tool_calls with object + stringified arguments and synthetic IDs
+    let ollama_native = json!({
+        "message": {
+            "role": "assistant",
+            "content": "<think>plan</think>\nCalling tools.",
+            "tool_calls": [
+                { "function": { "name": "list_tabs", "arguments": {} } },
+                { "function": { "name": "navigate", "arguments": "{\"url\":\"https://example.com\"}" } }
+            ]
+        }
+    });
+    match parse_tool_response("ollama", &ollama_native).unwrap() {
+        LlmTurnOutcome::ToolCalls { text, calls } => {
+            assert_eq!(text.as_deref(), Some("Calling tools."));
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].id, "ollama-call-1");
+            assert_eq!(calls[0].name, "list_tabs");
+            assert_eq!(calls[1].id, "ollama-call-2");
+            assert_eq!(calls[1].arguments["url"], "https://example.com");
+        }
+        other => panic!("expected ToolCalls, got {other:?}"),
+    }
+
+    // Ollama <tool_call>{...}</tool_call> fallback (ignores fake tags inside <think>)
+    let ollama_xml = json!({
+        "message": {
+            "role": "assistant",
+            "content": concat!(
+                "<think>Example: <tool_call>{\"name\":\"evil\",\"arguments\":{}}</tool_call></think>\n",
+                "Let me inspect the page.\n",
+                "<tool_call>{\"name\":\"read_ax_tree\",\"arguments\":{\"tab_id\":\"t1\"}}</tool_call>\n",
+                "<TOOL_CALL>{\"function\":{\"name\":\"click\",\"parameters\":{\"handle\":\"e1\"}}}</TOOL_CALL>"
+            )
+        }
+    });
+    match parse_tool_response("ollama", &ollama_xml).unwrap() {
+        LlmTurnOutcome::ToolCalls { text, calls } => {
+            assert_eq!(text.as_deref(), Some("Let me inspect the page."));
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].id, "ollama-xml-call-1");
+            assert_eq!(calls[0].name, "read_ax_tree");
+            assert_eq!(calls[0].arguments["tab_id"], "t1");
+            assert_eq!(calls[1].id, "ollama-xml-call-2");
+            assert_eq!(calls[1].name, "click");
+            assert_eq!(calls[1].arguments["handle"], "e1");
+        }
+        other => panic!("expected ToolCalls, got {other:?}"),
+    }
+
+    // Malformed JSON inside <tool_call> returns an error
+    let bad_xml = json!({
+        "message": {
+            "role": "assistant",
+            "content": "<tool_call>{not valid json}</tool_call>"
+        }
+    });
+    assert!(parse_tool_response("ollama", &bad_xml).is_err());
+
+    // Ollama final text & thinking fallback
+    let ollama_text = json!({
+        "message": { "role": "assistant", "content": "<think>r</think>Done!" }
+    });
+    assert_eq!(
+        parse_tool_response("ollama", &ollama_text).unwrap(),
+        LlmTurnOutcome::FinalText("Done!".to_string())
+    );
+    let ollama_thinking = json!({
+        "message": { "role": "assistant", "content": "", "thinking": "Thought only" }
+    });
+    assert_eq!(
+        parse_tool_response("ollama", &ollama_thinking).unwrap(),
+        LlmTurnOutcome::FinalText("Thought only".to_string())
+    );
+
+    // OpenAI-compatible tool_calls + final text + reasoning fallback
+    let openai_calls = json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_xyz",
+                    "type": "function",
+                    "function": {
+                        "name": "type_text",
+                        "arguments": "{\"handle\":\"e2\",\"text\":\"rust\"}"
+                    }
+                }]
+            }
+        }]
+    });
+    match parse_tool_response("openai", &openai_calls).unwrap() {
+        LlmTurnOutcome::ToolCalls { text, calls } => {
+            assert_eq!(text, None);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].id, "call_xyz");
+            assert_eq!(calls[0].name, "type_text");
+            assert_eq!(calls[0].arguments["text"], "rust");
+        }
+        other => panic!("expected ToolCalls, got {other:?}"),
+    }
+    let openai_text = json!({
+        "choices": [{ "message": { "role": "assistant", "content": "Finished." } }]
+    });
+    assert_eq!(
+        parse_tool_response("openai", &openai_text).unwrap(),
+        LlmTurnOutcome::FinalText("Finished.".to_string())
+    );
+
+    // Anthropic tool_use + text blocks + final text only
+    let anth_calls = json!({
+        "content": [
+            { "type": "thinking", "thinking": "internal" },
+            { "type": "text", "text": "Taking a screenshot." },
+            {
+                "type": "tool_use",
+                "id": "toolu_123",
+                "name": "screenshot",
+                "input": { "tab_id": "t9" }
+            }
+        ]
+    });
+    match parse_tool_response("anthropic", &anth_calls).unwrap() {
+        LlmTurnOutcome::ToolCalls { text, calls } => {
+            assert_eq!(text.as_deref(), Some("Taking a screenshot."));
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].id, "toolu_123");
+            assert_eq!(calls[0].name, "screenshot");
+            assert_eq!(calls[0].arguments["tab_id"], "t9");
+        }
+        other => panic!("expected ToolCalls, got {other:?}"),
+    }
+    let anth_text = json!({
+        "content": [{ "type": "text", "text": "All done." }]
+    });
+    assert_eq!(
+        parse_tool_response("anthropic", &anth_text).unwrap(),
+        LlmTurnOutcome::FinalText("All done.".to_string())
+    );
+    assert!(parse_tool_response("anthropic", &json!({ "content": [] })).is_err());
+}
+
+#[test]
+fn ai_chat_with_tools_cancellable_retries_ollama_think_and_honors_cancel() {
+    use aether_pilot::canonical_pilot_tools;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    let tools = canonical_pilot_tools();
+    let msgs = vec![LlmTurnMessage::User("Open docs".to_string())];
+
+    let cancel = AtomicBool::new(true);
+    let err = ai_chat_with_tools_cancellable(
+        "openai",
+        "https://api.openai.com",
+        "gpt-4o-mini",
+        "sk-test",
+        &msgs,
+        &tools,
+        Some(&cancel),
+    )
+    .unwrap_err();
+    assert!(err.contains("cancelled"));
+
+    // Preflight API key checks
+    assert!(
+        ai_chat_with_tools_cancellable("openai", "", "", "", &msgs, &tools, None)
+            .unwrap_err()
+            .contains("OpenAI API key")
+    );
+    assert!(
+        ai_chat_with_tools_cancellable("anthropic", "", "", "", &msgs, &tools, None)
+            .unwrap_err()
+            .contains("Anthropic API key")
+    );
+
+    // Loopback Ollama HTTP 400 mentioning `think` retries without `think` and parses tool call
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            reader.read_exact(&mut body_buf).unwrap();
+            let req_body = String::from_utf8_lossy(&body_buf);
+
+            if attempt == 0 {
+                assert!(req_body.contains("\"think\":false"));
+                assert!(req_body.contains("\"stream\":false"));
+                assert!(req_body.contains("\"list_tabs\""));
+                let err_json = r#"{"error":"unknown field: think"}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    err_json.len(),
+                    err_json
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            } else {
+                assert!(!req_body.contains("\"think\""));
+                assert!(req_body.contains("\"stream\":false"));
+                let ok_json = r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"list_tabs","arguments":{}}}]}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ok_json.len(),
+                    ok_json
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+            }
+        }
+    });
+
+    let endpoint = format!("http://{addr}");
+    match ai_chat_with_tools_cancellable("ollama", &endpoint, "qwen3.5:9b", "", &msgs, &tools, None)
+        .unwrap()
+    {
+        LlmTurnOutcome::ToolCalls { text, calls } => {
+            assert_eq!(text, None);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].name, "list_tabs");
+        }
+        other => panic!("expected ToolCalls, got {other:?}"),
+    }
+    handle.join().unwrap();
+}

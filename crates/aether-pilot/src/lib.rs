@@ -3,6 +3,7 @@
 //! Guarantees zero heap allocations, zero background threads, and zero sockets when
 //! [`PilotPosture::Pure`] is active (`PilotSlot::Dormant`).
 
+pub mod agent_loop;
 pub mod checkpoints;
 pub mod expeditions;
 pub mod firewall;
@@ -11,6 +12,11 @@ pub mod memory;
 pub mod perception;
 pub mod tidy_boost;
 
+pub use agent_loop::{
+    canonical_pilot_tools, classify_pilot_tool_action, validate_tool_call_arguments, PilotRunState,
+    PilotRunStatus, PilotStepRecord, PilotToolCall, PilotToolResult, PilotToolSpec,
+    DEFAULT_PILOT_MAX_STEPS, HARD_PILOT_MAX_STEPS,
+};
 pub use checkpoints::{
     classify_action, ActionKind, CheckpointAuthority, CheckpointError, CheckpointGrant, RiskTier,
 };

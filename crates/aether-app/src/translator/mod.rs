@@ -5,6 +5,7 @@
 mod ai_chat;
 mod ai_errors;
 mod ai_stream;
+mod ai_tools;
 mod cache;
 mod image_download;
 mod net;
@@ -24,6 +25,10 @@ pub use ai_chat::{
 pub use ai_stream::ai_chat_stream_cancellable;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use ai_stream::StreamingThinkFilter;
+pub use ai_tools::{
+    ai_chat_with_tools_cancellable, build_tool_request_body, parse_tool_response, LlmTurnMessage,
+    LlmTurnOutcome,
+};
 pub use cache::clear_translation_cache;
 pub use image_download::download_image_to_dir;
 pub use net::{
