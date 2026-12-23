@@ -1,6 +1,9 @@
 //! Live DOM / CDP Accessibility Tree extractor feeding `aether_pilot::SanitizedAxTree`
 //! plus TOCTOU-checked `click` and `type` handle action scripts.
 
+use super::super::AetherWebView;
+#[cfg(target_os = "windows")]
+use super::super::AsWebViewRef;
 use aether_pilot::perception::{
     compute_dom_node_hash, AxRect, ColorRgb, NodeBinding, RawAxNode, SanitizeConfig,
     SanitizedAxTree,
@@ -68,7 +71,6 @@ impl From<RawAxNodeDto> for RawAxNode {
 /// Snapshot of a single live DOM node returned by [`build_verify_handle_script`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct LiveHandleProbe {
     pub ok: bool,
     #[serde(default)]
@@ -344,7 +346,6 @@ pub fn parse_ax_tree_json_with_config(
 
 /// Builds a pre-action JS probe script checking `isConnected`, `elementFromPoint`, and capturing
 /// live canonical fields so Rust can verify `dom_node_hash` before acting.
-#[allow(dead_code)]
 pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y: f32) -> String {
     let cx = if center_x.is_finite() { center_x } else { 0.0 };
     let cy = if center_y.is_finite() { center_y } else { 0.0 };
@@ -389,7 +390,6 @@ pub fn build_verify_handle_script(backend_node_id: u64, center_x: f32, center_y:
 
 /// Verifies a [`LiveHandleProbe`] JSON payload against `binding`'s `dom_node_hash` using
 /// [`compute_dom_node_hash`] and [`SanitizedAxTree::verify_element_at_point`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn verify_live_node_against_binding(
     tree: &SanitizedAxTree,
     handle: &str,
@@ -597,6 +597,65 @@ pub fn extract_ax_tree_async<W: super::super::AsWebViewRef + ?Sized, F>(
     on_done(Err("AX extraction is only supported on Windows".to_string()));
 }
 
+/// Runs [`build_verify_handle_script`] inside a live WebView2 instance and verifies the
+/// returned live DOM node against `binding`'s `dom_node_hash` before executing a handle action.
+#[cfg(target_os = "windows")]
+pub fn verify_handle_live_async<F>(
+    wv: &AetherWebView,
+    tree: SanitizedAxTree,
+    handle: String,
+    binding: NodeBinding,
+    tree_path: String,
+    on_done: F,
+) where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+    let script =
+        build_verify_handle_script(binding.backend_node_id, binding.center_x, binding.center_y);
+    let script_h = HSTRING::from(script);
+    // SAFETY: Executes the read-only live handle TOCTOU probe script on a live `ICoreWebView2` on the UI STA thread.
+    unsafe {
+        let Some(core) = wv.wv_core() else {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(Err("WebView2 CoreWebView2 unavailable".to_string()));
+            }
+            return;
+        };
+        let cb_slot = std::sync::Arc::clone(&slot);
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+            let res = if hr.is_ok() {
+                verify_live_node_against_binding(&tree, &handle, &binding, &tree_path, &raw)
+            } else {
+                Err(format!("ExecuteScript failed: {hr:?}"))
+            };
+            if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(res);
+            }
+            Ok(())
+        }));
+        if core.ExecuteScript(&script_h, &handler).is_err() {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(Err("ExecuteScript COM call failed".to_string()));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_handle_live_async<F>(
+    _wv: &AetherWebView,
+    _tree: SanitizedAxTree,
+    _handle: String,
+    _binding: NodeBinding,
+    _tree_path: String,
+    on_done: F,
+) where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    on_done(Err("Live AX verification unsupported on non-Windows".into()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,5 +811,118 @@ mod tests {
         let extract_js = build_ax_tree_extract_script(500);
         assert!(extract_js.contains("Symbol.for('aether.ax.v1')"));
         assert!(extract_js.contains("password"));
+    }
+
+    #[test]
+    fn verify_live_node_rejects_detached_missing_and_mismatched_probes() {
+        let raw_btn = RawAxNode {
+            backend_node_id: 42,
+            role: "button".into(),
+            name: "Save Changes".into(),
+            value: None,
+            bounds: AxRect {
+                x: 10.0,
+                y: 20.0,
+                width: 140.0,
+                height: 36.0,
+            },
+            display_none: false,
+            visibility_hidden: false,
+            opacity: 1.0,
+            aria_hidden: false,
+            foreground_rgb: Some(ColorRgb { r: 0, g: 0, b: 0 }),
+            background_rgb: Some(ColorRgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            }),
+            is_interactive: true,
+            children: vec![],
+        };
+        let tree = SanitizedAxTree::from_raw(&[raw_btn], &SanitizeConfig::default());
+        let binding = tree.resolve("e1").unwrap();
+
+        // Double-encoded valid probe from WebView2 ExecuteScript succeeds.
+        let valid_probe = json!({
+            "ok": true,
+            "connected": true,
+            "hitMatches": true,
+            "node": {
+                "backendNodeId": 42,
+                "role": "button",
+                "name": "Save Changes",
+                "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                "isInteractive": true
+            }
+        });
+        let double_encoded = serde_json::to_string(&valid_probe.to_string()).unwrap();
+        assert!(
+            verify_live_node_against_binding(&tree, "e1", binding, "0", &double_encoded).is_ok()
+        );
+
+        // Detached node is rejected.
+        let detached = json!({
+            "ok": false,
+            "connected": false,
+            "hitMatches": false,
+            "reason": "stale-node"
+        });
+        let err =
+            verify_live_node_against_binding(&tree, "e1", binding, "0", &detached.to_string())
+                .expect_err("detached node must fail");
+        assert!(err.contains("no longer connected"));
+        assert!(err.contains("stale-node"));
+
+        // Occluded element (hitMatches: false) is rejected.
+        let occluded = json!({
+            "ok": true,
+            "connected": true,
+            "hitMatches": false,
+            "node": {
+                "backendNodeId": 42,
+                "role": "button",
+                "name": "Save Changes",
+                "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                "isInteractive": true
+            }
+        });
+        let err =
+            verify_live_node_against_binding(&tree, "e1", binding, "0", &occluded.to_string())
+                .expect_err("hit mismatch must fail");
+        assert!(err.contains("elementFromPoint"));
+
+        // Changed accessible name fails dom_node_hash verification.
+        let renamed = json!({
+            "ok": true,
+            "connected": true,
+            "hitMatches": true,
+            "node": {
+                "backendNodeId": 42,
+                "role": "button",
+                "name": "Transfer Funds",
+                "bounds": { "x": 10.0, "y": 20.0, "width": 140.0, "height": 36.0 },
+                "isInteractive": true
+            }
+        });
+        let err = verify_live_node_against_binding(&tree, "e1", binding, "0", &renamed.to_string())
+            .expect_err("changed name must fail");
+        assert!(err.contains("dom_node_hash"));
+
+        // Missing live node payload is rejected.
+        let missing_node = json!({
+            "ok": true,
+            "connected": true,
+            "hitMatches": true
+        });
+        let err =
+            verify_live_node_against_binding(&tree, "e1", binding, "0", &missing_node.to_string())
+                .expect_err("missing node must fail");
+        assert!(err.contains("Missing live node"));
+
+        // Probe script sanitizes non-finite coords and uses symbol-scoped map.
+        let probe_js = build_verify_handle_script(42, f32::NAN, f32::INFINITY);
+        assert!(probe_js.contains("Symbol.for('aether.ax.v1')"));
+        assert!(probe_js.contains("isConnected"));
+        assert!(probe_js.contains("elementFromPoint(0, 0)"));
     }
 }
