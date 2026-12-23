@@ -1,6 +1,6 @@
 # Aether Browser — Security Architecture & Threat Model
 
-**Version:** 4.4.1  
+**Version:** 4.5.0  
 **Scope:** Rust Memory Safety, `SharedTabEnvManager` 4-Layer Chrome Isolation, STRIDE Threat Model, 2-Engine `adblock-rust` + CNAME Uncloaking + `BounceTracker`, `aether-tunnel` + `WorkspaceLaneRouter`, Vault v4 (Passwords, TOTP, Cards, Addresses, Passkeys, SSH Keys, Workspace API/Env Secrets) + Windows Hello v2, Multi-Tier E2EE Sync (`SYNC_HMAC_PEPPER` fail-closed), CRX2/CRX3 Cryptographic Signature Verification, 4-Layer `PromptInjectionFirewall`, Authenticated Named Pipe MCP Bridge, Download/Updater Hardening, Fail-Closed Workspace Unlock, and Fuzzing
 
 ---
@@ -19,7 +19,7 @@ Four trust boundaries protect users:
 
 ## 2. STRIDE Threat Model
 
-| Category | Threat Scenario | Concrete Mitigation (`v4.4.1`) |
+| Category | Threat Scenario | Concrete Mitigation (`v4.5.0`) |
 | :--- | :--- | :--- |
 | **Spoofing** | Malicious site invokes host IPC, spoofs autofill UI, probes `window.__aether*`, registers IDN homographs, or hijacks local proxy / MCP pipe. | Web tabs never attach `expose_window_ipc` / `should_dispatch_chrome_ipc`. Scriptlets, WebMessage bridge, and closed Shadow-DOM autofill leave **zero `window.__aether*` globals**. RFC 3492 punycode + mixed-script/brand homograph checks. `aether-tunnel` enforces `subtle::ConstantTimeEq` Basic `Proxy-Authorization` (`407` + rate limit) and gates `BasicAuthenticationRequested` on both `uri_matches_local_proxy` and `auth_realm`. Named Pipe MCP bridge uses constant-time 256-bit CSPRNG bearer auth (`-32001` on bad/missing token). |
 | **Tampering** | MITM downgrade, forged updates/TOCTOU, tampered Vault/lockout files, malicious CRX extensions, zip-slip, remote scriptlet injection, or DOM TOCTOU clicks. | HTTPS-Only upgrades, fail-closed DoH (`DohConnPool`), scoped `TEMP_CERT_BYPASSES`. Updater enforces `FILE_SHARE_READ` single-handle checks, `SHA256SUMS.txt`, and `ed25519-dalek::verify_strict` (`require-release-signing` opt-in). Vault v4 binds domain-separated AAD + whole-vault HMAC-SHA256; `vault.lockout.json` MAC binds to DPAPI-sealed pepper + vault header tag. Extensions run zip-slip-safe unpacking (`64 MB` / `2,048` files) + **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match). Remote/custom filter lists strip `TRUSTED_SCRIPTLET_PERMISSION`. MCP `click`/`type` verify `dom_node_hash` before acting. |
@@ -115,4 +115,4 @@ flowchart LR
 
 - **`security:get-audit`** reports live runtime booleans: `cspEnforced`, `sandboxEnabled`, `contextIsolation`, `nodeIntegrationDisabled`, `httpsOnly`, `antiFingerprint`, `shieldEnabled`, `smartscreenEnabled`, `strictTrackingPrevention`, `strictOriginIsolation`, `ed25519KeyConfigured`, `authenticodeSigned`, and `helloHardwareBacked`.
 - **4 `cargo-fuzz` / libFuzzer Targets (`fuzz/fuzz_targets/`):** `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, and `fuzz_vault_envelope`.
-- **Verified Automated Suite (Faz 4 Shipped):** `872` passed Rust tests (`0` failed, `2` ignored, incl. `pure_zero_alloc` `1/1`) and `482` passed Vitest tests across `62` files (`ipc-rust-parity.test.ts` `6/6`, `faz4-rag-voice-policy-tasks.test.tsx` `6/6`).
+- **Verified Automated Suite (Faz 4 Shipped):** `881` passed Rust tests (`0` failed, `2` ignored, incl. `pure_zero_alloc` `1/1`) and `482` passed Vitest tests across `62` files (`ipc-rust-parity.test.ts` `6/6`, `faz4-rag-voice-policy-tasks.test.tsx` `6/6`).

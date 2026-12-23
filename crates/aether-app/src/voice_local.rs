@@ -543,7 +543,14 @@ fn download_pinned_model_bytes(model_id: &'static str) -> Result<Vec<u8>, String
         for _hop in 0..=MAX_DOWNLOAD_REDIRECTS {
             let resp = agent
                 .get(current_url.as_str())
-                .set("User-Agent", "AetherBrowser/4.4.1 (LocalWhisper)")
+                .set(
+                    "User-Agent",
+                    concat!(
+                        "AetherBrowser/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (LocalWhisper)"
+                    ),
+                )
                 .set("Accept-Encoding", "identity")
                 .call()
                 .map_err(|e| format!("Download request failed: {e}"))?;

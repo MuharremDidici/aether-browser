@@ -1,6 +1,6 @@
 # Aether Browser — System Architecture
 
-**Version:** 4.4.1  
+**Version:** 4.5.0  
 **Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `http = "1"` · `webview2-com` · `windows` · `aether-shell-native` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `ed25519-dalek` · `p256` · `rsa` · `arti-client 0.49` · `sysinfo` · `rust-embed`)  
 **Chrome UI Stack:** Unified Single-Engine WebView2 — React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (`out/renderer/` embedded via `rust-embed`, served exclusively on `aether-chrome://localhost` inside `SharedTabEnvManager` `direct_env`, DWM Mica/Acrylic)  
 **Primary Platform:** Windows 10 / 11 (`x64`); Linux (`aether-platform-linux`) and CEF (`aether-engine-cef`) are experimental/in-development
@@ -91,7 +91,7 @@ flowchart TB
 
 ```text
 aether-browser/
-├── Cargo.toml                                # Workspace root (v4.4.1, 14 members + 1 excluded)
+├── Cargo.toml                                # Workspace root (v4.5.0, 14 members + 1 excluded)
 ├── LICENSE                                   # MIT License
 ├── vite.config.ts                            # Pure Vite 6 build -> out/renderer/
 ├── crates/
@@ -120,7 +120,7 @@ aether-browser/
 ├── fuzz/                                     # 4 cargo-fuzz targets (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                                  # ui-e2e-gate.ps1, sign-release-ed25519.mjs
 ├── src/
-│   ├── shared/                               # Canonical TS types, IPC channels/events/api (`APP_VERSION` 4.4.1)
+│   ├── shared/                               # Canonical TS types, IPC channels/events/api (`APP_VERSION` 4.5.0)
 │   └── renderer/src/                         # React 19 UI (shell/, store/, services/nativeTransport/*, previewFallback/*, i18n/locales/* [8 locales], components/)
 ├── tests/                                    # 62 Vitest test files (482 tests)
 └── docs/                                     # PRD, PRD-01..03, Architecture, Security & Performance
@@ -134,7 +134,7 @@ aether-browser/
 
 ---
 
-## 3. IPC Architecture & Newly Wired v4.4.1 Channels
+## 3. IPC Architecture & Newly Wired v4.5.0 Channels
 
 ### 3.1 Renderer ↔ Rust Transport (`window.ipc` JSON-RPC)
 - **Request:** `nativeTransport/*` sends `window.ipc.postMessage(JSON.stringify({ id, channel, args }))` exclusively from `chrome_webview` (`aether-chrome://localhost`).
@@ -142,7 +142,7 @@ aether-browser/
 - **Response & Events:** Rust responds via `window.__aetherResolve(id, ok, payload)` and pushes events via `window.__aetherEmit(channel, payload)` (including `event:tabs-updated`, `event:tab-metrics-updated`, `event:space-route-prompt`, `event:pilot-checkpoint`, `event:ai-stream-chunk`, `event:vault-status`, `event:workspaces-updated`, `event:groups-updated`, `event:pwa-apps-updated`).
 - **Preview Fallback:** Outside WebView2, `previewFallback/*` supplies matching mock implementations for `pnpm dev` and Vitest.
 
-### 3.2 Key IPC Domains (Including v4.4.1 Additions)
+### 3.2 Key IPC Domains (Including v4.5.0 Additions)
 | Domain | Key Channels |
 | :--- | :--- |
 | `app:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:{get-state,check,download,install-and-restart}` |

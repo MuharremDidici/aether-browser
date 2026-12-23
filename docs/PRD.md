@@ -1,6 +1,6 @@
 # Aether Browser — Product Requirements Document (PRD)
 
-**Version:** 4.4.1  
+**Version:** 4.5.0  
 **Status:** Implemented & Verified (`master` commit `3715f29`)  
 **Primary Platform:** Windows 10 / 11 (`x64`, `stable-x86_64-pc-windows-msvc`)  
 **Experimental Targets:** Linux (`aether-platform-linux`, `linux-ci.yml`, `installer/linux/` AppImage/Flatpak) · CEF backend (`aether-engine-cef`, optional `cef` feature)  
@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary
 
-**Aether Browser (`v4.4.1`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
+**Aether Browser (`v4.5.0`)** is a privacy-focused, low-overhead native desktop web browser engineered for:
 - **Zero Electron / Node.js Host:** Pure compiled Rust (`aether-browser.exe`) driving a unified WebView2 engine (`SharedTabEnvManager`) and lean Win32 DWM Mica/Acrylic/`WM_NCHITTEST`/multi-pane split-bounds crate (`aether-shell-native`).
 - **Privacy & Network Shielding:** Dual-engine `adblock-rust` (`content_engine` + `malware_engine`) with `tracker_rule_hashes` and `annoyance_rule_hashes`, live filter list updater (including AdGuard Turkish), **CNAME uncloaking**, and **Bounce-tracking defense**.
 - **Built-In Tunnel & Per-Workspace Routing:** `aether-tunnel` (DoH, Fast-DPI TLS SNI splitting, embedded Arti Tor via `arti-client 0.49` with bridges/exit country/circuit rotation/`.onion` gated to Tor mode, custom upstream proxy) and **`WorkspaceLaneRouter`**.
@@ -20,12 +20,12 @@
 
 ---
 
-## 2. Workspace & Verification Baseline (`v4.4.1`)
+## 2. Workspace & Verification Baseline (`v4.5.0`)
 
 | Metric | Verified Status (Faz 4 Shipped) |
 | :--- | :--- |
 | **Cargo Workspace Crates** | **14 active workspace crates** + **1 excluded** (`aether-chrome-gpui`) |
-| **Rust Test Suite (`cargo test --workspace`)** | **872 passed**, `0` failed, `2` ignored |
+| **Rust Test Suite (`cargo test --workspace`)** | **881 passed**, `0` failed, `2` ignored |
 | **Frontend Test Suite (`pnpm test`)** | **482 passed** across **62** Vitest files |
 | **Static Checks** | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm run typecheck`, `pnpm run build:renderer` — exit `0` |
 | **Fuzzing Targets (`fuzz/`)** | **4** `cargo-fuzz` / libFuzzer targets (`fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, `fuzz_vault_envelope`) |
@@ -35,7 +35,7 @@
 
 ---
 
-## 3. Complete Feature Matrix (`v4.4.1`)
+## 3. Complete Feature Matrix (`v4.5.0`)
 
 ### 3.1 Core Shell, Tabs, Workspaces & PWA
 | Feature | Status | Implementation Detail |
