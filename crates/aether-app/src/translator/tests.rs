@@ -1488,8 +1488,37 @@ fn build_provider_chat_request_body_json_mode_sets_provider_hints_and_keeps_lega
     )
     .unwrap();
     assert_eq!(ollama_json["format"], "json");
+    assert_eq!(ollama_json["options"]["num_ctx"], 16384);
     assert_eq!(ollama_json["options"]["num_predict"], 2048);
     assert_eq!(ollama_json["options"]["temperature"], 0.2);
+
+    // Dynamic num_ctx scales up on long non-JSON Ollama chats while leaving short chats untouched
+    let medium_msgs = vec![("user".to_string(), "a".repeat(3_500))];
+    let ollama_med = build_provider_chat_request_body_with_options(
+        "ollama",
+        "qwen3.5:9b",
+        &medium_msgs,
+        &[],
+        false,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(ollama_med["options"]["num_ctx"], 16384);
+    assert!(ollama_med.get("format").is_none());
+
+    let large_msgs = vec![("user".to_string(), "a".repeat(15_000))];
+    let ollama_large = build_provider_chat_request_body_with_options(
+        "ollama",
+        "qwen3.5:9b",
+        &large_msgs,
+        &[],
+        false,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(ollama_large["options"]["num_ctx"], 24576);
 
     let openai_legacy = build_provider_chat_request_body_with_options(
         "openai",

@@ -183,6 +183,18 @@ pub fn build_provider_chat_request_body(
     )
 }
 
+fn ollama_dynamic_num_ctx(messages: &[(String, String)], json_mode: bool) -> Option<u32> {
+    let total_chars: usize = messages.iter().map(|(_, c)| c.len()).sum();
+    if !json_mode && total_chars <= 3_000 {
+        return None;
+    }
+    if total_chars > 14_000 {
+        Some(24_576)
+    } else {
+        Some(16_384)
+    }
+}
+
 /// Extends [`build_provider_chat_request_body`] with structured JSON-output hints for
 /// providers that support them (`format: "json"` on Ollama, `response_format` on OpenAI-compatible,
 /// and raised `max_tokens: 2048` on Anthropic).
@@ -230,11 +242,15 @@ pub fn build_provider_chat_request_body_with_options(
                 body["think"] = json!(false);
             }
             if json_mode {
+                let num_ctx = ollama_dynamic_num_ctx(messages, true).unwrap_or(16_384);
                 body["format"] = json!("json");
                 body["options"] = json!({
+                    "num_ctx": num_ctx,
                     "num_predict": 2048,
                     "temperature": 0.2,
                 });
+            } else if let Some(num_ctx) = ollama_dynamic_num_ctx(messages, false) {
+                body["options"] = json!({ "num_ctx": num_ctx });
             }
             Ok(body)
         }

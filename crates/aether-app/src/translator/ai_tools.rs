@@ -140,12 +140,25 @@ pub fn build_tool_request_body(
                     }
                 }
             }
+            let total_chars: usize = messages
+                .iter()
+                .map(|m| match m {
+                    LlmTurnMessage::System(c)
+                    | LlmTurnMessage::User(c)
+                    | LlmTurnMessage::ToolResult { content: c, .. } => c.len(),
+                    LlmTurnMessage::Assistant { text, .. } => text.as_deref().map_or(0, str::len),
+                })
+                .sum();
             let mut body = json!({
                 "model": model_name,
                 "messages": msg_json,
                 "stream": false,
                 "think": false,
             });
+            if total_chars > 3_000 {
+                let num_ctx: u32 = if total_chars > 14_000 { 24_576 } else { 16_384 };
+                body["options"] = json!({ "num_ctx": num_ctx });
+            }
             if !tools.is_empty() {
                 body["tools"] = Value::Array(format_openai_or_ollama_tools(tools));
             }
