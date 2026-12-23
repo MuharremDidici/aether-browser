@@ -9,6 +9,7 @@ import {
 } from '@shared/constants';
 import type {
   AetherModManifest,
+  AiInlineActionPayload,
   AiPosture,
   AiStreamChunkPayload,
   AiStreamDonePayload,
@@ -107,6 +108,7 @@ export interface PreviewListeners {
   sidebar: Set<(s: SidebarAppState) => void>;
   aiStreamChunk: Set<(p: AiStreamChunkPayload) => void>;
   aiStreamDone: Set<(p: AiStreamDonePayload) => void>;
+  aiInlineAction: Set<(p: AiInlineActionPayload) => void>;
   syncStatus: Set<(s: SyncStatus) => void>;
   openCommandPalette: Set<(p?: { source?: string }) => void>;
   zapperSelected: Set<
@@ -414,6 +416,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
     sidebar: new Set(),
     aiStreamChunk: new Set(),
     aiStreamDone: new Set(),
+    aiInlineAction: new Set(),
     syncStatus: new Set(),
     openCommandPalette: new Set(),
     zapperSelected: new Set(),

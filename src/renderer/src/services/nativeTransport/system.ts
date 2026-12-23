@@ -6,6 +6,8 @@ import type {
   AiChatResponse,
   AiModelsResponse,
   AiPosture,
+  AiRewriteMode,
+  AiRewriteResponse,
   AiStreamStartResponse,
   AppInstallStatus,
   AppUpdateState,
@@ -186,6 +188,8 @@ export function createNativeSystemDomain(
         options?: {
           tabId?: string;
           includePageContext?: boolean;
+          contextTabIds?: string[];
+          includeMemory?: boolean;
           draftConfig?: AiDraftConfig;
           requestId?: string;
         },
@@ -203,6 +207,8 @@ export function createNativeSystemDomain(
         options?: {
           tabId?: string;
           includePageContext?: boolean;
+          contextTabIds?: string[];
+          includeMemory?: boolean;
           summarizeLang?: string;
           draftConfig?: AiDraftConfig;
           requestId?: string;
@@ -218,6 +224,15 @@ export function createNativeSystemDomain(
       },
       summarizeTab: (tabId: string, language?: string) =>
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
+      rewriteSelection: (options: {
+        text: string;
+        mode: AiRewriteMode;
+        tabId?: string;
+        lang?: string;
+        customPrompt?: string;
+        draftConfig?: AiDraftConfig;
+        requestId?: string;
+      }) => invoke<AiRewriteResponse>(IPC_INVOKE.AI_REWRITE_SELECTION, options),
       listModels: (endpoint?: string) =>
         invoke<AiModelsResponse>(IPC_INVOKE.AI_LIST_MODELS, { endpoint }),
       cancel: async (requestId?: string) => {

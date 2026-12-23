@@ -832,6 +832,7 @@ impl BrowserEngine {
         let ai_posture = parse_ai_posture(raw)?;
         let was_dormant = self.pilot.is_dormant();
         self.pilot.transition(ai_posture_to_pilot(ai_posture));
+        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
         if self.pilot.is_dormant() {
             BrowserEngine::ai_reset_session_firewall();
             for (_, pending) in self.pending_checkpoints.drain() {

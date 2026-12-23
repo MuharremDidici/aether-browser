@@ -116,6 +116,29 @@ export interface AiStreamChunkPayload {
   model?: string;
 }
 
+export type AiRewriteMode =
+  | 'improve'
+  | 'shorter'
+  | 'formal'
+  | 'casual'
+  | 'fix-grammar'
+  | 'reply'
+  | 'custom';
+
+export interface AiRewriteResponse {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  provider?: string;
+  model?: string;
+}
+
+export interface AiInlineActionPayload {
+  action: 'ask' | 'rewrite';
+  text: string;
+  tabId?: string;
+}
+
 export interface AiStreamDonePayload {
   requestId: string;
   ok: boolean;

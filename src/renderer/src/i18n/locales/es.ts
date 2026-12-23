@@ -1822,6 +1822,21 @@ const es: TranslationDictionary = {
   "vault.cardExpires": "Caduca",
   "quickLinks.pinActive": "Fijar sitio activo",
   "quickLinks.urlPlaceholder": "ejemplo.com o https://...",
+  "ai.attachTab": "Adjuntar pestaña",
+  "ai.attachedTabs": "Pestañas adjuntas",
+  "ai.removeContextTab": "Quitar contexto de pestaña",
+  "ai.selectContextTabs": "Seleccionar pestañas para el contexto",
+  "ai.noMatchingTabs": "Sin pestañas coincidentes",
+  "ai.rewriteTitle": "Reescribir selección",
+  "ai.rewriting": "Reescribiendo...",
+  "ai.rewriteImprove": "Mejorar",
+  "ai.rewriteShorter": "Más corto",
+  "ai.rewriteFormal": "Formal",
+  "ai.rewriteCasual": "Informal",
+  "ai.rewriteFixGrammar": "Corregir gramática",
+  "pilot.memoryIncludeToggle": "Inyectar memoria guardada en las indicaciones",
+  "pilot.memoryTags": "Etiquetas de memoria",
+  "pilot.memoryTagsPlaceholder": "Etiquetas (separadas por comas)",
 };
 
 export default es;

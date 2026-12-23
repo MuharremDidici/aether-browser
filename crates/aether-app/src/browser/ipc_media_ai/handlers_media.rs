@@ -2,6 +2,7 @@ use super::super::{
     arg_str, BrowserEngine, IpcMessage, IpcReply, TabMediaState, AI_EXTRACT_PREFIX,
 };
 use super::ai_core::{ai_error_payload, take_streaming_ipc_id};
+use super::handlers_ai::MT_REQ_PREFIX;
 use super::media_helpers::{
     build_google_translate_url, parse_media_control_args, parse_tab_and_lang_args, plan_redock_pip,
     should_update_media_paused,
@@ -124,6 +125,21 @@ impl BrowserEngine {
     pub fn on_translate_dom_extract_failed(&mut self, tab_id: String, ipc_id: String) {
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.session.pending_ai_jobs.remove(&ipc_id) {
+                if job.request_id.starts_with(MT_REQ_PREFIX) {
+                    let _ = self.proxy.send_event(UserEvent::AiPageContextReady {
+                        ipc_id: job.ipc_id,
+                        request_id: job.request_id,
+                        cancel_flag: job.cancel_flag,
+                        messages: job.messages,
+                        page_title: job.page_title,
+                        page_url: job.page_url,
+                        page_text: String::new(),
+                        summarize_lang: job.summarize_lang,
+                        is_private: job.is_private,
+                        draft_config: job.draft_config,
+                    });
+                    return;
+                }
                 let is_stream = take_streaming_ipc_id(&job.ipc_id);
                 self.session.active_ai_requests.remove(&job.request_id);
                 let _ = self.proxy.send_event(UserEvent::ResolveIpc {

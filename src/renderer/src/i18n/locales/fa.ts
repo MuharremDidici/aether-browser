@@ -1822,6 +1822,21 @@ const fa: TranslationDictionary = {
   "vault.cardExpires": "انقضا",
   "quickLinks.pinActive": "سنجاق کردن سایت فعال",
   "quickLinks.urlPlaceholder": "example.com یا https://...",
+  "ai.attachTab": "پیوست زبانه",
+  "ai.attachedTabs": "زبانه‌های پیوست‌شده",
+  "ai.removeContextTab": "حذف زمینه زبانه",
+  "ai.selectContextTabs": "انتخاب زبانه‌ها برای زمینه",
+  "ai.noMatchingTabs": "زبانه منطبقی یافت نشد",
+  "ai.rewriteTitle": "بازنویسی بخش انتخابی",
+  "ai.rewriting": "در حال بازنویسی...",
+  "ai.rewriteImprove": "بهبود",
+  "ai.rewriteShorter": "کوتاه‌تر",
+  "ai.rewriteFormal": "رسمی",
+  "ai.rewriteCasual": "محاوره‌ای",
+  "ai.rewriteFixGrammar": "اصلاح نگارش",
+  "pilot.memoryIncludeToggle": "افزودن حافظه ذخیره‌شده به درخواست‌ها",
+  "pilot.memoryTags": "برچسب‌های حافظه",
+  "pilot.memoryTagsPlaceholder": "برچسب‌ها (جداشده با کاما)",
 };
 
 export default fa;

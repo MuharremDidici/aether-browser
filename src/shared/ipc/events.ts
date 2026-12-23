@@ -1,5 +1,6 @@
 import type {
   AetherModManifest,
+  AiInlineActionPayload,
   AiStreamChunkPayload,
   AiStreamDonePayload,
   AppUpdateState,
@@ -74,6 +75,7 @@ export const IPC_EVENTS = {
   TAB_UNRESPONSIVE: 'event:tab-unresponsive',
   AI_STREAM_CHUNK: 'event:ai-stream-chunk',
   AI_STREAM_DONE: 'event:ai-stream-done',
+  AI_INLINE_ACTION: 'event:ai-inline-action',
   SYNC_STATUS_UPDATED: 'event:sync-status-updated',
   GLANCE_UPDATED: 'event:glance-updated',
   PILOT_CHECKPOINT: 'event:pilot-checkpoint',
@@ -134,6 +136,7 @@ export interface AetherEventsAPI {
   tabUnresponsive(cb: (payload: { tabId: string; unresponsive?: boolean }) => void): () => void;
   aiStreamChunk(cb: (payload: AiStreamChunkPayload) => void): () => void;
   aiStreamDone(cb: (payload: AiStreamDonePayload) => void): () => void;
+  aiInlineAction?(cb: (payload: AiInlineActionPayload) => void): () => void;
   syncStatusUpdated(cb: (status: SyncStatus) => void): () => void;
   glanceUpdated?(cb: (state: GlanceState) => void): () => void;
   foldersUpdated?(cb: (folders: TabFolder[]) => void): () => void;

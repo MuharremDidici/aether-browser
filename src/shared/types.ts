@@ -24,7 +24,8 @@ export type {
   WorkspaceTunnelLane,
 } from './types/security';
 export type {
-  AiChatMessage, AiChatResponse, AiModelsResponse, AiStreamChunkPayload,
+  AiChatMessage, AiChatResponse, AiInlineActionPayload, AiModelsResponse,
+  AiRewriteMode, AiRewriteResponse, AiStreamChunkPayload,
   AiStreamDonePayload, AiStreamStartResponse, CheckpointChallenge, MemoryFact,
   PilotActionKind, PilotBoostResult, PilotRiskTier, PilotStatus, PilotTidyGroup,
   PilotTidyResult,

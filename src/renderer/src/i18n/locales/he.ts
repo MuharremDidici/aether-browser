@@ -1822,6 +1822,21 @@ const he: TranslationDictionary = {
   "vault.cardExpires": "תוקף",
   "quickLinks.pinActive": "נעץ את האתר הפעיל",
   "quickLinks.urlPlaceholder": "example.com או https://...",
+  "ai.attachTab": "צרף לשונית",
+  "ai.attachedTabs": "לשוניות מצורפות",
+  "ai.removeContextTab": "הסר הקשר לשונית",
+  "ai.selectContextTabs": "בחר לשוניות להקשר",
+  "ai.noMatchingTabs": "אין לשוניות תואמות",
+  "ai.rewriteTitle": "שכתב בחירה",
+  "ai.rewriting": "משכתב...",
+  "ai.rewriteImprove": "שפר",
+  "ai.rewriteShorter": "קצר יותר",
+  "ai.rewriteFormal": "רשמי",
+  "ai.rewriteCasual": "יומיומי",
+  "ai.rewriteFixGrammar": "תקן דקדוק",
+  "pilot.memoryIncludeToggle": "הזרק זיכרון שמור להנחיות",
+  "pilot.memoryTags": "תגיות זיכרון",
+  "pilot.memoryTagsPlaceholder": "תגיות (מופרדות בפסיקים)",
 };
 
 export default he;

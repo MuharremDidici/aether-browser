@@ -109,6 +109,15 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
           model: state.settings.aiModel,
         };
       },
+      async rewriteSelection(options) {
+        const resolvedDraft = options.draftConfig;
+        return {
+          ok: true,
+          message: `[${options.mode}] ${options.text.trim()}`,
+          provider: resolvedDraft?.provider || state.settings.aiProvider,
+          model: resolvedDraft?.model || state.settings.aiModel,
+        };
+      },
       async listModels() {
         return { ok: true, models: ['llama3.2', 'qwen3.5:9b'] };
       },

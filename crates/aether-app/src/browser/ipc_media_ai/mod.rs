@@ -35,6 +35,7 @@ impl BrowserEngine {
             "ai:chat" => Some(self.handle_ai_chat_deferred(msg)),
             "ai:chat-stream" => Some(self.handle_ai_chat_stream_deferred(msg)),
             "ai:summarize-tab" => Some(self.handle_ai_summarize_tab_deferred(msg)),
+            "ai:rewrite-selection" => Some(self.handle_ai_rewrite_deferred(msg)),
             "ai:list-models" => Some(self.handle_ai_list_models_deferred(msg)),
             "ai:cancel" => Some(self.handle_ai_cancel_deferred(msg)),
             "media:control" => self.handle_media_control_deferred(msg),

@@ -1822,6 +1822,21 @@ const tr: TranslationDictionary = {
   "vault.cardExpires": "Son kullanma",
   "quickLinks.pinActive": "Aktif siteyi sabitle",
   "quickLinks.urlPlaceholder": "ornek.com veya https://...",
+  "ai.attachTab": "Sekme ekle",
+  "ai.attachedTabs": "Ekli sekmeler",
+  "ai.removeContextTab": "Sekme bağlamını kaldır",
+  "ai.selectContextTabs": "Bağlam için sekme seç",
+  "ai.noMatchingTabs": "Eşleşen sekme yok",
+  "ai.rewriteTitle": "Seçimi yeniden yaz",
+  "ai.rewriting": "Yeniden yazılıyor...",
+  "ai.rewriteImprove": "İyileştir",
+  "ai.rewriteShorter": "Kısalt",
+  "ai.rewriteFormal": "Resmi",
+  "ai.rewriteCasual": "Samimi",
+  "ai.rewriteFixGrammar": "Dilbilgisini düzelt",
+  "pilot.memoryIncludeToggle": "Kayıtlı belleği istemlere ekle",
+  "pilot.memoryTags": "Bellek etiketleri",
+  "pilot.memoryTagsPlaceholder": "Etiketler (virgülle ayırın)",
 };
 
 export default tr;

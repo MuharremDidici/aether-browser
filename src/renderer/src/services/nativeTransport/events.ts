@@ -2,6 +2,7 @@ import { IPC_EVENTS, type AetherAPI } from '@shared/ipc';
 import { asOptionalString, isRecord, isString } from '@shared/ipcValidation';
 import type {
   AetherModManifest,
+  AiInlineActionPayload,
   AiStreamChunkPayload,
   AiStreamDonePayload,
   AppUpdateState,
@@ -120,6 +121,7 @@ export function createNativeEventsDomain(subscribe: NativeSubscribeFn): AetherAP
       subscribe<{ tabId: string; unresponsive?: boolean }>(IPC_EVENTS.TAB_UNRESPONSIVE, cb),
     aiStreamChunk: (cb) => subscribe<AiStreamChunkPayload>(IPC_EVENTS.AI_STREAM_CHUNK, cb),
     aiStreamDone: (cb) => subscribe<AiStreamDonePayload>(IPC_EVENTS.AI_STREAM_DONE, cb),
+    aiInlineAction: (cb) => subscribe<AiInlineActionPayload>(IPC_EVENTS.AI_INLINE_ACTION, cb),
     syncStatusUpdated: (cb) => subscribe<SyncStatus>(IPC_EVENTS.SYNC_STATUS_UPDATED, cb),
     glanceUpdated: (cb) => subscribe<GlanceState>(IPC_EVENTS.GLANCE_UPDATED, cb),
     foldersUpdated: (cb) => subscribe<TabFolder[]>(IPC_EVENTS.FOLDERS_UPDATED, cb),

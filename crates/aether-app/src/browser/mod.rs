@@ -458,6 +458,9 @@ impl BrowserEngine {
                 aether_engine_api::EngineKind::WebKit
             },
         };
+        crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(
+            !engine.pilot.is_dormant(),
+        );
         engine.load_pilot_memory_if_active();
         engine
     }

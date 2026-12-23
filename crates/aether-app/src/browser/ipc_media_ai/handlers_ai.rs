@@ -29,7 +29,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const AI_DISABLED_PURE_ERROR: &str = "AI Assistant is disabled in Pure mode";
-const MT_REQ_PREFIX: &str = "__aether_mt__:";
+pub(super) const MT_REQ_PREFIX: &str = "__aether_mt__:";
 const MT_COLLECTOR_TTL: Duration = Duration::from_secs(120);
 
 struct MultiTabSlot {
@@ -204,6 +204,7 @@ impl BrowserEngine {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_ai_request_ready(
         &self,
         ipc_id: String,

@@ -70,7 +70,7 @@ export function shouldExecuteOmniboxSuggestion(
     chosen.type === 'calculator' ||
     chosen.type === 'bang' ||
     chosen.type === 'search' ||
-    (chosen.type as string) === 'ai'
+    chosen.type === 'ai'
   );
 }
 
@@ -324,7 +324,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
     const aiQuery = parseOmniboxAiQuery(q);
     if (aiQuery !== null) {
       list.push({
-        type: 'ai' as unknown as OmniboxSuggestion['type'],
+        type: 'ai',
         title: aiQuery ? `Ask Aether AI: "${aiQuery}"` : 'Ask Aether AI',
         subtitle: 'Aether AI',
         url: aiQuery,

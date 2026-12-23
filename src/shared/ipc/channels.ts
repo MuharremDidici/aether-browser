@@ -279,6 +279,7 @@ export const IPC_INVOKE = {
   AI_CHAT: 'ai:chat',
   AI_CHAT_STREAM: 'ai:chat-stream',
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
+  AI_REWRITE_SELECTION: 'ai:rewrite-selection',
   AI_LIST_MODELS: 'ai:list-models',
   AI_CANCEL: 'ai:cancel',
 

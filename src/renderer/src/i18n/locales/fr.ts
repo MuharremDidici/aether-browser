@@ -1822,6 +1822,21 @@ const fr: TranslationDictionary = {
   "vault.cardExpires": "Expire",
   "quickLinks.pinActive": "Épingler le site actif",
   "quickLinks.urlPlaceholder": "exemple.com ou https://...",
+  "ai.attachTab": "Joindre un onglet",
+  "ai.attachedTabs": "Onglets joints",
+  "ai.removeContextTab": "Retirer le contexte de l’onglet",
+  "ai.selectContextTabs": "Sélectionner des onglets pour le contexte",
+  "ai.noMatchingTabs": "Aucun onglet correspondant",
+  "ai.rewriteTitle": "Réécrire la sélection",
+  "ai.rewriting": "Réécriture...",
+  "ai.rewriteImprove": "Améliorer",
+  "ai.rewriteShorter": "Plus court",
+  "ai.rewriteFormal": "Formel",
+  "ai.rewriteCasual": "Décontracté",
+  "ai.rewriteFixGrammar": "Corriger la grammaire",
+  "pilot.memoryIncludeToggle": "Injecter la mémoire enregistrée dans les invites",
+  "pilot.memoryTags": "Étiquettes mémoire",
+  "pilot.memoryTagsPlaceholder": "Étiquettes (séparées par des virgules)",
 };
 
 export default fr;

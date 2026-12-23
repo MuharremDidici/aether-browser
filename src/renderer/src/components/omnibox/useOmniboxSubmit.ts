@@ -101,7 +101,7 @@ export function useOmniboxSubmit({
   const executeSuggestion = useCallback(
     async (item: OmniboxSuggestion, openInNewTab = false) => {
       finishNavigationUi();
-      if ((item.type as string) === 'ai') {
+      if (item.type === 'ai') {
         dispatchAiPrompt(item.url);
         return;
       }

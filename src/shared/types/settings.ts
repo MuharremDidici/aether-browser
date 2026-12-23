@@ -223,7 +223,7 @@ export interface BangDefinition {
 }
 
 export interface OmniboxSuggestion {
-  type: 'url' | 'search' | 'history' | 'bookmark' | 'tab' | 'bang' | 'calculator';
+  type: 'url' | 'search' | 'history' | 'bookmark' | 'tab' | 'bang' | 'calculator' | 'ai';
   title: string;
   subtitle?: string;
   url: string;

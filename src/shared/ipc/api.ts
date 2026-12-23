@@ -1,5 +1,6 @@
 import type {
   AetherModManifest, AiChatMessage, AiChatResponse, AiModelsResponse, AiPosture,
+  AiRewriteMode, AiRewriteResponse,
   AiStreamStartResponse, AppInstallStatus, AppUpdateState, Bookmark, BounceTrackerStatus, BrowserProfile,
   BrowserSettings, BrowserSnapshot, ByocProvider, ChromeLayoutInsets, ClosedTabEntry,
   DetectedBrowser, DownloadItem, EcoMode, EcoPolicy, ExtensionInstallResult,
@@ -477,6 +478,8 @@ export interface AetherAPI {
       options?: {
         tabId?: string;
         includePageContext?: boolean;
+        contextTabIds?: string[];
+        includeMemory?: boolean;
         draftConfig?: AiDraftConfig;
         requestId?: string;
       },
@@ -487,6 +490,8 @@ export interface AetherAPI {
       options?: {
         tabId?: string;
         includePageContext?: boolean;
+        contextTabIds?: string[];
+        includeMemory?: boolean;
         summarizeLang?: string;
         draftConfig?: AiDraftConfig;
         requestId?: string;
@@ -494,6 +499,15 @@ export interface AetherAPI {
       draftConfig?: AiDraftConfig
     ): Promise<AiStreamStartResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
+    rewriteSelection?(options: {
+      text: string;
+      mode: AiRewriteMode;
+      tabId?: string;
+      lang?: string;
+      customPrompt?: string;
+      draftConfig?: AiDraftConfig;
+      requestId?: string;
+    }): Promise<AiRewriteResponse>;
     listModels(endpoint?: string): Promise<AiModelsResponse>;
     cancel(requestId?: string): Promise<boolean>;
   };

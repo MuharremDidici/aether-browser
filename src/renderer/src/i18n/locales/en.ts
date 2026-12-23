@@ -1822,6 +1822,21 @@ const en: TranslationDictionary = {
   "vault.cardExpires": "Expires",
   "quickLinks.pinActive": "Pin active site",
   "quickLinks.urlPlaceholder": "example.com or https://...",
+  "ai.attachTab": "Attach tab",
+  "ai.attachedTabs": "Attached tabs",
+  "ai.removeContextTab": "Remove tab context",
+  "ai.selectContextTabs": "Select tabs for context",
+  "ai.noMatchingTabs": "No matching tabs",
+  "ai.rewriteTitle": "Rewrite selection",
+  "ai.rewriting": "Rewriting...",
+  "ai.rewriteImprove": "Improve",
+  "ai.rewriteShorter": "Shorter",
+  "ai.rewriteFormal": "Formal",
+  "ai.rewriteCasual": "Casual",
+  "ai.rewriteFixGrammar": "Fix grammar",
+  "pilot.memoryIncludeToggle": "Inject saved memory into prompts",
+  "pilot.memoryTags": "Memory tags",
+  "pilot.memoryTagsPlaceholder": "Tags (comma-separated)",
 };
 
 export default en;

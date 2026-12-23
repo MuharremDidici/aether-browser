@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
+  Bot,
   Calculator,
   Clock,
   Copy,
@@ -47,6 +48,8 @@ function renderHighlightedText(text: string, rawQuery: string): React.ReactNode 
 
 function renderSuggestionIcon(type: OmniboxSuggestion['type']): React.ReactNode {
   switch (type) {
+    case 'ai':
+      return <Bot className="w-4 h-4 text-accent" />;
     case 'calculator':
       return <Calculator className="w-4 h-4 text-[var(--aether-success-fg)]" />;
     case 'bang':
@@ -124,7 +127,8 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
             item.workspaceId !== activeWorkspaceId &&
             item.type !== 'search' &&
             item.type !== 'calculator' &&
-            item.type !== 'bang'
+            item.type !== 'bang' &&
+            item.type !== 'ai'
               ? workspaceMap.get(item.workspaceId)
               : undefined;
           const wsColor = ws

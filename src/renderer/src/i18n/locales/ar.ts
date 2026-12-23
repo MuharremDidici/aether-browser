@@ -1822,6 +1822,21 @@ const ar: TranslationDictionary = {
   "vault.cardExpires": "تنتهي في",
   "quickLinks.pinActive": "تثبيت الموقع النشط",
   "quickLinks.urlPlaceholder": "example.com أو https://...",
+  "ai.attachTab": "إرفاق علامة تبويب",
+  "ai.attachedTabs": "علامات التبويب المرفقة",
+  "ai.removeContextTab": "إزالة سياق التبويب",
+  "ai.selectContextTabs": "اختر علامات تبويب للسياق",
+  "ai.noMatchingTabs": "لا توجد علامات تبويب مطابقة",
+  "ai.rewriteTitle": "إعادة صياغة التحديد",
+  "ai.rewriting": "جارٍ إعادة الصياغة...",
+  "ai.rewriteImprove": "تحسين",
+  "ai.rewriteShorter": "أقصر",
+  "ai.rewriteFormal": "رسمي",
+  "ai.rewriteCasual": "ودي",
+  "ai.rewriteFixGrammar": "تصحيح القواعد",
+  "pilot.memoryIncludeToggle": "إدراج الذاكرة المحفوظة في الطلبات",
+  "pilot.memoryTags": "وسوم الذاكرة",
+  "pilot.memoryTagsPlaceholder": "وسوم (مفصولة بفواصل)",
 };
 
 export default ar;

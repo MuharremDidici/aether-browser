@@ -625,6 +625,10 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.aiStreamDone.add(cb);
         return () => state.listeners.aiStreamDone.delete(cb);
       },
+      aiInlineAction(cb) {
+        state.listeners.aiInlineAction.add(cb);
+        return () => state.listeners.aiInlineAction.delete(cb);
+      },
       syncStatusUpdated(cb) {
         state.listeners.syncStatus.add(cb);
         return () => state.listeners.syncStatus.delete(cb);
