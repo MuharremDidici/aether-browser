@@ -10,6 +10,9 @@ pub mod firewall;
 pub mod mcp;
 pub mod memory;
 pub mod perception;
+pub mod policy;
+pub mod rag;
+pub mod scheduler;
 pub mod skills;
 pub mod tidy_boost;
 
@@ -38,6 +41,15 @@ pub use memory::{MemoryError, MemoryFact, MemoryStore};
 pub use perception::{
     compute_dom_node_hash, AxRect, ColorRgb, EphemeralHandle, NodeBinding, RawAxNode,
     SanitizeConfig, SanitizedAxNode, SanitizedAxTree,
+};
+pub use policy::{AgentActor, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision};
+pub use rag::{
+    compute_rag_embedding, is_http_or_https_url, HybridRagIndex, RagDocKind, RagDocument,
+    RagQueryResult, MAX_RAG_DOCS, RAG_EMBED_DIM,
+};
+pub use scheduler::{
+    validate_schedule_expr, BoundedScheduler, ScheduledPilotTask, ScheduledTaskStatus,
+    SchedulerError,
 };
 pub use skills::{
     effective_skill_risk_tier, validate_skill_manifest, PilotSkillManifest, SkillError, SkillStore,
@@ -102,6 +114,10 @@ pub struct PilotRuntime {
     pub memory: MemoryStore,
     /// Declarative built-in and custom Pilot skills registry.
     pub skills: SkillStore,
+    /// Privacy-filtered local hybrid RAG index.
+    pub rag: HybridRagIndex,
+    /// Bounded scheduler for recurring Pilot tasks.
+    pub scheduler: BoundedScheduler,
     /// Registered MCP subprocess handles terminated on downgrade to `Pure`.
     pub mcp_handles: Vec<McpSubprocessHandle>,
 }
@@ -116,6 +132,8 @@ impl PilotRuntime {
             expeditions: ExpeditionManager::new(),
             memory: MemoryStore::new(),
             skills: SkillStore::new_with_builtins(),
+            rag: HybridRagIndex::new(),
+            scheduler: BoundedScheduler::new(),
             mcp_handles: Vec::new(),
         }
     }
@@ -125,9 +143,12 @@ impl PilotRuntime {
         self.mcp_handles.push(handle);
     }
 
-    /// Cancels active expeditions, terminates all MCP handles, and clears secrets.
+    /// Cancels active expeditions, stops scheduled tasks, clears RAG index, terminates all MCP
+    /// handles, and clears secrets.
     fn shutdown(&mut self) {
         self.expeditions.cancel_all();
+        self.scheduler.stop_all();
+        self.rag.clear();
         for handle in &mut self.mcp_handles {
             handle.terminate();
         }

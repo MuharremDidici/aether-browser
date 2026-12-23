@@ -396,23 +396,10 @@ fn handle_window_and_chrome_event(
             summary,
             error,
         } => {
-            let target_wid = window_id
+            if let Some(bw) = window_id
                 .filter(|wid| state.windows.contains_key(wid))
-                .or_else(|| {
-                    state
-                        .focused_window_id
-                        .filter(|wid| state.windows.contains_key(wid))
-                })
-                .or_else(|| {
-                    state
-                        .window_z_order
-                        .iter()
-                        .rev()
-                        .find(|wid| state.windows.contains_key(wid))
-                        .copied()
-                })
-                .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                .and_then(|wid| state.windows.get_mut(&wid))
+            {
                 bw.engine
                     .on_work_expedition_finished(expedition_id, ok, canvas, summary, error);
             }

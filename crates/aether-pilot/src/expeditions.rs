@@ -328,6 +328,18 @@ pub struct WorkCanvas {
     pub rows: Vec<ComparisonRow>,
 }
 
+fn escape_md_link_text(raw: &str) -> String {
+    raw.replace(']', "\\]")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}
+
+fn escape_md_link_url(raw: &str) -> String {
+    raw.replace(']', "%5D")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
 impl WorkCanvas {
     /// Renders the comparison matrix as GitHub-Flavored Markdown with clickable citation chips.
     pub fn to_markdown(&self) -> String {
@@ -354,7 +366,11 @@ impl WorkCanvas {
                 out.push(' ');
                 out.push_str(&cell.value);
                 for citation in &cell.citations {
-                    out.push_str(&format!(" [{}]({})", citation.title, citation.url));
+                    out.push_str(&format!(
+                        " [{}]({})",
+                        escape_md_link_text(&citation.title),
+                        escape_md_link_url(&citation.url)
+                    ));
                 }
                 out.push_str(" |");
             }
@@ -467,5 +483,30 @@ mod tests {
         assert_eq!(mgr.active_count(), 0);
         assert_eq!(mgr.get(&e1.id).unwrap().status, ExpeditionStatus::Completed);
         assert_eq!(mgr.get(&e2.id).unwrap().status, ExpeditionStatus::Cancelled);
+    }
+
+    #[test]
+    fn work_canvas_to_markdown_escapes_link_injection_characters() {
+        let mut builder = WorkCanvasBuilder::new("Security Test").unwrap();
+        builder.add_column("Source").unwrap();
+        builder
+            .add_row(
+                "Citation",
+                vec![ComparisonCell {
+                    value: "Check".to_string(),
+                    citations: vec![SourceCitation {
+                        tab_id: "tab-1".to_string(),
+                        url: "https://example.com/wiki/Foo_(bar)]baz".to_string(),
+                        title: "Title](https://evil.test/x)".to_string(),
+                        excerpt: "ok".to_string(),
+                    }],
+                }],
+            )
+            .unwrap();
+        let md = builder.build().unwrap().to_markdown();
+        assert!(md.contains(
+            r"[Title\]\(https://evil.test/x\)](https://example.com/wiki/Foo_%28bar%29%5Dbaz)"
+        ));
+        assert!(!md.contains("](https://evil.test/x)"));
     }
 }

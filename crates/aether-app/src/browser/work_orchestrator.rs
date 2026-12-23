@@ -12,10 +12,10 @@ use crate::webview2_hooks;
 use aether_core::models::{now_millis, Tab, INTERNAL_PROTOCOL};
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
 use aether_pilot::{
-    enforce_llm_policy, sanitize_hidden_unicode_and_beacons, ActionKind, ComparisonCell,
-    Expedition, ExpeditionStatus, LlmEndpointKind, PilotPosture, PilotSkillManifest,
-    SourceCitation, TabPrivacyContext, WorkCanvas, WorkCanvasBuilder, DEFAULT_PILOT_MAX_STEPS,
-    HARD_PILOT_MAX_STEPS,
+    enforce_llm_policy, is_http_or_https_url, sanitize_hidden_unicode_and_beacons, ActionKind,
+    ComparisonCell, Expedition, ExpeditionStatus, LlmEndpointKind, PilotPosture,
+    PilotSkillManifest, SourceCitation, TabPrivacyContext, WorkCanvas, WorkCanvasBuilder,
+    DEFAULT_PILOT_MAX_STEPS, HARD_PILOT_MAX_STEPS,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -537,7 +537,7 @@ fn build_work_messages(
             slot.url,
             truncate_chars(&slot.text, MAX_TAB_TEXT_CHARS)
         );
-        let mark_tainted = slot.url.starts_with("http://") || slot.url.starts_with("https://");
+        let mark_tainted = is_http_or_https_url(&slot.url);
         let spot = BrowserEngine::ai_with_session_firewall(|fw| {
             fw.inspect_and_spotlight(
                 &slot.privacy,
@@ -1259,16 +1259,20 @@ impl BrowserEngine {
                 return json!({ "ok": false, "error": format!("Invalid skill manifest: {err}") })
             }
         };
-        let saved = {
+        let (prev_skills, saved) = {
             let Some(rt) = self.pilot.runtime_mut() else {
                 return json!({ "ok": false, "error": "Aether Pilot is dormant in Pure mode" });
             };
+            let prev = rt.skills.clone();
             match rt.skills.upsert(manifest) {
-                Ok(s) => s,
+                Ok(s) => (prev, s),
                 Err(err) => return json!({ "ok": false, "error": err.to_string() }),
             }
         };
         if let Err(err) = self.save_pilot_skills_to_disk() {
+            if let Some(rt) = self.pilot.runtime_mut() {
+                rt.skills = prev_skills;
+            }
             return json!({ "ok": false, "error": err });
         }
         let skills: Vec<Value> = self
@@ -1289,15 +1293,20 @@ impl BrowserEngine {
         if id.is_empty() {
             return json!({ "ok": false, "error": "Missing skill id" });
         }
-        {
+        let prev_skills = {
             let Some(rt) = self.pilot.runtime_mut() else {
                 return json!({ "ok": false, "error": "Aether Pilot is dormant in Pure mode" });
             };
+            let prev = rt.skills.clone();
             if let Err(err) = rt.skills.delete(id) {
                 return json!({ "ok": false, "error": err.to_string() });
             }
-        }
+            prev
+        };
         if let Err(err) = self.save_pilot_skills_to_disk() {
+            if let Some(rt) = self.pilot.runtime_mut() {
+                rt.skills = prev_skills;
+            }
             return json!({ "ok": false, "error": err });
         }
         let skills: Vec<Value> = self
@@ -1560,5 +1569,84 @@ mod tests {
             sanitize_citation_url("https://aetherbrowser.dev/docs"),
             Some("https://aetherbrowser.dev/docs".to_string())
         );
+        assert!(is_http_or_https_url("HTTP://example.com/a"));
+        assert!(is_http_or_https_url("HTTPS://example.com/b"));
+        assert!(!is_http_or_https_url("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn pilot_skills_upsert_and_delete_rollback_when_disk_save_fails() {
+        use crate::app_runtime::AppRuntime;
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        let dir = std::env::temp_dir().join(format!("aether-skill-rb-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut builder =
+            tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        let event_loop = builder.build();
+        let proxy = event_loop.create_proxy();
+        let runtime = AppRuntime::initialize(dir.clone(), proxy.clone(), false);
+        let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+        engine.pilot.transition(PilotPosture::Pilot);
+
+        // First insert a valid skill cleanly.
+        let ok_res = engine.handle_pilot_skills_upsert(&[json!({
+            "id": "keep-me",
+            "name": "Keep Me",
+            "version": "1.0.0",
+            "maxSteps": 4,
+            "allowedTools": ["read_ax_tree"],
+            "promptTemplate": "Inspect {{goal}}",
+            "requiredPosture": "assist"
+        })]);
+        assert_eq!(ok_res["ok"], json!(true));
+        assert!(engine
+            .pilot
+            .runtime()
+            .unwrap()
+            .skills
+            .get("keep-me")
+            .is_some());
+
+        // Replace pilot_skills.json with a directory to force save failure on upsert & delete.
+        let skills_path = pilot_skills_file_path(&dir);
+        std::fs::remove_file(&skills_path).unwrap();
+        std::fs::create_dir_all(&skills_path).unwrap();
+
+        let fail_upsert = engine.handle_pilot_skills_upsert(&[json!({
+            "id": "rolled-back",
+            "name": "Rolled Back",
+            "version": "1.0.0",
+            "maxSteps": 4,
+            "allowedTools": ["read_ax_tree"],
+            "promptTemplate": "Inspect {{goal}}",
+            "requiredPosture": "assist"
+        })]);
+        assert_eq!(fail_upsert["ok"], json!(false));
+        assert!(engine
+            .pilot
+            .runtime()
+            .unwrap()
+            .skills
+            .get("rolled-back")
+            .is_none());
+
+        let fail_delete = engine.handle_pilot_skills_delete(&[json!("keep-me")]);
+        assert_eq!(fail_delete["ok"], json!(false));
+        assert!(engine
+            .pilot
+            .runtime()
+            .unwrap()
+            .skills
+            .get("keep-me")
+            .is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

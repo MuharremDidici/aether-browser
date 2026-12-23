@@ -1,0 +1,673 @@
+//! Bounded Pilot scheduled task persistence, IPC handlers, and headless policy evaluator.
+
+use super::BrowserEngine;
+use aether_core::models::now_millis;
+use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
+use aether_pilot::{
+    classify_action, effective_skill_risk_tier, ActionKind, AgentActor, ExternalAgentPolicy,
+    PilotPosture, RiskTier, ScheduledPilotTask, ScheduledTaskStatus, TabPrivacyContext,
+    TaintTracker, UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
+    WorkspacePolicyContext,
+};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const TASKS_FILE_NAME: &str = "pilot_tasks.json";
+const DEFAULT_MAX_STEPS: u32 = 6;
+const DEFAULT_MAX_DURATION_SECS: u64 = 60;
+
+fn pilot_tasks_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(TASKS_FILE_NAME)
+}
+
+fn tool_to_action_kind(tool_name: &str) -> ActionKind {
+    match tool_name.trim() {
+        "list_tabs" | "read_ax_tree" | "screenshot" => ActionKind::ReadDom,
+        "navigate" => ActionKind::NavigateCrossOrigin,
+        "click" => ActionKind::ClickSafe,
+        "type_text" => ActionKind::FormInput,
+        _ => ActionKind::ExternalNetworkPost,
+    }
+}
+
+fn action_kind_for_min_tier(base: ActionKind, min_override: Option<RiskTier>) -> ActionKind {
+    let eff = effective_skill_risk_tier(classify_action(base), min_override);
+    if eff == classify_action(base) {
+        return base;
+    }
+    match eff {
+        RiskTier::Tier0ReadOnly => base,
+        RiskTier::Tier1LowRisk => ActionKind::ClickSafe,
+        RiskTier::Tier2MediumConfirm => ActionKind::FormInput,
+        RiskTier::Tier3HardStop => ActionKind::ExternalNetworkPost,
+    }
+}
+
+fn tasks_to_json(tasks: &[ScheduledPilotTask]) -> Value {
+    json!(tasks)
+}
+
+fn parse_task_input(raw: &Value, default_workspace_id: &str) -> Result<ScheduledPilotTask, String> {
+    let obj = raw
+        .get("task")
+        .unwrap_or(raw)
+        .as_object()
+        .ok_or_else(|| "Expected task object payload".to_string())?;
+    let id = obj
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("task-{}", uuid::Uuid::new_v4().simple()));
+    let name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let skill_id = obj
+        .get("skillId")
+        .or_else(|| obj.get("skill_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let schedule_expr = obj
+        .get("scheduleExpr")
+        .or_else(|| obj.get("schedule_expr"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let workspace_id = obj
+        .get("workspaceId")
+        .or_else(|| obj.get("workspace_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_workspace_id)
+        .to_string();
+    let max_steps = obj
+        .get("maxSteps")
+        .or_else(|| obj.get("max_steps"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n.min(u64::from(u32::MAX)) as u32)
+        .unwrap_or(DEFAULT_MAX_STEPS);
+    let max_duration_secs = obj
+        .get("maxDurationSecs")
+        .or_else(|| obj.get("max_duration_secs"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_MAX_DURATION_SECS);
+    let allowed_origins = obj
+        .get("allowedOrigins")
+        .or_else(|| obj.get("allowed_origins"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let enabled = obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let last_run_status = obj
+        .get("lastRunStatus")
+        .or_else(|| obj.get("last_run_status"))
+        .cloned()
+        .map(serde_json::from_value::<ScheduledTaskStatus>)
+        .transpose()
+        .map_err(|e| format!("Invalid lastRunStatus: {e}"))?
+        .unwrap_or(ScheduledTaskStatus::Idle);
+    let last_run_at_unix = obj
+        .get("lastRunAtUnix")
+        .or_else(|| obj.get("last_run_at_unix"))
+        .and_then(|v| v.as_u64());
+    let pending_checkpoint_reason = obj
+        .get("pendingCheckpointReason")
+        .or_else(|| obj.get("pending_checkpoint_reason"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    Ok(ScheduledPilotTask {
+        id,
+        name,
+        skill_id,
+        schedule_expr,
+        workspace_id,
+        max_steps,
+        max_duration_secs,
+        allowed_origins,
+        enabled,
+        last_run_status,
+        last_run_at_unix,
+        pending_checkpoint_reason,
+    })
+}
+
+/// Per-step parameters evaluated by [`evaluate_scheduled_task_headless_step`].
+#[allow(dead_code)] // Wired in Faz 4 Wave-2
+pub(crate) struct HeadlessStepSpec<'a> {
+    pub(crate) posture: PilotPosture,
+    pub(crate) workspace: WorkspacePolicyContext,
+    pub(crate) tab_privacy: TabPrivacyContext,
+    pub(crate) action_kind: ActionKind,
+    pub(crate) tool_name: &'a str,
+    pub(crate) target_url: Option<String>,
+}
+
+/// Evaluates one headless step for a scheduled Pilot task under [`UnifiedActionPolicy`].
+#[allow(dead_code)] // Wired in Faz 4 Wave-2
+pub(crate) fn evaluate_scheduled_task_headless_step(
+    task: &ScheduledPilotTask,
+    step: HeadlessStepSpec<'_>,
+    taint_tracker: &TaintTracker,
+) -> UnifiedPolicyDecision {
+    let req = UnifiedActionRequest {
+        actor: AgentActor::ScheduledTask {
+            task_id: task.id.clone(),
+            allowed_origins: task.allowed_origins.clone(),
+        },
+        posture: step.posture,
+        workspace: step.workspace,
+        tab_privacy: step.tab_privacy,
+        action_kind: step.action_kind,
+        tool_name: step.tool_name.to_string(),
+        target_url: step.target_url,
+        headless: true,
+    };
+    UnifiedActionPolicy::evaluate(&req, taint_tracker)
+}
+
+impl BrowserEngine {
+    fn workspace_is_private_or_strict(&self, workspace_id: &str) -> bool {
+        if workspace_id.trim().eq_ignore_ascii_case("ws-private") {
+            return true;
+        }
+        if self
+            .tab_state
+            .workspaces
+            .iter()
+            .any(|w| w.id == workspace_id && (w.is_private || w.strict_isolation))
+        {
+            return true;
+        }
+        self.storage_lock()
+            .workspaces()
+            .iter()
+            .any(|w| w.id == workspace_id && (w.is_private || w.strict_isolation))
+    }
+
+    fn workspace_policy_context(&self, workspace_id: &str) -> WorkspacePolicyContext {
+        let matched = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+            .cloned()
+            .or_else(|| {
+                self.storage_lock()
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == workspace_id)
+            });
+        match matched {
+            Some(ws) => WorkspacePolicyContext {
+                is_private: ws.is_private || ws.id.eq_ignore_ascii_case("ws-private"),
+                strict_isolation: ws.strict_isolation,
+                configured_policy: super::ipc_v4::parse_mcp_external_policy(
+                    &ws.external_agent_policy,
+                ),
+            },
+            None => WorkspacePolicyContext {
+                is_private: workspace_id.eq_ignore_ascii_case("ws-private"),
+                strict_isolation: false,
+                configured_policy: ExternalAgentPolicy::ReadOnly,
+            },
+        }
+    }
+
+    /// Loads persisted `<data_dir>/pilot_tasks.json` into `rt.scheduler` when Pilot is active.
+    pub(crate) fn load_pilot_tasks_from_disk(&mut self) {
+        let data_dir = self.runtime.data_dir.clone();
+        let Some(rt) = self.pilot.runtime_mut() else {
+            return;
+        };
+        let path = pilot_tasks_file_path(&data_dir);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        if raw.trim().is_empty() {
+            return;
+        }
+        if let Err(err) = rt.scheduler.import_json(&raw) {
+            eprintln!("[aether-pilot] warning: failed to import pilot tasks: {err}");
+        }
+    }
+
+    /// Persists `<data_dir>/pilot_tasks.json` atomically with hardened ACLs.
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn save_pilot_tasks_to_disk(&self) -> Result<(), String> {
+        let rt = self
+            .pilot
+            .runtime()
+            .ok_or_else(|| "Scheduled tasks are disabled in Pure mode".to_string())?;
+        let path = pilot_tasks_file_path(&self.runtime.data_dir);
+        let payload = rt.scheduler.export_json().map_err(|e| e.to_string())?;
+        write_bytes_atomic(&path, payload.as_bytes())
+            .map_err(|e| format!("Failed to save pilot tasks: {e}"))?;
+        if let Err(err) = harden_sensitive_file(&path) {
+            eprintln!(
+                "[aether-pilot] warning: could not harden ACL on {}: {err}",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Halts all running scheduled tasks (called on downgrade to `Pure`).
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn stop_all_scheduled_tasks(&mut self) {
+        if let Some(rt) = self.pilot.runtime_mut() {
+            rt.scheduler.stop_all();
+        }
+    }
+
+    /// Lists all configured scheduled Pilot tasks (fail-closed in `Pure`).
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn handle_pilot_tasks_list(&self) -> Value {
+        let Some(rt) = self.pilot.runtime() else {
+            return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+        };
+        json!({ "ok": true, "tasks": tasks_to_json(&rt.scheduler.list()) })
+    }
+
+    /// Validates, persists, and emits updates for a scheduled Pilot task (rolling back on disk error).
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn handle_pilot_tasks_upsert(&mut self, args: &[Value]) -> Value {
+        if self.pilot.is_dormant() {
+            return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+        }
+        let Some(raw) = args.first() else {
+            return json!({ "ok": false, "error": "Missing scheduled task payload" });
+        };
+        let default_ws = self.tab_state.active_workspace_id.clone();
+        let task = match parse_task_input(raw, &default_ws) {
+            Ok(t) => t,
+            Err(err) => return json!({ "ok": false, "error": err }),
+        };
+        if self.workspace_is_private_or_strict(&task.workspace_id) {
+            return json!({
+                "ok": false,
+                "error": format!("Scheduled tasks cannot run in private or strict workspace '{}'", task.workspace_id)
+            });
+        }
+        let (prev_scheduler, saved) = {
+            let Some(rt) = self.pilot.runtime_mut() else {
+                return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+            };
+            if rt.skills.get(&task.skill_id).is_none() {
+                return json!({
+                    "ok": false,
+                    "error": format!("Skill not found: {}", task.skill_id)
+                });
+            }
+            let prev = rt.scheduler.clone();
+            match rt.scheduler.upsert(task) {
+                Ok(s) => (prev, s),
+                Err(err) => return json!({ "ok": false, "error": err.to_string() }),
+            }
+        };
+        if let Err(err) = self.save_pilot_tasks_to_disk() {
+            if let Some(rt) = self.pilot.runtime_mut() {
+                rt.scheduler = prev_scheduler;
+            }
+            return json!({ "ok": false, "error": err });
+        }
+        let tasks = self
+            .pilot
+            .runtime()
+            .map(|rt| rt.scheduler.list())
+            .unwrap_or_default();
+        let tasks_val = tasks_to_json(&tasks);
+        self.emit(
+            "event:pilot-task-event",
+            json!({
+                "event": "upsert",
+                "task": saved,
+                "tasks": tasks_val,
+                "reason": Value::Null,
+            }),
+        );
+        json!({ "ok": true, "task": saved, "tasks": tasks_val })
+    }
+
+    /// Deletes a scheduled Pilot task (rolling back if disk persistence fails).
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn handle_pilot_tasks_delete(&mut self, args: &[Value]) -> Value {
+        if self.pilot.is_dormant() {
+            return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+        }
+        let id = args
+            .first()
+            .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(|i| i.as_str())))
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() {
+            return json!({ "ok": false, "error": "Missing scheduled task id" });
+        }
+        let prev_scheduler = {
+            let Some(rt) = self.pilot.runtime_mut() else {
+                return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+            };
+            let prev = rt.scheduler.clone();
+            if let Err(err) = rt.scheduler.delete(id) {
+                return json!({ "ok": false, "error": err.to_string() });
+            }
+            prev
+        };
+        if let Err(err) = self.save_pilot_tasks_to_disk() {
+            if let Some(rt) = self.pilot.runtime_mut() {
+                rt.scheduler = prev_scheduler;
+            }
+            return json!({ "ok": false, "error": err });
+        }
+        let tasks = self
+            .pilot
+            .runtime()
+            .map(|rt| rt.scheduler.list())
+            .unwrap_or_default();
+        let tasks_val = tasks_to_json(&tasks);
+        self.emit(
+            "event:pilot-task-event",
+            json!({
+                "event": "delete",
+                "task": Value::Null,
+                "deletedId": id,
+                "tasks": tasks_val,
+                "reason": Value::Null,
+            }),
+        );
+        json!({ "ok": true, "deleted": true, "deletedId": id, "tasks": tasks_val })
+    }
+
+    /// Pauses or resumes a scheduled Pilot task (rolling back if disk persistence fails).
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn handle_pilot_tasks_pause(&mut self, args: &[Value]) -> Value {
+        if self.pilot.is_dormant() {
+            return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+        }
+        let Some(obj) = args.first().and_then(|v| v.as_object()) else {
+            return json!({ "ok": false, "error": "Expected { id, paused } payload" });
+        };
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() {
+            return json!({ "ok": false, "error": "Missing scheduled task id" });
+        }
+        let Some(paused) = obj.get("paused").and_then(|v| v.as_bool()) else {
+            return json!({ "ok": false, "error": "Missing boolean paused flag" });
+        };
+        let (prev_scheduler, updated) = {
+            let Some(rt) = self.pilot.runtime_mut() else {
+                return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
+            };
+            let prev = rt.scheduler.clone();
+            match rt.scheduler.set_paused(id, paused) {
+                Ok(t) => (prev, t),
+                Err(err) => return json!({ "ok": false, "error": err.to_string() }),
+            }
+        };
+        if let Err(err) = self.save_pilot_tasks_to_disk() {
+            if let Some(rt) = self.pilot.runtime_mut() {
+                rt.scheduler = prev_scheduler;
+            }
+            return json!({ "ok": false, "error": err });
+        }
+        let tasks = self
+            .pilot
+            .runtime()
+            .map(|rt| rt.scheduler.list())
+            .unwrap_or_default();
+        let tasks_val = tasks_to_json(&tasks);
+        let event_name = if paused { "pause" } else { "resume" };
+        self.emit(
+            "event:pilot-task-event",
+            json!({
+                "event": event_name,
+                "task": updated,
+                "tasks": tasks_val,
+                "reason": updated.pending_checkpoint_reason,
+            }),
+        );
+        json!({ "ok": true, "task": updated, "tasks": tasks_val })
+    }
+
+    /// Evaluates due scheduled tasks under [`UnifiedActionPolicy`] in headless mode,
+    /// auto-pausing any Tier-2/Tier-3 step and emitting `event:pilot-task-event`.
+    #[allow(dead_code)] // Wired in Faz 4 Wave-2
+    pub(crate) fn tick_scheduled_pilot_tasks(&mut self) {
+        let posture = self.pilot.posture();
+        if posture != PilotPosture::Pilot {
+            return;
+        }
+        let now_unix = now_millis() / 1000;
+        let due_tasks = match self.pilot.runtime() {
+            Some(rt) => rt.scheduler.evaluate_due_tasks(now_unix, posture),
+            None => return,
+        };
+        if due_tasks.is_empty() {
+            return;
+        }
+
+        let mut events_to_emit = Vec::new();
+        for task in due_tasks {
+            let ws_ctx = self.workspace_policy_context(&task.workspace_id);
+            let tab_privacy = TabPrivacyContext {
+                is_private: ws_ctx.is_private,
+                is_forgetful: false,
+                strict_isolation: ws_ctx.strict_isolation,
+            };
+
+            let Some(rt) = self.pilot.runtime_mut() else {
+                break;
+            };
+            let Some(skill) = rt.skills.get(&task.skill_id).cloned() else {
+                let decision = UnifiedPolicyDecision::Denied {
+                    reason: format!("Skill '{}' no longer exists", task.skill_id),
+                };
+                let _ = rt
+                    .scheduler
+                    .apply_headless_policy_decision(&task.id, &decision);
+                if let Some(updated) = rt.scheduler.get(&task.id).cloned() {
+                    events_to_emit.push(("denied", updated, Some(decision)));
+                }
+                continue;
+            };
+
+            if rt.scheduler.begin_run(&task.id, now_unix).is_err() {
+                continue;
+            }
+
+            let target_url = task.allowed_origins.first().cloned();
+            let mut halting_decision: Option<UnifiedPolicyDecision> = None;
+            for tool in &skill.allowed_tools {
+                let base_kind = tool_to_action_kind(tool);
+                let action_kind = action_kind_for_min_tier(base_kind, skill.min_tier_override);
+                let decision = evaluate_scheduled_task_headless_step(
+                    &task,
+                    HeadlessStepSpec {
+                        posture,
+                        workspace: ws_ctx,
+                        tab_privacy,
+                        action_kind,
+                        tool_name: tool,
+                        target_url: target_url.clone(),
+                    },
+                    &rt.firewall.taint_tracker,
+                );
+                if !matches!(decision, UnifiedPolicyDecision::Allowed) {
+                    halting_decision = Some(decision);
+                    break;
+                }
+            }
+
+            if let Some(decision) = halting_decision {
+                let status = rt
+                    .scheduler
+                    .apply_headless_policy_decision(&task.id, &decision)
+                    .unwrap_or(ScheduledTaskStatus::Failed);
+                let action = if status == ScheduledTaskStatus::PausedForCheckpoint {
+                    "paused-checkpoint"
+                } else {
+                    "denied"
+                };
+                if let Some(updated) = rt.scheduler.get(&task.id).cloned() {
+                    events_to_emit.push((action, updated, Some(decision)));
+                }
+            } else if let Ok(updated) =
+                rt.scheduler
+                    .finish_run(&task.id, ScheduledTaskStatus::Completed, now_unix)
+            {
+                events_to_emit.push(("completed", updated, None));
+            }
+        }
+
+        if !events_to_emit.is_empty() {
+            if let Err(err) = self.save_pilot_tasks_to_disk() {
+                eprintln!("[aether-pilot] warning: failed to save ticked pilot tasks: {err}");
+            }
+            let tasks_val = self
+                .pilot
+                .runtime()
+                .map(|rt| tasks_to_json(&rt.scheduler.list()))
+                .unwrap_or_else(|| json!([]));
+            for (event_name, task, decision) in events_to_emit {
+                let mut payload = json!({
+                    "event": event_name,
+                    "task": task,
+                    "tasks": tasks_val,
+                    "reason": task.pending_checkpoint_reason,
+                });
+                if let Some(dec) = decision {
+                    payload["decision"] = json!(dec);
+                }
+                self.emit("event:pilot-task-event", payload);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_runtime::AppRuntime;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn make_task_test_engine() -> (
+        PathBuf,
+        tao::event_loop::EventLoop<crate::events::UserEvent>,
+        BrowserEngine,
+    ) {
+        let dir = std::env::temp_dir().join(format!("aether-task-sched-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut builder =
+            tao::event_loop::EventLoopBuilder::<crate::events::UserEvent>::with_user_event();
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        let event_loop = builder.build();
+        let proxy = event_loop.create_proxy();
+        let runtime = AppRuntime::initialize(dir.clone(), proxy.clone(), false);
+        let mut engine = BrowserEngine::new_with_runtime(Arc::clone(&runtime), proxy, false, None);
+        engine.pilot.transition(PilotPosture::Pilot);
+        (dir, event_loop, engine)
+    }
+
+    #[test]
+    fn task_scheduler_auto_pauses_tier2_headless_and_stops_in_pure() {
+        let (dir, _el, mut engine) = make_task_test_engine();
+        let upsert = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "form-watch",
+            "name": "Form Monitor",
+            "skillId": "form-helper",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "ws-default",
+            "maxSteps": 5,
+            "maxDurationSecs": 60,
+            "allowedOrigins": ["https://example.com"]
+        })]);
+        assert_eq!(upsert["ok"], json!(true));
+        assert!(pilot_tasks_file_path(&dir).is_file());
+
+        // Headless tick must auto-pause form-helper (Tier-2+) instead of silently approving.
+        engine.tick_scheduled_pilot_tasks();
+        let listed = engine.handle_pilot_tasks_list();
+        assert_eq!(listed["ok"], json!(true));
+        let task = &listed["tasks"][0];
+        assert_eq!(task["lastRunStatus"], json!("paused-checkpoint"));
+        assert!(task["pendingCheckpointReason"].is_string());
+
+        // Pure mode stops running tasks and fails closed.
+        {
+            let rt = engine.pilot.runtime_mut().unwrap();
+            rt.scheduler.set_paused("form-watch", false).unwrap();
+            rt.scheduler.begin_run("form-watch", 1000).unwrap();
+        }
+        engine.stop_all_scheduled_tasks();
+        assert_eq!(
+            engine
+                .pilot
+                .runtime()
+                .unwrap()
+                .scheduler
+                .get("form-watch")
+                .unwrap()
+                .last_run_status,
+            ScheduledTaskStatus::Paused
+        );
+
+        engine.pilot.transition(PilotPosture::Pure);
+        assert_eq!(engine.handle_pilot_tasks_list()["ok"], json!(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn task_scheduler_rejects_private_workspace_and_rolls_back_on_disk_failure() {
+        let (dir, _el, mut engine) = make_task_test_engine();
+        let priv_res = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "priv-task",
+            "name": "Private Nope",
+            "skillId": "compare-tabs",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "ws-private"
+        })]);
+        assert_eq!(priv_res["ok"], json!(false));
+
+        // Force save_pilot_tasks_to_disk() to fail by placing a directory at the target file path.
+        std::fs::create_dir_all(pilot_tasks_file_path(&dir)).unwrap();
+        let fail_res = engine.handle_pilot_tasks_upsert(&[json!({
+            "id": "rollback-me",
+            "name": "Rollback Task",
+            "skillId": "compare-tabs",
+            "scheduleExpr": "every:10m",
+            "workspaceId": "ws-default"
+        })]);
+        assert_eq!(fail_res["ok"], json!(false));
+        assert!(engine
+            .pilot
+            .runtime()
+            .unwrap()
+            .scheduler
+            .get("rollback-me")
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

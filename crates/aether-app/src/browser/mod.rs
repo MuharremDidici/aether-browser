@@ -22,6 +22,7 @@ mod pilot_runner;
 mod process_attribution;
 mod proxy_record;
 pub(super) mod pwa_launcher;
+mod rag_manager;
 mod session_lifecycle;
 mod session_restore;
 mod shortcuts_handler;
@@ -33,6 +34,7 @@ mod tab_ops;
 mod tab_suspension;
 mod tab_transfer;
 mod tab_webview_factory;
+mod task_scheduler;
 mod telemetry_worker;
 mod window_bounds;
 mod work_orchestrator;
@@ -468,6 +470,7 @@ impl BrowserEngine {
         );
         engine.load_pilot_memory_if_active();
         engine.load_pilot_skills_from_disk();
+        engine.load_pilot_tasks_from_disk();
         engine
     }
 
