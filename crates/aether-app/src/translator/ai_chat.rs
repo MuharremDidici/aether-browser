@@ -161,7 +161,9 @@ pub fn validate_image_attachments(
 }
 
 /// Builds provider-specific JSON chat request payloads for Ollama, OpenAI-compatible, and
-/// Anthropic endpoints, preserving the exact legacy format when `attachments` is empty.
+/// Anthropic endpoints, preserving the exact legacy format when `attachments` is empty and
+/// `json_mode` is `false`.
+#[cfg(test)]
 pub fn build_provider_chat_request_body(
     provider: &str,
     model: &str,
@@ -169,6 +171,29 @@ pub fn build_provider_chat_request_body(
     attachments: &[AiImageAttachment],
     stream: bool,
     include_ollama_think: bool,
+) -> Result<Value, String> {
+    build_provider_chat_request_body_with_options(
+        provider,
+        model,
+        messages,
+        attachments,
+        stream,
+        include_ollama_think,
+        false,
+    )
+}
+
+/// Extends [`build_provider_chat_request_body`] with structured JSON-output hints for
+/// providers that support them (`format: "json"` on Ollama, `response_format` on OpenAI-compatible,
+/// and raised `max_tokens: 2048` on Anthropic).
+pub fn build_provider_chat_request_body_with_options(
+    provider: &str,
+    model: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    stream: bool,
+    include_ollama_think: bool,
+    json_mode: bool,
 ) -> Result<Value, String> {
     let prov = provider.trim().to_ascii_lowercase();
     let model_name = effective_ai_model(&prov, model);
@@ -204,6 +229,13 @@ pub fn build_provider_chat_request_body(
             if include_ollama_think {
                 body["think"] = json!(false);
             }
+            if json_mode {
+                body["format"] = json!("json");
+                body["options"] = json!({
+                    "num_predict": 2048,
+                    "temperature": 0.2,
+                });
+            }
             Ok(body)
         }
         "anthropic" => {
@@ -230,9 +262,10 @@ pub fn build_provider_chat_request_body(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
+            let max_tokens = if json_mode { 2048 } else { 1024 };
             let mut body = json!({
                 "model": model_name,
-                "max_tokens": 1024,
+                "max_tokens": max_tokens,
                 "messages": conv_msgs,
             });
             if stream {
@@ -265,11 +298,15 @@ pub fn build_provider_chat_request_body(
                     }
                 })
                 .collect();
-            Ok(json!({
+            let mut body = json!({
                 "model": model_name,
                 "messages": msg_json,
                 "stream": stream,
-            }))
+            });
+            if json_mode {
+                body["response_format"] = json!({ "type": "json_object" });
+            }
+            Ok(body)
         }
     }
 }
@@ -517,6 +554,29 @@ pub(super) fn open_ai_chat_response_with_images(
     attachments: &[AiImageAttachment],
     stream: bool,
 ) -> Result<ureq::Response, String> {
+    open_ai_chat_response_with_options(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        attachments,
+        stream,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_ai_chat_response_with_options(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    stream: bool,
+    json_mode: bool,
+) -> Result<ureq::Response, String> {
     validate_ai_chat_preflight(provider, endpoint, api_key, messages, false)?;
     let validated_attachments = validate_image_attachments(attachments)?;
     let prov = provider.trim().to_ascii_lowercase();
@@ -528,13 +588,14 @@ pub(super) fn open_ai_chat_response_with_images(
             let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
             let target = format!("{base}/api/chat");
             let agent = active_ai_agent(is_loopback);
-            let body_with_think = build_provider_chat_request_body(
+            let body_with_think = build_provider_chat_request_body_with_options(
                 &prov,
                 &model_name,
                 messages,
                 &validated_attachments,
                 stream,
                 true,
+                json_mode,
             )?;
             match apply_no_lan_header(agent.post(&target), is_loopback)
                 .set("Content-Type", "application/json")
@@ -545,13 +606,14 @@ pub(super) fn open_ai_chat_response_with_images(
                     let reason = resp.status_text().to_string();
                     let err_body = read_ureq_status_body(resp);
                     if err_body.to_ascii_lowercase().contains("think") {
-                        let fallback_body = build_provider_chat_request_body(
+                        let fallback_body = build_provider_chat_request_body_with_options(
                             &prov,
                             &model_name,
                             messages,
                             &validated_attachments,
                             stream,
                             false,
+                            json_mode,
                         )?;
                         apply_no_lan_header(agent.post(&target), is_loopback)
                             .set("Content-Type", "application/json")
@@ -578,43 +640,78 @@ pub(super) fn open_ai_chat_response_with_images(
             if stream {
                 req = req.set("Accept", "text/event-stream");
             }
-            let body = build_provider_chat_request_body(
+            let body = build_provider_chat_request_body_with_options(
                 &prov,
                 &model_name,
                 messages,
                 &validated_attachments,
                 stream,
                 false,
+                json_mode,
             )?;
             req.send_json(body)
                 .map_err(|e| format_ureq_error(&target, e))
         }
         _ => {
             let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
-            let mut req = apply_no_lan_header(active_ai_agent(is_local).post(&target), is_local)
-                .set("Content-Type", "application/json");
-            if stream {
-                req = req.set("Accept", "text/event-stream");
-            }
-            if !api_key.trim().is_empty() {
-                req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
-            }
-            let body = build_provider_chat_request_body(
+            let make_req = || {
+                let mut req =
+                    apply_no_lan_header(active_ai_agent(is_local).post(&target), is_local)
+                        .set("Content-Type", "application/json");
+                if stream {
+                    req = req.set("Accept", "text/event-stream");
+                }
+                if !api_key.trim().is_empty() {
+                    req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+                }
+                req
+            };
+            let body = build_provider_chat_request_body_with_options(
                 &prov,
                 &model_name,
                 messages,
                 &validated_attachments,
                 stream,
                 false,
+                json_mode,
             )?;
-            req.send_json(body)
-                .map_err(|e| format_ureq_error(&target, e))
+            match make_req().send_json(body) {
+                Ok(resp) => Ok(resp),
+                Err(ureq::Error::Status(400, resp)) if json_mode => {
+                    let reason = resp.status_text().to_string();
+                    let err_body = read_ureq_status_body(resp);
+                    let err_lower = err_body.to_ascii_lowercase();
+                    if err_lower.contains("response_format") || err_lower.contains("json_object") {
+                        let fallback_body = build_provider_chat_request_body_with_options(
+                            &prov,
+                            &model_name,
+                            messages,
+                            &validated_attachments,
+                            stream,
+                            false,
+                            false,
+                        )?;
+                        make_req()
+                            .send_json(fallback_body)
+                            .map_err(|e| format_ureq_error(&target, e))
+                    } else {
+                        Err(format_http_status_error(
+                            &target,
+                            400,
+                            Some(&reason),
+                            &err_body,
+                        ))
+                    }
+                }
+                Err(e) => Err(format_ureq_error(&target, e)),
+            }
         }
     }
 }
 
 /// Cancellable variant of [`ai_chat_sync`] checking `cancel_flag` before the HTTP call
 /// and between response body read chunks so `ai:cancel` aborts in-flight requests cleanly.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ai_chat_sync_cancellable(
     provider: &str,
     endpoint: &str,
@@ -623,7 +720,7 @@ pub fn ai_chat_sync_cancellable(
     messages: &[(String, String)],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
-    ai_chat_sync_cancellable_with_images(
+    ai_chat_sync_cancellable_inner(
         provider,
         endpoint,
         model,
@@ -631,6 +728,29 @@ pub fn ai_chat_sync_cancellable(
         messages,
         &[],
         cancel_flag,
+        false,
+    )
+}
+
+/// Structured JSON-mode variant of [`ai_chat_sync_cancellable`] used by `Aether Work`.
+/// Requests JSON output natively from supported providers (with automatic compatibility fallback).
+pub fn ai_chat_json_sync_cancellable(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<String, String> {
+    ai_chat_sync_cancellable_inner(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        &[],
+        cancel_flag,
+        true,
     )
 }
 
@@ -645,11 +765,34 @@ pub fn ai_chat_sync_cancellable_with_images(
     attachments: &[AiImageAttachment],
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    ai_chat_sync_cancellable_inner(
+        provider,
+        endpoint,
+        model,
+        api_key,
+        messages,
+        attachments,
+        cancel_flag,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ai_chat_sync_cancellable_inner(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    attachments: &[AiImageAttachment],
+    cancel_flag: Option<&AtomicBool>,
+    json_mode: bool,
+) -> Result<String, String> {
     if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
         return Err("Request cancelled".into());
     }
 
-    let response = open_ai_chat_response_with_images(
+    let response = open_ai_chat_response_with_options(
         provider,
         endpoint,
         model,
@@ -657,6 +800,7 @@ pub fn ai_chat_sync_cancellable_with_images(
         messages,
         attachments,
         false,
+        json_mode,
     )?;
 
     let mut reader = response.into_reader().take(MAX_AI_RESPONSE_BYTES);

@@ -676,6 +676,42 @@ pub fn restore_page_translation<W: AsWebViewRef + ?Sized>(webview: &W, secret: &
     let _ = webview.wv_eval(&script);
 }
 
+/// Returns the DOM text extraction script used by AI chat/summarize and Aether Work.
+/// Prefers primary content containers (`main`, `article`, `#content`, `#main`), skips
+/// navigation/footer/hidden chrome, preserves prices & numeric specs, and caps extraction
+/// at 1,200 nodes / 24,000 characters.
+pub(crate) fn build_ai_extract_dom_text_script() -> &'static str {
+    r#"(() => {
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION','SVG','MATH','KBD','NAV','FOOTER']);
+  const SKIP_SELECTOR = 'script,style,noscript,code,pre,textarea,input,select,option,svg,math,kbd,nav,footer,[role="navigation"],[role="contentinfo"],[aria-hidden="true"],[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const MAX_NODES = 1200;
+  const MAX_TOTAL_CHARS = 24000;
+  const extractFrom = (root) => {
+    const texts = [];
+    let totalChars = 0;
+    if (!root) return texts;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode()) && texts.length < MAX_NODES && totalChars < MAX_TOTAL_CHARS) {
+      const parent = n.parentElement;
+      if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
+      if (parent.closest && parent.closest(SKIP_SELECTOR)) continue;
+      const trimmed = (n.nodeValue || '').trim();
+      if (trimmed.length < 2 || !/[\p{L}\d]/u.test(trimmed)) continue;
+      texts.push(trimmed);
+      totalChars += trimmed.length + 1;
+    }
+    return texts;
+  };
+  const primary = document.querySelector('main, [role="main"], article, #content, #main');
+  if (primary) {
+    const primaryTexts = extractFrom(primary);
+    if (primaryTexts.length >= 40) return primaryTexts;
+  }
+  return extractFrom(document.body || document.documentElement);
+})()"#
+}
+
 /// Lightweight text extractor kept exclusively for AI summarization (`__aether_ai__:`).
 /// Non-AI legacy page extraction fails closed — full-page translation uses `extract_page_segments_async`.
 pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
@@ -689,21 +725,7 @@ pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
         let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
         return;
     }
-    let script = r#"(() => {
-  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SVG','MATH','KBD']);
-  const texts = [];
-  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-  let n;
-  while ((n = walker.nextNode()) && texts.length < 400) {
-    const parent = n.parentElement;
-    if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
-    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]')) continue;
-    const trimmed = (n.nodeValue || '').trim();
-    if (trimmed.length < 2 || /^[\d\s\p{P}\p{S}]+$/u.test(trimmed)) continue;
-    texts.push(trimmed);
-  }
-  return texts;
-})()"#;
+    let script = build_ai_extract_dom_text_script();
 
     // SAFETY: Executes DOM text-extraction script on a live `ICoreWebView2` on the UI STA thread.
     unsafe {
@@ -964,5 +986,20 @@ mod tests {
         assert!(evil.contains("\\\");alert(1);//"));
         assert!(extract.contains("shadowRoot"));
         assert!(extract.contains("notranslate"));
+    }
+
+    #[test]
+    fn ai_dom_extract_script_targets_main_skips_chrome_and_keeps_prices() {
+        let script = build_ai_extract_dom_text_script();
+        assert!(script.contains(r#"main, [role="main"], article, #content, #main"#));
+        assert!(script.contains("primaryTexts.length >= 40"));
+        assert!(script.contains("nav,footer"));
+        assert!(script.contains(r#"[role="navigation"]"#));
+        assert!(script.contains(r#"[role="contentinfo"]"#));
+        assert!(script.contains(r#"[aria-hidden="true"]"#));
+        assert!(script.contains(r"!/[\p{L}\d]/u.test(trimmed)"));
+        assert!(!script.contains(r"/^[\d\s\p{P}\p{S}]+$/u"));
+        assert!(script.contains("MAX_NODES = 1200"));
+        assert!(script.contains("MAX_TOTAL_CHARS = 24000"));
     }
 }

@@ -1456,3 +1456,86 @@ fn build_provider_chat_request_body_shapes_legacy_and_multimodal_payloads() {
         );
     }
 }
+
+#[test]
+fn build_provider_chat_request_body_json_mode_sets_provider_hints_and_keeps_legacy_unchanged() {
+    let msgs = vec![
+        ("system".to_string(), "Return JSON.".to_string()),
+        ("user".to_string(), "Compare monitors".to_string()),
+    ];
+
+    let ollama_legacy = build_provider_chat_request_body_with_options(
+        "ollama",
+        "qwen3.5:9b",
+        &msgs,
+        &[],
+        false,
+        true,
+        false,
+    )
+    .unwrap();
+    assert!(ollama_legacy.get("format").is_none());
+    assert!(ollama_legacy.get("options").is_none());
+
+    let ollama_json = build_provider_chat_request_body_with_options(
+        "ollama",
+        "qwen3.5:9b",
+        &msgs,
+        &[],
+        false,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(ollama_json["format"], "json");
+    assert_eq!(ollama_json["options"]["num_predict"], 2048);
+    assert_eq!(ollama_json["options"]["temperature"], 0.2);
+
+    let openai_legacy = build_provider_chat_request_body_with_options(
+        "openai",
+        "gpt-4o-mini",
+        &msgs,
+        &[],
+        false,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(openai_legacy.get("response_format").is_none());
+
+    let openai_json = build_provider_chat_request_body_with_options(
+        "openai",
+        "gpt-4o-mini",
+        &msgs,
+        &[],
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(openai_json["response_format"]["type"], "json_object");
+
+    let anth_legacy = build_provider_chat_request_body_with_options(
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        &msgs,
+        &[],
+        false,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(anth_legacy["max_tokens"], 1024);
+
+    let anth_json = build_provider_chat_request_body_with_options(
+        "anthropic",
+        "claude-sonnet-4-20250514",
+        &msgs,
+        &[],
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(anth_json["max_tokens"], 2048);
+}
