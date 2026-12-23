@@ -1,3 +1,65 @@
+use ed25519_dalek::{Signature as Ed25519Signature, VerifyingKey as Ed25519VerifyingKey};
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::{Pkcs1v15Sign, RsaPublicKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Container format detected for an extension archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrxFormat {
+    /// Plain ZIP archive (`PK\x03\x04`).
+    Zip,
+    /// Legacy CRX2 (`Cr24` version 2).
+    Crx2,
+    /// Modern protobuf-signed CRX3 (`Cr24` version 3).
+    Crx3,
+}
+
+/// Cryptographic algorithm of an embedded CRX proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrxSignatureAlg {
+    /// RSA PKCS#1 v1.5 with SHA-256 (CRX3 field 2 or CRX2).
+    RsaSha256,
+    /// ECDSA P-256 with SHA-256 (CRX3 field 3).
+    EcdsaP256Sha256,
+    /// Ed25519 (CRX3 field 4 / Aether publisher proof).
+    Ed25519,
+}
+
+/// Extracted signature proof inside a CRX header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrxKeyProof {
+    /// Signature algorithm.
+    pub algorithm: CrxSignatureAlg,
+    /// SubjectPublicKeyInfo DER (or raw 32-byte Ed25519 verifying key).
+    pub public_key: Vec<u8>,
+    /// Raw signature bytes.
+    pub signature: Vec<u8>,
+    /// Derived 32-char Chromium `a..p` ID for this key.
+    pub chromium_id: Option<String>,
+}
+
+/// Parsed CRX2 / CRX3 / ZIP header metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrxHeaderInfo {
+    /// Archive format (`Zip`, `Crx2`, or `Crx3`).
+    pub format: CrxFormat,
+    /// Byte offset where the ZIP payload begins.
+    pub zip_offset: usize,
+    /// Primary 32-char Chromium `a..p` ID if present/derivable.
+    pub chromium_id: Option<String>,
+    /// All cryptographic key proofs found in the header.
+    pub proofs: Vec<CrxKeyProof>,
+    /// Raw `SignedData` protobuf bytes (CRX3 field 10000), if present.
+    pub signed_header_data: Option<Vec<u8>>,
+}
+
+const SHA256_DIGEST_INFO_PREFIX: [u8; 19] = [
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+];
+
 /// Strips a CRX2 or CRX3 (`Cr24`) header if present and returns the underlying ZIP byte slice.
 pub fn strip_crx_header(archive_bytes: &[u8]) -> Result<&[u8], String> {
     if archive_bytes.len() >= 4 && &archive_bytes[..4] == b"Cr24" {
@@ -222,8 +284,8 @@ pub fn extract_crx_chromium_id(archive_bytes: &[u8]) -> Option<String> {
             ]) as usize;
             let end = 12usize.checked_add(header_size)?;
             let header = archive_bytes.get(12..end)?;
-            // Prefer cryptographic public_key proof (field 2 = sha256_with_rsa, field 3 = sha256_with_ecdsa).
-            for proof_field in [2u64, 3u64] {
+            // Prefer cryptographic public_key proof (field 2 = sha256_with_rsa, field 3 = sha256_with_ecdsa, field 4 = ed25519).
+            for proof_field in [2u64, 3u64, 4u64] {
                 for proof in extract_pb_field_bytes(header, proof_field) {
                     if let Some(pub_key) = extract_pb_field_bytes(proof, 1).into_iter().next() {
                         if let Some(id) = chromium_id_from_public_key(pub_key) {
@@ -244,4 +306,287 @@ pub fn extract_crx_chromium_id(archive_bytes: &[u8]) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Parses a CRX2 (`Cr24` v2), CRX3 (`Cr24` v3), or plain ZIP header and extracts all key proofs.
+pub fn parse_crx_header(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
+    if archive_bytes.len() < 4 {
+        return Err("Archive shorter than 4 bytes".to_string());
+    }
+    if &archive_bytes[..4] != b"Cr24" {
+        return Ok(CrxHeaderInfo {
+            format: CrxFormat::Zip,
+            zip_offset: 0,
+            chromium_id: None,
+            proofs: Vec::new(),
+            signed_header_data: None,
+        });
+    }
+    if archive_bytes.len() < 12 {
+        return Err("Truncated CRX header".to_string());
+    }
+    let version = u32::from_le_bytes([
+        archive_bytes[4],
+        archive_bytes[5],
+        archive_bytes[6],
+        archive_bytes[7],
+    ]);
+    match version {
+        2 => {
+            if archive_bytes.len() < 16 {
+                return Err("Truncated CRX2 header".to_string());
+            }
+            let pub_key_len = u32::from_le_bytes([
+                archive_bytes[8],
+                archive_bytes[9],
+                archive_bytes[10],
+                archive_bytes[11],
+            ]) as usize;
+            let sig_len = u32::from_le_bytes([
+                archive_bytes[12],
+                archive_bytes[13],
+                archive_bytes[14],
+                archive_bytes[15],
+            ]) as usize;
+            let zip_offset = 16usize
+                .checked_add(pub_key_len)
+                .and_then(|v| v.checked_add(sig_len))
+                .ok_or_else(|| "CRX2 header length overflow".to_string())?;
+            if zip_offset > archive_bytes.len() {
+                return Err("CRX2 header exceeds archive length".to_string());
+            }
+            let pub_key = archive_bytes[16..16 + pub_key_len].to_vec();
+            let sig = archive_bytes[16 + pub_key_len..zip_offset].to_vec();
+            let chromium_id = chromium_id_from_public_key(&pub_key);
+            let proofs = if pub_key.is_empty() {
+                Vec::new()
+            } else {
+                vec![CrxKeyProof {
+                    algorithm: CrxSignatureAlg::RsaSha256,
+                    public_key: pub_key,
+                    signature: sig,
+                    chromium_id: chromium_id.clone(),
+                }]
+            };
+            Ok(CrxHeaderInfo {
+                format: CrxFormat::Crx2,
+                zip_offset,
+                chromium_id,
+                proofs,
+                signed_header_data: None,
+            })
+        }
+        3 => {
+            let header_size = u32::from_le_bytes([
+                archive_bytes[8],
+                archive_bytes[9],
+                archive_bytes[10],
+                archive_bytes[11],
+            ]) as usize;
+            let zip_offset = 12usize
+                .checked_add(header_size)
+                .ok_or_else(|| "CRX3 header length overflow".to_string())?;
+            if zip_offset > archive_bytes.len() {
+                return Err("CRX3 header exceeds archive length".to_string());
+            }
+            let header = &archive_bytes[12..zip_offset];
+            let mut proofs = Vec::new();
+            for (field, alg) in [
+                (2u64, CrxSignatureAlg::RsaSha256),
+                (3u64, CrxSignatureAlg::EcdsaP256Sha256),
+                (4u64, CrxSignatureAlg::Ed25519),
+            ] {
+                for proof in extract_pb_field_bytes(header, field) {
+                    let pk = extract_pb_field_bytes(proof, 1)
+                        .into_iter()
+                        .next()
+                        .unwrap_or(&[])
+                        .to_vec();
+                    let sig = extract_pb_field_bytes(proof, 2)
+                        .into_iter()
+                        .next()
+                        .unwrap_or(&[])
+                        .to_vec();
+                    if !pk.is_empty() || !sig.is_empty() {
+                        let cid = chromium_id_from_public_key(&pk);
+                        proofs.push(CrxKeyProof {
+                            algorithm: alg,
+                            public_key: pk,
+                            signature: sig,
+                            chromium_id: cid,
+                        });
+                    }
+                }
+            }
+
+            let signed_header_data = extract_pb_field_bytes(header, 10000)
+                .into_iter()
+                .next()
+                .map(|s| s.to_vec());
+
+            let signed_crx_id = signed_header_data.as_deref().and_then(|signed_hdr| {
+                let raw = extract_pb_field_bytes(signed_hdr, 1).into_iter().next()?;
+                chromium_id_from_raw_bytes(raw)
+            });
+
+            let proof_id = proofs.iter().find_map(|p| p.chromium_id.clone());
+            if let (Some(signed_id), Some(pk_id)) = (&signed_crx_id, &proof_id) {
+                if signed_id != pk_id {
+                    return Err(format!(
+                        "CRX3 SignedData crx_id ({signed_id}) mismatches proof public key ({pk_id})"
+                    ));
+                }
+            }
+
+            Ok(CrxHeaderInfo {
+                format: CrxFormat::Crx3,
+                zip_offset,
+                chromium_id: proof_id.or(signed_crx_id),
+                proofs,
+                signed_header_data,
+            })
+        }
+        other => Err(format!("Unsupported CRX version: {other}")),
+    }
+}
+
+fn build_crx3_signed_payload(
+    signed_header_data: &[u8],
+    zip_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    let header_len = u32::try_from(signed_header_data.len())
+        .map_err(|_| "CRX3 signed_header_data exceeds 4 GiB".to_string())?;
+    const DOMAIN_PREFIX: &[u8] = b"CRX3 SignedData\x00";
+    let mut payload =
+        Vec::with_capacity(DOMAIN_PREFIX.len() + 4 + signed_header_data.len() + zip_bytes.len());
+    payload.extend_from_slice(DOMAIN_PREFIX);
+    payload.extend_from_slice(&header_len.to_le_bytes());
+    payload.extend_from_slice(signed_header_data);
+    payload.extend_from_slice(zip_bytes);
+    Ok(payload)
+}
+
+fn verify_rsa_sha256(
+    public_key_der: &[u8],
+    message: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), String> {
+    let pub_key = RsaPublicKey::from_public_key_der(public_key_der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(public_key_der))
+        .map_err(|e| format!("Invalid RSA public key in CRX proof: {e}"))?;
+    let digest = Sha256::digest(message);
+    let scheme = Pkcs1v15Sign {
+        hash_len: Some(32),
+        prefix: Box::new(SHA256_DIGEST_INFO_PREFIX),
+    };
+    pub_key
+        .verify(scheme, &digest, signature_bytes)
+        .map_err(|e| format!("CRX RSA-SHA256 signature verification failed: {e}"))
+}
+
+fn verify_ed25519(
+    public_key_bytes: &[u8],
+    message: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), String> {
+    let pk_arr: [u8; 32] = public_key_bytes.try_into().map_err(|_| {
+        format!(
+            "Ed25519 public key must be 32 bytes, got {}",
+            public_key_bytes.len()
+        )
+    })?;
+    let vk = Ed25519VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|e| format!("Invalid Ed25519 public key in CRX proof: {e}"))?;
+    let sig = Ed25519Signature::try_from(signature_bytes)
+        .map_err(|e| format!("Invalid Ed25519 signature in CRX proof: {e}"))?;
+    vk.verify_strict(message, &sig)
+        .map_err(|e| format!("CRX Ed25519 signature verification failed: {e}"))
+}
+
+fn verify_ecdsa_p256_sha256(
+    public_key_bytes: &[u8],
+    message: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), String> {
+    use p256::ecdsa::signature::Verifier as _;
+    let sec1 = if public_key_bytes.len() == 65 && public_key_bytes[0] == 0x04 {
+        public_key_bytes
+    } else if public_key_bytes.len() > 65 {
+        let tail = &public_key_bytes[public_key_bytes.len() - 65..];
+        if tail[0] == 0x04 {
+            tail
+        } else {
+            return Err("Unsupported P-256 SPKI key encoding in CRX proof".to_string());
+        }
+    } else {
+        return Err("Invalid P-256 public key length in CRX proof".to_string());
+    };
+    let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(sec1)
+        .map_err(|e| format!("Invalid P-256 public key in CRX proof: {e}"))?;
+    let sig = p256::ecdsa::Signature::from_der(signature_bytes)
+        .map_err(|e| format!("Invalid P-256 DER signature in CRX proof: {e}"))?;
+    vk.verify(message, &sig)
+        .map_err(|e| format!("CRX ECDSA P-256 signature verification failed: {e}"))
+}
+
+/// Cryptographically verifies a CRX2 or CRX3 archive's signature proof(s) and ensures the
+/// verified key's derived Chromium ID matches `SignedData.crx_id` when present.
+pub fn verify_crx_signature(archive_bytes: &[u8]) -> Result<CrxHeaderInfo, String> {
+    let mut header = parse_crx_header(archive_bytes)?;
+    if header.format == CrxFormat::Zip {
+        return Err("Plain ZIP archive does not carry a CRX cryptographic signature".to_string());
+    }
+    if header.proofs.is_empty() {
+        return Err("CRX archive contains no asymmetric signature proofs".to_string());
+    }
+
+    let zip_bytes = &archive_bytes[header.zip_offset..];
+    let (signed_payload, signed_crx_id) = match header.format {
+        CrxFormat::Crx3 => {
+            let signed_hdr = header
+                .signed_header_data
+                .as_deref()
+                .ok_or_else(|| "CRX3 header missing SignedData (field 10000)".to_string())?;
+            let sid = extract_pb_field_bytes(signed_hdr, 1)
+                .into_iter()
+                .next()
+                .and_then(chromium_id_from_raw_bytes);
+            (build_crx3_signed_payload(signed_hdr, zip_bytes)?, sid)
+        }
+        CrxFormat::Crx2 => (zip_bytes.to_vec(), None),
+        CrxFormat::Zip => unreachable!(),
+    };
+
+    let mut last_err = "CRX signature verification failed".to_string();
+    for proof in &header.proofs {
+        let verify_res = match proof.algorithm {
+            CrxSignatureAlg::RsaSha256 => {
+                verify_rsa_sha256(&proof.public_key, &signed_payload, &proof.signature)
+            }
+            CrxSignatureAlg::Ed25519 => {
+                verify_ed25519(&proof.public_key, &signed_payload, &proof.signature)
+            }
+            CrxSignatureAlg::EcdsaP256Sha256 => {
+                verify_ecdsa_p256_sha256(&proof.public_key, &signed_payload, &proof.signature)
+            }
+        };
+        match verify_res {
+            Ok(()) => {
+                if let Some(ref expected_id) = signed_crx_id {
+                    if proof.chromium_id.as_deref() != Some(expected_id.as_str()) {
+                        last_err = format!(
+                            "CRX3 verified proof key ID ({:?}) does not match SignedData crx_id ({expected_id})",
+                            proof.chromium_id
+                        );
+                        continue;
+                    }
+                }
+                header.chromium_id = proof.chromium_id.clone().or(signed_crx_id);
+                return Ok(header);
+            }
+            Err(err) => last_err = err,
+        }
+    }
+
+    Err(last_err)
 }

@@ -8,9 +8,9 @@ use aether_core::models::now_millis;
 
 use crate::dev_secrets::{
     build_api_secret_entry, decrypt_api_secret_with_key, generate_ssh_key_entry,
-    normalize_workspace_scope, sign_ssh_with_key, zeroize_api_secret, zeroize_api_secrets_map,
-    zeroize_ssh_key, zeroize_ssh_keys_map, ApiSecretInput, SshKeyAlgorithm, SshSignature,
-    VaultApiSecretSummary, VaultSshKeySummary,
+    import_ssh_key_entry, normalize_workspace_scope, sign_ssh_with_key, zeroize_api_secret,
+    zeroize_api_secrets_map, zeroize_ssh_key, zeroize_ssh_keys_map, ApiSecretInput,
+    SshKeyAlgorithm, SshSignature, VaultApiSecretSummary, VaultSshKeySummary,
 };
 use crate::PasswordVault;
 
@@ -50,6 +50,58 @@ impl PasswordVault {
                 .as_ref()
                 .ok_or_else(|| "Password vault is locked".to_string())?;
             let entry = generate_ssh_key_entry(label, algorithm, comment, workspace_scope, key)?;
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            (entry, session.ssh_keys.clone())
+        };
+
+        let summary = VaultSshKeySummary::from(&entry);
+        if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
+            zeroize_ssh_key(&mut old);
+        }
+        if let Err(err) = self.persist_staged_snapshot(None, None, None, None, Some(&staged), None)
+        {
+            zeroize_ssh_keys_map(&mut staged);
+            return Err(err);
+        }
+        let mut old_map = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.ssh_keys, staged)
+        };
+        zeroize_ssh_keys_map(&mut old_map);
+        Ok(summary)
+    }
+
+    /// Imports an unencrypted OpenSSH private key (`ssh-ed25519` / `ecdsa-sha2-nistp256`)
+    /// or raw 32-byte base64/hex private key seed/scalar, sealed with `SSH_KEY_AAD`.
+    pub fn import_ssh_key(
+        &mut self,
+        label: &str,
+        private_key_material: &str,
+        algorithm_hint: Option<SshKeyAlgorithm>,
+        comment: &str,
+        workspace_scope: Option<&str>,
+    ) -> Result<VaultSshKeySummary, String> {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return Err("Password vault is locked".to_string());
+        }
+
+        let now = now_millis();
+        let (entry, mut staged) = {
+            let mut session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            let entry = import_ssh_key_entry(
+                label,
+                private_key_material,
+                algorithm_hint,
+                comment,
+                workspace_scope,
+                key,
+            )?;
             session.last_activity_ms = now;
             session.last_activity_mono = Some(Instant::now());
             session.last_activity_wall = Some(SystemTime::now());

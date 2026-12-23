@@ -27,9 +27,11 @@ pub(crate) use policy::{
 #[cfg(test)]
 pub use state::get_or_create_local_file_slot;
 pub use state::{
-    clear_allowed_local_file_for_tab, clear_recent_background_link_click,
-    record_recent_background_link_click, register_tab_workspace_id,
-    reset_allowed_local_file_for_tab, set_allowed_local_file_for_tab, unregister_tab_workspace_id,
+    add_bounce_protected_origin, bounce_tracker_status, clear_allowed_local_file_for_tab,
+    clear_recent_background_link_click, prune_bounce_tab, record_bounce_navigation,
+    record_bounce_user_gesture, record_recent_background_link_click, register_tab_workspace_id,
+    remove_bounce_protected_origin, reset_allowed_local_file_for_tab,
+    set_allowed_local_file_for_tab, take_due_bounce_purges, unregister_tab_workspace_id,
 };
 #[cfg(test)]
 pub(crate) use state::{

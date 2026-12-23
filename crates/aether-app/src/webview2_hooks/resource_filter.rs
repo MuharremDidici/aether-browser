@@ -1,14 +1,453 @@
 use super::AsWebViewRef;
 use crate::app_runtime::SharedShield;
 use crate::events::UserEvent;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
 static SHIELD_COSMETIC_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+const MAX_CNAME_CACHE_ENTRIES: usize = 2048;
+const CNAME_CACHE_TTL: Duration = Duration::from_secs(300);
+const CNAME_NEGATIVE_ERROR_TTL: Duration = Duration::from_secs(60);
+const MAX_PENDING_CNAME_LOOKUPS: usize = 256;
+const MAX_CNAME_CHAIN_LEN: usize = 8;
+
+/// Bounded TTL cache of resolved DNS CNAME chains (`host -> (chain, expires_at)`),
+/// keeping `WebResourceRequested` strictly non-blocking on the WebView2 thread.
+#[derive(Debug, Default)]
+pub(crate) struct CnameCache {
+    entries: RwLock<HashMap<String, (Vec<String>, Instant)>>,
+    in_flight: Mutex<HashSet<String>>,
+}
+
+impl CnameCache {
+    pub(crate) fn lookup_at(&self, host: &str, now: Instant) -> Option<Vec<String>> {
+        let key = normalize_lookup_host(host);
+        let guard = self.entries.read().ok()?;
+        let (chain, expires_at) = guard.get(&key)?;
+        if *expires_at > now {
+            Some(chain.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert_at(&self, host: &str, chain: Vec<String>, ttl: Duration, now: Instant) {
+        let key = normalize_lookup_host(host);
+        if key.is_empty() {
+            return;
+        }
+        let clean_chain = sanitize_cname_chain(&key, chain);
+        if let Ok(mut guard) = self.entries.write() {
+            if guard.len() >= MAX_CNAME_CACHE_ENTRIES && !guard.contains_key(&key) {
+                guard.retain(|_, (_, exp)| *exp > now);
+                if guard.len() >= MAX_CNAME_CACHE_ENTRIES {
+                    let evict_n = (guard.len() / 10).max(1);
+                    let mut oldest: Vec<(Instant, String)> = guard
+                        .iter()
+                        .map(|(k, (_, exp))| (*exp, k.clone()))
+                        .collect();
+                    oldest.sort_by_key(|(exp, _)| *exp);
+                    for (_, old_key) in oldest.into_iter().take(evict_n) {
+                        guard.remove(&old_key);
+                    }
+                }
+            }
+            guard.insert(key, (clean_chain, now + ttl));
+        }
+    }
+
+    fn try_mark_in_flight(&self, host: &str) -> bool {
+        let key = normalize_lookup_host(host);
+        if key.is_empty() {
+            return false;
+        }
+        let Ok(mut guard) = self.in_flight.lock() else {
+            return false;
+        };
+        if guard.len() >= MAX_PENDING_CNAME_LOOKUPS && !guard.contains(&key) {
+            return false;
+        }
+        guard.insert(key)
+    }
+
+    fn clear_in_flight(&self, host: &str) {
+        let key = normalize_lookup_host(host);
+        if let Ok(mut guard) = self.in_flight.lock() {
+            guard.remove(&key);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.read().map(|g| g.len()).unwrap_or(0)
+    }
+}
+
+/// Tracks hosts tagged `should_strip_set_cookie` by CNAME uncloaking so outgoing `Cookie`
+/// headers are stripped on requests to those hosts (WebView2 COM response headers are read-only).
+#[derive(Debug, Default)]
+pub(crate) struct CloakedCookieHostSet {
+    hosts: RwLock<HashMap<String, Instant>>,
+}
+
+impl CloakedCookieHostSet {
+    pub(crate) fn mark_at(&self, host: &str, ttl: Duration, now: Instant) {
+        let key = normalize_lookup_host(host);
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.hosts.write() {
+            if guard.len() >= MAX_CNAME_CACHE_ENTRIES && !guard.contains_key(&key) {
+                guard.retain(|_, exp| *exp > now);
+                if guard.len() >= MAX_CNAME_CACHE_ENTRIES {
+                    let evict_n = (guard.len() / 10).max(1);
+                    let mut oldest: Vec<(Instant, String)> =
+                        guard.iter().map(|(k, exp)| (*exp, k.clone())).collect();
+                    oldest.sort_by_key(|(exp, _)| *exp);
+                    for (_, old_key) in oldest.into_iter().take(evict_n) {
+                        guard.remove(&old_key);
+                    }
+                }
+            }
+            guard.insert(key, now + ttl);
+        }
+    }
+
+    pub(crate) fn is_marked_at(&self, host: &str, now: Instant) -> bool {
+        let key = normalize_lookup_host(host);
+        self.hosts
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).copied())
+            .is_some_and(|exp| exp > now)
+    }
+}
+
+static CNAME_CACHE: LazyLock<CnameCache> = LazyLock::new(CnameCache::default);
+static CLOAKED_COOKIE_HOSTS: LazyLock<CloakedCookieHostSet> =
+    LazyLock::new(CloakedCookieHostSet::default);
+
+struct CnameLookupJob {
+    host: String,
+    doh_provider: String,
+    doh_custom_url: String,
+}
+
+static CNAME_WORKER_TX: OnceLock<SyncSender<CnameLookupJob>> = OnceLock::new();
+
+fn normalize_lookup_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn sanitize_cname_chain(origin_host: &str, chain: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    seen.insert(origin_host.to_string());
+    let mut out = Vec::new();
+    for raw in chain {
+        let norm = normalize_lookup_host(&raw);
+        if norm.is_empty()
+            || norm.contains(['/', '?', '#', '@', ' ', ':'])
+            || !seen.insert(norm.clone())
+        {
+            continue;
+        }
+        out.push(norm);
+        if out.len() >= MAX_CNAME_CHAIN_LEN {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn should_skip_cname_lookup(host: &str) -> bool {
+    let norm = normalize_lookup_host(host);
+    if norm.is_empty() || norm.len() > 253 || !norm.contains('.') {
+        return true;
+    }
+    if norm.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    if norm == "localhost"
+        || norm.ends_with(".localhost")
+        || norm.ends_with(".local")
+        || norm.ends_with(".lan")
+        || norm.ends_with(".internal")
+        || norm.ends_with(".home.arpa")
+        || norm.ends_with(".onion")
+    {
+        return true;
+    }
+    !norm
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+pub(crate) fn extract_uri_host(uri: &str) -> Option<String> {
+    let parsed = url::Url::parse(uri).ok()?;
+    let host = parsed.host_str()?;
+    let norm = normalize_lookup_host(host);
+    if norm.is_empty() {
+        None
+    } else {
+        Some(norm)
+    }
+}
+
+/// Parses a DoH JSON response (`application/dns-json`) into a sanitized CNAME chain.
+pub(crate) fn parse_doh_json_cname_chain(origin_host: &str, json_body: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_body) else {
+        return Vec::new();
+    };
+    let Some(answers) = val.get("Answer").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut raw = Vec::new();
+    for ans in answers {
+        let rr_type = ans.get("type").and_then(|v| v.as_u64()).unwrap_or(0);
+        if rr_type == 5 {
+            if let Some(target) = ans.get("data").and_then(|v| v.as_str()) {
+                raw.push(target.to_string());
+            }
+        }
+    }
+    sanitize_cname_chain(&normalize_lookup_host(origin_host), raw)
+}
+
+fn read_dns_name(packet: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut pos = start;
+    let mut labels = Vec::new();
+    let mut end_pos = None;
+    let mut jumps = 0u32;
+    loop {
+        if pos >= packet.len() || jumps > 16 {
+            return None;
+        }
+        let len = packet[pos] as usize;
+        if len == 0 {
+            if end_pos.is_none() {
+                end_pos = Some(pos + 1);
+            }
+            break;
+        }
+        if len & 0xC0 == 0xC0 {
+            if pos + 1 >= packet.len() {
+                return None;
+            }
+            let ptr = ((len & 0x3F) << 8) | (packet[pos + 1] as usize);
+            if end_pos.is_none() {
+                end_pos = Some(pos + 2);
+            }
+            pos = ptr;
+            jumps += 1;
+            continue;
+        }
+        if len & 0xC0 != 0 || pos + 1 + len > packet.len() {
+            return None;
+        }
+        let label = std::str::from_utf8(&packet[pos + 1..pos + 1 + len]).ok()?;
+        labels.push(label.to_ascii_lowercase());
+        pos += 1 + len;
+    }
+    Some((labels.join("."), end_pos.unwrap_or(pos)))
+}
+
+/// Decodes CNAME records (`TYPE=5`) from an RFC 1035 DNS wire response.
+pub(crate) fn parse_dns_wire_cname_chain(
+    packet: &[u8],
+    expected_tx_id: u16,
+    origin_host: &str,
+) -> Vec<String> {
+    if packet.len() < 12 {
+        return Vec::new();
+    }
+    let tx_id = u16::from_be_bytes([packet[0], packet[1]]);
+    if tx_id != expected_tx_id {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+        return Vec::new();
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let Some((_, next)) = read_dns_name(packet, pos) else {
+            return Vec::new();
+        };
+        if next + 4 > packet.len() {
+            return Vec::new();
+        }
+        pos = next + 4;
+    }
+    let mut edges: Vec<(String, String)> = Vec::new();
+    for _ in 0..ancount {
+        let Some((owner, next)) = read_dns_name(packet, pos) else {
+            break;
+        };
+        if next + 10 > packet.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
+        let rdlen = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
+        let rdata_start = next + 10;
+        let rdata_end = rdata_start.saturating_add(rdlen);
+        if rdata_end > packet.len() {
+            break;
+        }
+        if rtype == 5 {
+            if let Some((target, _)) = read_dns_name(packet, rdata_start) {
+                edges.push((
+                    normalize_lookup_host(&owner),
+                    normalize_lookup_host(&target),
+                ));
+            }
+        }
+        pos = rdata_end;
+    }
+    let mut cursor = normalize_lookup_host(origin_host);
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(cursor.clone());
+    while let Some((_, target)) = edges.iter().find(|(owner, _)| owner == &cursor) {
+        if !seen.insert(target.clone()) {
+            break;
+        }
+        chain.push(target.clone());
+        cursor = target.clone();
+        if chain.len() >= MAX_CNAME_CHAIN_LEN {
+            break;
+        }
+    }
+    chain
+}
+
+fn resolve_cname_chain_via_doh(
+    host: &str,
+    doh_provider: &str,
+    doh_custom_url: &str,
+) -> Option<Vec<String>> {
+    use std::io::Read;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(3))
+        .timeout(Duration::from_secs(4))
+        .redirects(0)
+        .build();
+
+    let provider = doh_provider.trim().to_ascii_lowercase();
+    let encoded_host: String = url::form_urlencoded::byte_serialize(host.as_bytes()).collect();
+    if provider.is_empty() || provider == "cloudflare" {
+        let url = format!("https://cloudflare-dns.com/dns-query?name={encoded_host}&type=CNAME");
+        let body = agent
+            .get(&url)
+            .set("Accept", "application/dns-json")
+            .call()
+            .ok()?
+            .into_string()
+            .ok()?;
+        return Some(parse_doh_json_cname_chain(host, &body));
+    }
+    if provider == "google" {
+        let url = format!("https://dns.google/resolve?name={encoded_host}&type=CNAME");
+        let body = agent
+            .get(&url)
+            .set("Accept", "application/dns-json")
+            .call()
+            .ok()?
+            .into_string()
+            .ok()?;
+        return Some(parse_doh_json_cname_chain(host, &body));
+    }
+
+    let endpoint = aether_tunnel::doh::DohEndpoint::from_config(&provider, doh_custom_url).ok()?;
+    let tx_id: u16 = 0xAE74;
+    let query = aether_tunnel::doh::encode_dns_query(
+        host,
+        aether_tunnel::doh::DNS_RECORD_TYPE_CNAME,
+        tx_id,
+    )
+    .ok()?;
+    let url = if endpoint.port == 443 {
+        format!("https://{}{}", endpoint.hostname, endpoint.path)
+    } else {
+        format!(
+            "https://{}:{}{}",
+            endpoint.hostname, endpoint.port, endpoint.path
+        )
+    };
+    let resp = agent
+        .post(&url)
+        .set("Content-Type", "application/dns-message")
+        .set("Accept", "application/dns-message")
+        .send_bytes(query.as_slice())
+        .ok()?;
+    let mut wire_bytes = Vec::new();
+    resp.into_reader()
+        .take(65_536)
+        .read_to_end(&mut wire_bytes)
+        .ok()?;
+    Some(parse_dns_wire_cname_chain(&wire_bytes, tx_id, host))
+}
+
+fn spawn_cname_worker() -> SyncSender<CnameLookupJob> {
+    let (tx, rx) = mpsc::sync_channel::<CnameLookupJob>(MAX_PENDING_CNAME_LOOKUPS);
+    let _ = std::thread::Builder::new()
+        .name("aether-cname-doh".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let now = Instant::now();
+                if CNAME_CACHE.lookup_at(&job.host, now).is_none() {
+                    match resolve_cname_chain_via_doh(
+                        &job.host,
+                        &job.doh_provider,
+                        &job.doh_custom_url,
+                    ) {
+                        Some(chain) => {
+                            CNAME_CACHE.insert_at(&job.host, chain, CNAME_CACHE_TTL, Instant::now())
+                        }
+                        None => CNAME_CACHE.insert_at(
+                            &job.host,
+                            Vec::new(),
+                            CNAME_NEGATIVE_ERROR_TTL,
+                            Instant::now(),
+                        ),
+                    }
+                }
+                CNAME_CACHE.clear_in_flight(&job.host);
+            }
+        });
+    tx
+}
+
+#[cfg(target_os = "windows")]
+fn enqueue_cname_lookup(host: &str, doh_provider: String, doh_custom_url: String) {
+    if should_skip_cname_lookup(host) || !CNAME_CACHE.try_mark_in_flight(host) {
+        return;
+    }
+    let tx = CNAME_WORKER_TX.get_or_init(spawn_cname_worker);
+    if tx
+        .try_send(CnameLookupJob {
+            host: host.to_string(),
+            doh_provider,
+            doh_custom_url,
+        })
+        .is_err()
+    {
+        CNAME_CACHE.clear_in_flight(host);
+    }
+}
 
 /// Narrow `WebResourceRequested` URI filters so `data:`, `blob:`, and `about:` subresources
 /// never cross the Chromium-to-Rust COM STA boundary.
@@ -518,6 +957,7 @@ mod imp {
                     Allow,
                     HttpsUpgrade,
                     Block(aether_shield::BlockDecision),
+                    CnameBlock(aether_shield::CnameUncloakDecision),
                     HeavyMediaBlock,
                 }
 
@@ -702,6 +1142,16 @@ mod imp {
 
                 let is_heavy_media =
                     heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
+                let req_host = extract_uri_host(&uri);
+                let now_instant = Instant::now();
+                let cached_cname_chain = req_host
+                    .as_deref()
+                    .filter(|h| !should_skip_cname_lookup(h))
+                    .and_then(|h| CNAME_CACHE.lookup_at(h, now_instant));
+                let mut strip_cookie_hdr = req_host
+                    .as_deref()
+                    .is_some_and(|h| CLOAKED_COOKIE_HOSTS.is_marked_at(h, now_instant));
+                let mut cname_miss_doh: Option<(String, String, String)> = None;
 
                 let (send_gpc, action) = shield_req
                     .read()
@@ -711,7 +1161,7 @@ mod imp {
                         if is_main_frame && is_http && s.is_https_only_for(&uri) {
                             let allow_upgrade = https_loop_guard
                                 .lock()
-                                .map(|mut lg| lg.allow_upgrade_at(&uri, Instant::now()))
+                                .map(|mut lg| lg.allow_upgrade_at(&uri, now_instant))
                                 .unwrap_or(false);
                             if allow_upgrade {
                                 s.record_https_upgrade();
@@ -728,6 +1178,42 @@ mod imp {
                         if dec.blocked {
                             return (gpc, ReqAction::Block(dec));
                         }
+                        if let Some(ref host) = req_host {
+                            if !should_skip_cname_lookup(host) {
+                                match cached_cname_chain.as_deref() {
+                                    Some(chain) if !chain.is_empty() => {
+                                        let refs: Vec<&str> =
+                                            chain.iter().map(String::as_str).collect();
+                                        let cname_dec = s.evaluate_cname_chain(
+                                            &uri,
+                                            &source_url,
+                                            res_type,
+                                            &refs,
+                                        );
+                                        if cname_dec.should_strip_set_cookie {
+                                            strip_cookie_hdr = true;
+                                            CLOAKED_COOKIE_HOSTS.mark_at(
+                                                host,
+                                                CNAME_CACHE_TTL,
+                                                now_instant,
+                                            );
+                                        }
+                                        if cname_dec.blocked {
+                                            return (gpc, ReqAction::CnameBlock(cname_dec));
+                                        }
+                                    }
+                                    Some(_) => {}
+                                    None if s.config().doh_enabled => {
+                                        cname_miss_doh = Some((
+                                            host.clone(),
+                                            s.config().doh_provider.clone(),
+                                            s.config().doh_custom_url.clone(),
+                                        ));
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
                         if is_heavy_media
                             && !s.is_whitelisted(&source_url)
                             && !s.is_whitelisted(&uri)
@@ -738,12 +1224,21 @@ mod imp {
                     })
                     .unwrap_or((false, ReqAction::Allow));
 
-                if send_gpc {
+                if let Some((host, provider, custom_url)) = cname_miss_doh {
+                    enqueue_cname_lookup(&host, provider, custom_url);
+                }
+
+                if send_gpc || strip_cookie_hdr {
                     if let Some(hdrs) = req_headers_cache
                         .get_or_insert_with(|| request.Headers().ok())
                         .as_ref()
                     {
-                        let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
+                        if send_gpc {
+                            let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
+                        }
+                        if strip_cookie_hdr {
+                            let _ = hdrs.RemoveHeader(w!("Cookie"));
+                        }
                     }
                 }
 
@@ -774,6 +1269,31 @@ mod imp {
                         if let Some(ref env) = env {
                             send_204_blocked(env, &request, &args, &mut req_headers_cache);
                         }
+                    }
+                    ReqAction::CnameBlock(cname_dec) => {
+                        if let Some(ref env) = env {
+                            send_204_blocked(env, &request, &args, &mut req_headers_cache);
+                        }
+                        let matched_cname = cname_dec
+                            .matched_cname
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let rule_desc = match cname_dec.rule {
+                            Some(rule) => format!("cname-uncloak:{matched_cname} ({rule})"),
+                            None => format!("cname-uncloak:{matched_cname}"),
+                        };
+                        let _ = proxy_req.send_event(UserEvent::ShieldBlockedRequest {
+                            tab_id: tab_id_req.clone(),
+                            url: uri,
+                            resource_type: if !is_main_frame && res_type == "document" {
+                                "subdocument".to_string()
+                            } else {
+                                res_type.to_string()
+                            },
+                            category: cname_dec.category.unwrap_or_else(|| "tracker".to_string()),
+                            rule_matched: rule_desc,
+                            timestamp: aether_core::models::now_millis(),
+                        });
+                        emit_shield_stats_changed_coalesced(&proxy_req);
                     }
                     ReqAction::Block(dec) => {
                         if let Some(ref env) = env {
@@ -976,5 +1496,91 @@ mod tests {
         pending.start_navigation("https://example.com/start", false, t0);
         assert!(pending.is_main_frame_candidate("https://example.com/start#frag", "", t0));
         assert!(!pending.is_main_frame_candidate("https://cdn.example/pixel.gif", "", t0));
+    }
+
+    #[test]
+    fn cname_cache_respects_ttl_bounds_and_skips_local_hosts() {
+        let cache = CnameCache::default();
+        let t0 = Instant::now();
+
+        assert!(should_skip_cname_lookup("localhost"));
+        assert!(should_skip_cname_lookup("127.0.0.1"));
+        assert!(should_skip_cname_lookup("[::1]"));
+        assert!(should_skip_cname_lookup("printer.local"));
+        assert!(should_skip_cname_lookup("hiddenservice.onion"));
+        assert!(!should_skip_cname_lookup("metrics.publisher.example"));
+
+        cache.insert_at(
+            "metrics.publisher.example.",
+            vec![
+                "edge.cdn.example.".into(),
+                "www.google-analytics.com.".into(),
+                "metrics.publisher.example".into(),
+            ],
+            Duration::from_secs(60),
+            t0,
+        );
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            cache.lookup_at("METRICS.publisher.example", t0 + Duration::from_secs(30)),
+            Some(vec![
+                "edge.cdn.example".to_string(),
+                "www.google-analytics.com".to_string()
+            ])
+        );
+        assert!(cache
+            .lookup_at("metrics.publisher.example", t0 + Duration::from_secs(61))
+            .is_none());
+
+        let cookie_hosts = CloakedCookieHostSet::default();
+        cookie_hosts.mark_at("metrics.publisher.example", Duration::from_secs(30), t0);
+        assert!(cookie_hosts.is_marked_at("metrics.publisher.example", t0 + Duration::from_secs(1)));
+        assert!(
+            !cookie_hosts.is_marked_at("metrics.publisher.example", t0 + Duration::from_secs(31))
+        );
+    }
+
+    #[test]
+    fn doh_json_and_wire_cname_parsers_decode_chains_safely() {
+        let json_body = r#"{
+            "Status": 0,
+            "Answer": [
+                {"name": "metrics.site.example.", "type": 5, "TTL": 300, "data": "alias.tracker.net."},
+                {"name": "alias.tracker.net.", "type": 5, "TTL": 300, "data": "www.google-analytics.com."},
+                {"name": "www.google-analytics.com.", "type": 1, "TTL": 300, "data": "142.250.1.1"}
+            ]
+        }"#;
+        let json_chain = parse_doh_json_cname_chain("metrics.site.example", json_body);
+        assert_eq!(
+            json_chain,
+            vec!["alias.tracker.net", "www.google-analytics.com"]
+        );
+
+        // Minimal DNS wire response: metrics.example -> analytics.tracker.example
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&0xAE74u16.to_be_bytes()); // tx id
+        pkt.extend_from_slice(&0x8180u16.to_be_bytes()); // response, NOERROR
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT=1
+        pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        pkt.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+                                                    // Question: metrics.example. CNAME IN
+        pkt.extend_from_slice(b"\x07metrics\x07example\x00");
+        pkt.extend_from_slice(&5u16.to_be_bytes()); // CNAME
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // IN
+                                                    // Answer: ptr(12) CNAME IN TTL=300 RDATA="analytics.tracker.example."
+        pkt.extend_from_slice(&[0xC0, 0x0C]);
+        pkt.extend_from_slice(&5u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&300u32.to_be_bytes());
+        let rdata = b"\x09analytics\x07tracker\x07example\x00";
+        pkt.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(rdata);
+
+        assert_eq!(
+            parse_dns_wire_cname_chain(&pkt, 0xAE74, "metrics.example"),
+            vec!["analytics.tracker.example"]
+        );
+        assert!(parse_dns_wire_cname_chain(&pkt, 0x1234, "metrics.example").is_empty());
     }
 }

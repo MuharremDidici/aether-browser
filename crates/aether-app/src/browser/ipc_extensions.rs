@@ -174,7 +174,15 @@ pub(crate) fn install_archive_into_root(
     }
     let bytes = std::fs::read(archive_path)
         .map_err(|e| format!("Failed to read archive {}: {e}", archive_path.display()))?;
-    let crx_chromium_id = webview2_hooks::extract_crx_chromium_id(&bytes);
+    let header_info = webview2_hooks::extensions::parse_crx_header(&bytes)?;
+    let crx_chromium_id = match header_info.format {
+        webview2_hooks::extensions::CrxFormat::Zip => None,
+        webview2_hooks::extensions::CrxFormat::Crx2
+        | webview2_hooks::extensions::CrxFormat::Crx3 => {
+            let verified = webview2_hooks::extensions::verify_crx_signature(&bytes)?;
+            verified.chromium_id
+        }
+    };
 
     std::fs::create_dir_all(install_root)
         .map_err(|e| format!("Failed to create extensions directory: {e}"))?;
@@ -199,6 +207,16 @@ pub(crate) fn install_archive_into_root(
             return Err(e);
         }
     };
+    if let (Some(ref verified_cid), Some(ref manifest_key)) = (&crx_chromium_id, &parsed.key) {
+        if let Some(manifest_cid) = webview2_hooks::chromium_id_from_manifest_key(manifest_key) {
+            if manifest_cid != *verified_cid {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!(
+                    "CRX signature ID ({verified_cid}) does not match manifest.json key ID ({manifest_cid})"
+                ));
+            }
+        }
+    }
 
     let id = sanitize_extension_id(&parsed.name);
     let final_dir = install_root.join(&id);

@@ -352,3 +352,102 @@ fn dev_secrets_ssh_keys_and_workspace_scoped_api_secrets_roundtrip_and_zeroize()
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_ssh_key_supports_openssh_ed25519_and_raw_hex_and_rejects_bad_inputs() {
+    use base64::Engine as _;
+
+    fn push_str(buf: &mut Vec<u8>, data: &[u8]) {
+        buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        buf.extend_from_slice(data);
+    }
+
+    let build_openssh_ed25519 = |seed: &[u8; 32],
+                                 comment: &str,
+                                 cipher: &str,
+                                 corrupt_pub: bool| {
+        let sk = ed25519_dalek::SigningKey::from_bytes(seed);
+        let pk = sk.verifying_key().to_bytes();
+        let mut pub_blob = Vec::new();
+        push_str(&mut pub_blob, b"ssh-ed25519");
+        push_str(&mut pub_blob, &pk);
+
+        let mut priv_sec = Vec::new();
+        priv_sec.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+        priv_sec.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+        push_str(&mut priv_sec, b"ssh-ed25519");
+        let mut embedded_pk = pk;
+        if corrupt_pub {
+            embedded_pk[0] ^= 0xFF;
+        }
+        push_str(&mut priv_sec, &embedded_pk);
+        let mut priv64 = Vec::with_capacity(64);
+        priv64.extend_from_slice(seed);
+        priv64.extend_from_slice(&pk);
+        push_str(&mut priv_sec, &priv64);
+        push_str(&mut priv_sec, comment.as_bytes());
+
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"openssh-key-v1\0");
+        push_str(&mut wire, cipher.as_bytes());
+        push_str(&mut wire, b"none");
+        push_str(&mut wire, &[]);
+        wire.extend_from_slice(&1u32.to_be_bytes());
+        push_str(&mut wire, &pub_blob);
+        push_str(&mut wire, &priv_sec);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(wire);
+        format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{b64}\n-----END OPENSSH PRIVATE KEY-----\n")
+    };
+
+    let dir = temp_dir("v4-ssh-import");
+    let mut vault = PasswordVault::new(dir.clone());
+    vault.setup("SshImportMaster#2026").unwrap();
+
+    let seed = [0x42u8; 32];
+    let pem = build_openssh_ed25519(&seed, "dev@aether", "none", false);
+    let imported = vault
+        .import_ssh_key("Imported OpenSSH", &pem, None, "", Some("work"))
+        .unwrap();
+    assert_eq!(imported.algorithm, SshKeyAlgorithm::Ed25519);
+    assert_eq!(imported.comment, "dev@aether");
+    assert_eq!(imported.workspace_scope.as_deref(), Some("work"));
+    assert!(imported.public_key_openssh.starts_with("ssh-ed25519 "));
+    let sig = vault
+        .sign_ssh_challenge(&imported.id, b"hello ssh")
+        .unwrap();
+    dev_secrets::verify_ssh_signature(&imported.public_key_openssh, b"hello ssh", &sig).unwrap();
+
+    // Encrypted OpenSSH keys are rejected cleanly
+    let encrypted = build_openssh_ed25519(&seed, "enc@aether", "aes256-ctr", false);
+    assert!(vault
+        .import_ssh_key("Enc Key", &encrypted, None, "", None)
+        .unwrap_err()
+        .contains("encrypted"));
+
+    // Mismatched public/private keypair is rejected
+    let bad_pub = build_openssh_ed25519(&seed, "bad@aether", "none", true);
+    assert!(vault
+        .import_ssh_key("Bad Key", &bad_pub, None, "", None)
+        .is_err());
+
+    // Raw 32-byte hex seed import succeeds and matches same Ed25519 fingerprint
+    let hex_seed = "42".repeat(32);
+    let from_hex = vault
+        .import_ssh_key(
+            "Raw Hex Key",
+            &hex_seed,
+            Some(SshKeyAlgorithm::Ed25519),
+            "hex",
+            None,
+        )
+        .unwrap();
+    assert_eq!(from_hex.fingerprint_sha256, imported.fingerprint_sha256);
+
+    // Locked vault rejects import
+    vault.lock();
+    assert!(vault
+        .import_ssh_key("Locked", &pem, None, "", None)
+        .is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}

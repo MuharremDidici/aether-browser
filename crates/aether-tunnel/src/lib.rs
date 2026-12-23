@@ -186,11 +186,13 @@ impl TunnelManager {
         let _ = tor.set_bridges(&raw_bridges);
 
         let (mode_epoch_tx, _) = watch::channel(1u64);
+        let lane_router = Arc::new(WorkspaceLaneRouter::new());
         let state = Arc::new(ProxySharedState {
             mode: RwLock::new(initial_mode),
             config: RwLock::new(clean_cfg),
             doh,
             tor,
+            lane_router: Arc::clone(&lane_router),
             active_connections: AtomicU32::new(0),
             bytes_proxied: AtomicU64::new(0),
             blocked_leaks: AtomicU64::new(0),
@@ -230,7 +232,7 @@ impl TunnelManager {
         let manager = Self {
             slot: Arc::clone(&slot),
             state,
-            lane_router: Arc::new(WorkspaceLaneRouter::new()),
+            lane_router,
             proxy_port,
             shutdown_tx,
             shutdown_called,
@@ -308,6 +310,77 @@ impl TunnelManager {
     /// `ws-<id>` circuit isolation keys, and SSRF/WebRTC fail-closed flags.
     pub fn lane_router(&self) -> &Arc<WorkspaceLaneRouter> {
         &self.lane_router
+    }
+
+    /// Binds or updates a validated per-workspace `WorkspaceRoutePolicy`.
+    /// When a non-`Direct` lane is configured on a lazy-dormant manager, starts the
+    /// loopback proxy runtime so the workspace receives a live lane port.
+    pub fn set_workspace_lane(
+        &self,
+        policy: WorkspaceRoutePolicy,
+    ) -> Result<WorkspaceRoutePolicy, String> {
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return Err("tunnel manager has been shut down".into());
+        }
+        let mut bound = self.lane_router.bind_workspace(policy)?;
+        if bound.mode != WorkspaceRouteMode::Direct {
+            self.slot.ensure_runtime_handle()?;
+            let port = self.proxy_port();
+            if port != 0 && bound.lane_port.is_none() {
+                self.lane_router.bind_lane_port(bound.mode, port);
+                bound.lane_port = Some(port);
+            }
+            if bound.mode == WorkspaceRouteMode::Tor {
+                self.trigger_tor_bootstrap();
+            }
+        }
+        Ok(bound)
+    }
+
+    /// Convenience helper binding `workspace_id` to `mode` with fail-closed defaults.
+    pub fn set_workspace_lane_mode(
+        &self,
+        workspace_id: &str,
+        mode: WorkspaceRouteMode,
+    ) -> Result<WorkspaceRoutePolicy, String> {
+        let policy = WorkspaceRoutePolicy::new(workspace_id, mode)?;
+        self.set_workspace_lane(policy)
+    }
+
+    /// Returns the explicit `WorkspaceRoutePolicy` registered for `workspace_id`, if any.
+    pub fn get_workspace_lane(&self, workspace_id: &str) -> Option<WorkspaceRoutePolicy> {
+        self.lane_router.get_policy(workspace_id)
+    }
+
+    /// Returns the effective `WorkspaceRoutePolicy` for `workspace_id` (defaults to `Direct`).
+    pub fn resolve_workspace_route(&self, workspace_id: &str) -> WorkspaceRoutePolicy {
+        self.lane_router.policy_for(workspace_id)
+    }
+
+    /// Lists all explicitly bound per-workspace route policies sorted by `workspace_id`.
+    pub fn list_workspace_lanes(&self) -> Vec<WorkspaceRoutePolicy> {
+        self.lane_router.list_bindings()
+    }
+
+    /// Removes a workspace route binding and clears its cached circuit isolation tokens.
+    pub fn remove_workspace_lane(&self, workspace_id: &str) -> bool {
+        self.lane_router.unbind_workspace(workspace_id)
+    }
+
+    /// Returns the canonical `ws-<id>` circuit/proxy isolation key for `workspace_id`.
+    pub fn workspace_isolation_key(&self, workspace_id: &str) -> String {
+        self.lane_router.isolation_key_for(workspace_id)
+    }
+
+    /// Validates `(host, port)` against the workspace's SSRF, LAN, and `.onion` fail-closed policy.
+    pub fn check_workspace_target(
+        &self,
+        workspace_id: &str,
+        host: &str,
+        port: u16,
+    ) -> Result<(), crate::security::SecurityError> {
+        self.lane_router
+            .check_target_allowed(workspace_id, host, port)
     }
 
     pub fn proxy_port(&self) -> u16 {

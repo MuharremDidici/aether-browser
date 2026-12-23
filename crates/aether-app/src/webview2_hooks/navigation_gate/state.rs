@@ -1,10 +1,135 @@
-use std::collections::HashMap;
+use aether_shield::{BounceTracker, DEFAULT_BOUNCE_WINDOW_MS};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) type LocalFileSlot = Arc<Mutex<Option<String>>>;
 
 const RECENT_BACKGROUND_CLICK_TTL: Duration = Duration::from_millis(900);
+pub const DEFAULT_BOUNCE_PURGE_MIN_AGE_MS: u64 = 10_000;
+const MAX_RECENT_BOUNCE_ORIGINS: usize = 50;
+
+#[derive(Debug, Default)]
+struct BounceTrackerState {
+    tracker: BounceTracker,
+    total_flagged: u64,
+    total_purged: u64,
+    recent_flagged: VecDeque<String>,
+    protected_origins: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BounceTrackerStatus {
+    pub pending_count: usize,
+    pub total_flagged: u64,
+    pub total_purged: u64,
+    pub recent_flagged: Vec<String>,
+    pub protected_origins: Vec<String>,
+    pub window_ms: u64,
+}
+
+static BOUNCE_TRACKER: LazyLock<Mutex<BounceTrackerState>> =
+    LazyLock::new(|| Mutex::new(BounceTrackerState::default()));
+
+/// Records a top-level HTTP(S) navigation hop in the shared `BounceTracker`.
+/// Returns `Some(origin)` when an ungestured intermediate bounce tracker was newly flagged.
+pub fn record_bounce_navigation(
+    tab_id: &str,
+    url: &str,
+    now_ms: u64,
+    has_user_gesture: bool,
+) -> Option<String> {
+    let mut guard = BOUNCE_TRACKER.lock().ok()?;
+    let flagged = guard
+        .tracker
+        .record_navigation(tab_id, url, now_ms, has_user_gesture);
+    if let Some(ref origin) = flagged {
+        guard.total_flagged = guard.total_flagged.saturating_add(1);
+        if !guard.recent_flagged.iter().any(|o| o == origin) {
+            if guard.recent_flagged.len() >= MAX_RECENT_BOUNCE_ORIGINS {
+                guard.recent_flagged.pop_front();
+            }
+            guard.recent_flagged.push_back(origin.clone());
+        }
+    }
+    flagged
+}
+
+/// Marks the active hop in `tab_id` as having received a user gesture.
+pub fn record_bounce_user_gesture(tab_id: &str, origin_or_url: &str) {
+    if let Ok(mut guard) = BOUNCE_TRACKER.lock() {
+        guard.tracker.record_user_gesture(tab_id, origin_or_url);
+    }
+}
+
+/// Removes per-tab bounce tracking state when a tab closes.
+pub fn prune_bounce_tab(tab_id: &str) {
+    if let Ok(mut guard) = BOUNCE_TRACKER.lock() {
+        guard.tracker.prune_tab(tab_id);
+    }
+}
+
+/// Drains all flagged bounce origins at least `min_age_ms` old and records them as purged.
+pub fn take_due_bounce_purges(now_ms: u64, min_age_ms: u64) -> Vec<String> {
+    let Ok(mut guard) = BOUNCE_TRACKER.lock() else {
+        return Vec::new();
+    };
+    let due = guard.tracker.drain_purgeable_origins(now_ms, min_age_ms);
+    if !due.is_empty() {
+        guard.total_purged = guard.total_purged.saturating_add(due.len() as u64);
+    }
+    due
+}
+
+pub fn add_bounce_protected_origin(origin_or_host: &str) {
+    let clean = origin_or_host.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = BOUNCE_TRACKER.lock() {
+        guard.tracker.add_protected_origin(&clean);
+        if !guard.protected_origins.iter().any(|o| o == &clean) {
+            guard.protected_origins.push(clean);
+            guard.protected_origins.sort();
+        }
+    }
+}
+
+pub fn remove_bounce_protected_origin(origin_or_host: &str) -> bool {
+    let clean = origin_or_host.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    let Ok(mut guard) = BOUNCE_TRACKER.lock() else {
+        return false;
+    };
+    let removed = guard.tracker.remove_protected_origin(&clean);
+    guard.protected_origins.retain(|o| o != &clean);
+    removed
+}
+
+pub fn bounce_tracker_status() -> BounceTrackerStatus {
+    let Ok(guard) = BOUNCE_TRACKER.lock() else {
+        return BounceTrackerStatus {
+            pending_count: 0,
+            total_flagged: 0,
+            total_purged: 0,
+            recent_flagged: Vec::new(),
+            protected_origins: Vec::new(),
+            window_ms: DEFAULT_BOUNCE_WINDOW_MS,
+        };
+    };
+    BounceTrackerStatus {
+        pending_count: guard.tracker.pending_purge_count(),
+        total_flagged: guard.total_flagged,
+        total_purged: guard.total_purged,
+        recent_flagged: guard.recent_flagged.iter().cloned().collect(),
+        protected_origins: guard.protected_origins.clone(),
+        window_ms: DEFAULT_BOUNCE_WINDOW_MS,
+    }
+}
 
 static TAB_WORKSPACE_IDS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));

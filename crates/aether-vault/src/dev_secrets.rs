@@ -259,7 +259,7 @@ fn parse_openssh_public_key_wire(openssh_line: &str) -> Result<(String, Vec<u8>)
     Ok((alg.to_string(), wire))
 }
 
-fn read_ssh_string(wire: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read_ssh_string(wire: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
     if *pos + 4 > wire.len() {
         return Err("truncated SSH wire string length".into());
     }
@@ -272,6 +272,287 @@ fn read_ssh_string(wire: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
     let slice = wire[*pos..*pos + len].to_vec();
     *pos += len;
     Ok(slice)
+}
+
+fn read_ssh_u32(wire: &[u8], pos: &mut usize) -> Result<u32, String> {
+    if *pos + 4 > wire.len() {
+        return Err("truncated SSH wire u32".into());
+    }
+    let val = u32::from_be_bytes([wire[*pos], wire[*pos + 1], wire[*pos + 2], wire[*pos + 3]]);
+    *pos += 4;
+    Ok(val)
+}
+
+fn parse_mpint_fixed32(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let trimmed = if bytes.first() == Some(&0) {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return Err("invalid P-256 private scalar length".into());
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    let start = 32 - trimmed.len();
+    out[start..].copy_from_slice(trimmed);
+    Ok(out)
+}
+
+fn decode_hex_bytes(input: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let clean = input.trim();
+    if clean.is_empty() || clean.len() % 2 != 0 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(clean.len() / 2));
+    for chunk in clean.as_bytes().chunks_exact(2) {
+        let pair = std::str::from_utf8(chunk).ok()?;
+        out.push(u8::from_str_radix(pair, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn parse_openssh_private_key_pem(
+    pem: &str,
+) -> Result<(SshKeyAlgorithm, Zeroizing<Vec<u8>>, String), String> {
+    const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    const END: &str = "-----END OPENSSH PRIVATE KEY-----";
+    let start_idx = pem
+        .find(BEGIN)
+        .ok_or_else(|| "missing OPENSSH PRIVATE KEY header".to_string())?;
+    let body_start = start_idx + BEGIN.len();
+    let end_idx = pem[body_start..]
+        .find(END)
+        .map(|off| body_start + off)
+        .ok_or_else(|| "missing OPENSSH PRIVATE KEY footer".to_string())?;
+    let b64: String = pem[body_start..end_idx]
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let wire = Zeroizing::new(
+        B64.decode(b64)
+            .map_err(|e| format!("invalid base64 in OpenSSH private key: {e}"))?,
+    );
+    const MAGIC: &[u8] = b"openssh-key-v1\0";
+    if wire.len() < MAGIC.len() || &wire[..MAGIC.len()] != MAGIC {
+        return Err("invalid openssh-key-v1 magic header".into());
+    }
+    let mut pos = MAGIC.len();
+    let cipher = read_ssh_string(&wire, &mut pos)?;
+    let kdf = read_ssh_string(&wire, &mut pos)?;
+    let _kdf_opts = read_ssh_string(&wire, &mut pos)?;
+    if cipher != b"none" || kdf != b"none" {
+        return Err(
+            "encrypted OpenSSH private keys are not supported; decrypt locally before importing"
+                .into(),
+        );
+    }
+    let key_count = read_ssh_u32(&wire, &mut pos)?;
+    if key_count != 1 {
+        return Err(format!(
+            "OpenSSH key file must contain exactly 1 key (found {key_count})"
+        ));
+    }
+    let _pub_blob = read_ssh_string(&wire, &mut pos)?;
+    let priv_section = Zeroizing::new(read_ssh_string(&wire, &mut pos)?);
+    let mut ppos = 0usize;
+    let check1 = read_ssh_u32(&priv_section, &mut ppos)?;
+    let check2 = read_ssh_u32(&priv_section, &mut ppos)?;
+    if check1 != check2 {
+        return Err("corrupted OpenSSH private key check bytes".into());
+    }
+    let alg_bytes = read_ssh_string(&priv_section, &mut ppos)?;
+    match alg_bytes.as_slice() {
+        b"ssh-ed25519" => {
+            let pub_bytes = read_ssh_string(&priv_section, &mut ppos)?;
+            let priv_bytes = Zeroizing::new(read_ssh_string(&priv_section, &mut ppos)?);
+            let comment_bytes = read_ssh_string(&priv_section, &mut ppos)?;
+            if pub_bytes.len() != 32 || priv_bytes.len() != 64 {
+                return Err("invalid Ed25519 key material length in OpenSSH file".into());
+            }
+            let mut seed = Zeroizing::new([0u8; 32]);
+            seed.copy_from_slice(&priv_bytes[..32]);
+            let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+            if sk.verifying_key().to_bytes().as_slice() != pub_bytes.as_slice()
+                || &priv_bytes[32..] != pub_bytes.as_slice()
+            {
+                return Err("Ed25519 private key does not match embedded public key".into());
+            }
+            let comment = String::from_utf8_lossy(&comment_bytes)
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string();
+            Ok((
+                SshKeyAlgorithm::Ed25519,
+                Zeroizing::new(seed.to_vec()),
+                comment,
+            ))
+        }
+        b"ecdsa-sha2-nistp256" => {
+            let curve = read_ssh_string(&priv_section, &mut ppos)?;
+            if curve != b"nistp256" {
+                return Err("unsupported ECDSA curve (expected nistp256)".into());
+            }
+            let pub_sec1 = read_ssh_string(&priv_section, &mut ppos)?;
+            let priv_mpint = Zeroizing::new(read_ssh_string(&priv_section, &mut ppos)?);
+            let comment_bytes = read_ssh_string(&priv_section, &mut ppos)?;
+            let scalar = parse_mpint_fixed32(&priv_mpint)?;
+            let sk = p256::ecdsa::SigningKey::from_slice(&*scalar)
+                .map_err(|e| format!("invalid P-256 private scalar: {e}"))?;
+            let derived_sec1 = sk.verifying_key().to_encoded_point(false);
+            if derived_sec1.as_bytes() != pub_sec1.as_slice() {
+                return Err("P-256 private scalar does not match embedded public key".into());
+            }
+            let comment = String::from_utf8_lossy(&comment_bytes)
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string();
+            Ok((
+                SshKeyAlgorithm::EcdsaP256,
+                Zeroizing::new(scalar.to_vec()),
+                comment,
+            ))
+        }
+        other => Err(format!(
+            "unsupported OpenSSH key algorithm '{}'",
+            String::from_utf8_lossy(other)
+        )),
+    }
+}
+
+fn build_ssh_entry_from_private_bytes(
+    label: &str,
+    algorithm: SshKeyAlgorithm,
+    mut priv_bytes: Zeroizing<Vec<u8>>,
+    comment: &str,
+    workspace_scope: Option<&str>,
+    derived_key: &[u8; KEY_LEN],
+) -> Result<VaultSshKey, String> {
+    let clean_label = label.trim().to_string();
+    if clean_label.is_empty() {
+        return Err("SSH key label cannot be empty".into());
+    }
+    let clean_comment = comment
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let clean_scope = match workspace_scope {
+        Some(ws) if !ws.trim().is_empty() => Some(normalize_workspace_scope(ws)?),
+        _ => None,
+    };
+
+    let wire_blob = match algorithm {
+        SshKeyAlgorithm::Ed25519 => {
+            let seed: [u8; 32] = priv_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| "Ed25519 private seed must be 32 bytes".to_string())?;
+            let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+            let vk_bytes = sk.verifying_key().to_bytes();
+            let mut wire = Vec::with_capacity(51);
+            push_ssh_string(&mut wire, b"ssh-ed25519");
+            push_ssh_string(&mut wire, &vk_bytes);
+            wire
+        }
+        SshKeyAlgorithm::EcdsaP256 => {
+            let sk = p256::ecdsa::SigningKey::from_slice(&priv_bytes)
+                .map_err(|e| format!("invalid P-256 private scalar: {e}"))?;
+            let pub_point = sk.verifying_key().to_encoded_point(false);
+            let mut wire = Vec::with_capacity(104);
+            push_ssh_string(&mut wire, b"ecdsa-sha2-nistp256");
+            push_ssh_string(&mut wire, b"nistp256");
+            push_ssh_string(&mut wire, pub_point.as_bytes());
+            wire
+        }
+    };
+
+    let (public_key_openssh, fingerprint_sha256) =
+        format_openssh_public_key(algorithm.as_str(), &wire_blob, &clean_comment);
+    let encrypted_private_key = encrypt_bytes_with_aad(&priv_bytes, derived_key, SSH_KEY_AAD)?;
+    priv_bytes.zeroize();
+
+    let now = now_millis();
+    Ok(VaultSshKey {
+        id: Uuid::new_v4().to_string(),
+        label: clean_label,
+        algorithm,
+        public_key_openssh,
+        fingerprint_sha256,
+        comment: clean_comment,
+        workspace_scope: clean_scope,
+        encrypted_private_key,
+        created_at: now,
+        updated_at: now,
+        last_used_at: None,
+    })
+}
+
+/// Imports an unencrypted OpenSSH private key (`ssh-ed25519` or `ecdsa-sha2-nistp256`) or raw
+/// 32-byte base64/hex private key seed/scalar, sealing it with `SSH_KEY_AAD`.
+pub(crate) fn import_ssh_key_entry(
+    label: &str,
+    private_key_material: &str,
+    algorithm_hint: Option<SshKeyAlgorithm>,
+    comment_override: &str,
+    workspace_scope: Option<&str>,
+    derived_key: &[u8; KEY_LEN],
+) -> Result<VaultSshKey, String> {
+    let trimmed = private_key_material.trim();
+    if trimmed.is_empty() {
+        return Err("SSH private key material cannot be empty".into());
+    }
+    if trimmed.contains("BEGIN OPENSSH PRIVATE KEY") {
+        let (detected_alg, priv_bytes, embedded_comment) = parse_openssh_private_key_pem(trimmed)?;
+        if let Some(hint) = algorithm_hint {
+            if hint != detected_alg {
+                return Err(format!(
+                    "OpenSSH key algorithm '{}' does not match requested '{}'",
+                    detected_alg, hint
+                ));
+            }
+        }
+        let comment = if comment_override.trim().is_empty() {
+            embedded_comment
+        } else {
+            comment_override.to_string()
+        };
+        return build_ssh_entry_from_private_bytes(
+            label,
+            detected_alg,
+            priv_bytes,
+            &comment,
+            workspace_scope,
+            derived_key,
+        );
+    }
+
+    let alg = algorithm_hint.unwrap_or(SshKeyAlgorithm::Ed25519);
+    let raw = if let Some(hex_bytes) = decode_hex_bytes(trimmed) {
+        hex_bytes
+    } else {
+        Zeroizing::new(B64.decode(trimmed).map_err(|e| {
+            format!("invalid SSH private key encoding (expected OpenSSH PEM, hex, or base64): {e}")
+        })?)
+    };
+    if raw.len() != 32 {
+        return Err(format!(
+            "raw SSH private key must be 32 bytes (got {})",
+            raw.len()
+        ));
+    }
+    build_ssh_entry_from_private_bytes(
+        label,
+        alg,
+        raw,
+        comment_override,
+        workspace_scope,
+        derived_key,
+    )
 }
 
 pub(crate) fn generate_ssh_key_entry(

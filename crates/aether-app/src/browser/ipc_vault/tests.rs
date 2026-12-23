@@ -483,3 +483,80 @@ fn device_hello_recovery_key_unlock_5_fail_lockout_and_mode_switching() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dev_secrets_dotenv_formatter_and_vault_roundtrip_work() {
+    use super::handlers_core::format_dotenv_value;
+    use aether_vault::{PasskeyAlgorithm, PasswordVault, SshKeyAlgorithm};
+
+    assert_eq!(format_dotenv_value("sk_live_123"), "sk_live_123");
+    assert_eq!(format_dotenv_value("hello world #1"), "\"hello world #1\"");
+    assert_eq!(format_dotenv_value("a=\"b\"\nc"), "\"a=\\\"b\\\"\\nc\"");
+    assert_eq!(format_dotenv_value(""), "\"\"");
+
+    let dir = std::env::temp_dir().join(format!("aether-ipc-dev-secrets-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vault = PasswordVault::new(dir.join("vault.enc.json"));
+    vault.setup("VaultDevSecrets#2026").unwrap();
+
+    let pk = vault
+        .create_passkey(
+            "example.com",
+            "alice@example.com",
+            "",
+            PasskeyAlgorithm::EdDsa,
+        )
+        .unwrap();
+    assert_eq!(vault.list_passkeys(Some("example.com")).len(), 1);
+    assert!(vault.delete_passkey(&pk.id).unwrap());
+    assert!(vault.list_passkeys(None).is_empty());
+
+    let ssh = vault
+        .create_ssh_key(
+            "Laptop",
+            SshKeyAlgorithm::Ed25519,
+            "alice@host",
+            Some("ws-dev"),
+        )
+        .unwrap();
+    let sig = vault.sign_ssh_challenge(&ssh.id, b"commit").unwrap();
+    aether_vault::dev_secrets::verify_ssh_signature(&ssh.public_key_openssh, b"commit", &sig)
+        .unwrap();
+    let raw_hex = "11".repeat(32);
+    let imported = vault
+        .import_ssh_key(
+            "Imported",
+            &raw_hex,
+            Some(SshKeyAlgorithm::Ed25519),
+            "ci",
+            Some("ws-dev"),
+        )
+        .unwrap();
+    assert_eq!(vault.list_ssh_keys(Some("ws-dev")).len(), 2);
+    assert!(vault.delete_ssh_key(&imported.id).unwrap());
+    assert!(vault.delete_ssh_key(&ssh.id).unwrap());
+
+    let sec = vault
+        .save_api_secret(
+            "ws-dev",
+            "Anthropic Key",
+            "anthropic",
+            Some("ANTHROPIC_API_KEY"),
+            "sk-ant-test-value",
+            Some("dev key"),
+        )
+        .unwrap();
+    assert_eq!(vault.list_api_secrets(Some("ws-dev")).len(), 1);
+    assert_eq!(
+        &*vault.get_api_secret_value(&sec.id, "ws-dev").unwrap(),
+        "sk-ant-test-value"
+    );
+    assert!(vault.get_api_secret_value(&sec.id, "ws-other").is_err());
+    let exported = vault.export_workspace_env("ws-dev").unwrap();
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0].0, "ANTHROPIC_API_KEY");
+    assert_eq!(&*exported[0].1, "sk-ant-test-value");
+    assert!(vault.delete_api_secret(&sec.id).unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

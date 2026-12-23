@@ -52,7 +52,10 @@ pub struct BrowserExtensionInfo {
 }
 
 pub use archive::extract_extension_archive;
-pub use crx::{chromium_id_from_manifest_key, extract_crx_chromium_id};
+pub use crx::{
+    chromium_id_from_manifest_key, extract_crx_chromium_id, parse_crx_header, verify_crx_signature,
+    CrxFormat,
+};
 #[cfg(test)]
 pub use crx::{chromium_id_from_public_key, strip_crx_header};
 pub use manifest::{parse_manifest_json, select_best_extension_icon};

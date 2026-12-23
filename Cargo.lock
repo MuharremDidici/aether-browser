@@ -116,6 +116,8 @@ dependencies = [
  "flate2",
  "http",
  "mime_guess",
+ "p256",
+ "rsa",
  "rust-embed",
  "serde",
  "serde_json",

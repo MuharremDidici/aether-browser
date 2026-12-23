@@ -72,3 +72,76 @@ fn set_proxy_auth_credentials_emits_custom_realm_and_invalid_exit_country_errors
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn workspace_lane_router_methods_and_proxy_isolation_work() {
+    use crate::lanes::{WorkspaceRouteMode, WorkspaceRoutePolicy};
+    use crate::security::SecurityError;
+
+    let dir = std::env::temp_dir().join(format!("aether-tunnel-lanes-{}", std::process::id()));
+    let mgr = TunnelManager::start_lazy_off(
+        &dir,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+
+    // Direct mode does not force-start the background Tokio runtime.
+    let direct = mgr
+        .set_workspace_lane_mode("work", WorkspaceRouteMode::Direct)
+        .unwrap();
+    assert_eq!(direct.workspace_id, "work");
+    assert_eq!(direct.isolation_key, "ws-work");
+    assert_eq!(mgr.workspace_isolation_key("work"), "ws-work");
+    assert!(!mgr.is_runtime_active());
+
+    // Binding a non-Direct lane activates the proxy runtime and assigns a live lane port.
+    let mut tor_pol = WorkspaceRoutePolicy::new("Research", WorkspaceRouteMode::Tor).unwrap();
+    tor_pol.tor_exit_country = Some("fi".into());
+    let bound_tor = mgr.set_workspace_lane(tor_pol).unwrap();
+    assert_eq!(bound_tor.workspace_id, "research");
+    assert!(bound_tor.lane_port.unwrap_or(0) > 0);
+    assert!(bound_tor.block_lan_ssrf);
+    assert!(bound_tor.disable_non_proxied_udp);
+    assert!(bound_tor.fail_closed);
+    assert_eq!(bound_tor.tor_exit_country.as_deref(), Some("FI"));
+    assert!(mgr.is_runtime_active());
+
+    let listed = mgr.list_workspace_lanes();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].workspace_id, "research");
+    assert_eq!(listed[1].workspace_id, "work");
+
+    // SSRF & .onion enforcement differs per workspace.
+    assert!(matches!(
+        mgr.check_workspace_target("work", "169.254.169.254", 80),
+        Err(SecurityError::BlockedTarget(_))
+    ));
+    assert!(mgr
+        .check_workspace_target(
+            "work",
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+            443
+        )
+        .is_err());
+    assert!(mgr
+        .check_workspace_target(
+            "research",
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+            443
+        )
+        .is_ok());
+
+    assert!(mgr.remove_workspace_lane("research"));
+    assert!(mgr.get_workspace_lane("research").is_none());
+    assert!(!mgr.remove_workspace_lane("research"));
+    assert_eq!(
+        mgr.resolve_workspace_route("research").mode,
+        WorkspaceRouteMode::Direct
+    );
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

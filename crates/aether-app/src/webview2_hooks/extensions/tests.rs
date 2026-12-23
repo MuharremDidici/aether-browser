@@ -280,3 +280,139 @@ fn manifest_json_parser_supports_mv2_mv3_and_rejects_invalid() {
     assert!(parse_manifest_json(r#"{"manifest_version":3,"name":"","version":"1"}"#).is_err());
     assert!(parse_manifest_json(r#"{"manifest_version":3,"name":"NoVer"}"#).is_err());
 }
+
+fn pb_varint(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn pb_bytes_field(out: &mut Vec<u8>, field_num: u64, data: &[u8]) {
+    pb_varint(out, (field_num << 3) | 2);
+    pb_varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn build_signed_crx3(
+    proof_field: u64,
+    pub_key: &[u8],
+    crx_id_override: Option<&[u8]>,
+    zip_bytes: &[u8],
+    signer: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+
+    let derived_digest = Sha256::digest(pub_key);
+    let crx_id_bytes = crx_id_override.unwrap_or(&derived_digest[..16]);
+
+    let mut signed_hdr = Vec::new();
+    pb_bytes_field(&mut signed_hdr, 1, crx_id_bytes);
+
+    let mut signed_payload = Vec::new();
+    signed_payload.extend_from_slice(b"CRX3 SignedData\x00");
+    signed_payload.extend_from_slice(&(signed_hdr.len() as u32).to_le_bytes());
+    signed_payload.extend_from_slice(&signed_hdr);
+    signed_payload.extend_from_slice(zip_bytes);
+
+    let signature = signer(&signed_payload);
+    let mut proof = Vec::new();
+    pb_bytes_field(&mut proof, 1, pub_key);
+    pb_bytes_field(&mut proof, 2, &signature);
+
+    let mut header = Vec::new();
+    pb_bytes_field(&mut header, proof_field, &proof);
+    pb_bytes_field(&mut header, 10000, &signed_hdr);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"Cr24");
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(zip_bytes);
+    out
+}
+
+#[test]
+fn crx3_signature_verification_accepts_valid_ed25519_and_p256_and_rejects_tampering() {
+    use super::crx::CrxSignatureAlg;
+    use super::{parse_crx_header, verify_crx_signature, CrxFormat};
+    use ed25519_dalek::Signer as _;
+    use p256::ecdsa::signature::Signer as _;
+
+    let manifest = br#"{"manifest_version":3,"name":"Signed CRX3","version":"1.0.0"}"#;
+    let zip_bytes = build_test_zip(&[ZipEntrySpec {
+        name: "manifest.json",
+        data: manifest,
+        deflate: false,
+        external_attrs: 0,
+    }]);
+
+    // 1. Valid Ed25519 CRX3 (field 4)
+    let ed_sk = ed25519_dalek::SigningKey::from_bytes(&[0x55u8; 32]);
+    let ed_pk = ed_sk.verifying_key().to_bytes();
+    let expected_ed_cid = super::chromium_id_from_public_key(&ed_pk).unwrap();
+    let valid_ed_crx = build_signed_crx3(4, &ed_pk, None, &zip_bytes, |msg| {
+        ed_sk.sign(msg).to_bytes().to_vec()
+    });
+    let verified_ed = verify_crx_signature(&valid_ed_crx).expect("valid Ed25519 CRX3");
+    assert_eq!(verified_ed.format, CrxFormat::Crx3);
+    assert_eq!(verified_ed.proofs[0].algorithm, CrxSignatureAlg::Ed25519);
+    assert_eq!(
+        verified_ed.chromium_id.as_deref(),
+        Some(expected_ed_cid.as_str())
+    );
+
+    // 2. Tampering ZIP payload breaks signature verification
+    let mut tampered_zip_crx = valid_ed_crx.clone();
+    let last_idx = tampered_zip_crx.len() - 1;
+    tampered_zip_crx[last_idx] ^= 0x01;
+    assert!(verify_crx_signature(&tampered_zip_crx).is_err());
+
+    // 3. Valid ECDSA P-256 CRX3 (field 3)
+    let p256_sk = p256::ecdsa::SigningKey::from_slice(&[0x33u8; 32]).unwrap();
+    let p256_pk = p256_sk.verifying_key().to_encoded_point(false);
+    let expected_p256_cid = super::chromium_id_from_public_key(p256_pk.as_bytes()).unwrap();
+    let valid_p256_crx = build_signed_crx3(3, p256_pk.as_bytes(), None, &zip_bytes, |msg| {
+        let sig: p256::ecdsa::Signature = p256_sk.sign(msg);
+        sig.to_der().as_bytes().to_vec()
+    });
+    let verified_p256 = verify_crx_signature(&valid_p256_crx).expect("valid P-256 CRX3");
+    assert_eq!(
+        verified_p256.proofs[0].algorithm,
+        CrxSignatureAlg::EcdsaP256Sha256
+    );
+    assert_eq!(
+        verified_p256.chromium_id.as_deref(),
+        Some(expected_p256_cid.as_str())
+    );
+
+    // 4. Mismatched SignedData crx_id is rejected
+    let wrong_id = [0xAAu8; 16];
+    let bad_id_crx = build_signed_crx3(4, &ed_pk, Some(&wrong_id), &zip_bytes, |msg| {
+        ed_sk.sign(msg).to_bytes().to_vec()
+    });
+    assert!(parse_crx_header(&bad_id_crx).is_err());
+    assert!(verify_crx_signature(&bad_id_crx).is_err());
+
+    // 5. Invalid RSA proof (field 2) is rejected
+    let bad_rsa_crx = build_signed_crx3(2, b"not-a-valid-rsa-der", None, &zip_bytes, |_| {
+        vec![0u8; 256]
+    });
+    assert!(verify_crx_signature(&bad_rsa_crx).is_err());
+
+    // 6. Unsigned CRX3 (no proofs) is rejected
+    let mut unsigned_crx = Vec::new();
+    unsigned_crx.extend_from_slice(b"Cr24");
+    unsigned_crx.extend_from_slice(&3u32.to_le_bytes());
+    unsigned_crx.extend_from_slice(&0u32.to_le_bytes());
+    unsigned_crx.extend_from_slice(&zip_bytes);
+    assert!(verify_crx_signature(&unsigned_crx).is_err());
+}

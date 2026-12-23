@@ -452,8 +452,125 @@ impl BrowserEngine {
                 self.emit_shield_stats_now();
                 Ok(Value::Null)
             }
+            "security:get-bounce-status" => Ok(json!(
+                webview2_hooks::navigation_gate::bounce_tracker_status()
+            )),
+            "security:purge-bounce-trackers" => {
+                let min_age_ms = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.get("minAgeMs").and_then(|m| m.as_u64()))
+                    })
+                    .unwrap_or(0);
+                let purged = self.purge_due_bounce_origins(min_age_ms);
+                Ok(json!({
+                    "purged": purged,
+                    "count": purged.len(),
+                    "status": webview2_hooks::navigation_gate::bounce_tracker_status(),
+                }))
+            }
+            "security:add-bounce-protected-origin" => {
+                let origin = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("origin").and_then(|o| o.as_str()))
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if origin.is_empty() {
+                    return Some(Err("origin is required".to_string()));
+                }
+                webview2_hooks::navigation_gate::add_bounce_protected_origin(&origin);
+                Ok(json!(
+                    webview2_hooks::navigation_gate::bounce_tracker_status()
+                ))
+            }
+            "security:remove-bounce-protected-origin" => {
+                let origin = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("origin").and_then(|o| o.as_str()))
+                    })
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if origin.is_empty() {
+                    return Some(Err("origin is required".to_string()));
+                }
+                let removed =
+                    webview2_hooks::navigation_gate::remove_bounce_protected_origin(&origin);
+                Ok(json!({
+                    "removed": removed,
+                    "status": webview2_hooks::navigation_gate::bounce_tracker_status(),
+                }))
+            }
             _ => return None,
         };
         Some(res)
+    }
+
+    /// Drains bounce-tracker origins older than `min_age_ms`, skips whitelisted origins, and
+    /// clears site storage via CDP on every mounted partition (or enqueues pending disk burns).
+    pub fn purge_due_bounce_origins(&mut self, min_age_ms: u64) -> Vec<String> {
+        let due = webview2_hooks::navigation_gate::take_due_bounce_purges(
+            aether_core::models::now_millis(),
+            min_age_ms,
+        );
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let filtered: Vec<String> = due
+            .into_iter()
+            .filter(|origin| {
+                self.shield
+                    .read()
+                    .ok()
+                    .map(|s| !s.is_whitelisted(origin))
+                    .unwrap_or(true)
+            })
+            .collect();
+        if filtered.is_empty() {
+            return Vec::new();
+        }
+        let mut seen_parts = std::collections::HashSet::new();
+        let mut live_targets = Vec::new();
+        for tab in &self.tabs {
+            let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {
+                continue;
+            };
+            let part = if tab.is_private {
+                "private:ephemeral".to_string()
+            } else {
+                self.workspace_partition(&tab.workspace_id)
+            };
+            if seen_parts.insert(part) {
+                live_targets.push(wv);
+            }
+        }
+        for origin in &filtered {
+            if let Some(canon) = super::super::ipc_vault::extract_origin_strict(origin) {
+                for wv in &live_targets {
+                    let _ = webview2_hooks::clear_origin_storage_cdp(*wv, &canon);
+                }
+                if live_targets.is_empty() {
+                    let data_dir = self.storage_lock().data_dir().to_path_buf();
+                    let ws_part = self.workspace_partition(&self.tab_state.active_workspace_id);
+                    if !ws_part.starts_with("private:") {
+                        super::super::forgetful::enqueue_pending_origin_burns(
+                            &data_dir,
+                            &[super::super::forgetful::PendingOriginBurn {
+                                partition: ws_part,
+                                origin: canon,
+                            }],
+                        );
+                    }
+                }
+            }
+        }
+        filtered
     }
 }

@@ -21,6 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 
 use crate::doh::DohResolver;
+use crate::lanes::WorkspaceLaneRouter;
 use crate::security::{is_onion_host, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES};
 use crate::tor::{TorConnectError, TorEngine};
 use crate::{TunnelMode, TunnelRuntimeConfig};
@@ -32,7 +33,10 @@ use self::handlers::{
     handle_plain_http, write_with_handshake_timeout, ConnectedUpstream, DohUpstreamTarget,
     ModeUpstreamStream,
 };
-use self::http::{extract_first_party_header, has_strict_no_lan_header, parse_request_head};
+use self::http::{
+    extract_first_party_header, extract_workspace_from_headers, has_strict_no_lan_header,
+    parse_request_head,
+};
 use self::listener::{wait_for_shutdown, ActiveConnGuard};
 use self::relay::{RelayCopyConfig, RELAY_BUF_SIZE};
 
@@ -51,6 +55,7 @@ pub struct ProxySharedState {
     pub config: RwLock<TunnelRuntimeConfig>,
     pub doh: Arc<DohResolver>,
     pub tor: Arc<TorEngine>,
+    pub lane_router: Arc<WorkspaceLaneRouter>,
     pub active_connections: AtomicU32,
     pub bytes_proxied: AtomicU64,
     pub blocked_leaks: AtomicU64,
@@ -268,6 +273,7 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
         state.clear_auth_failures(peer_ip);
     }
 
+    let workspace_id = extract_workspace_from_headers(&header_lines);
     if method.eq_ignore_ascii_case("CONNECT") {
         let strict_no_lan = has_strict_no_lan_header(&header_lines);
         let first_party = extract_first_party_header(&header_lines);
@@ -278,6 +284,7 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
             state,
             strict_no_lan,
             first_party.as_deref(),
+            workspace_id.as_deref(),
         )
         .await
     } else {
@@ -289,11 +296,13 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
             &header_lines,
             leftover,
             state,
+            workspace_id.as_deref(),
         )
         .await
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_upstream_for_mode(
     client: &mut TcpStream,
     state: &ProxySharedState,
@@ -302,11 +311,45 @@ async fn connect_upstream_for_mode(
     local_ports: &[u16],
     strict_no_lan: bool,
     first_party: Option<&str>,
+    workspace_id: Option<&str>,
 ) -> std::io::Result<Option<ConnectedUpstream>> {
     let mode_rx = state.subscribe_mode_epoch();
     let initial_mode_epoch = *mode_rx.borrow();
-    let mode = state.current_mode();
-    let cfg = state.current_config();
+    let ws_policy = workspace_id.and_then(|id| state.lane_router.get_policy(id));
+    let mut cfg = state.current_config();
+    let (mode, effective_strict_no_lan, effective_first_party) = if let Some(ref pol) = ws_policy {
+        if let Err(sec_err) = pol.validate_target(host, port) {
+            state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+            write_http_error(client, 403, "Forbidden", &sec_err.to_string()).await?;
+            return Ok(None);
+        }
+        if let Some(ref custom_proxy) = pol.custom_proxy_url {
+            cfg.custom_proxy_url = custom_proxy.clone();
+        }
+        let isolated_fp = if pol.mode == crate::lanes::WorkspaceRouteMode::Tor {
+            let base = first_party
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(host);
+            // Prefix subdomain with workspace isolation key so different workspaces using the
+            // same registrable domain never collide when routed through the Tor lane.
+            Some(format!("{}.{base}", pol.isolation_key))
+        } else {
+            first_party.map(str::to_string)
+        };
+        (
+            pol.mode.to_tunnel_mode(),
+            strict_no_lan || pol.block_lan_ssrf,
+            isolated_fp,
+        )
+    } else {
+        (
+            state.current_mode(),
+            strict_no_lan,
+            first_party.map(str::to_string),
+        )
+    };
+    let effective_fp_ref = effective_first_party.as_deref();
 
     if mode != TunnelMode::Tor && is_onion_host(host) {
         state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
@@ -322,8 +365,15 @@ async fn connect_upstream_for_mode(
 
     let (stream, circuit_watch, flush_initial_write, flush_upstream_per_chunk) = match mode {
         TunnelMode::Off => {
-            let Some(s) =
-                connect_off_upstream(client, state, host, port, local_ports, strict_no_lan).await?
+            let Some(s) = connect_off_upstream(
+                client,
+                state,
+                host,
+                port,
+                local_ports,
+                effective_strict_no_lan,
+            )
+            .await?
             else {
                 return Ok(None);
             };
@@ -338,7 +388,7 @@ async fn connect_upstream_for_mode(
                     port,
                     local_ports,
                     use_doh_if_public: true,
-                    strict_no_lan,
+                    strict_no_lan: effective_strict_no_lan,
                     set_nodelay: false,
                 },
             )
@@ -357,7 +407,7 @@ async fn connect_upstream_for_mode(
                     port,
                     local_ports,
                     use_doh_if_public: state.doh.is_enabled(),
-                    strict_no_lan,
+                    strict_no_lan: effective_strict_no_lan,
                     set_nodelay: true,
                 },
             )
@@ -376,8 +426,8 @@ async fn connect_upstream_for_mode(
                 .connect_with_first_party(
                     host,
                     port,
-                    cfg.block_lan_in_tor || strict_no_lan,
-                    first_party,
+                    cfg.block_lan_in_tor || effective_strict_no_lan,
+                    effective_fp_ref,
                 )
                 .await
             {
@@ -422,7 +472,8 @@ async fn connect_upstream_for_mode(
         }
         TunnelMode::Proxy => {
             let Some(s) =
-                connect_proxy_upstream(client, state, &cfg, host, port, strict_no_lan).await?
+                connect_proxy_upstream(client, state, &cfg, host, port, effective_strict_no_lan)
+                    .await?
             else {
                 return Ok(None);
             };

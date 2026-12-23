@@ -282,6 +282,7 @@ pub(super) async fn handle_connect(
     state: Arc<ProxySharedState>,
     strict_no_lan: bool,
     first_party: Option<&str>,
+    workspace_id: Option<&str>,
 ) -> std::io::Result<()> {
     let (host, port) = match parse_connect_target(target) {
         Ok(parsed) => parsed,
@@ -303,6 +304,7 @@ pub(super) async fn handle_connect(
         &local_ports,
         strict_no_lan,
         first_party,
+        workspace_id,
     )
     .await?
     else {
@@ -361,6 +363,7 @@ pub(super) async fn handle_connect(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_plain_http(
     mut client: TcpStream,
     method: &str,
@@ -369,6 +372,7 @@ pub(super) async fn handle_plain_http(
     header_lines: &[&str],
     leftover: Vec<u8>,
     state: Arc<ProxySharedState>,
+    workspace_id: Option<&str>,
 ) -> std::io::Result<()> {
     let strict_no_lan = has_strict_no_lan_header(header_lines);
     let first_party = extract_first_party_header(header_lines);
@@ -424,6 +428,7 @@ pub(super) async fn handle_plain_http(
         &local_ports,
         strict_no_lan,
         first_party.as_deref(),
+        workspace_id,
     )
     .await?
     else {

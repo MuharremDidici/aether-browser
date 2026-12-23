@@ -61,6 +61,22 @@ pub(super) fn extract_first_party_header(header_lines: &[&str]) -> Option<String
     None
 }
 
+/// Extracts a validated `ws-<id>` workspace identifier from a single `Proxy-Authorization` header.
+pub(super) fn extract_workspace_from_headers(header_lines: &[&str]) -> Option<String> {
+    let mut found: Option<&str> = None;
+    for line in header_lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("proxy-authorization") {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(val.trim());
+            }
+        }
+    }
+    crate::lanes::extract_workspace_from_proxy_auth_header(found?)
+}
+
 fn is_rfc7230_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(

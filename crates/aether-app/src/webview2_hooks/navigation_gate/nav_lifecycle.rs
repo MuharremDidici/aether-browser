@@ -208,6 +208,7 @@ unsafe fn apply_nav_outcome(
     sender: &ICoreWebView2,
     args: &ICoreWebView2NavigationStartingEventArgs,
     uri: String,
+    is_user_initiated: bool,
     outcome: NavOutcome,
     ctx: &NavigationStartingCtx,
 ) {
@@ -265,6 +266,19 @@ unsafe fn apply_nav_outcome(
                     tracker.begin_navigation(&uri, shield_gen);
                 }
                 register_nav_site_delta_script(sender, &uri, &site_js, &ctx.nav_script_state);
+                let is_whitelisted = ctx
+                    .shield
+                    .read()
+                    .ok()
+                    .is_some_and(|s| s.is_whitelisted(&uri));
+                if !is_whitelisted {
+                    super::state::record_bounce_navigation(
+                        &ctx.tab_id,
+                        &uri,
+                        aether_core::models::now_millis(),
+                        is_user_initiated,
+                    );
+                }
             }
             let _ = ctx.proxy.send_event(UserEvent::TabNavigated {
                 tab_id: ctx.tab_id.clone(),
@@ -309,6 +323,8 @@ pub(super) unsafe fn attach_navigation_starting_handler(
 
         let mut is_redirected = windows::core::BOOL(0);
         let _ = args.IsRedirected(&mut is_redirected);
+        let mut is_user_initiated = windows::core::BOOL(0);
+        let _ = args.IsUserInitiated(&mut is_user_initiated);
         if let Ok(mut pending_main) = ctx.pending_main_nav.lock() {
             pending_main.start_navigation(&uri, is_redirected.as_bool(), Instant::now());
         }
@@ -320,7 +336,14 @@ pub(super) unsafe fn attach_navigation_starting_handler(
             &ctx.local_file_slot,
             &ctx.https_loop_guard,
         );
-        apply_nav_outcome(&sender, &args, uri, outcome, &ctx);
+        apply_nav_outcome(
+            &sender,
+            &args,
+            uri,
+            is_user_initiated.as_bool(),
+            outcome,
+            &ctx,
+        );
         Ok(())
     }));
     let mut token = 0i64;

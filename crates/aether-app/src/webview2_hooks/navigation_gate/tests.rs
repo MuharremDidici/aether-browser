@@ -311,3 +311,65 @@ fn background_link_click_and_policy_force_background_tab_even_for_oauth_or_popup
         }
     );
 }
+
+#[test]
+fn bounce_tracker_state_flags_protects_gestures_and_drains_due_origins() {
+    let tab_id = format!("tab-bounce-{}", uuid::Uuid::new_v4());
+    let protected_host = format!("sso-{}.example", uuid::Uuid::new_v4().simple());
+    let tracker_host = format!("bounce-{}.example", uuid::Uuid::new_v4().simple());
+
+    // Ungestured fast hop A -> tracker -> C flags tracker
+    assert!(
+        super::record_bounce_navigation(&tab_id, "https://news.example/", 10_000, true).is_none()
+    );
+    assert!(super::record_bounce_navigation(
+        &tab_id,
+        &format!("https://{tracker_host}/hop"),
+        10_100,
+        false
+    )
+    .is_none());
+    let flagged =
+        super::record_bounce_navigation(&tab_id, "https://shop.example/item", 10_300, false);
+    assert_eq!(
+        flagged.as_deref(),
+        Some(format!("https://{tracker_host}").as_str())
+    );
+
+    let status_before = super::bounce_tracker_status();
+    assert!(status_before
+        .recent_flagged
+        .contains(&format!("https://{tracker_host}")));
+
+    // Protected origin is never flagged
+    super::add_bounce_protected_origin(&protected_host);
+    let tab_sso = format!("tab-bounce-sso-{}", uuid::Uuid::new_v4());
+    super::record_bounce_navigation(&tab_sso, "https://app.example/", 20_000, true);
+    super::record_bounce_navigation(
+        &tab_sso,
+        &format!("https://{protected_host}/oauth"),
+        20_100,
+        false,
+    );
+    assert!(
+        super::record_bounce_navigation(&tab_sso, "https://app.example/cb", 20_250, false)
+            .is_none()
+    );
+    assert!(super::remove_bounce_protected_origin(&protected_host));
+
+    // User gesture on intermediate hop prevents flagging
+    let tab_gest = format!("tab-bounce-gest-{}", uuid::Uuid::new_v4());
+    let gest_host = format!("consent-{}.example", uuid::Uuid::new_v4().simple());
+    super::record_bounce_navigation(&tab_gest, "https://a.example/", 30_000, true);
+    super::record_bounce_navigation(&tab_gest, &format!("https://{gest_host}/ok"), 30_050, false);
+    super::record_bounce_user_gesture(&tab_gest, &format!("https://{gest_host}/ok"));
+    assert!(
+        super::record_bounce_navigation(&tab_gest, "https://c.example/", 30_150, false).is_none()
+    );
+
+    let drained = super::take_due_bounce_purges(25_000, 10_000);
+    assert!(drained.contains(&format!("https://{tracker_host}")));
+    super::prune_bounce_tab(&tab_id);
+    super::prune_bounce_tab(&tab_sso);
+    super::prune_bounce_tab(&tab_gest);
+}

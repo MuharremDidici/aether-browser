@@ -1,7 +1,10 @@
 use super::{arg_str, merge_json_object_patch, BrowserEngine, IpcMessage, IpcReply};
 use crate::events::UserEvent;
 use aether_core::models::TunnelConfig;
-use aether_tunnel::{TunnelConnectionState, TunnelMode, TunnelRuntimeConfig, TunnelStatus};
+use aether_tunnel::{
+    TunnelConnectionState, TunnelMode, TunnelRuntimeConfig, TunnelStatus, WorkspaceRouteMode,
+    WorkspaceRoutePolicy,
+};
 use serde_json::{json, Value};
 
 use tao::window::Window;
@@ -74,6 +77,73 @@ pub(crate) fn parse_tunnel_config_update(
     let parsed = serde_json::from_value::<TunnelConfig>(cur)
         .map_err(|e| format!("Invalid TunnelConfig payload: {e}"))?;
     Ok((parsed.sanitized(), mode_in_patch))
+}
+
+/// Parses and validates a `tunnel:set-workspace-lane` IPC payload into a `WorkspaceRoutePolicy`.
+pub(crate) fn parse_workspace_lane_arg(args: &[Value]) -> Result<WorkspaceRoutePolicy, String> {
+    let obj = args
+        .first()
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "Expected object payload for tunnel:set-workspace-lane".to_string())?;
+    let workspace_id = obj
+        .get("workspaceId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "workspaceId is required for tunnel:set-workspace-lane".to_string())?;
+    let mode_raw = obj
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "mode is required for tunnel:set-workspace-lane".to_string())?;
+    let mode = WorkspaceRouteMode::parse_str(mode_raw).ok_or_else(|| {
+        format!(
+            "Invalid workspace route mode '{mode_raw}'; expected 'direct', 'doh3-only', 'dpi-ech-bypass', 'tor', 'wire-guard', or 'custom-proxy'"
+        )
+    })?;
+    let mut policy = WorkspaceRoutePolicy::new(workspace_id, mode)?;
+    if let Some(block_lan) = obj.get("blockLanSsrf").and_then(|v| v.as_bool()) {
+        policy.block_lan_ssrf = block_lan;
+    }
+    if let Some(disable_udp) = obj.get("disableNonProxiedUdp").and_then(|v| v.as_bool()) {
+        policy.disable_non_proxied_udp = disable_udp;
+    }
+    if let Some(fail_closed) = obj.get("failClosed").and_then(|v| v.as_bool()) {
+        policy.fail_closed = fail_closed;
+    }
+    if let Some(custom_proxy) = obj.get("customProxyUrl").and_then(|v| v.as_str()) {
+        let trimmed = custom_proxy.trim();
+        policy.custom_proxy_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(country) = obj.get("torExitCountry").and_then(|v| v.as_str()) {
+        let trimmed = country.trim();
+        policy.tor_exit_country = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    policy.sanitized()
+}
+
+pub(crate) fn parse_workspace_id_arg(args: &[Value]) -> Result<String, String> {
+    let raw = match args.first() {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Object(map)) => map
+            .get("workspaceId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
+        _ => arg_str(args, 0).trim().to_string(),
+    };
+    if raw.is_empty() {
+        return Err("workspaceId is required".to_string());
+    }
+    Ok(raw)
 }
 
 pub(crate) fn enrich_tunnel_status_with_config(status: &TunnelStatus, cfg: &TunnelConfig) -> Value {
@@ -282,6 +352,74 @@ impl BrowserEngine {
                     Err(err) => Err(err),
                 }
             }
+            "tunnel:get-workspace-lanes" => {
+                let Some(ref tunnel) = self.tunnel else {
+                    return Some(Err("Tunnel engine is unavailable".into()));
+                };
+                Ok(json!(tunnel.list_workspace_lanes()))
+            }
+            "tunnel:set-workspace-lane" => {
+                let Some(ref tunnel) = self.tunnel else {
+                    return Some(Err("Tunnel engine is unavailable".into()));
+                };
+                match parse_workspace_lane_arg(args).and_then(|pol| tunnel.set_workspace_lane(pol))
+                {
+                    Ok(policy) => {
+                        let mut changed = false;
+                        for ws in &mut self.tab_state.workspaces {
+                            if ws.id.eq_ignore_ascii_case(&policy.workspace_id) {
+                                ws.route_mode = policy.mode.as_str().to_string();
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.storage_lock()
+                                .save_workspaces(self.tab_state.workspaces.clone());
+                            self.emit_workspaces_updated();
+                            let _ = self
+                                .proxy
+                                .send_event(UserEvent::WorkspacesUpdatedBroadcast {
+                                    source_window_id: self.window_id,
+                                    workspaces: self.tab_state.workspaces.clone(),
+                                    deleted_workspace_id: None,
+                                });
+                        }
+                        Ok(json!(policy))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            "tunnel:remove-workspace-lane" => {
+                let Some(ref tunnel) = self.tunnel else {
+                    return Some(Err("Tunnel engine is unavailable".into()));
+                };
+                match parse_workspace_id_arg(args) {
+                    Ok(ws_id) => {
+                        let removed = tunnel.remove_workspace_lane(&ws_id);
+                        let mut changed = false;
+                        for ws in &mut self.tab_state.workspaces {
+                            if ws.id.eq_ignore_ascii_case(&ws_id) && ws.route_mode != "direct" {
+                                ws.route_mode = "direct".to_string();
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.storage_lock()
+                                .save_workspaces(self.tab_state.workspaces.clone());
+                            self.emit_workspaces_updated();
+                            let _ = self
+                                .proxy
+                                .send_event(UserEvent::WorkspacesUpdatedBroadcast {
+                                    source_window_id: self.window_id,
+                                    workspaces: self.tab_state.workspaces.clone(),
+                                    deleted_workspace_id: None,
+                                });
+                        }
+                        Ok(json!({ "ok": removed, "workspaceId": ws_id }))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
             _ => return None,
         };
         Some(res)
@@ -431,5 +569,58 @@ mod tests {
             json!(aether_tunnel::is_onion_supported())
         );
         assert!(enrich_tunnel_status_json(&status)["quicDirect"] == json!(true));
+    }
+
+    #[test]
+    fn parse_workspace_lane_arg_validates_modes_and_enforces_invariants() {
+        let tor = parse_workspace_lane_arg(&[json!({
+            "workspaceId": "Research",
+            "mode": "tor",
+            "blockLanSsrf": false,
+            "disableNonProxiedUdp": false,
+            "failClosed": false,
+            "torExitCountry": "fi"
+        })])
+        .unwrap();
+        assert_eq!(tor.workspace_id, "research");
+        assert_eq!(tor.mode, WorkspaceRouteMode::Tor);
+        assert_eq!(tor.isolation_key, "ws-research");
+        assert!(tor.block_lan_ssrf);
+        assert!(tor.disable_non_proxied_udp);
+        assert!(tor.fail_closed);
+        assert_eq!(tor.tor_exit_country.as_deref(), Some("FI"));
+
+        let custom = parse_workspace_lane_arg(&[json!({
+            "workspaceId": "ws-dev",
+            "mode": "custom-proxy",
+            "customProxyUrl": "socks5h://proxy.example.net:1080"
+        })])
+        .unwrap();
+        assert_eq!(custom.mode, WorkspaceRouteMode::CustomProxy);
+        assert_eq!(
+            custom.custom_proxy_url.as_deref(),
+            Some("socks5h://proxy.example.net:1080")
+        );
+
+        assert!(
+            parse_workspace_lane_arg(&[json!({ "workspaceId": "a", "mode": "tor-bad" })]).is_err()
+        );
+        assert!(parse_workspace_lane_arg(&[json!({ "mode": "direct" })]).is_err());
+        assert!(parse_workspace_lane_arg(&[json!({
+            "workspaceId": "dev",
+            "mode": "custom-proxy",
+            "customProxyUrl": "socks5://127.0.0.1:1080"
+        })])
+        .is_err());
+
+        assert_eq!(
+            parse_workspace_id_arg(&[json!("ws-work")]).unwrap(),
+            "ws-work"
+        );
+        assert_eq!(
+            parse_workspace_id_arg(&[json!({ "workspaceId": "research" })]).unwrap(),
+            "research"
+        );
+        assert!(parse_workspace_id_arg(&[json!("   ")]).is_err());
     }
 }
