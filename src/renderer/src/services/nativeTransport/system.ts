@@ -34,9 +34,12 @@ import type {
   ProfileSwitchResult,
   ProfilesManifest,
   PwaManifestSummary,
+  RagQueryResult,
   ResourceLimiterConfig,
+  ScheduledPilotTask,
   SidebarAppState,
   SystemMetrics,
+  VoiceSessionState,
   WindowState,
   WorkCanvas,
   WorkExpedition,
@@ -60,6 +63,8 @@ export type NativeSystemDomain = Required<
     | 'updater'
     | 'shortcuts'
     | 'pilot'
+    | 'rag'
+    | 'voice'
     | 'pwa'
     | 'mods'
   >
@@ -364,6 +369,70 @@ export function createNativeSystemDomain(
           markdown?: string;
           error?: string;
         }>(IPC_INVOKE.WORK_CANVAS_EXPORT_MD, expeditionId ? { expeditionId } : {}),
+      tasksList: () =>
+        invoke<{ ok: boolean; tasks?: ScheduledPilotTask[]; error?: string }>(
+          IPC_INVOKE.PILOT_TASKS_LIST
+        ),
+      tasksUpsert: (task) =>
+        invoke<{
+          ok: boolean;
+          task?: ScheduledPilotTask;
+          tasks?: ScheduledPilotTask[];
+          error?: string;
+        }>(IPC_INVOKE.PILOT_TASKS_UPSERT, { task }),
+      tasksDelete: (id: string) =>
+        invoke<{
+          ok: boolean;
+          deleted?: boolean;
+          deletedId?: string;
+          tasks?: ScheduledPilotTask[];
+          error?: string;
+        }>(IPC_INVOKE.PILOT_TASKS_DELETE, { id }),
+      tasksPause: (params: { id: string; paused: boolean }) =>
+        invoke<{
+          ok: boolean;
+          task?: ScheduledPilotTask;
+          tasks?: ScheduledPilotTask[];
+          error?: string;
+        }>(IPC_INVOKE.PILOT_TASKS_PAUSE, params),
+    },
+    rag: {
+      reindex: () =>
+        invoke<{
+          ok: boolean;
+          indexedCount?: number;
+          skippedPrivateCount?: number;
+          updatedAtUnix?: number;
+          error?: string;
+        }>(IPC_INVOKE.RAG_REINDEX),
+      search: (params: { query: string; limit?: number; workspaceId?: string }) =>
+        invoke<{
+          ok: boolean;
+          query?: string;
+          results?: RagQueryResult[];
+          indexedCount?: number;
+          error?: string;
+        }>(IPC_INVOKE.RAG_SEARCH, params),
+      clear: () =>
+        invoke<{ ok: boolean; cleared?: boolean; error?: string }>(IPC_INVOKE.RAG_CLEAR),
+    },
+    voice: {
+      status: () =>
+        invoke<{ ok: boolean; state?: VoiceSessionState; error?: string }>(
+          IPC_INVOKE.VOICE_STATUS
+        ),
+      start: (params?: { modelId?: string; audioWavBase64?: string }) =>
+        invoke<{ ok: boolean; state?: VoiceSessionState; error?: string }>(
+          IPC_INVOKE.VOICE_START,
+          params ?? {}
+        ),
+      stop: () =>
+        invoke<{ ok: boolean; state?: VoiceSessionState; error?: string }>(IPC_INVOKE.VOICE_STOP),
+      modelDownload: (params: { modelId: string; verifyOnly?: boolean }) =>
+        invoke<{ ok: boolean; installed?: boolean; state?: VoiceSessionState; error?: string }>(
+          IPC_INVOKE.VOICE_MODEL_DOWNLOAD,
+          params
+        ),
     },
     pwa: {
       inspectManifest: (url: string) =>

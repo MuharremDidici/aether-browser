@@ -145,7 +145,6 @@ fn parse_task_input(raw: &Value, default_workspace_id: &str) -> Result<Scheduled
 }
 
 /// Per-step parameters evaluated by [`evaluate_scheduled_task_headless_step`].
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) struct HeadlessStepSpec<'a> {
     pub(crate) posture: PilotPosture,
     pub(crate) workspace: WorkspacePolicyContext,
@@ -156,7 +155,6 @@ pub(crate) struct HeadlessStepSpec<'a> {
 }
 
 /// Evaluates one headless step for a scheduled Pilot task under [`UnifiedActionPolicy`].
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn evaluate_scheduled_task_headless_step(
     task: &ScheduledPilotTask,
     step: HeadlessStepSpec<'_>,
@@ -197,7 +195,7 @@ impl BrowserEngine {
             .any(|w| w.id == workspace_id && (w.is_private || w.strict_isolation))
     }
 
-    fn workspace_policy_context(&self, workspace_id: &str) -> WorkspacePolicyContext {
+    pub(super) fn workspace_policy_context(&self, workspace_id: &str) -> WorkspacePolicyContext {
         let matched = self
             .tab_state
             .workspaces
@@ -245,7 +243,6 @@ impl BrowserEngine {
     }
 
     /// Persists `<data_dir>/pilot_tasks.json` atomically with hardened ACLs.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn save_pilot_tasks_to_disk(&self) -> Result<(), String> {
         let rt = self
             .pilot
@@ -265,7 +262,6 @@ impl BrowserEngine {
     }
 
     /// Halts all running scheduled tasks (called on downgrade to `Pure`).
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn stop_all_scheduled_tasks(&mut self) {
         if let Some(rt) = self.pilot.runtime_mut() {
             rt.scheduler.stop_all();
@@ -273,7 +269,6 @@ impl BrowserEngine {
     }
 
     /// Lists all configured scheduled Pilot tasks (fail-closed in `Pure`).
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_pilot_tasks_list(&self) -> Value {
         let Some(rt) = self.pilot.runtime() else {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
@@ -282,7 +277,6 @@ impl BrowserEngine {
     }
 
     /// Validates, persists, and emits updates for a scheduled Pilot task (rolling back on disk error).
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_pilot_tasks_upsert(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
@@ -342,7 +336,6 @@ impl BrowserEngine {
     }
 
     /// Deletes a scheduled Pilot task (rolling back if disk persistence fails).
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_pilot_tasks_delete(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
@@ -391,7 +384,6 @@ impl BrowserEngine {
     }
 
     /// Pauses or resumes a scheduled Pilot task (rolling back if disk persistence fails).
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_pilot_tasks_pause(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Scheduled tasks are disabled in Pure mode" });
@@ -447,7 +439,6 @@ impl BrowserEngine {
 
     /// Evaluates due scheduled tasks under [`UnifiedActionPolicy`] in headless mode,
     /// auto-pausing any Tier-2/Tier-3 step and emitting `event:pilot-task-event`.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn tick_scheduled_pilot_tasks(&mut self) {
         let posture = self.pilot.posture();
         if posture != PilotPosture::Pilot {

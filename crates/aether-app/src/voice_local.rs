@@ -600,14 +600,12 @@ fn download_pinned_model_bytes(model_id: &'static str) -> Result<Vec<u8>, String
 
 /// Immediately kills any running local Whisper child process, zeroes and drops audio buffers,
 /// clears any retained transcript, and resets voice state to idle/default-off.
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn shutdown_voice_on_pure() {
     with_controller(|ctrl| ctrl.shutdown_for_pure());
 }
 
 /// Returns `{ ok: true, state }`. Guarantees `enabled: false, capturing: false, localOnly: true`
 /// in Pure mode.
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn voice_status(data_dir: &Path, is_pure: bool) -> Value {
     let state = with_controller(|ctrl| {
         if is_pure {
@@ -620,7 +618,6 @@ pub(crate) fn voice_status(data_dir: &Path, is_pure: bool) -> Value {
 
 /// Starts local voice capture or transcribes an optional inline `audioWavBase64` buffer locally.
 /// Returns `(ipc_payload, optional_voice_transcript_event_payload)`.
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn voice_start(
     data_dir: &Path,
     is_pure: bool,
@@ -753,7 +750,6 @@ pub(crate) fn voice_start(
 }
 
 /// Stops local capture, kills any running Whisper process, and zeroes audio buffers.
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn voice_stop(data_dir: &Path) -> Value {
     let state = with_controller(|ctrl| {
         ctrl.stop_capture();
@@ -764,7 +760,6 @@ pub(crate) fn voice_stop(data_dir: &Path) -> Value {
 
 /// Verifies or explicitly downloads an allowlisted local Whisper GGML model from the pinned
 /// HuggingFace URL (512 MiB hard cap). Hard-blocked in Pure mode.
-#[allow(dead_code)] // Wired in Faz 4 Wave-2
 pub(crate) fn voice_model_download(data_dir: &Path, is_pure: bool, args: &[Value]) -> Value {
     if is_pure {
         let state = with_controller(|ctrl| {

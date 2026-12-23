@@ -657,6 +657,14 @@ export function createSystemDomain(state: PreviewFallbackState): PreviewSystemDo
         state.listeners.pilotStepUpdated.add(cb);
         return () => state.listeners.pilotStepUpdated.delete(cb);
       },
+      pilotTaskEvent(cb) {
+        state.listeners.pilotTaskEvent.add(cb);
+        return () => state.listeners.pilotTaskEvent.delete(cb);
+      },
+      voiceTranscript(cb) {
+        state.listeners.voiceTranscript.add(cb);
+        return () => state.listeners.voiceTranscript.delete(cb);
+      },
       workUpdated(cb) {
         state.listeners.workUpdated.add(cb);
         return () => state.listeners.workUpdated.delete(cb);

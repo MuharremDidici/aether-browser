@@ -24,10 +24,13 @@ use aether_pilot::agent_loop::{
     PilotRunStatus, PilotToolCall, PilotToolResult, PilotToolSpec, DEFAULT_PILOT_MAX_STEPS,
     HARD_PILOT_MAX_STEPS,
 };
+#[cfg(test)]
+use aether_pilot::TaintTracker;
 use aether_pilot::{
-    canonical_origin, classify_action, effective_skill_risk_tier, enforce_llm_policy, ActionKind,
-    ExternalAgentPolicy, LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree,
-    TabPrivacyContext, TaintTracker,
+    canonical_origin, classify_action, effective_skill_risk_tier, enforce_llm_policy,
+    is_http_or_https_url, ActionKind, AgentActor, ExternalAgentPolicy, LlmEndpointKind,
+    PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree, TabPrivacyContext,
+    UnifiedActionPolicy, UnifiedActionRequest, UnifiedPolicyDecision,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -335,6 +338,7 @@ pub(crate) fn ensure_pilot_posture_allows_runner(
 /// Applies Layer-3 taint escalation to outbound `navigate` actions.
 /// Cross-origin navigation after reading any untrusted origin is escalated to `RiskTier::Tier3HardStop`
 /// (`ActionKind::ExternalNetworkPost`) so `PendingCheckpoint` emits `riskTier: 3`.
+#[cfg(test)]
 pub(crate) fn evaluate_navigate_taint(
     base_kind: ActionKind,
     target_url: &str,
@@ -400,14 +404,30 @@ fn summarize_tool_output_for_llm(tool_name: &str, output: &Value) -> String {
     truncate_chars(&output.to_string(), MAX_TOOL_OUTPUT_CHARS)
 }
 
-fn is_http_or_https_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+fn build_pilot_actor(
+    allowed_tools: Option<&HashSet<String>>,
+    min_tier_override: Option<RiskTier>,
+) -> AgentActor {
+    if let Some(allowed) = allowed_tools {
+        let mut tools: Vec<String> = allowed.iter().cloned().collect();
+        tools.sort_unstable();
+        AgentActor::Skill {
+            skill_id: "active-skill".to_string(),
+            allowed_tools: tools,
+            min_tier_override,
+        }
+    } else if min_tier_override.is_some() {
+        AgentActor::Skill {
+            skill_id: "active-skill".to_string(),
+            allowed_tools: canonical_pilot_tools()
+                .into_iter()
+                .map(|t| t.name.to_string())
+                .collect(),
+            min_tier_override,
+        }
+    } else {
+        AgentActor::InternalPilot
+    }
 }
 
 fn extract_origin_from_tool_result(
@@ -1497,55 +1517,70 @@ impl BrowserEngine {
                 }
                 let current_origin = canonical_origin(&tab.url).ok();
                 let base_kind = classify_pilot_tool_action(&call, current_origin.as_deref(), None);
-                let (taint_kind, taint_tier, taint_reason) = Self::ai_with_session_firewall(|fw| {
-                    evaluate_navigate_taint(base_kind, &clean_url, &fw.taint_tracker)
+                let ws_ctx = self.workspace_policy_context(&tab.workspace_id);
+                let actor = build_pilot_actor(allowed_tools.as_ref(), min_tier_override);
+                let policy_req = UnifiedActionRequest {
+                    actor,
+                    posture: self.pilot.posture(),
+                    workspace: ws_ctx,
+                    tab_privacy,
+                    action_kind: base_kind,
+                    tool_name: "navigate".to_string(),
+                    target_url: Some(clean_url.clone()),
+                    headless: false,
+                };
+                let decision = Self::ai_with_session_firewall(|fw| {
+                    UnifiedActionPolicy::evaluate(&policy_req, &fw.taint_tracker)
                 });
-                let effective_tier = effective_skill_risk_tier(taint_tier, min_tier_override);
-                let effective_kind = escalate_action_kind_for_tier(taint_kind, effective_tier);
-                set_last_dispatch_risk_tier(&req.run_id, effective_tier);
-                if effective_tier >= RiskTier::Tier2MediumConfirm {
-                    self.pause_run_for_checkpoint(&req.run_id);
-                    let summary = taint_reason.unwrap_or_else(|| {
-                        if effective_tier > taint_tier {
-                            format!(
-                                "Skill escalated navigation to Tier-{} checkpoint: {clean_url}",
-                                effective_tier as u8
-                            )
-                        } else {
-                            format!("Navigate tab to {clean_url}")
-                        }
-                    });
-                    let target_hash = compute_target_hash(&clean_url);
-                    let deferred = DeferredMcpAction {
-                        command: DeferredMcpCommand::Navigate {
-                            tab_id: tab.id.clone(),
-                            url: clean_url.clone(),
-                        },
-                        mcp_responder: req.responder.clone(),
-                    };
-                    match self.request_pilot_checkpoint(
-                        &tab.id,
-                        &clean_url,
-                        effective_kind,
-                        target_hash,
-                        &summary,
-                        Some(clean_url.clone()),
-                        60,
-                        None,
-                        Some(deferred),
-                    ) {
-                        Ok(challenge) => {
-                            self.attach_run_id_to_checkpoint(&challenge, &req.run_id);
-                        }
-                        Err(err) => {
-                            let _ = req.responder.send(Err((
-                                ERR_POLICY_DENIED,
-                                err,
-                                Some(json!({ "decision": "denied" })),
-                            )));
-                        }
+                match decision {
+                    UnifiedPolicyDecision::Denied { reason } => {
+                        let _ = req.responder.send(Err((
+                            ERR_POLICY_DENIED,
+                            reason,
+                            Some(json!({ "decision": "denied" })),
+                        )));
+                        return;
                     }
-                    return;
+                    UnifiedPolicyDecision::RequiresCheckpoint { tier, reason }
+                    | UnifiedPolicyDecision::PauseForCheckpoint { tier, reason } => {
+                        let effective_kind = escalate_action_kind_for_tier(base_kind, tier);
+                        set_last_dispatch_risk_tier(&req.run_id, tier);
+                        self.pause_run_for_checkpoint(&req.run_id);
+                        let target_hash = compute_target_hash(&clean_url);
+                        let deferred = DeferredMcpAction {
+                            command: DeferredMcpCommand::Navigate {
+                                tab_id: tab.id.clone(),
+                                url: clean_url.clone(),
+                            },
+                            mcp_responder: req.responder.clone(),
+                        };
+                        match self.request_pilot_checkpoint(
+                            &tab.id,
+                            &clean_url,
+                            effective_kind,
+                            target_hash,
+                            &reason,
+                            Some(clean_url.clone()),
+                            60,
+                            None,
+                            Some(deferred),
+                        ) {
+                            Ok(challenge) => {
+                                self.attach_run_id_to_checkpoint(&challenge, &req.run_id);
+                            }
+                            Err(err) => {
+                                let _ = req.responder.send(Err((
+                                    ERR_POLICY_DENIED,
+                                    err,
+                                    Some(json!({ "decision": "denied" })),
+                                )));
+                            }
+                        }
+                        return;
+                    }
+                    UnifiedPolicyDecision::Allowed => {
+                        set_last_dispatch_risk_tier(&req.run_id, classify_action(base_kind));
+                    }
                 }
                 self.navigate(&tab.id, &clean_url, window);
                 let _ = req
@@ -1670,54 +1705,85 @@ impl BrowserEngine {
                     current_origin.as_deref(),
                     Some(&binding.name),
                 );
-                let base_risk_tier = classify_action(base_action_kind);
-                let risk_tier = effective_skill_risk_tier(base_risk_tier, min_tier_override);
-                let action_kind = escalate_action_kind_for_tier(base_action_kind, risk_tier);
-                set_last_dispatch_risk_tier(&req.run_id, risk_tier);
-                if risk_tier >= RiskTier::Tier2MediumConfirm {
-                    self.pause_run_for_checkpoint(&req.run_id);
-                    let verb = if is_click { "Click" } else { "Type into" };
-                    let summary = format!("{verb} [{handle}] {}", binding.name);
-                    let deferred = DeferredMcpAction {
-                        command: if is_click {
-                            DeferredMcpCommand::Click {
-                                tab_id: tab.id.clone(),
-                                handle: handle.clone(),
-                                dom_hash: binding.dom_node_hash,
-                            }
-                        } else {
-                            DeferredMcpCommand::Type {
-                                tab_id: tab.id.clone(),
-                                handle: handle.clone(),
-                                text,
-                                dom_hash: binding.dom_node_hash,
-                            }
-                        },
-                        mcp_responder: req.responder.clone(),
-                    };
-                    match self.request_pilot_checkpoint(
-                        &tab.id,
-                        &tab.url,
-                        action_kind,
-                        binding.dom_node_hash,
-                        &summary,
-                        Some(binding.name),
-                        60,
-                        None,
-                        Some(deferred),
-                    ) {
-                        Ok(challenge) => {
-                            self.attach_run_id_to_checkpoint(&challenge, &req.run_id);
-                        }
-                        Err(err) => {
-                            let _ = req.responder.send(Err((
-                                ERR_POLICY_DENIED,
-                                err,
-                                Some(json!({ "decision": "denied" })),
-                            )));
-                        }
+                let ws_ctx = self.workspace_policy_context(&tab.workspace_id);
+                let actor = build_pilot_actor(allowed_tools.as_ref(), min_tier_override);
+                let policy_req = UnifiedActionRequest {
+                    actor,
+                    posture: self.pilot.posture(),
+                    workspace: ws_ctx,
+                    tab_privacy,
+                    action_kind: base_action_kind,
+                    tool_name: req.tool_name.clone(),
+                    target_url: Some(tab.url.clone()),
+                    headless: false,
+                };
+                let decision = Self::ai_with_session_firewall(|fw| {
+                    UnifiedActionPolicy::evaluate(&policy_req, &fw.taint_tracker)
+                });
+                match decision {
+                    UnifiedPolicyDecision::Denied { reason } => {
+                        let _ = req.responder.send(Err((
+                            ERR_POLICY_DENIED,
+                            reason,
+                            Some(json!({ "decision": "denied" })),
+                        )));
+                        return;
                     }
-                    return;
+                    UnifiedPolicyDecision::RequiresCheckpoint { tier, reason }
+                    | UnifiedPolicyDecision::PauseForCheckpoint { tier, reason } => {
+                        let action_kind = escalate_action_kind_for_tier(base_action_kind, tier);
+                        set_last_dispatch_risk_tier(&req.run_id, tier);
+                        self.pause_run_for_checkpoint(&req.run_id);
+                        let verb = if is_click { "Click" } else { "Type into" };
+                        let summary = if reason.contains("taint firewall") {
+                            reason
+                        } else {
+                            format!("{verb} [{handle}] {}", binding.name)
+                        };
+                        let deferred = DeferredMcpAction {
+                            command: if is_click {
+                                DeferredMcpCommand::Click {
+                                    tab_id: tab.id.clone(),
+                                    handle: handle.clone(),
+                                    dom_hash: binding.dom_node_hash,
+                                }
+                            } else {
+                                DeferredMcpCommand::Type {
+                                    tab_id: tab.id.clone(),
+                                    handle: handle.clone(),
+                                    text,
+                                    dom_hash: binding.dom_node_hash,
+                                }
+                            },
+                            mcp_responder: req.responder.clone(),
+                        };
+                        match self.request_pilot_checkpoint(
+                            &tab.id,
+                            &tab.url,
+                            action_kind,
+                            binding.dom_node_hash,
+                            &summary,
+                            Some(binding.name),
+                            60,
+                            None,
+                            Some(deferred),
+                        ) {
+                            Ok(challenge) => {
+                                self.attach_run_id_to_checkpoint(&challenge, &req.run_id);
+                            }
+                            Err(err) => {
+                                let _ = req.responder.send(Err((
+                                    ERR_POLICY_DENIED,
+                                    err,
+                                    Some(json!({ "decision": "denied" })),
+                                )));
+                            }
+                        }
+                        return;
+                    }
+                    UnifiedPolicyDecision::Allowed => {
+                        set_last_dispatch_risk_tier(&req.run_id, classify_action(base_action_kind));
+                    }
                 }
 
                 let Some(wv) = self.tab_state.tab_webviews.get(&tab.id) else {

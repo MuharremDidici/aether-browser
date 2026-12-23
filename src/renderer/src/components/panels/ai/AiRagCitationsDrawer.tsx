@@ -5,23 +5,6 @@ import type { RagQueryResult } from '@shared/types';
 import { getHostname } from '../../../utils/format';
 import { isSafeHttpUrl } from '../../../utils/navigation';
 
-// Structural cast until Wave-2 wires src/shared/ipc/api.ts.
-interface RagApiSurface {
-  rag?: {
-    search?: (params: {
-      query: string;
-      limit?: number;
-      workspaceId?: string;
-    }) => Promise<{
-      ok: boolean;
-      query?: string;
-      results?: RagQueryResult[];
-      indexedCount?: number;
-      error?: string;
-    }>;
-  };
-}
-
 export interface AiRagCitationsDrawerProps {
   api: AetherAPI;
   isPrivateMode: boolean;
@@ -34,7 +17,6 @@ export interface AiRagCitationsDrawerProps {
 
 export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.memo(
   ({ api, isPrivateMode, onClose, onQuoteInPrompt, onOpenLink, showToast, tl }) => {
-    const ragApi = api as unknown as RagApiSurface;
     const [query, setQuery] = useState('');
     const [results, setResults] = useState<RagQueryResult[]>([]);
     const [loading, setLoading] = useState(false);
@@ -44,14 +26,14 @@ export const AiRagCitationsDrawer: React.FC<AiRagCitationsDrawerProps> = React.m
       e.preventDefault();
       const q = query.trim();
       if (!q || loading) return;
-      if (typeof ragApi.rag?.search !== 'function') {
+      if (typeof api.rag?.search !== 'function') {
         showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error');
         return;
       }
       setLoading(true);
       setHasSearched(true);
       try {
-        const res = await ragApi.rag.search({ query: q, limit: 8 });
+        const res = await api.rag.search({ query: q, limit: 8 });
         if (!res?.ok) {
           setResults([]);
           showToast(res?.error || tl('rag.searchFailed', 'Local RAG search failed.'), 'error');

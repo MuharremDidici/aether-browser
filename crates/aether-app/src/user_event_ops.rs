@@ -417,12 +417,20 @@ fn handle_tick_metrics_and_runtime_event(
         }
         UserEvent::TickHibernation => {
             let mut auto_sync_ticked = false;
+            let mut tasks_ticked = false;
             for bw in state.windows.values_mut() {
                 bw.engine.refresh_from_sync_if_dirty();
                 bw.engine.sweep_idle_tabs(&bw.window);
                 if !auto_sync_ticked && !bw.engine.is_private_window_context() {
                     bw.engine.maybe_tick_auto_sync();
                     auto_sync_ticked = true;
+                }
+                if !tasks_ticked
+                    && !bw.engine.is_private_window_context()
+                    && bw.engine.pilot.posture() == aether_pilot::PilotPosture::Pilot
+                {
+                    bw.engine.tick_scheduled_pilot_tasks();
+                    tasks_ticked = true;
                 }
             }
         }

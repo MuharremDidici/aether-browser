@@ -1,22 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, MicOff } from 'lucide-react';
 import type { AetherAPI } from '@shared/ipc';
-import type { VoiceSessionState, VoiceTranscriptPayload } from '@shared/types';
-
-// Structural cast until Wave-2 wires src/shared/ipc/api.ts & events.ts.
-interface VoiceApiSurface {
-  voice?: {
-    status?: () => Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
-    start?: (params?: {
-      modelId?: string;
-      audioWavBase64?: string;
-    }) => Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
-    stop?: () => Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
-  };
-  on?: {
-    voiceTranscript?: (cb: (payload: VoiceTranscriptPayload) => void) => () => void;
-  };
-}
 
 export interface AiVoiceIndicatorProps {
   api: AetherAPI;
@@ -28,7 +12,6 @@ export interface AiVoiceIndicatorProps {
 
 export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
   ({ api, disabled = false, onTranscript, showToast, tl }) => {
-    const voiceApi = api as unknown as VoiceApiSurface;
     const [capturing, setCapturing] = useState(false);
     const [busy, setBusy] = useState(false);
     const [modelId, setModelId] = useState('ggml-base.en.bin');
@@ -37,8 +20,8 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
 
     useEffect(() => {
       let active = true;
-      if (typeof voiceApi.voice?.status === 'function') {
-        void voiceApi.voice
+      if (typeof api.voice?.status === 'function') {
+        void api.voice
           .status()
           .then((res) => {
             if (!active || !res?.ok || !res.state) return;
@@ -47,7 +30,7 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
           })
           .catch(() => {});
       }
-      const unsub = voiceApi.on?.voiceTranscript?.((payload) => {
+      const unsub = api.on?.voiceTranscript?.((payload) => {
         if (!payload || typeof payload.text !== 'string') return;
         const snippet = payload.text.trim();
         if (snippet) onTranscriptRef.current(snippet);
@@ -57,11 +40,11 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
         active = false;
         unsub?.();
       };
-    }, [voiceApi]);
+    }, [api]);
 
     const handleToggle = async () => {
       if (busy || disabled) return;
-      const fn = capturing ? voiceApi.voice?.stop : voiceApi.voice?.start;
+      const fn = capturing ? api.voice?.stop : api.voice?.start;
       if (typeof fn !== 'function') {
         showToast(tl('voice.unavailable', 'Local Whisper voice backend is unavailable.'), 'error');
         return;
@@ -69,8 +52,8 @@ export const AiVoiceIndicator: React.FC<AiVoiceIndicatorProps> = React.memo(
       setBusy(true);
       try {
         const res = capturing
-          ? await voiceApi.voice!.stop!()
-          : await voiceApi.voice!.start!({ modelId });
+          ? await api.voice!.stop()
+          : await api.voice!.start({ modelId });
         if (res?.state) setCapturing(Boolean(res.state.capturing));
         if (!res?.ok) {
           showToast(

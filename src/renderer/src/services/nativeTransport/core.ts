@@ -47,7 +47,9 @@ export function getChannelTimeoutMs(channel: string): number {
     channel === IPC_INVOKE.SYNC_SEND_TAB ||
     channel === IPC_INVOKE.SYNC_POLL_SENT_TABS ||
     channel === IPC_INVOKE.PILOT_TIDY_TABS ||
-    channel === IPC_INVOKE.PILOT_GENERATE_BOOST
+    channel === IPC_INVOKE.PILOT_GENERATE_BOOST ||
+    channel === IPC_INVOKE.VOICE_MODEL_DOWNLOAD ||
+    channel === IPC_INVOKE.VOICE_START
   ) {
     return RPC_TIMEOUT_LONG_MS;
   }

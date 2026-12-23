@@ -4,8 +4,8 @@ import {
   Mic, MicOff, Pause, Play, Plus, RefreshCw, Search, Shield, ShieldOff, Trash2,
 } from 'lucide-react';
 import type {
-  PilotTaskEventPayload, RagQueryResult, ScheduledPilotTask,
-  ScheduledTaskStatus, VoiceSessionState, VoiceTranscriptPayload,
+  RagQueryResult, ScheduledPilotTask,
+  ScheduledTaskStatus, VoiceSessionState,
 } from '@shared/types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../../store/useBrowserStore';
 import { useI18n } from '../../../i18n';
@@ -14,46 +14,6 @@ import { isSafeHttpUrl } from '../../../utils/navigation';
 import { SettingCard } from '../SettingsPrimitives';
 
 const VOICE_MODEL_OPTIONS = ['ggml-tiny.en.bin', 'ggml-base.en.bin', 'ggml-small.en.bin'] as const;
-
-type RagResponse = {
-  ok: boolean; indexedCount?: number; skippedPrivateCount?: number;
-  updatedAtUnix?: number; cleared?: boolean; query?: string;
-  results?: RagQueryResult[]; error?: string;
-};
-type VoiceResponse = { ok: boolean; installed?: boolean; state?: VoiceSessionState; error?: string };
-type TasksResponse = {
-  ok: boolean; task?: ScheduledPilotTask; tasks?: ScheduledPilotTask[];
-  deleted?: boolean; deletedId?: string; error?: string;
-};
-type TaskUpsertInput = Omit<
-  ScheduledPilotTask,
-  'id' | 'lastRunStatus' | 'lastRunAtUnix' | 'pendingCheckpointReason'
-> & { id?: string };
-
-// Structural cast until Wave-2 wires src/shared/ipc/api.ts & events.ts.
-interface Phase4ApiSurface {
-  rag?: {
-    reindex?: () => Promise<RagResponse>;
-    search?: (params: { query: string; limit?: number; workspaceId?: string }) => Promise<RagResponse>;
-    clear?: () => Promise<RagResponse>;
-  };
-  voice?: {
-    status?: () => Promise<VoiceResponse>;
-    start?: (params?: { modelId?: string; audioWavBase64?: string }) => Promise<VoiceResponse>;
-    stop?: () => Promise<VoiceResponse>;
-    modelDownload?: (params: { modelId: string; verifyOnly?: boolean }) => Promise<VoiceResponse>;
-  };
-  pilot?: {
-    tasksList?: () => Promise<TasksResponse>;
-    tasksUpsert?: (task: TaskUpsertInput) => Promise<TasksResponse>;
-    tasksDelete?: (id: string) => Promise<TasksResponse>;
-    tasksPause?: (params: { id: string; paused: boolean }) => Promise<TasksResponse>;
-  };
-  on?: {
-    voiceTranscript?: (cb: (payload: VoiceTranscriptPayload) => void) => () => void;
-    pilotTaskEvent?: (cb: (payload: PilotTaskEventPayload) => void) => () => void;
-  };
-}
 
 const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, string]> = {
   running: ['tasks.statusRunning', 'Running', 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'],
@@ -72,7 +32,6 @@ const SHIELD_BADGE_CLS =
 
 export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const api = useApi();
-  const phase4Api = api as unknown as Phase4ApiSurface;
   const { settings } = useSettingsCore();
   const { workspaces, activeWorkspaceId } = useTabsCore();
   const { showToast } = useToast();
@@ -127,9 +86,9 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   }, [eligibleWorkspaces, defaultWorkspaceId]);
 
   const loadVoiceStatus = useCallback(async () => {
-    if (isPure || typeof phase4Api.voice?.status !== 'function') return;
+    if (isPure || typeof api.voice?.status !== 'function') return;
     try {
-      const res = await phase4Api.voice.status();
+      const res = await api.voice.status();
       if (res?.ok && res.state) {
         setVoiceState(res.state);
         if (VOICE_MODEL_OPTIONS.includes(res.state.modelId as (typeof VOICE_MODEL_OPTIONS)[number])) {
@@ -139,18 +98,18 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
         setVoiceError(res.state.error ?? null);
       }
     } catch { /* quiet when backend not wired yet */ }
-  }, [isPure, phase4Api]);
+  }, [isPure, api]);
 
   const loadTasks = useCallback(async () => {
-    if (isPure || typeof phase4Api.pilot?.tasksList !== 'function') return;
+    if (isPure || typeof api.pilot?.tasksList !== 'function') return;
     setLoadingTasks(true);
     try {
-      const res = await phase4Api.pilot.tasksList();
+      const res = await api.pilot.tasksList();
       if (res?.ok && Array.isArray(res.tasks)) setTasks(res.tasks);
     } catch { /* quiet when backend not wired yet */ } finally {
       setLoadingTasks(false);
     }
-  }, [isPure, phase4Api]);
+  }, [isPure, api]);
 
   useEffect(() => {
     if (isPure) return;
@@ -169,13 +128,13 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
   useEffect(() => {
     if (isPure) return;
-    const unsubVoice = phase4Api.on?.voiceTranscript?.((payload) => {
+    const unsubVoice = api.on?.voiceTranscript?.((payload) => {
       if (!payload || typeof payload.text !== 'string') return;
       const snippet = payload.text.trim();
       if (snippet) setVoiceTranscript(snippet);
       if (payload.final) setVoiceState((prev) => (prev ? { ...prev, capturing: false, lastTranscript: snippet } : prev));
     });
-    const unsubTasks = phase4Api.on?.pilotTaskEvent?.((payload) => {
+    const unsubTasks = api.on?.pilotTaskEvent?.((payload) => {
       if (!payload || typeof payload !== 'object') return;
       if (Array.isArray(payload.tasks)) setTasks(payload.tasks);
       if (payload.task?.lastRunStatus === 'paused-checkpoint' || payload.event.toLowerCase().includes('checkpoint')) {
@@ -189,7 +148,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
       }
     });
     return () => { unsubVoice?.(); unsubTasks?.(); };
-  }, [isPure, phase4Api, tl]);
+  }, [isPure, api, tl]);
 
   if (isPure) {
     return (
@@ -223,10 +182,10 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
   const handleRagReindex = async () => {
     if (ragBusy !== 'idle') return;
-    if (typeof phase4Api.rag?.reindex !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
+    if (typeof api.rag?.reindex !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
     setRagBusy('reindex');
     try {
-      const res = await phase4Api.rag.reindex();
+      const res = await api.rag.reindex();
       if (!res?.ok) { showToast(res?.error || tl('rag.reindexFailed', 'RAG reindex failed.'), 'error'); return; }
       setRagIndexedCount(typeof res.indexedCount === 'number' ? res.indexedCount : null);
       setRagSkippedCount(typeof res.skippedPrivateCount === 'number' ? res.skippedPrivateCount : null);
@@ -238,10 +197,10 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
   const handleRagClear = async () => {
     if (ragBusy !== 'idle') return;
-    if (typeof phase4Api.rag?.clear !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
+    if (typeof api.rag?.clear !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
     setRagBusy('clear');
     try {
-      const res = await phase4Api.rag.clear();
+      const res = await api.rag.clear();
       if (!res?.ok) { showToast(res?.error || tl('rag.clearFailed', 'Failed to clear RAG index.'), 'error'); return; }
       setRagResults([]);
       setRagIndexedCount(0);
@@ -254,10 +213,10 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
     e.preventDefault();
     const q = ragQuery.trim();
     if (!q || ragBusy !== 'idle') return;
-    if (typeof phase4Api.rag?.search !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
+    if (typeof api.rag?.search !== 'function') { showToast(tl('rag.unavailable', 'Local Hybrid RAG backend is unavailable.'), 'error'); return; }
     setRagBusy('search');
     try {
-      const res = await phase4Api.rag.search({ query: q, limit: 5 });
+      const res = await api.rag.search({ query: q, limit: 5 });
       if (!res?.ok) { showToast(res?.error || tl('rag.searchFailed', 'Local RAG search failed.'), 'error'); return; }
       setRagResults(Array.isArray(res.results) ? res.results : []);
       if (typeof res.indexedCount === 'number') setRagIndexedCount(res.indexedCount);
@@ -266,13 +225,13 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
 
   const handleVoiceDownload = async () => {
     if (voiceBusy !== 'idle') return;
-    if (typeof phase4Api.voice?.modelDownload !== 'function') {
+    if (typeof api.voice?.modelDownload !== 'function') {
       const msg = tl('voice.unavailable', 'Local Whisper voice backend is unavailable.');
       setVoiceError(msg); showToast(msg, 'error'); return;
     }
     setVoiceBusy('download'); setVoiceError(null);
     try {
-      const res = await phase4Api.voice.modelDownload({ modelId: voiceModelId });
+      const res = await api.voice.modelDownload({ modelId: voiceModelId });
       if (res?.state) setVoiceState(res.state);
       if (!res?.ok) {
         const msg = res?.error || tl('voice.downloadFailed', 'Failed to download local model.');
@@ -288,14 +247,14 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const handleVoiceToggle = async () => {
     if (voiceBusy !== 'idle') return;
     const capturing = Boolean(voiceState?.capturing);
-    const fn = capturing ? phase4Api.voice?.stop : phase4Api.voice?.start;
+    const fn = capturing ? api.voice?.stop : api.voice?.start;
     if (typeof fn !== 'function') {
       const msg = tl('voice.unavailable', 'Local Whisper voice backend is unavailable.');
       setVoiceError(msg); showToast(msg, 'error'); return;
     }
     setVoiceBusy('toggle'); setVoiceError(null);
     try {
-      const res = capturing ? await phase4Api.voice!.stop!() : await phase4Api.voice!.start!({ modelId: voiceModelId });
+      const res = capturing ? await api.voice!.stop() : await api.voice!.start({ modelId: voiceModelId });
       if (res?.state) setVoiceState(res.state);
       if (!res?.ok) {
         const msg = res?.error || tl('voice.startFailed', 'Local voice dictation could not start.');
@@ -308,10 +267,10 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   };
 
   const handleTaskPauseToggle = async (task: ScheduledPilotTask) => {
-    if (typeof phase4Api.pilot?.tasksPause !== 'function') { showToast(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.'), 'error'); return; }
+    if (typeof api.pilot?.tasksPause !== 'function') { showToast(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.'), 'error'); return; }
     const nextPaused = task.lastRunStatus !== 'paused' && task.enabled;
     try {
-      const res = await phase4Api.pilot.tasksPause({ id: task.id, paused: nextPaused });
+      const res = await api.pilot.tasksPause({ id: task.id, paused: nextPaused });
       if (!res?.ok) { showToast(res?.error || tl('tasks.updateFailed', 'Failed to update task.'), 'error'); return; }
       if (Array.isArray(res.tasks)) setTasks(res.tasks);
       else if (res.task) setTasks((prev) => prev.map((item) => (item.id === res.task!.id ? res.task! : item)));
@@ -319,9 +278,9 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   };
 
   const handleTaskDelete = async (id: string) => {
-    if (typeof phase4Api.pilot?.tasksDelete !== 'function') { showToast(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.'), 'error'); return; }
+    if (typeof api.pilot?.tasksDelete !== 'function') { showToast(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.'), 'error'); return; }
     try {
-      const res = await phase4Api.pilot.tasksDelete(id);
+      const res = await api.pilot.tasksDelete(id);
       if (!res?.ok) { showToast(res?.error || tl('tasks.deleteFailed', 'Failed to delete task.'), 'error'); return; }
       if (Array.isArray(res.tasks)) setTasks(res.tasks);
       else setTasks((prev) => prev.filter((item) => item.id !== id));
@@ -344,11 +303,11 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
     if (!scheduleExpr) { setTaskFormError(tl('tasks.validationSchedule', 'Schedule expression is required.')); return; }
     if (!Number.isFinite(steps) || steps < 1 || steps > 12) { setTaskFormError(tl('tasks.validationSteps', 'Max steps must be between 1 and 12.')); return; }
     if (!Number.isFinite(duration) || duration < 10 || duration > 300) { setTaskFormError(tl('tasks.validationDuration', 'Max duration must be between 10 and 300 seconds.')); return; }
-    if (typeof phase4Api.pilot?.tasksUpsert !== 'function') { setTaskFormError(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.')); return; }
+    if (typeof api.pilot?.tasksUpsert !== 'function') { setTaskFormError(tl('tasks.unavailable', 'Scheduled Tasks backend is unavailable.')); return; }
 
     setTaskFormError(null); setSavingTask(true);
     try {
-      const res = await phase4Api.pilot.tasksUpsert({
+      const res = await api.pilot.tasksUpsert({
         name, skillId, scheduleExpr, workspaceId: taskWorkspaceId || defaultWorkspaceId,
         maxSteps: steps, maxDurationSecs: duration, allowedOrigins: origins, enabled: true,
       });

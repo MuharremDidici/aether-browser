@@ -81,7 +81,6 @@ impl BrowserEngine {
 
     /// Rebuilds the local hybrid RAG index from non-private bookmarks, reading list, quick notes,
     /// and browsing history, strictly skipping private/strict workspaces and forgetful domains.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_rag_reindex(&mut self) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
@@ -230,7 +229,6 @@ impl BrowserEngine {
     }
 
     /// Searches the local hybrid RAG index, lazy-loading from disk or reindexing when empty.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_rag_search(&mut self, args: &[Value]) -> Value {
         if self.pilot.is_dormant() {
             return json!({ "ok": false, "error": "Local RAG is disabled in Pure mode" });
@@ -311,7 +309,6 @@ impl BrowserEngine {
     }
 
     /// Clears the in-memory RAG index and deletes `<data_dir>/pilot_rag_index.json` if present.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn handle_rag_clear(&mut self) -> Value {
         if let Some(rt) = self.pilot.runtime_mut() {
             rt.rag.clear();
@@ -331,7 +328,6 @@ impl BrowserEngine {
     }
 
     /// Clears any in-memory RAG index state so zero RAG RAM is held in `Pure` mode.
-    #[allow(dead_code)] // Wired in Faz 4 Wave-2
     pub(crate) fn clear_in_memory_rag_on_pure(&mut self) {
         if let Some(rt) = self.pilot.runtime_mut() {
             rt.rag.clear();

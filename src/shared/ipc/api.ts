@@ -10,14 +10,14 @@ import type {
   OverlayCutoutRect, PasskeyAlgorithm, PilotBoostResult, PilotRunRpcResult,
   PilotRunStartParams, PilotRunState, PilotRunStatusResult, PilotSkillManifest,
   PilotStatus, PilotTidyResult, ProfilesManifest,
-  ProfileSwitchResult, PwaManifestSummary, ReaderModeContent, ReadingListItem,
-  ResourceLimiterConfig, ScreenshotClip, ScreenshotMode, ScreenshotResult,
+  ProfileSwitchResult, PwaManifestSummary, RagQueryResult, ReaderModeContent, ReadingListItem,
+  ResourceLimiterConfig, ScheduledPilotTask, ScreenshotClip, ScreenshotMode, ScreenshotResult,
   SessionSnapshot, SidebarAppState, SiteBoostConfig, SpaceRouteTestResult,
   SpaceRoutingRule, SplitLayoutPreset, SplitPaneSlot, SplitViewState, SshKeyAlgorithm,
   SyncPairingResult, SyncTier, SystemMetrics, Tab, TabFolder, TabGroup, TabGroupColor,
   TabPinTier, ThemeMode, TranslateCancelResult, TranslatePageOptions, TranslatePageResult,
   TranslateRenderMode, TranslateRestoreResult, TranslateTextOptions, TranslateTextResult,
-  VaultApiSecretSummary, VaultPasskeySummary, VaultSshKeySummary, WindowState,
+  VaultApiSecretSummary, VaultPasskeySummary, VaultSshKeySummary, VoiceSessionState, WindowState,
   WorkCanvas, WorkExpedition, Workspace, WorkspaceTunnelLane, WorkspaceUpdate,
 } from '../types';
 import type {
@@ -693,6 +693,57 @@ export interface AetherAPI {
       markdown?: string;
       error?: string;
     }>;
+    tasksList?(): Promise<{ ok: boolean; tasks?: ScheduledPilotTask[]; error?: string }>;
+    tasksUpsert?(
+      task: Omit<
+        ScheduledPilotTask,
+        'id' | 'lastRunStatus' | 'lastRunAtUnix' | 'pendingCheckpointReason'
+      > & { id?: string }
+    ): Promise<{ ok: boolean; task?: ScheduledPilotTask; tasks?: ScheduledPilotTask[]; error?: string }>;
+    tasksDelete?(id: string): Promise<{
+      ok: boolean;
+      deleted?: boolean;
+      deletedId?: string;
+      tasks?: ScheduledPilotTask[];
+      error?: string;
+    }>;
+    tasksPause?(params: {
+      id: string;
+      paused: boolean;
+    }): Promise<{ ok: boolean; task?: ScheduledPilotTask; tasks?: ScheduledPilotTask[]; error?: string }>;
+  };
+  rag?: {
+    reindex(): Promise<{
+      ok: boolean;
+      indexedCount?: number;
+      skippedPrivateCount?: number;
+      updatedAtUnix?: number;
+      error?: string;
+    }>;
+    search(params: {
+      query: string;
+      limit?: number;
+      workspaceId?: string;
+    }): Promise<{
+      ok: boolean;
+      query?: string;
+      results?: RagQueryResult[];
+      indexedCount?: number;
+      error?: string;
+    }>;
+    clear(): Promise<{ ok: boolean; cleared?: boolean; error?: string }>;
+  };
+  voice?: {
+    status(): Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
+    start(params?: {
+      modelId?: string;
+      audioWavBase64?: string;
+    }): Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
+    stop(): Promise<{ ok: boolean; state?: VoiceSessionState; error?: string }>;
+    modelDownload(params: {
+      modelId: string;
+      verifyOnly?: boolean;
+    }): Promise<{ ok: boolean; installed?: boolean; state?: VoiceSessionState; error?: string }>;
   };
   pwa?: {
     inspectManifest(url: string): Promise<PwaManifestSummary | null>;

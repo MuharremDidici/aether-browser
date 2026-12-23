@@ -194,6 +194,36 @@ impl BrowserEngine {
             "glance" | "pilot" | "work" | "pwa" | "mods" | "folders" => {
                 self.handle_ipc_v4(channel, args, window)
             }
+            "rag" => match channel {
+                "rag:reindex" => Some(Ok(self.handle_rag_reindex())),
+                "rag:search" => Some(Ok(self.handle_rag_search(args))),
+                "rag:clear" => Some(Ok(self.handle_rag_clear())),
+                _ => None,
+            },
+            "voice" => {
+                let data_dir = self.runtime.data_dir.clone();
+                let is_pure = self.pilot.is_dormant();
+                match channel {
+                    "voice:status" => {
+                        Some(Ok(crate::voice_local::voice_status(&data_dir, is_pure)))
+                    }
+                    "voice:start" => {
+                        let (reply, evt) =
+                            crate::voice_local::voice_start(&data_dir, is_pure, args);
+                        if let Some(payload) = evt {
+                            if self.window_id.is_some() {
+                                self.emit("event:voice-transcript", payload);
+                            }
+                        }
+                        Some(Ok(reply))
+                    }
+                    "voice:stop" => Some(Ok(crate::voice_local::voice_stop(&data_dir))),
+                    "voice:model-download" => Some(Ok(crate::voice_local::voice_model_download(
+                        &data_dir, is_pure, args,
+                    ))),
+                    _ => None,
+                }
+            }
             _ => None,
         };
 

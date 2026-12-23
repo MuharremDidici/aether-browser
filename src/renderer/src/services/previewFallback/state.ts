@@ -27,9 +27,11 @@ import type {
   PilotRunState,
   PilotSkillManifest,
   PilotStatus,
+  PilotTaskEventPayload,
   ProfilesManifest,
   PwaManifestSummary,
   ReadingListItem,
+  ScheduledPilotTask,
   ScreenshotClip,
   ScreenshotMode,
   ScreenshotResult,
@@ -43,6 +45,8 @@ import type {
   TabFolder,
   TabGroup,
   TabMetricsDeltaMap,
+  VoiceSessionState,
+  VoiceTranscriptPayload,
   WindowState,
   WorkCanvas,
   WorkExpedition,
@@ -98,6 +102,8 @@ export interface PreviewListeners {
   pilotCheckpoint: Set<(c: CheckpointChallenge | null) => void>;
   pilotStatus: Set<(s: PilotStatus) => void>;
   pilotStepUpdated: Set<(s: PilotRunState) => void>;
+  pilotTaskEvent: Set<(p: PilotTaskEventPayload) => void>;
+  voiceTranscript: Set<(p: VoiceTranscriptPayload) => void>;
   workUpdated: Set<(p: WorkUpdatedPayload) => void>;
   window: Set<(s: WindowState) => void>;
   settings: Set<(s: BrowserSettings) => void>;
@@ -144,6 +150,8 @@ export interface PreviewFallbackState {
   pilotMemories: MemoryFact[];
   pilotRuns: Map<string, PilotRunState>;
   pilotSkills: PilotSkillManifest[];
+  scheduledTasks: ScheduledPilotTask[];
+  voiceState: VoiceSessionState;
   workExpeditions: WorkExpedition[];
   workCanvases: Map<string, WorkCanvas>;
   activeWorkExpeditionId: string | null;
@@ -414,6 +422,8 @@ export function createInitialPreviewState(): PreviewFallbackState {
     pilotCheckpoint: new Set(),
     pilotStatus: new Set(),
     pilotStepUpdated: new Set(),
+    pilotTaskEvent: new Set(),
+    voiceTranscript: new Set(),
     workUpdated: new Set(),
     window: new Set(),
     settings: new Set(),
@@ -520,6 +530,18 @@ export function createInitialPreviewState(): PreviewFallbackState {
     workExpeditions: [],
     workCanvases: new Map(),
     activeWorkExpeditionId: null,
+    scheduledTasks: [],
+    voiceState: {
+      enabled: false,
+      modelId: 'ggml-base.en.bin',
+      capturing: false,
+      localOnly: true,
+      modelInstalled: false,
+      binaryAvailable: false,
+      modelPath: null,
+      lastTranscript: null,
+      error: null,
+    },
     closedTabs: [],
     tabs,
     activeTabId: tabs[0]?.id ?? null,

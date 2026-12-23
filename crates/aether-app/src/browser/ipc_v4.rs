@@ -6,12 +6,14 @@ use aether_core::models::{now_millis, AetherModManifest, AiPosture, Tab, TabFold
 use aether_core::pwa::{parse_web_app_manifest, validate_public_pwa_url, InstalledWebApp};
 use aether_core::storage::{harden_sensitive_file, write_bytes_atomic};
 use aether_pilot::{
-    build_tidy_payloads, canonical_origin, classify_action, enforce_llm_policy, sanitize_boost_css,
+    build_tidy_payloads, classify_action, enforce_llm_policy, sanitize_boost_css,
     sanitize_hidden_unicode_and_beacons, spotlight_untrusted_web_data, ActionKind,
-    AetherCliCommand, CheckpointGrant, ExternalAgentPolicy, McpCommandRouter, McpDecision,
-    MemoryStore, PilotPosture, RawTabMetadata, RiskTier, SanitizedAxTree, SpotlightedWebData,
-    TabPrivacyContext, WorkspacePolicyContext,
+    AetherCliCommand, AgentActor, CheckpointGrant, ExternalAgentPolicy, MemoryStore, PilotPosture,
+    RawTabMetadata, SanitizedAxTree, SpotlightedWebData, TabPrivacyContext, UnifiedActionPolicy,
+    UnifiedActionRequest, UnifiedPolicyDecision, WorkspacePolicyContext,
 };
+#[cfg(test)]
+use aether_pilot::{canonical_origin, McpDecision, RiskTier};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -214,6 +216,7 @@ pub(super) fn save_pilot_memory_to_disk(
     Ok(())
 }
 
+#[cfg(test)]
 fn escalate_decision_on_taint(decision: McpDecision, target_url: &str) -> McpDecision {
     if matches!(decision, McpDecision::Denied { .. }) {
         return decision;
@@ -579,6 +582,10 @@ impl BrowserEngine {
             "pilot:skills-upsert" => Ok(self.handle_pilot_skills_upsert(args)),
             "pilot:skills-delete" => Ok(self.handle_pilot_skills_delete(args)),
             "pilot:skills-run" => Ok(self.handle_pilot_skills_run(args)),
+            "pilot:tasks-list" => Ok(self.handle_pilot_tasks_list()),
+            "pilot:tasks-upsert" => Ok(self.handle_pilot_tasks_upsert(args)),
+            "pilot:tasks-delete" => Ok(self.handle_pilot_tasks_delete(args)),
+            "pilot:tasks-pause" => Ok(self.handle_pilot_tasks_pause(args)),
 
             // --- Aether Work ---
             "work:expedition-start" => Ok(self.handle_work_expedition_start(args)),
@@ -862,6 +869,9 @@ impl BrowserEngine {
         crate::webview2_hooks::context_menu::set_ai_context_menu_enabled(!self.pilot.is_dormant());
         if self.pilot.is_dormant() {
             self.cancel_all_work_expeditions();
+            self.stop_all_scheduled_tasks();
+            crate::voice_local::shutdown_voice_on_pure();
+            self.clear_in_memory_rag_on_pure();
             BrowserEngine::ai_reset_session_firewall();
             for (_, pending) in self.pending_checkpoints.drain() {
                 if let Some(tx) = pending.responder {
@@ -879,6 +889,7 @@ impl BrowserEngine {
         } else if was_dormant {
             self.load_pilot_memory_if_active();
             self.load_pilot_skills_from_disk();
+            self.load_pilot_tasks_from_disk();
         }
         let mut settings = self.storage_lock().settings();
         settings.ai_posture = ai_posture;
@@ -1406,29 +1417,50 @@ impl BrowserEngine {
                 strict_isolation: ws.strict_isolation,
                 configured_policy: parse_mcp_external_policy(&ws.external_agent_policy),
             };
-            let decision = McpCommandRouter::authorize(&ctx, cmd);
-            let tier = classify_action(action_kind);
-            let decision = if tier == RiskTier::Tier3HardStop && decision == McpDecision::Allowed {
-                McpDecision::RequiresCheckpoint {
-                    tier,
-                    reason: "Tier-3 mutation requires a signed CheckpointGrant".to_string(),
+            let (tool_name, target_url) = match cmd {
+                AetherCliCommand::TabsList => ("list_tabs", None),
+                AetherCliCommand::AxTree { .. } => ("read_ax_tree", None),
+                AetherCliCommand::Screenshot { .. } => ("screenshot", None),
+                AetherCliCommand::Console { .. } => ("console", None),
+                AetherCliCommand::Network { .. } => ("network", None),
+                AetherCliCommand::Navigate { url, .. } => ("navigate", Some(url.clone())),
+                AetherCliCommand::Click { page_url, .. } => {
+                    if origin.starts_with("aether://") {
+                        ("click", None)
+                    } else {
+                        ("click", Some(page_url.clone()))
+                    }
                 }
-            } else {
-                decision
+                AetherCliCommand::Type { page_url, .. } => ("type_text", Some(page_url.clone())),
             };
-            let decision = if let AetherCliCommand::Navigate { url, .. } = cmd {
-                escalate_decision_on_taint(decision, url)
-            } else {
-                decision
+            let policy_req = UnifiedActionRequest {
+                actor: AgentActor::ExternalMcp {
+                    client_name: "aether-mcp".to_string(),
+                },
+                posture: engine.pilot.posture(),
+                workspace: ctx,
+                tab_privacy: TabPrivacyContext {
+                    is_private: ctx.is_private,
+                    is_forgetful: false,
+                    strict_isolation: ctx.strict_isolation,
+                },
+                action_kind,
+                tool_name: tool_name.to_string(),
+                target_url,
+                headless: false,
             };
+            let decision = BrowserEngine::ai_with_session_firewall(|fw| {
+                UnifiedActionPolicy::evaluate(&policy_req, &fw.taint_tracker)
+            });
             match decision {
-                McpDecision::Allowed => Ok(AuthorizeOutcome::Allowed),
-                McpDecision::Denied { reason } => Err((
+                UnifiedPolicyDecision::Allowed => Ok(AuthorizeOutcome::Allowed),
+                UnifiedPolicyDecision::Denied { reason } => Err((
                     ERR_POLICY_DENIED,
                     reason,
                     Some(json!({ "decision": "denied" })),
                 )),
-                McpDecision::RequiresCheckpoint { tier, reason } => {
+                UnifiedPolicyDecision::RequiresCheckpoint { tier, reason }
+                | UnifiedPolicyDecision::PauseForCheckpoint { tier, reason } => {
                     if let Some(g) = grant {
                         let now_secs = now_millis() / 1000;
                         engine

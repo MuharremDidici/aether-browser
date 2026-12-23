@@ -6,6 +6,8 @@ import type {
   PilotRunState,
   PilotSkillManifest,
   PilotTidyResult,
+  RagQueryResult,
+  ScheduledPilotTask,
   TabGroupColor,
   WorkCanvas,
   WorkExpedition,
@@ -13,7 +15,7 @@ import type {
 import { getHostname } from '../../utils/format';
 import type { ActiveAiStreamEntry, PreviewFallbackState } from './state';
 
-export type PreviewAiDomain = Pick<AetherAPI, 'ai' | 'pilot'>;
+export type PreviewAiDomain = Pick<AetherAPI, 'ai' | 'pilot' | 'rag' | 'voice'>;
 
 export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
   return {
@@ -464,6 +466,176 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
           expeditionId: targetId,
           title: canvas.title,
           markdown: `# ${canvas.title}\n\n${header}\n${sep}\n${rows.join('\n')}`,
+        };
+      },
+      async tasksList() {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Scheduled tasks are disabled in Pure mode' };
+        }
+        return { ok: true, tasks: [...state.scheduledTasks] };
+      },
+      async tasksUpsert(task) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Scheduled tasks are disabled in Pure mode' };
+        }
+        if (task.workspaceId === 'ws-private') {
+          return { ok: false, error: 'Scheduled tasks cannot run in private workspaces' };
+        }
+        const id = task.id?.trim() || state.nextId('task');
+        const existing = state.scheduledTasks.find((t) => t.id === id);
+        const saved: ScheduledPilotTask = {
+          id,
+          name: task.name.trim(),
+          skillId: task.skillId.trim(),
+          scheduleExpr: task.scheduleExpr.trim(),
+          workspaceId: task.workspaceId,
+          maxSteps: Math.max(1, Math.min(12, Math.trunc(task.maxSteps))),
+          maxDurationSecs: Math.max(10, Math.min(300, Math.trunc(task.maxDurationSecs))),
+          allowedOrigins: [...task.allowedOrigins],
+          enabled: task.enabled,
+          lastRunStatus: existing?.lastRunStatus ?? 'idle',
+          lastRunAtUnix: existing?.lastRunAtUnix ?? null,
+          pendingCheckpointReason: existing?.pendingCheckpointReason ?? null,
+        };
+        state.scheduledTasks = existing
+          ? state.scheduledTasks.map((t) => (t.id === id ? saved : t))
+          : [...state.scheduledTasks, saved];
+        state.listeners.pilotTaskEvent.forEach((cb) =>
+          cb({ event: 'upsert', task: saved, tasks: [...state.scheduledTasks], reason: null })
+        );
+        return { ok: true, task: saved, tasks: [...state.scheduledTasks] };
+      },
+      async tasksDelete(id: string) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Scheduled tasks are disabled in Pure mode' };
+        }
+        const before = state.scheduledTasks.length;
+        state.scheduledTasks = state.scheduledTasks.filter((t) => t.id !== id);
+        if (state.scheduledTasks.length === before) {
+          return { ok: false, error: `Scheduled task not found: ${id}` };
+        }
+        state.listeners.pilotTaskEvent.forEach((cb) =>
+          cb({ event: 'delete', task: null, tasks: [...state.scheduledTasks], reason: null })
+        );
+        return { ok: true, deleted: true, deletedId: id, tasks: [...state.scheduledTasks] };
+      },
+      async tasksPause({ id, paused }) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Scheduled tasks are disabled in Pure mode' };
+        }
+        const existing = state.scheduledTasks.find((t) => t.id === id);
+        if (!existing) return { ok: false, error: `Scheduled task not found: ${id}` };
+        const updated: ScheduledPilotTask = {
+          ...existing,
+          enabled: !paused,
+          lastRunStatus: paused ? 'paused' : 'idle',
+        };
+        state.scheduledTasks = state.scheduledTasks.map((t) => (t.id === id ? updated : t));
+        state.listeners.pilotTaskEvent.forEach((cb) =>
+          cb({
+            event: paused ? 'pause' : 'resume',
+            task: updated,
+            tasks: [...state.scheduledTasks],
+            reason: updated.pendingCheckpointReason ?? null,
+          })
+        );
+        return { ok: true, task: updated, tasks: [...state.scheduledTasks] };
+      },
+    },
+    rag: {
+      async reindex() {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Local RAG is disabled in Pure mode' };
+        }
+        const count = state.bookmarks.length + state.history.length;
+        return {
+          ok: true,
+          indexedCount: count,
+          skippedPrivateCount: 0,
+          updatedAtUnix: Math.floor(Date.now() / 1000),
+        };
+      },
+      async search({ query, limit = 10 }) {
+        if (state.pilotPosture === 'pure') {
+          return { ok: false, error: 'Local RAG is disabled in Pure mode' };
+        }
+        const q = query.trim().toLowerCase();
+        const nowUnix = Math.floor(Date.now() / 1000);
+        const bmResults: RagQueryResult[] = state.bookmarks
+          .filter(
+            (b) =>
+              b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)
+          )
+          .map((b) => ({
+            docId: `bm:${b.id}`,
+            bm25Score: 1,
+            vectorScore: 0.8,
+            rrfScore: 0.032,
+            kind: 'bookmark' as const,
+            workspaceId: 'ws-default',
+            updatedAtUnix: Math.floor(b.createdAt / 1000) || nowUnix,
+            citation: { tabId: '', url: b.url, title: b.title, quote: b.folder || b.title },
+          }));
+        const results = bmResults.slice(0, Math.max(1, limit));
+        return {
+          ok: true,
+          query,
+          results,
+          indexedCount: state.bookmarks.length + state.history.length,
+        };
+      },
+      async clear() {
+        return { ok: true, cleared: true };
+      },
+    },
+    voice: {
+      async status() {
+        if (state.pilotPosture === 'pure') {
+          state.voiceState = {
+            ...state.voiceState,
+            enabled: false,
+            capturing: false,
+            localOnly: true,
+            lastTranscript: null,
+            error: null,
+          };
+        }
+        return { ok: true, state: { ...state.voiceState } };
+      },
+      async start(params) {
+        if (state.pilotPosture === 'pure') {
+          return {
+            ok: false,
+            error: 'Local voice is disabled in Pure mode',
+            state: { ...state.voiceState, enabled: false, capturing: false, localOnly: true },
+          };
+        }
+        if (params?.modelId) state.voiceState = { ...state.voiceState, modelId: params.modelId };
+        return {
+          ok: false,
+          error: 'Local Whisper binary/model unavailable in preview mode.',
+          state: { ...state.voiceState, enabled: false, capturing: false, localOnly: true },
+        };
+      },
+      async stop() {
+        state.voiceState = { ...state.voiceState, enabled: false, capturing: false };
+        return { ok: true, state: { ...state.voiceState } };
+      },
+      async modelDownload({ modelId, verifyOnly }) {
+        if (state.pilotPosture === 'pure') {
+          return {
+            ok: false,
+            installed: false,
+            error: 'Local voice is disabled in Pure mode',
+            state: { ...state.voiceState, enabled: false, capturing: false, localOnly: true },
+          };
+        }
+        state.voiceState = { ...state.voiceState, modelId };
+        return {
+          ok: Boolean(verifyOnly),
+          installed: false,
+          ...(verifyOnly ? {} : { error: 'Model download is unavailable in preview mode.' }),
+          state: { ...state.voiceState },
         };
       },
     },

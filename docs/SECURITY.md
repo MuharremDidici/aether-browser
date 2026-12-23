@@ -115,4 +115,4 @@ flowchart LR
 
 - **`security:get-audit`** reports live runtime booleans: `cspEnforced`, `sandboxEnabled`, `contextIsolation`, `nodeIntegrationDisabled`, `httpsOnly`, `antiFingerprint`, `shieldEnabled`, `smartscreenEnabled`, `strictTrackingPrevention`, `strictOriginIsolation`, `ed25519KeyConfigured`, `authenticodeSigned`, and `helloHardwareBacked`.
 - **4 `cargo-fuzz` / libFuzzer Targets (`fuzz/fuzz_targets/`):** `fuzz_net_ssrf`, `fuzz_omnibox`, `fuzz_shield_threat`, and `fuzz_vault_envelope`.
-- **Verified Automated Suite (Faz 3 Baseline `87d6c48`):** `848` passed Rust tests (`0` failed, `2` ignored, incl. `pure_zero_alloc` `1/1`) and `476` passed Vitest tests across `61` files. Faz 4 modules/UI are implemented on top pending final Wave-2 integration CI verification.
+- **Verified Automated Suite (Faz 4 Shipped):** `872` passed Rust tests (`0` failed, `2` ignored, incl. `pure_zero_alloc` `1/1`) and `482` passed Vitest tests across `62` files (`ipc-rust-parity.test.ts` `6/6`, `faz4-rag-voice-policy-tasks.test.tsx` `6/6`).

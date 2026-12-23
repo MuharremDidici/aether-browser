@@ -343,6 +343,19 @@ export const IPC_INVOKE = {
   PILOT_SKILLS_UPSERT: 'pilot:skills-upsert',
   PILOT_SKILLS_DELETE: 'pilot:skills-delete',
   PILOT_SKILLS_RUN: 'pilot:skills-run',
+  PILOT_TASKS_LIST: 'pilot:tasks-list',
+  PILOT_TASKS_UPSERT: 'pilot:tasks-upsert',
+  PILOT_TASKS_DELETE: 'pilot:tasks-delete',
+  PILOT_TASKS_PAUSE: 'pilot:tasks-pause',
+
+  // Local Hybrid RAG & Opt-in Local Voice (Whisper)
+  RAG_REINDEX: 'rag:reindex',
+  RAG_SEARCH: 'rag:search',
+  RAG_CLEAR: 'rag:clear',
+  VOICE_START: 'voice:start',
+  VOICE_STOP: 'voice:stop',
+  VOICE_STATUS: 'voice:status',
+  VOICE_MODEL_DOWNLOAD: 'voice:model-download',
 
   // Aether Work (Multi-Tab Research Expeditions & Comparison Canvas)
   WORK_EXPEDITION_START: 'work:expedition-start',
