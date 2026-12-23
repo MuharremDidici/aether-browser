@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { Tab, Workspace } from '@shared/types';
+import { isInternalUrl } from '../../../utils/format';
 import {
+  AI_MAX_CONTEXT_TABS,
   applyChunkToMessages,
   capMessages,
   isVitestMockFn,
@@ -9,10 +11,18 @@ import {
   normalizeChatHistoryForApi,
   persistNormalMessages,
   pruneClosedPrivateChats,
+  sanitizeContextTabIds,
   type ActiveStreamMeta,
+  type ExtendedAiRequestOptions,
   type PanelChatMessage,
   type PendingStreamChunk,
 } from './aiChatUtils';
+
+export interface RunChatOverrides {
+  includeContext?: boolean;
+  contextTabIds?: readonly string[];
+  includeMemory?: boolean;
+}
 
 export interface UseAiStreamsOptions {
   api: AetherAPI;
@@ -22,6 +32,8 @@ export interface UseAiStreamsOptions {
   isPrivateMode: boolean;
   isWebPage: boolean;
   includeContext: boolean;
+  includeMemory?: boolean;
+  selectedContextTabIds?: readonly string[];
   sessionKey: string;
   privateSessionKey: string;
   showToast: (msg: string, tone?: 'info' | 'success' | 'error' | 'shield') => void;
@@ -38,6 +50,8 @@ export function useAiStreams({
   isPrivateMode,
   isWebPage,
   includeContext,
+  includeMemory = true,
+  selectedContextTabIds = [],
   sessionKey,
   privateSessionKey,
   showToast,
@@ -293,7 +307,12 @@ export function useAiStreams({
   }, [api, flushPendingStreamChunks, scheduleStreamFlush, setSessionMessages, showToast, t]);
 
   const runChatRequest = useCallback(
-    async (historyToSend: PanelChatMessage[], targetSessionKey: string, isTargetPrivate: boolean) => {
+    async (
+      historyToSend: PanelChatMessage[],
+      targetSessionKey: string,
+      isTargetPrivate: boolean,
+      overrides?: RunChatOverrides
+    ) => {
       const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
       requestSeqBySessionRef.current[targetSessionKey] = seq;
       const requestId = `ai-${Date.now()}-${seq}`;
@@ -302,7 +321,45 @@ export function useAiStreams({
       setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
       setErrorBanner(null);
       setStoppedNotice(false);
-      const allowContext = !isTargetPrivate && includeContext && isWebPage;
+      const effectiveIncludeContext = overrides?.includeContext ?? includeContext;
+      const eligibleTabs = isTargetPrivate
+        ? []
+        : tabs.filter((tab) => !tab.isPrivate && !isInternalUrl(tab.url));
+      const explicitOverrideIds = overrides?.contextTabIds !== undefined;
+      const rawTabIds = explicitOverrideIds
+        ? (overrides?.contextTabIds ?? [])
+        : selectedContextTabIds;
+      let contextTabIds = isTargetPrivate
+        ? []
+        : sanitizeContextTabIds(rawTabIds, eligibleTabs, AI_MAX_CONTEXT_TABS);
+      if (
+        !isTargetPrivate &&
+        !explicitOverrideIds &&
+        contextTabIds.length > 0 &&
+        effectiveIncludeContext &&
+        isWebPage &&
+        activeTabId
+      ) {
+        contextTabIds = sanitizeContextTabIds(
+          [activeTabId, ...contextTabIds],
+          eligibleTabs,
+          AI_MAX_CONTEXT_TABS
+        );
+      }
+      const allowActiveTabContext = !isTargetPrivate && effectiveIncludeContext && isWebPage;
+      const allowContext = allowActiveTabContext || contextTabIds.length > 0;
+      const effectiveIncludeMemory = isTargetPrivate
+        ? false
+        : (overrides?.includeMemory ?? includeMemory);
+      const requestOptions: ExtendedAiRequestOptions = {
+        tabId: allowActiveTabContext
+          ? (activeTabId ?? undefined)
+          : (contextTabIds[0] ?? undefined),
+        includePageContext: allowContext,
+        requestId,
+        ...(contextTabIds.length > 0 ? { contextTabIds } : {}),
+        includeMemory: effectiveIncludeMemory,
+      };
       const canStream =
         typeof api.ai.chatStream === 'function' &&
         typeof api.on?.aiStreamChunk === 'function' &&
@@ -316,11 +373,10 @@ export function useAiStreams({
           { role: 'assistant', content: '', timestamp: Date.now(), isStreaming: true, requestId },
         ]);
         try {
-          const res = await api.ai.chatStream(normalizeChatHistoryForApi(historyToSend), {
-            tabId: allowContext ? (activeTabId ?? undefined) : undefined,
-            includePageContext: allowContext,
-            requestId,
-          });
+          const res = await api.ai.chatStream(
+            normalizeChatHistoryForApi(historyToSend),
+            requestOptions as unknown as Parameters<AetherAPI['ai']['chatStream']>[1]
+          );
           if (requestSeqBySessionRef.current[targetSessionKey] !== seq) {
             delete streamMetaByRequestIdRef.current[requestId];
             pendingStreamChunksRef.current.delete(requestId);
@@ -366,11 +422,10 @@ export function useAiStreams({
       }
 
       try {
-        const res = await api.ai.chat(normalizeChatHistoryForApi(historyToSend), {
-          tabId: allowContext ? (activeTabId ?? undefined) : undefined,
-          includePageContext: allowContext,
-          requestId,
-        });
+        const res = await api.ai.chat(
+          normalizeChatHistoryForApi(historyToSend),
+          requestOptions as unknown as Parameters<AetherAPI['ai']['chat']>[1]
+        );
         if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         if (!res.ok) {
           const errMsg = res.error || res.message || t('ai.unavailable');
@@ -397,7 +452,7 @@ export function useAiStreams({
         }
       }
     },
-    [api, includeContext, isWebPage, activeTabId, t, showToast, setSessionMessages]
+    [api, includeContext, includeMemory, isWebPage, activeTabId, tabs, selectedContextTabIds, t, showToast, setSessionMessages]
   );
 
   const runSummarizeRequest = useCallback(

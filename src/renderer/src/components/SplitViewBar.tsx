@@ -25,6 +25,13 @@ import {
 import { useI18n } from '../i18n';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
 import { setPrivatePendingAiPrompt } from '../utils/pendingAiPrompt';
+import {
+  AI_MAX_CONTEXT_TABS,
+  AI_PENDING_CONTEXT_TABS_KEY,
+  AI_PENDING_PROMPT_KEY,
+  AI_SUBMIT_PROMPT_EVENT,
+  type AiSubmitPromptDetail,
+} from './panels/ai/aiChatUtils';
 import { buildReplacedPaneSlots, isSplitViewShowingForTab } from '../utils/splitView';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { AnchoredPopover, type AnchorRectLike } from './AnchoredPopover';
@@ -367,14 +374,51 @@ export const SplitViewBar: React.FC = React.memo(() => {
 
   const handleSynthesizeSplit = () => {
     if (hasProtectedPane || !aiAllowed) return;
-    const prompt = t('split.synthesizePrompt', {
+    const contextTabIds: string[] = [];
+    const seen = new Set<string>();
+    for (const pane of resolvedPanes) {
+      const tab = pane.tab;
+      if (!tab || tab.isPrivate || isInternalUrl(tab.url) || seen.has(tab.id)) continue;
+      seen.add(tab.id);
+      contextTabIds.push(tab.id);
+      if (contextTabIds.length >= AI_MAX_CONTEXT_TABS) break;
+    }
+    const basePrompt = t('split.synthesizePrompt', {
       leftTitle,
       leftUrl: leftTab?.url ?? '',
       rightTitle,
       rightUrl: rightTab?.url ?? '',
     });
+    const extraPanes = resolvedPanes
+      .slice(2)
+      .map((pane) => pane.tab)
+      .filter((tab): tab is Tab => Boolean(tab && !tab.isPrivate && !isInternalUrl(tab.url)))
+      .map((tab) => `${getDisplayTabTitle(tab, t)} (${tab.url})`);
+    const prompt =
+      extraPanes.length > 0
+        ? `${basePrompt} Also compare: ${extraPanes.join(', ')}.`
+        : basePrompt;
     setPrivatePendingAiPrompt(prompt, activeTab?.id ?? null);
+    try {
+      sessionStorage.setItem(AI_PENDING_PROMPT_KEY, prompt);
+      if (contextTabIds.length > 0) {
+        sessionStorage.setItem(AI_PENDING_CONTEXT_TABS_KEY, JSON.stringify(contextTabIds));
+      } else {
+        sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
     setSidebarPanel('ai');
+    window.dispatchEvent(
+      new CustomEvent<AiSubmitPromptDetail>(AI_SUBMIT_PROMPT_EVENT, {
+        detail: {
+          prompt,
+          includeContext: contextTabIds.length > 0,
+          ...(contextTabIds.length > 0 ? { contextTabIds } : {}),
+        },
+      })
+    );
   };
 
   const pickerCurrentPane = pickerPaneIndex !== null ? resolvedPanes[pickerPaneIndex] : undefined;

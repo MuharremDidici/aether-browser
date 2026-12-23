@@ -32,6 +32,7 @@ export function useAiControls({
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [loadingMemories, setLoadingMemories] = useState(false);
+  const [savingMemory, setSavingMemory] = useState(false);
   const [updatingPosture, setUpdatingPosture] = useState(false);
 
   const switcherRef = useRef<HTMLDivElement>(null);
@@ -198,6 +199,46 @@ export function useAiControls({
     if (memoryOpen) void loadMemories();
   }, [memoryOpen, loadMemories]);
 
+  const handleSaveMemory = useCallback(
+    async (fact: { id?: string; key: string; value: string; tags?: string[] }): Promise<boolean> => {
+      const trimmedKey = fact.key.trim();
+      const trimmedValue = fact.value.trim();
+      if (!trimmedKey || !trimmedValue || typeof api.pilot?.memoryUpsert !== 'function') {
+        return false;
+      }
+      setSavingMemory(true);
+      try {
+        const saved = await api.pilot.memoryUpsert({
+          ...(fact.id ? { id: fact.id } : {}),
+          key: trimmedKey,
+          value: trimmedValue,
+          tags: fact.tags ?? [],
+          userVerified: true,
+        });
+        if (saved && saved.id) {
+          setMemories((prev) => {
+            const existingIdx = prev.findIndex((m) => m.id === saved.id || (fact.id && m.id === fact.id));
+            if (existingIdx >= 0) {
+              const next = [...prev];
+              next[existingIdx] = saved;
+              return next;
+            }
+            return [saved, ...prev];
+          });
+        } else {
+          await loadMemories();
+        }
+        return true;
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+        return false;
+      } finally {
+        setSavingMemory(false);
+      }
+    },
+    [api, loadMemories, showToast, t]
+  );
+
   const handleDeleteMemory = useCallback(
     async (id: string) => {
       if (typeof api.pilot?.memoryDelete !== 'function') return;
@@ -225,12 +266,14 @@ export function useAiControls({
     setMemoryOpen,
     memories,
     loadingMemories,
+    savingMemory,
     updatingPosture,
     fetchOllamaModels,
     handleSelectProvider,
     handleSelectModel,
     handleTogglePosture,
     handleTidyTabs,
+    handleSaveMemory,
     handleDeleteMemory,
   };
 }

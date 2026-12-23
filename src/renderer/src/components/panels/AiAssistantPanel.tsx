@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
   Brain,
+  Check,
   Columns2,
+  Copy,
   Database,
   EyeOff,
   Layers,
   Loader2,
+  PenLine,
   Settings,
   Sparkles,
   Square,
@@ -33,8 +36,18 @@ import {
 } from '../../utils/pendingAiPrompt';
 import {
   AI_CHAT_STORAGE_KEY,
+  AI_MAX_CONTEXT_TABS,
+  AI_PENDING_CONTEXT_TABS_KEY,
   AI_PENDING_PROMPT_KEY,
+  AI_SUBMIT_PROMPT_EVENT,
   LEGACY_AI_CHAT_STORAGE_KEY,
+  buildRewriteInstruction,
+  sanitizeContextTabIds,
+  type AiInlineActionPayload,
+  type AiRewriteMode,
+  type AiRewriteRequestOptions,
+  type AiRewriteResponse,
+  type AiSubmitPromptDetail,
   type PanelChatMessage,
 } from './ai/aiChatUtils';
 import { AiComposer } from './ai/AiComposer';
@@ -112,8 +125,44 @@ const AiAssistantPanelInner: React.FC = () => {
 
   const [input, setInput] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
+  const [includeMemory, setIncludeMemory] = useState(true);
+  const [selectedContextTabIds, setSelectedContextTabIds] = useState<string[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [rewriteState, setRewriteState] = useState<{
+    text: string;
+    tabId?: string;
+    mode: AiRewriteMode;
+    result: string;
+    loading: boolean;
+    error: string | null;
+    copied: boolean;
+  } | null>(null);
+
+  const eligibleContextTabs = useMemo(
+    () =>
+      isPrivateMode
+        ? []
+        : workspaceTabs.filter((tab) => !tab.isPrivate && !isInternalUrl(tab.url)),
+    [isPrivateMode, workspaceTabs]
+  );
+  const eligibleContextTabsRef = useRef(eligibleContextTabs);
+  eligibleContextTabsRef.current = eligibleContextTabs;
+  const effectiveIncludeMemory = isPrivateMode ? false : includeMemory;
+  const rewriteReqSeqRef = useRef(0);
+  const rewriteCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isPrivateMode) {
+      setSelectedContextTabIds((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    setSelectedContextTabIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = sanitizeContextTabIds(prev, eligibleContextTabs, AI_MAX_CONTEXT_TABS);
+      return next.length === prev.length && next.every((id, i) => id === prev[i]) ? prev : next;
+    });
+  }, [isPrivateMode, eligibleContextTabs]);
 
   const controls = useAiControls({
     api,
@@ -145,6 +194,8 @@ const AiAssistantPanelInner: React.FC = () => {
     isPrivateMode,
     isWebPage,
     includeContext,
+    includeMemory: effectiveIncludeMemory,
+    selectedContextTabIds,
     sessionKey,
     privateSessionKey,
     showToast,
@@ -172,6 +223,8 @@ const AiAssistantPanelInner: React.FC = () => {
   useEffect(() => {
     setConfirmClear(false);
     setCopiedIdx(null);
+    rewriteReqSeqRef.current += 1;
+    setRewriteState(null);
     controls.setSwitcherOpen(false);
     if (isPrivateMode) {
       const pending = consumePrivatePendingAiPrompt(activeTabId);
@@ -209,9 +262,36 @@ const AiAssistantPanelInner: React.FC = () => {
     el.style.height = `${Math.min(120, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
+  const handleSend = useCallback(
+    async (
+      e?: React.FormEvent,
+      overrideText?: string,
+      opts?: { includeContext?: boolean; contextTabIds?: readonly string[]; includeMemory?: boolean }
+    ) => {
+      e?.preventDefault();
+      const text = (overrideText ?? input).trim();
+      if (!text || loadingRef.current || configIncompleteRef.current) return;
+      const targetSessionKey = sessionKeyRef.current;
+      const targetPrivate = isPrivateRef.current;
+      const nextHistory = [
+        ...messagesRef.current,
+        { role: 'user' as const, content: text, timestamp: Date.now() },
+      ];
+      setSessionMessages(targetSessionKey, nextHistory);
+      if (!overrideText) setInput('');
+      setConfirmClear(false);
+      await runChatRequest(nextHistory, targetSessionKey, targetPrivate, opts);
+    },
+    [input, setSessionMessages, runChatRequest]
+  );
+
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+
   useEffect(() => {
-    const consumePendingPrompt = (incoming?: string) => {
+    const consumePendingPrompt = (incoming?: string, incomingTabIds?: readonly string[]) => {
       let text = incoming?.trim() ?? '';
+      let pendingTabIds: string[] = [];
       if (isPrivateModeRef.current) {
         const stored = consumePrivatePendingAiPrompt(activeTabIdRef.current);
         if (!text) text = stored;
@@ -219,9 +299,26 @@ const AiAssistantPanelInner: React.FC = () => {
         try {
           if (!text) text = sessionStorage.getItem(AI_PENDING_PROMPT_KEY)?.trim() ?? '';
           sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
+          const rawTabs = sessionStorage.getItem(AI_PENDING_CONTEXT_TABS_KEY);
+          if (rawTabs) {
+            const parsed: unknown = JSON.parse(rawTabs);
+            if (Array.isArray(parsed)) {
+              pendingTabIds = parsed.filter((id): id is string => typeof id === 'string');
+            }
+          }
+          sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
         } catch {
           // ignore
         }
+        if (text) clearPrivatePendingAiPrompt();
+      }
+      if (!isPrivateModeRef.current) {
+        const merged = sanitizeContextTabIds(
+          incomingTabIds && incomingTabIds.length > 0 ? incomingTabIds : pendingTabIds,
+          eligibleContextTabsRef.current,
+          AI_MAX_CONTEXT_TABS
+        );
+        if (merged.length > 0) setSelectedContextTabIds(merged);
       }
       if (text) {
         setInput(text);
@@ -229,31 +326,117 @@ const AiAssistantPanelInner: React.FC = () => {
       }
     };
     consumePendingPrompt();
+
+    const clearPendingHandoff = () => {
+      clearPrivatePendingAiPrompt();
+      if (!isPrivateModeRef.current) {
+        try {
+          sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
+          sessionStorage.removeItem(AI_PENDING_CONTEXT_TABS_KEY);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     const onPrefill = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       consumePendingPrompt(typeof detail === 'string' ? detail : undefined);
     };
+
+    const onSubmitPrompt = (e: Event) => {
+      const detail = (e as CustomEvent<AiSubmitPromptDetail>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (detail.mode === 'rewrite' && detail.rewriteText?.trim()) {
+        clearPendingHandoff();
+        setRewriteState({
+          text: detail.rewriteText.trim(),
+          mode: 'improve',
+          result: '',
+          loading: false,
+          error: null,
+          copied: false,
+        });
+        return;
+      }
+      const prompt = typeof detail.prompt === 'string' ? detail.prompt.trim() : '';
+      if (!prompt) return;
+      clearPendingHandoff();
+      const validTabIds =
+        !isPrivateModeRef.current && Array.isArray(detail.contextTabIds)
+          ? sanitizeContextTabIds(
+              detail.contextTabIds,
+              eligibleContextTabsRef.current,
+              AI_MAX_CONTEXT_TABS
+            )
+          : [];
+      if (validTabIds.length > 0) {
+        setSelectedContextTabIds(validTabIds);
+      }
+      if (!loadingRef.current && !configIncompleteRef.current) {
+        setInput('');
+        void handleSendRef.current(undefined, prompt, {
+          ...(typeof detail.includeContext === 'boolean'
+            ? { includeContext: isPrivateModeRef.current ? false : detail.includeContext }
+            : {}),
+          ...(validTabIds.length > 0 ? { contextTabIds: validTabIds } : {}),
+        });
+      } else {
+        setInput(prompt);
+        window.requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    };
+
+    const inlineEventsApi = api.on as unknown as {
+      aiInlineAction?: (cb: (payload: AiInlineActionPayload) => void) => () => void;
+    };
+    const unsubInline = inlineEventsApi.aiInlineAction?.((payload) => {
+      if (!payload || typeof payload.text !== 'string') return;
+      const snippet = payload.text.trim();
+      if (!snippet) return;
+      if (payload.action === 'rewrite') {
+        setRewriteState({
+          text: snippet,
+          tabId: payload.tabId,
+          mode: 'improve',
+          result: '',
+          loading: false,
+          error: null,
+          copied: false,
+        });
+        return;
+      }
+      const askPrompt = `Explain or answer about the following selection:\n\n"${snippet}"`;
+      const validTabIds =
+        !isPrivateModeRef.current && payload.tabId
+          ? sanitizeContextTabIds([payload.tabId], eligibleContextTabsRef.current, AI_MAX_CONTEXT_TABS)
+          : [];
+      if (validTabIds.length > 0) {
+        setSelectedContextTabIds(validTabIds);
+      }
+      if (!loadingRef.current && !configIncompleteRef.current) {
+        setInput('');
+        void handleSendRef.current(undefined, askPrompt, {
+          includeContext: validTabIds.length > 0,
+          ...(validTabIds.length > 0 ? { contextTabIds: validTabIds } : {}),
+        });
+      } else {
+        setInput(askPrompt);
+        window.requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    });
+
     window.addEventListener('aether:ai-prefill', onPrefill);
+    window.addEventListener(AI_SUBMIT_PROMPT_EVENT, onSubmitPrompt);
     return () => {
       window.removeEventListener('aether:ai-prefill', onPrefill);
+      window.removeEventListener(AI_SUBMIT_PROMPT_EVENT, onSubmitPrompt);
+      unsubInline?.();
       clearPrivatePendingAiPrompt();
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (rewriteCopyTimerRef.current !== null) window.clearTimeout(rewriteCopyTimerRef.current);
     };
-  }, []);
-
-  const handleSend = useCallback(
-    async (e?: React.FormEvent, overrideText?: string) => {
-      e?.preventDefault();
-      const text = (overrideText ?? input).trim();
-      if (!text || loading || configIncomplete) return;
-      const nextHistory = [...messages, { role: 'user' as const, content: text, timestamp: Date.now() }];
-      setSessionMessages(sessionKey, nextHistory);
-      if (!overrideText) setInput('');
-      setConfirmClear(false);
-      await runChatRequest(nextHistory, sessionKey, isPrivateMode);
-    },
-    [input, loading, configIncomplete, messages, setSessionMessages, sessionKey, runChatRequest, isPrivateMode]
-  );
+  }, [api]);
 
   const handleSummarize = async () => {
     if (!activeTabId || !canUsePageContext || loading || configIncomplete) return;
@@ -327,6 +510,103 @@ const AiAssistantPanelInner: React.FC = () => {
     [api, showToast, t]
   );
 
+  const handleToggleContextTab = useCallback(
+    (tabId: string) => {
+      if (isPrivateModeRef.current) return;
+      setSelectedContextTabIds((prev) => {
+        if (prev.includes(tabId)) return prev.filter((id) => id !== tabId);
+        if (prev.length >= AI_MAX_CONTEXT_TABS) return prev;
+        return sanitizeContextTabIds(
+          [...prev, tabId],
+          eligibleContextTabsRef.current,
+          AI_MAX_CONTEXT_TABS
+        );
+      });
+    },
+    []
+  );
+
+  const handleRemoveContextTab = useCallback((tabId: string) => {
+    setSelectedContextTabIds((prev) => prev.filter((id) => id !== tabId));
+  }, []);
+
+  const handleRunRewrite = useCallback(
+    async (mode: AiRewriteMode) => {
+      if (!rewriteState || rewriteState.loading || configIncompleteRef.current) return;
+      const rewriteApi = api.ai as unknown as {
+        rewriteSelection?: (opts: AiRewriteRequestOptions) => Promise<AiRewriteResponse>;
+      };
+      if (typeof rewriteApi.rewriteSelection !== 'function') {
+        const fallbackPrompt = buildRewriteInstruction(rewriteState.text, mode, langRef.current);
+        setRewriteState(null);
+        await handleSendRef.current(undefined, fallbackPrompt, {
+          includeContext: false,
+          contextTabIds: [],
+        });
+        return;
+      }
+      const seq = ++rewriteReqSeqRef.current;
+      setRewriteState((prev) =>
+        prev ? { ...prev, mode, loading: true, error: null, copied: false } : null
+      );
+      try {
+        const res = await rewriteApi.rewriteSelection({
+          text: rewriteState.text,
+          mode,
+          tabId: rewriteState.tabId,
+          lang: langRef.current,
+        });
+        if (rewriteReqSeqRef.current !== seq) return;
+        if (!res?.ok || !res.message?.trim()) {
+          setRewriteState((prev) =>
+            prev
+              ? { ...prev, loading: false, error: res?.error || t('ai.requestFailed') }
+              : null
+          );
+          return;
+        }
+        setRewriteState((prev) =>
+          prev ? { ...prev, loading: false, result: res.message ?? '', error: null } : null
+        );
+      } catch (err) {
+        if (rewriteReqSeqRef.current !== seq) return;
+        setRewriteState((prev) =>
+          prev
+            ? {
+                ...prev,
+                loading: false,
+                error: err instanceof Error ? err.message : t('ai.requestFailed'),
+              }
+            : null
+        );
+      }
+    },
+    [api, rewriteState, t]
+  );
+
+  const handleCopyRewrite = useCallback(async () => {
+    if (!rewriteState?.result) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(rewriteState.result);
+        setRewriteState((prev) => (prev ? { ...prev, copied: true } : null));
+        showToast(t('ai.copied'), 'success');
+        if (rewriteCopyTimerRef.current !== null) window.clearTimeout(rewriteCopyTimerRef.current);
+        rewriteCopyTimerRef.current = window.setTimeout(() => {
+          rewriteCopyTimerRef.current = null;
+          setRewriteState((prev) => (prev ? { ...prev, copied: false } : null));
+        }, 1500);
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  }, [rewriteState?.result, showToast, t]);
+
+  const handleDismissRewrite = useCallback(() => {
+    rewriteReqSeqRef.current += 1;
+    setRewriteState(null);
+  }, []);
+
   const handleOpenAiSettings = useCallback(() => {
     controls.setSwitcherOpen(false);
     void openInternalPage('settings?section=ai');
@@ -334,8 +614,21 @@ const AiAssistantPanelInner: React.FC = () => {
 
   const handleToggleSwitcher = useCallback(() => controls.setSwitcherOpen((prev) => !prev), [controls.setSwitcherOpen]);
   const handleCloseMemory = useCallback(() => controls.setMemoryOpen(false), [controls.setMemoryOpen]);
+  const handleSaveMemory = useCallback(
+    (fact: { id?: string; key: string; value: string; tags?: string[] }) =>
+      controls.handleSaveMemory(fact),
+    [controls.handleSaveMemory]
+  );
   const handleStopClick = useCallback(() => handleStop(), [handleStop]);
   const handleSubmitForm = useCallback((e?: React.FormEvent) => void handleSend(e), [handleSend]);
+
+  const rewriteModes: ReadonlyArray<{ id: AiRewriteMode; label: string }> = [
+    { id: 'improve', label: tl('ai.rewriteImprove', 'Improve') },
+    { id: 'shorter', label: tl('ai.rewriteShorter', 'Shorter') },
+    { id: 'formal', label: tl('ai.rewriteFormal', 'Formal') },
+    { id: 'casual', label: tl('ai.rewriteCasual', 'Casual') },
+    { id: 'fix-grammar', label: tl('ai.rewriteFixGrammar', 'Fix Grammar') },
+  ];
 
   const copyCodeLabel = t('markdown.copyCode');
   const copiedCodeLabel = t('markdown.copied');
@@ -468,8 +761,23 @@ const AiAssistantPanelInner: React.FC = () => {
               type="button"
               disabled={loading || configIncomplete}
               onClick={() => {
-                const list = workspaceTabs.filter((tab) => !tab.isPrivate && !isInternalUrl(tab.url)).slice(0, 4).map((tab) => `${tab.title} (${tab.url})`).join('; ');
-                void handleSend(undefined, list ? `Aether Work comparison across open tabs: ${list}` : t('palette.aiSynthesizeTabsSubtitle'));
+                const workTabs = eligibleContextTabs.slice(0, AI_MAX_CONTEXT_TABS);
+                const workIds = workTabs.map((tab) => tab.id);
+                if (workIds.length > 0) setSelectedContextTabIds(workIds);
+                const labels = workTabs
+                  .map((tab) => tab.title?.trim() || getHostname(tab.url))
+                  .filter(Boolean)
+                  .join(', ');
+                void handleSend(
+                  undefined,
+                  labels
+                    ? `Aether Work comparison across open tabs: ${labels}`
+                    : t('palette.aiSynthesizeTabsSubtitle'),
+                  {
+                    includeContext: workIds.length > 0,
+                    ...(workIds.length > 0 ? { contextTabIds: workIds } : {}),
+                  }
+                );
               }}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-[var(--aether-shadow-rest)] text-[11px] font-medium text-chrome disabled:opacity-45"
             >
@@ -483,7 +791,21 @@ const AiAssistantPanelInner: React.FC = () => {
           </div>
         </div>
 
-        {controls.memoryOpen && <AiMemoryDrawer memories={controls.memories} loadingMemories={controls.loadingMemories} onClose={handleCloseMemory} onDeleteMemory={(id) => void controls.handleDeleteMemory(id)} t={t} />}
+        {controls.memoryOpen && (
+          <AiMemoryDrawer
+            memories={controls.memories}
+            loadingMemories={controls.loadingMemories}
+            savingMemory={controls.savingMemory}
+            includeMemory={effectiveIncludeMemory}
+            isPrivateMode={isPrivateMode}
+            onChangeIncludeMemory={setIncludeMemory}
+            onClose={handleCloseMemory}
+            onSaveMemory={handleSaveMemory}
+            onDeleteMemory={(id) => void controls.handleDeleteMemory(id)}
+            t={t}
+            tl={tl}
+          />
+        )}
 
         <div className="flex items-center">
           <span data-testid="ai-persistence-indicator" className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium ${isPrivateMode ? 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-[var(--aether-warning-border)]' : 'bg-tonal-tile text-chrome-muted shadow-[var(--aether-shadow-rest)]'}`}>
@@ -504,6 +826,73 @@ const AiAssistantPanelInner: React.FC = () => {
           <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-r-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] text-[var(--aether-warning-fg)]">
             <span className="break-words">{t('ai.stoppedClientNotice')}</span>
             <button type="button" aria-label={t('common.dismiss')} onClick={() => setStoppedNotice(false)} className="shrink-0 p-0.5 rounded hover:bg-[var(--aether-tonal-surface)]"><X className="w-3 h-3" /></button>
+          </div>
+        )}
+        {rewriteState && (
+          <div
+            data-testid="ai-rewrite-bar"
+            className="rounded-r-lg bg-tonal-tile border border-[var(--aether-border)] shadow-[var(--aether-shadow-rest)] p-2.5 space-y-2 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-chrome truncate">
+                <PenLine className="w-3 h-3 text-[var(--aether-tonal-indigo)] shrink-0" />
+                <span>{tl('ai.rewriteTitle', 'Rewrite Selection')}</span>
+              </span>
+              <button
+                type="button"
+                aria-label={t('common.dismiss')}
+                onClick={handleDismissRewrite}
+                className="p-0.5 rounded hover:bg-[var(--aether-tonal-surface)] text-chrome-muted hover:text-chrome shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            <p className="px-2 py-1 rounded-[6px] bg-[var(--aether-tonal-surface)] text-chrome-secondary line-clamp-2 break-words">
+              {rewriteState.text}
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {rewriteModes.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={rewriteState.loading || configIncomplete}
+                  onClick={() => void handleRunRewrite(item.id)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors disabled:opacity-45 ${
+                    rewriteState.mode === item.id && (rewriteState.loading || rewriteState.result)
+                      ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                      : 'bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-surface-high)] text-chrome'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {rewriteState.loading && (
+              <div className="flex items-center gap-1.5 text-chrome-muted">
+                <Loader2 className="w-3 h-3 animate-spin text-[var(--aether-tonal-teal)]" />
+                <span>{tl('ai.rewriting', 'Rewriting...')}</span>
+              </div>
+            )}
+            {rewriteState.error && (
+              <p className="text-[var(--aether-danger-fg)] break-words">{rewriteState.error}</p>
+            )}
+            {rewriteState.result && (
+              <div className="space-y-1.5 pt-1 border-t border-[var(--aether-border)]">
+                <p className="px-2 py-1.5 rounded-[6px] bg-[var(--aether-tonal-surface)] text-chrome whitespace-pre-wrap break-words max-h-28 overflow-y-auto select-text">
+                  {rewriteState.result}
+                </p>
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyRewrite()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-[11px] font-semibold hover:opacity-90"
+                  >
+                    {rewriteState.copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{rewriteState.copied ? copiedLabel : commonCopyLabel}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -564,7 +953,14 @@ const AiAssistantPanelInner: React.FC = () => {
         includeContext={includeContext}
         onChangeIncludeContext={setIncludeContext}
         activeHost={activeHost}
+        eligibleContextTabs={eligibleContextTabs}
+        selectedContextTabIds={selectedContextTabIds}
+        onToggleContextTab={handleToggleContextTab}
+        onRemoveContextTab={handleRemoveContextTab}
+        isPrivateMode={isPrivateMode}
+        lang={lang}
         t={t}
+        tl={tl}
       />
     </div>
   );
