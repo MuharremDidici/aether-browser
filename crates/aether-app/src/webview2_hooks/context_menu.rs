@@ -2,10 +2,17 @@
 use crate::app_runtime::LocaleStrings;
 #[cfg(target_os = "windows")]
 use crate::events::UserEvent;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopProxy;
+
+static AI_CONTEXT_MENU_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_ai_context_menu_enabled(enabled: bool) {
+    AI_CONTEXT_MENU_ENABLED.store(enabled, Ordering::Release);
+}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn non_empty_context_value(raw: String, trim_check: bool) -> Option<String> {
@@ -329,6 +336,20 @@ pub(super) unsafe fn attach_context_menu_handler(
                         "translate-selection",
                         sel.clone(),
                     );
+                    if AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire) {
+                        add_cmd(
+                            &mut top_idx,
+                            loc.ask_ai_selection,
+                            "ask-ai-selection",
+                            sel.clone(),
+                        );
+                        add_cmd(
+                            &mut top_idx,
+                            loc.rewrite_ai_selection,
+                            "rewrite-ai-selection",
+                            sel.clone(),
+                        );
+                    }
                     add_sep(&mut top_idx);
                 }
                 if is_video {
@@ -513,5 +534,17 @@ mod tests {
         assert!(redundant_separator_indices_desc(&[false, true, false]).is_empty());
         // All separators -> remove all in descending order
         assert_eq!(redundant_separator_indices_desc(&[true, true]), vec![1, 0]);
+    }
+
+    #[test]
+    fn ai_context_menu_defaults_to_disabled_and_toggles_cleanly() {
+        use super::{set_ai_context_menu_enabled, AI_CONTEXT_MENU_ENABLED};
+        use std::sync::atomic::Ordering;
+
+        assert!(!AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
+        set_ai_context_menu_enabled(true);
+        assert!(AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
+        set_ai_context_menu_enabled(false);
+        assert!(!AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
     }
 }

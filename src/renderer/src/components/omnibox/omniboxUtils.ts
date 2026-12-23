@@ -52,6 +52,12 @@ export function shouldFetchRemoteOmniboxSuggestions(raw: string): boolean {
   );
 }
 
+export function parseOmniboxAiQuery(raw: string): string | null {
+  const match = raw.trim().match(/^[@/]ai(?:\s+([\s\S]*))?$/i);
+  if (!match) return null;
+  return (match[1] ?? '').trim();
+}
+
 export function shouldExecuteOmniboxSuggestion(
   chosen: OmniboxSuggestion | undefined,
   hasManualSelection: boolean,
@@ -63,7 +69,8 @@ export function shouldExecuteOmniboxSuggestion(
     chosen.type === 'url' ||
     chosen.type === 'calculator' ||
     chosen.type === 'bang' ||
-    chosen.type === 'search'
+    chosen.type === 'search' ||
+    (chosen.type as string) === 'ai'
   );
 }
 
@@ -258,6 +265,7 @@ export interface BuildSuggestionsParams {
   remoteSuggestions: OmniboxSuggestion[];
   defaultSearchEngineId: string;
   customSearchEngines: CustomSearchEngine[];
+  aiEnabled?: boolean;
 }
 
 export function buildOmniboxSuggestions(params: BuildSuggestionsParams): OmniboxSuggestion[] {
@@ -272,6 +280,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
     remoteSuggestions,
     defaultSearchEngineId,
     customSearchEngines,
+    aiEnabled = false,
   } = params;
 
   const q = query.trim();
@@ -309,6 +318,19 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
       score: 1500,
     });
     return list;
+  }
+
+  if (aiEnabled) {
+    const aiQuery = parseOmniboxAiQuery(q);
+    if (aiQuery !== null) {
+      list.push({
+        type: 'ai' as unknown as OmniboxSuggestion['type'],
+        title: aiQuery ? `Ask Aether AI: "${aiQuery}"` : 'Ask Aether AI',
+        subtitle: 'Aether AI',
+        url: aiQuery,
+        score: 1600,
+      });
+    }
   }
 
   const looksLikeMath =

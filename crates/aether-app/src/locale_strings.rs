@@ -17,6 +17,8 @@ pub struct LocaleStrings {
     pub save_image_as: &'static str,
     pub search_selection: &'static str,
     pub translate_selection: &'static str,
+    pub ask_ai_selection: &'static str,
+    pub rewrite_ai_selection: &'static str,
     pub pip: &'static str,
     pub translate_page: &'static str,
     pub save_pdf: &'static str,
@@ -75,6 +77,8 @@ impl LocaleStrings {
                 save_image_as: "Görseli Farklı Kaydet",
                 search_selection: "Yeni sekmede ara",
                 translate_selection: "Seçimi çevir",
+                ask_ai_selection: "AI'ya sor",
+                rewrite_ai_selection: "AI ile yeniden yaz",
                 pip: "Resim içinde Resim",
                 translate_page: "Sayfayı çevir",
                 save_pdf: "PDF olarak kaydet",
@@ -123,6 +127,8 @@ impl LocaleStrings {
                 save_image_as: "Bild speichern unter",
                 search_selection: "In neuem Tab suchen",
                 translate_selection: "Auswahl übersetzen",
+                ask_ai_selection: "KI fragen",
+                rewrite_ai_selection: "Mit KI umschreiben",
                 pip: "Bild-in-Bild",
                 translate_page: "Seite übersetzen",
                 save_pdf: "Als PDF speichern",
@@ -171,6 +177,8 @@ impl LocaleStrings {
                 save_image_as: "Enregistrer l'image sous",
                 search_selection: "Rechercher dans un nouvel onglet",
                 translate_selection: "Traduire la sélection",
+                ask_ai_selection: "Demander à l'IA",
+                rewrite_ai_selection: "Réécrire avec l'IA",
                 pip: "Image dans l'image",
                 translate_page: "Traduire la page",
                 save_pdf: "Enregistrer en PDF",
@@ -219,6 +227,8 @@ impl LocaleStrings {
                 save_image_as: "Guardar imagen como",
                 search_selection: "Buscar en una pestaña nueva",
                 translate_selection: "Traducir selección",
+                ask_ai_selection: "Preguntar a la IA",
+                rewrite_ai_selection: "Reescribir con IA",
                 pip: "Imagen en imagen",
                 translate_page: "Traducir página",
                 save_pdf: "Guardar como PDF",
@@ -267,6 +277,8 @@ impl LocaleStrings {
                 save_image_as: "حفظ الصورة باسم",
                 search_selection: "البحث في تبويب جديد",
                 translate_selection: "ترجمة التحديد",
+                ask_ai_selection: "اسأل الذكاء الاصطناعي",
+                rewrite_ai_selection: "إعادة الصياغة بالذكاء الاصطناعي",
                 pip: "صورة داخل صورة",
                 translate_page: "ترجمة الصفحة",
                 save_pdf: "حفظ كملف PDF",
@@ -315,6 +327,8 @@ impl LocaleStrings {
                 save_image_as: "שמור תמונה בשם",
                 search_selection: "חפש בכרטיסייה חדשה",
                 translate_selection: "תרגם קטע נבחר",
+                ask_ai_selection: "שאל את ה-AI",
+                rewrite_ai_selection: "שכתב באמצעות AI",
                 pip: "תמונה בתוך תמונה",
                 translate_page: "תרגם עמוד",
                 save_pdf: "שמור כ-PDF",
@@ -363,6 +377,8 @@ impl LocaleStrings {
                 save_image_as: "ذخیره تصویر به نام",
                 search_selection: "جست‌وجو در زبانه جدید",
                 translate_selection: "ترجمه بخش انتخاب‌شده",
+                ask_ai_selection: "از هوش مصنوعی بپرسید",
+                rewrite_ai_selection: "بازنویسی با هوش مصنوعی",
                 pip: "تصویر در تصویر",
                 translate_page: "ترجمه صفحه",
                 save_pdf: "ذخیره به‌صورت PDF",
@@ -411,6 +427,8 @@ impl LocaleStrings {
                 save_image_as: "Save Image As",
                 search_selection: "Search in New Tab",
                 translate_selection: "Translate Selection",
+                ask_ai_selection: "Ask Aether AI",
+                rewrite_ai_selection: "Rewrite with AI",
                 pip: "Picture-in-Picture",
                 translate_page: "Translate Page",
                 save_pdf: "Save as PDF",
@@ -567,6 +585,8 @@ mod tests {
                 assert!(!val.trim().is_empty(), "empty label {key} for {lang}");
             }
             assert!(!loc.translate_selection.trim().is_empty());
+            assert!(!loc.ask_ai_selection.trim().is_empty());
+            assert!(!loc.rewrite_ai_selection.trim().is_empty());
             assert!(!loc.translate_page.trim().is_empty());
         }
     }

@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import type { CustomSearchEngine, OmniboxSuggestion, Tab, Workspace } from '@shared/types';
+import { useCapabilities } from '../../store/useBrowserStore';
 import {
   buildOmniboxSuggestions,
   extractCleanHost,
+  parseOmniboxAiQuery,
   shouldFetchRemoteOmniboxSuggestions,
 } from './omniboxUtils';
 
@@ -50,6 +52,9 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
     customSearchEngines,
   } = p;
 
+  const capabilities = useCapabilities();
+  const aiEnabled = capabilities.aiPosture !== 'pure';
+
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [dropdownPos, setDropdownPos] = useState<{
     top: number;
@@ -68,7 +73,12 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
   useEffect(() => {
     if (!omniboxDropdownOpen) return;
     const q = inputValue.trim();
-    if (!q || q.startsWith('?') || !shouldFetchRemoteOmniboxSuggestions(q)) {
+    if (
+      !q ||
+      q.startsWith('?') ||
+      (aiEnabled && parseOmniboxAiQuery(q) !== null) ||
+      !shouldFetchRemoteOmniboxSuggestions(q)
+    ) {
       remoteSuggestSeqRef.current += 1;
       latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
@@ -88,7 +98,14 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
       }
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [api, inputValue, omniboxDropdownOpen, activeWorkspaceId, activeWorkspace?.strictIsolation]);
+  }, [
+    api,
+    inputValue,
+    omniboxDropdownOpen,
+    activeWorkspaceId,
+    activeWorkspace?.strictIsolation,
+    aiEnabled,
+  ]);
 
   const activeCustomEngine = useMemo(() => {
     const q = inputValue.trim();
@@ -113,6 +130,7 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
       remoteSuggestions,
       defaultSearchEngineId,
       customSearchEngines,
+      aiEnabled,
     });
   }, [
     omniboxDropdownOpen,
@@ -127,6 +145,7 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
     remoteSuggestions,
     defaultSearchEngineId,
     customSearchEngines,
+    aiEnabled,
   ]);
 
   const inlineAutofill = useMemo(() => {
@@ -143,7 +162,8 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
       q.startsWith('!') ||
       q.startsWith('@') ||
       q.startsWith('?') ||
-      q.includes('://')
+      q.includes('://') ||
+      (aiEnabled && parseOmniboxAiQuery(q) !== null)
     ) {
       return null;
     }
@@ -165,7 +185,16 @@ export function useOmniboxSuggestions(p: UseOmniboxSuggestionsParams) {
       // keep https://${cleanHost}
     }
     return { host: cleanHost, url: hostRootUrl };
-  }, [inputValue, isEditing, isComposing, hasManualSelection, suggestions, isDirtyRef, suppressInlineRef]);
+  }, [
+    inputValue,
+    isEditing,
+    isComposing,
+    hasManualSelection,
+    suggestions,
+    isDirtyRef,
+    suppressInlineRef,
+    aiEnabled,
+  ]);
 
   const inlineDisplayValue = useMemo(() => {
     if (!inlineAutofill) return inputValue;

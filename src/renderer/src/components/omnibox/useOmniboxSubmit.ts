@@ -12,9 +12,12 @@ import {
   buildOmniboxSuggestions,
   buildSearchUrlForEngine,
   looksLikeUrlInput,
+  parseOmniboxAiQuery,
   shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
 } from './omniboxUtils';
+import { useCapabilities, useOverlayCore } from '../../store/useBrowserStore';
+import { setPrivatePendingAiPrompt } from '../../utils/pendingAiPrompt';
 
 interface UseOmniboxSubmitParams {
   api: AetherAPI;
@@ -63,9 +66,45 @@ export function useOmniboxSubmit({
   showToast,
   t,
 }: UseOmniboxSubmitParams) {
+  const capabilities = useCapabilities();
+  const aiEnabled = capabilities.aiPosture !== 'pure';
+  const { setSidebarPanel } = useOverlayCore();
+
+  const dispatchAiPrompt = useCallback(
+    (rawPrompt: string) => {
+      const prompt = rawPrompt.trim();
+      const activeTab = activeTabId ? tabs.find((tab) => tab.id === activeTabId) : undefined;
+      const isPrivate = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+      if (prompt) {
+        if (isPrivate) {
+          setPrivatePendingAiPrompt(prompt, activeTabId);
+        } else {
+          try {
+            sessionStorage.setItem('aether.ai.pendingPrompt', prompt);
+          } catch {
+            setPrivatePendingAiPrompt(prompt, activeTabId);
+          }
+        }
+      }
+      setSidebarPanel('ai');
+      if (prompt && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('aether:ai-submit-prompt', {
+            detail: { prompt, includeContext: true },
+          })
+        );
+      }
+    },
+    [activeTabId, activeWorkspace?.isPrivate, setSidebarPanel, tabs]
+  );
+
   const executeSuggestion = useCallback(
     async (item: OmniboxSuggestion, openInNewTab = false) => {
       finishNavigationUi();
+      if ((item.type as string) === 'ai') {
+        dispatchAiPrompt(item.url);
+        return;
+      }
       if (item.type === 'calculator') {
         try {
           await navigator.clipboard.writeText(item.url);
@@ -79,7 +118,7 @@ export function useOmniboxSubmit({
       else if (!openInNewTab && activeTabId) await api.tabs.navigate(activeTabId, item.url);
       else await api.tabs.create({ url: item.url, activate: true });
     },
-    [api, activeTabId, finishNavigationUi, showToast, t]
+    [api, activeTabId, dispatchAiPrompt, finishNavigationUi, showToast, t]
   );
 
   const navigateOrCreate = useCallback(
@@ -98,10 +137,12 @@ export function useOmniboxSubmit({
         finishNavigationUi();
         return;
       }
+      const aiPrompt = aiEnabled ? parseOmniboxAiQuery(raw) : null;
       let activeSuggestions = suggestions;
       if (
         omniboxDropdownOpen &&
         latestRemoteQueryRef.current !== raw &&
+        aiPrompt === null &&
         shouldFetchRemoteOmniboxSuggestions(raw)
       ) {
         const seq = ++remoteSuggestSeqRef.current;
@@ -122,6 +163,7 @@ export function useOmniboxSubmit({
             remoteSuggestions: freshRemote,
             defaultSearchEngineId,
             customSearchEngines,
+            aiEnabled,
           });
         } catch {
           // Fall back to already built local suggestions
@@ -158,6 +200,11 @@ export function useOmniboxSubmit({
         }
         return;
       }
+      if (aiPrompt !== null) {
+        finishNavigationUi();
+        dispatchAiPrompt(aiPrompt);
+        return;
+      }
       const destination = !looksLikeUrlInput(raw)
         ? buildSearchUrlForEngine(defaultEngine, raw)
         : raw;
@@ -170,6 +217,8 @@ export function useOmniboxSubmit({
       omniboxDropdownOpen,
       safeSelectedIndex,
       inlineAutofill,
+      aiEnabled,
+      dispatchAiPrompt,
       executeSuggestion,
       finishNavigationUi,
       navigateOrCreate,

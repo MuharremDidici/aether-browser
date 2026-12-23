@@ -33,6 +33,31 @@ pub(crate) fn normalize_selection_text(raw: &str, max_chars: usize) -> (String, 
     (capped, truncated)
 }
 
+pub(crate) fn build_ai_inline_action_payload(
+    pilot_dormant: bool,
+    raw_action: &str,
+    raw_text: &str,
+    tab_id: &str,
+) -> Option<Value> {
+    if pilot_dormant {
+        return None;
+    }
+    let kind = match raw_action {
+        "ask-ai-selection" => "ask",
+        "rewrite-ai-selection" => "rewrite",
+        _ => return None,
+    };
+    let (text, _truncated) = normalize_selection_text(raw_text, SELECTION_MAX_CHARS);
+    if text.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "action": kind,
+        "text": text,
+        "tabId": tab_id,
+    }))
+}
+
 pub(crate) fn classify_selection_privacy_block(
     is_private: bool,
     is_forgetful: bool,
@@ -707,6 +732,16 @@ impl BrowserEngine {
                     self.spawn_save_image_task(String::new(), tab_id, safe);
                 }
             }
+            "ask-ai-selection" | "rewrite-ai-selection" => {
+                if let Some(body) = build_ai_inline_action_payload(
+                    self.pilot.is_dormant(),
+                    action.as_str(),
+                    &payload,
+                    &tab_id,
+                ) {
+                    self.emit("event:ai-inline-action", body);
+                }
+            }
             "screenshot" => {
                 if !self.should_save_tab_screenshot_to_disk(&tab_id) {
                     self.focus_chrome_ui();
@@ -936,5 +971,46 @@ mod tests {
         let (capped, was_trunc) = normalize_selection_text("çğıöşü", 4);
         assert_eq!(capped, "çğıö");
         assert!(was_trunc);
+    }
+
+    #[test]
+    fn ai_inline_action_fails_closed_in_pure_mode_and_caps_payload() {
+        use super::{build_ai_inline_action_payload, SELECTION_MAX_CHARS};
+
+        // Pure / dormant posture fails closed for both ask and rewrite actions.
+        assert_eq!(
+            build_ai_inline_action_payload(true, "ask-ai-selection", "hello world", "tab-1"),
+            None
+        );
+        assert_eq!(
+            build_ai_inline_action_payload(true, "rewrite-ai-selection", "hello world", "tab-1"),
+            None
+        );
+        // Empty/whitespace or unknown action returns None even when active.
+        assert_eq!(
+            build_ai_inline_action_payload(false, "ask-ai-selection", "   \n\t ", "tab-1"),
+            None
+        );
+        assert_eq!(
+            build_ai_inline_action_payload(false, "unknown-ai-action", "hello", "tab-1"),
+            None
+        );
+
+        let ask = build_ai_inline_action_payload(false, "ask-ai-selection", "  Explain  ", "tab-7")
+            .expect("ask payload");
+        assert_eq!(ask["action"], "ask");
+        assert_eq!(ask["text"], "Explain");
+        assert_eq!(ask["tabId"], "tab-7");
+
+        // Multi-byte UTF-8 input exceeding SELECTION_MAX_CHARS is capped cleanly by char count.
+        let oversized = "ş".repeat(SELECTION_MAX_CHARS + 120);
+        let rewrite =
+            build_ai_inline_action_payload(false, "rewrite-ai-selection", &oversized, "tab-9")
+                .expect("rewrite payload");
+        assert_eq!(rewrite["action"], "rewrite");
+        assert_eq!(rewrite["tabId"], "tab-9");
+        let capped_text = rewrite["text"].as_str().expect("text string");
+        assert_eq!(capped_text.chars().count(), SELECTION_MAX_CHARS);
+        assert!(capped_text.chars().all(|c| c == 'ş'));
     }
 }
