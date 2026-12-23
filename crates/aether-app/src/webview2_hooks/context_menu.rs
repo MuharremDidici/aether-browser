@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopProxy;
 
-static AI_CONTEXT_MENU_ENABLED: AtomicBool = AtomicBool::new(false);
+const AI_CONTEXT_MENU_DEFAULT_ENABLED: bool = false;
+static AI_CONTEXT_MENU_ENABLED: AtomicBool = AtomicBool::new(AI_CONTEXT_MENU_DEFAULT_ENABLED);
+#[cfg(test)]
+pub(crate) static AI_CONTEXT_MENU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn set_ai_context_menu_enabled(enabled: bool) {
     AI_CONTEXT_MENU_ENABLED.store(enabled, Ordering::Release);
@@ -538,13 +541,25 @@ mod tests {
 
     #[test]
     fn ai_context_menu_defaults_to_disabled_and_toggles_cleanly() {
-        use super::{set_ai_context_menu_enabled, AI_CONTEXT_MENU_ENABLED};
+        use super::{
+            set_ai_context_menu_enabled, AI_CONTEXT_MENU_DEFAULT_ENABLED, AI_CONTEXT_MENU_ENABLED,
+            AI_CONTEXT_MENU_TEST_LOCK,
+        };
         use std::sync::atomic::Ordering;
 
+        let _guard = AI_CONTEXT_MENU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire);
+        const {
+            assert!(!AI_CONTEXT_MENU_DEFAULT_ENABLED);
+        }
+        set_ai_context_menu_enabled(false);
         assert!(!AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
         set_ai_context_menu_enabled(true);
         assert!(AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
         set_ai_context_menu_enabled(false);
         assert!(!AI_CONTEXT_MENU_ENABLED.load(Ordering::Acquire));
+        set_ai_context_menu_enabled(prev);
     }
 }

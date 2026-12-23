@@ -432,10 +432,12 @@ pub(crate) fn build_ai_messages_with_multi_tab_firewall(
     }
 
     if blocks.is_empty() {
-        return Ok((
-            attach_memory_to_messages(messages, memory_block),
-            Vec::new(),
-        ));
+        let out = if summarize_lang.is_none() {
+            attach_memory_to_messages(messages, memory_block)
+        } else {
+            messages
+        };
+        return Ok((out, Vec::new()));
     }
 
     let nonces = spotlights
@@ -445,9 +447,11 @@ pub(crate) fn build_ai_messages_with_multi_tab_firewall(
         .join(", ");
     let mut system_guard =
         format!("{SYSTEM_UNTRUSTED_PAGE_CONTEXT_GUARD} Current untrusted block nonces: {nonces}.");
-    if let Some(mem) = memory_block.map(str::trim).filter(|s| !s.is_empty()) {
-        system_guard.push_str("\n\n");
-        system_guard.push_str(mem);
+    if summarize_lang.is_none() {
+        if let Some(mem) = memory_block.map(str::trim).filter(|s| !s.is_empty()) {
+            system_guard.push_str("\n\n");
+            system_guard.push_str(mem);
+        }
     }
     let combined_context = blocks.join("\n\n");
     messages.insert(0, ("system".into(), system_guard));

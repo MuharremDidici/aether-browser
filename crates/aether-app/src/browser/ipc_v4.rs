@@ -2831,8 +2831,16 @@ mod tests {
         (temp_dir, event_loop, window, engine)
     }
 
+    static SESSION_FW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn deferred_mcp_checkpoint_approve_executes_tidy_tabs_and_resolves_responder() {
+        let _fw_guard = SESSION_FW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
         let ws_id = engine.tab_state.active_workspace_id.clone();
         engine.tabs.push(make_test_tab("t-a", &ws_id, 1));
@@ -2874,6 +2882,12 @@ mod tests {
 
     #[test]
     fn deferred_mcp_checkpoint_reject_and_pure_downgrade_resolve_with_32004() {
+        let _fw_guard = SESSION_FW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
         let ws_id = engine.tab_state.active_workspace_id.clone();
 
@@ -2927,6 +2941,12 @@ mod tests {
 
     #[test]
     fn no_wait_checkpoint_returns_immediate_32004_with_challenge() {
+        let _fw_guard = SESSION_FW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (temp_dir, _event_loop, window, mut engine) = make_interactive_mcp_test_engine();
         let ws_id = engine.tab_state.active_workspace_id.clone();
 
@@ -2956,8 +2976,12 @@ mod tests {
 
     #[test]
     fn layer3_taint_escalates_mcp_open_url_and_navigate_and_resets_on_pure_downgrade() {
-        static FW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = FW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _fw_guard = SESSION_FW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _menu_guard = crate::webview2_hooks::context_menu::AI_CONTEXT_MENU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
 
         BrowserEngine::ai_reset_session_firewall();
         BrowserEngine::ai_with_session_firewall(|fw| {

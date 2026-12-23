@@ -444,10 +444,16 @@ impl BrowserEngine {
             &page_url,
             &settings.shield.forgetful_domains,
         );
+        let active_ws_strict = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.tab_state.active_workspace_id)
+            .is_some_and(|w| w.strict_isolation);
         let tab_privacy = TabPrivacyContext {
-            is_private: tab_is_private,
+            is_private: tab_is_private || self.is_active_workspace_private(),
             is_forgetful,
-            strict_isolation: tab_is_strict,
+            strict_isolation: tab_is_strict || active_ws_strict,
         };
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
         let messages = match with_session_firewall(|fw| {
@@ -1072,10 +1078,16 @@ impl BrowserEngine {
             &page_url,
             &settings.shield.forgetful_domains,
         );
+        let active_ws_strict = self
+            .tab_state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.tab_state.active_workspace_id)
+            .is_some_and(|w| w.strict_isolation);
         let tab_privacy = TabPrivacyContext {
-            is_private: tab_is_private,
+            is_private: tab_is_private || self.is_active_workspace_private(),
             is_forgetful,
-            strict_isolation: tab_is_strict,
+            strict_isolation: tab_is_strict || active_ws_strict,
         };
         let endpoint_kind = llm_endpoint_kind(&provider, &endpoint);
         let messages = match with_session_firewall(|fw| {
