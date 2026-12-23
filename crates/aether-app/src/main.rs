@@ -63,9 +63,12 @@ fn main() {
     let custom_pipe_dir =
         resolve_custom_pipe_dir(&cli_overrides, launch_opts.data_dir.as_deref(), &data_dir);
 
+    let forward_urls = build_forward_startup_urls(&launch_opts.startup_urls, &cli_overrides);
+    let pwa_payload = build_pwa_window_payload(&cli_overrides);
+
     if instance_bootstrap::try_forward_to_running_instance(
-        &launch_opts.startup_urls,
-        launch_opts.new_window,
+        &forward_urls,
+        launch_opts.new_window || is_pwa_launch(&cli_overrides),
         custom_pipe_dir.as_deref(),
     ) {
         return;
@@ -97,22 +100,43 @@ fn main() {
         custom_pipe_dir.as_deref(),
     );
 
+    let has_pwa_payload = pwa_payload.is_some();
+    let (initial_startup_urls, extra_pwa_urls) = if has_pwa_payload {
+        let app_url_norm = cli_overrides
+            .app_url
+            .as_deref()
+            .map(|u| u.trim_end_matches('/'));
+        let extras: Vec<String> = launch_opts
+            .startup_urls
+            .into_iter()
+            .filter(|u| app_url_norm != Some(u.trim_end_matches('/')))
+            .collect();
+        (Vec::new(), extras)
+    } else {
+        (launch_opts.startup_urls, Vec::new())
+    };
     let mut mgr = window_manager::WindowManagerState::new(
         Arc::clone(&runtime),
         proxy.clone(),
-        launch_opts.startup_urls,
+        initial_startup_urls,
     );
-    if mgr
-        .create_browser_window(&event_loop, false, None, None)
-        .is_none()
-    {
+    let Some(initial_win_id) =
+        mgr.create_browser_window(&event_loop, false, pwa_payload.as_ref(), None)
+    else {
         return;
+    };
+    if has_pwa_payload && !extra_pwa_urls.is_empty() {
+        if let Some(bw) = mgr.windows.get_mut(&initial_win_id) {
+            bw.engine.open_startup_urls(&bw.window, &extra_pwa_urls);
+        }
     }
 
     let mgr_rc = Rc::new(RefCell::new(mgr));
     window_manager::register_active_window_manager(Rc::clone(&mgr_rc));
 
-    let _ = proxy.send_event(UserEvent::StartupInit);
+    if !has_pwa_payload {
+        let _ = proxy.send_event(UserEvent::StartupInit);
+    }
 
     // Defer update artifact & orphan private profile process-table sweeps off the startup path.
     let cleanup_data_dir = runtime.data_dir.clone();
@@ -331,6 +355,54 @@ fn format_profile_locked_message(data_dir: &std::path::Path) -> String {
 struct CliLaunchOverrides {
     profile_id: String,
     user_data_dir: Option<std::path::PathBuf>,
+    app_url: Option<String>,
+    pwa_id: Option<String>,
+    workspace_id: Option<String>,
+}
+
+fn sanitize_cli_launch_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.starts_with('-') {
+        return None;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .then(|| trimmed.to_string())
+}
+
+fn validate_cli_app_url(raw: &str) -> Option<String> {
+    aether_core::pwa::validate_public_pwa_url(raw)
+        .ok()
+        .map(|u| u.to_string())
+}
+
+fn is_pwa_launch(cli: &CliLaunchOverrides) -> bool {
+    cli.app_url.is_some() || cli.pwa_id.is_some()
+}
+
+fn build_pwa_window_payload(cli: &CliLaunchOverrides) -> Option<browser::DetachedWindowPayload> {
+    let app_url = cli.app_url.as_ref()?;
+    Some(browser::DetachedWindowPayload {
+        url: Some(app_url.clone()),
+        workspace_id: cli.workspace_id.clone(),
+        is_private: Some(false),
+        ..Default::default()
+    })
+}
+
+fn build_forward_startup_urls(startup_urls: &[String], cli: &CliLaunchOverrides) -> Vec<String> {
+    let mut urls = Vec::with_capacity(startup_urls.len() + usize::from(cli.app_url.is_some()));
+    if let Some(ref app_url) = cli.app_url {
+        urls.push(app_url.clone());
+    }
+    let app_norm = cli.app_url.as_deref().map(|u| u.trim_end_matches('/'));
+    for url in startup_urls {
+        if app_norm != Some(url.trim_end_matches('/')) {
+            urls.push(url.clone());
+        }
+    }
+    urls
 }
 
 fn parse_cli_launch_overrides<I, S>(args: I) -> CliLaunchOverrides
@@ -345,6 +417,9 @@ where
         .collect();
     let mut profile_id = "default".to_string();
     let mut user_data_dir: Option<std::path::PathBuf> = None;
+    let mut app_url: Option<String> = None;
+    let mut pwa_id: Option<String> = None;
+    let mut workspace_id: Option<String> = None;
 
     let mut i = 0usize;
     while i < raw_vec.len() {
@@ -359,6 +434,15 @@ where
                 }
                 "--user-data-dir" if !trimmed.is_empty() && !trimmed.starts_with("--") => {
                     user_data_dir = Some(std::path::PathBuf::from(trimmed));
+                }
+                "--app" if !trimmed.is_empty() && !trimmed.starts_with("--") => {
+                    app_url = validate_cli_app_url(trimmed);
+                }
+                "--pwa" if !trimmed.is_empty() && !trimmed.starts_with("--") => {
+                    pwa_id = sanitize_cli_launch_id(trimmed);
+                }
+                "--workspace" if !trimmed.is_empty() && !trimmed.starts_with("--") => {
+                    workspace_id = sanitize_cli_launch_id(trimmed);
                 }
                 _ => {}
             }
@@ -376,6 +460,27 @@ where
                     i += 1;
                 }
             }
+        } else if lower == "--app" {
+            if let Some(next) = raw_vec.get(i + 1).map(|s| s.trim()) {
+                if !next.is_empty() && !next.starts_with("--") {
+                    app_url = validate_cli_app_url(next);
+                    i += 1;
+                }
+            }
+        } else if lower == "--pwa" {
+            if let Some(next) = raw_vec.get(i + 1).map(|s| s.trim()) {
+                if !next.is_empty() && !next.starts_with("--") {
+                    pwa_id = sanitize_cli_launch_id(next);
+                    i += 1;
+                }
+            }
+        } else if lower == "--workspace" {
+            if let Some(next) = raw_vec.get(i + 1).map(|s| s.trim()) {
+                if !next.is_empty() && !next.starts_with("--") {
+                    workspace_id = sanitize_cli_launch_id(next);
+                    i += 1;
+                }
+            }
         }
         i += 1;
     }
@@ -383,6 +488,9 @@ where
     CliLaunchOverrides {
         profile_id,
         user_data_dir,
+        app_url,
+        pwa_id,
+        workspace_id,
     }
 }
 
@@ -720,6 +828,9 @@ mod tests {
         let def = super::parse_cli_launch_overrides(["aether-browser.exe"]);
         assert_eq!(def.profile_id, "default");
         assert_eq!(def.user_data_dir, None);
+        assert_eq!(def.app_url, None);
+        assert_eq!(def.pwa_id, None);
+        assert_eq!(def.workspace_id, None);
 
         let parsed = super::parse_cli_launch_overrides([
             "aether-browser.exe",
@@ -732,6 +843,8 @@ mod tests {
             parsed.user_data_dir,
             Some(std::path::PathBuf::from("C:\\AetherRoot"))
         );
+        assert!(!super::is_pwa_launch(&parsed));
+        assert!(super::build_pwa_window_payload(&parsed).is_none());
 
         let base = super::resolve_base_data_dir(
             parsed.user_data_dir.as_deref(),
@@ -754,5 +867,69 @@ mod tests {
                 .join("profiles")
                 .join("bad")
         );
+    }
+
+    #[test]
+    fn parse_cli_launch_overrides_supports_pwa_flags_and_rejects_unsafe_values() {
+        let eq_form = super::parse_cli_launch_overrides([
+            "aether-browser.exe",
+            "--pwa=pwa-0123abcd",
+            "--app=https://linear.app/team",
+            "--workspace=ws-work",
+        ]);
+        assert_eq!(eq_form.pwa_id.as_deref(), Some("pwa-0123abcd"));
+        assert_eq!(eq_form.app_url.as_deref(), Some("https://linear.app/team"));
+        assert_eq!(eq_form.workspace_id.as_deref(), Some("ws-work"));
+        assert!(super::is_pwa_launch(&eq_form));
+        let payload = super::build_pwa_window_payload(&eq_form).unwrap();
+        assert_eq!(payload.url.as_deref(), Some("https://linear.app/team"));
+        assert_eq!(payload.workspace_id.as_deref(), Some("ws-work"));
+        assert_eq!(payload.is_private, Some(false));
+        assert_eq!(
+            super::build_forward_startup_urls(
+                &[
+                    "https://linear.app/team/".to_string(),
+                    "https://docs.example/".to_string(),
+                ],
+                &eq_form
+            ),
+            vec![
+                "https://linear.app/team".to_string(),
+                "https://docs.example/".to_string(),
+            ]
+        );
+
+        let space_form = super::parse_cli_launch_overrides([
+            "aether-browser.exe",
+            "--pwa",
+            "pwa-fedcba98",
+            "--app",
+            "https://example.com/app",
+            "--workspace",
+            "ws_personal.1",
+        ]);
+        assert_eq!(space_form.pwa_id.as_deref(), Some("pwa-fedcba98"));
+        assert_eq!(
+            space_form.app_url.as_deref(),
+            Some("https://example.com/app")
+        );
+        assert_eq!(space_form.workspace_id.as_deref(), Some("ws_personal.1"));
+
+        let unsafe_flags = super::parse_cli_launch_overrides([
+            "aether-browser.exe",
+            "--app=javascript:alert(1)",
+            "--pwa=--inject",
+            "--workspace=bad space",
+        ]);
+        assert_eq!(unsafe_flags.app_url, None);
+        assert_eq!(unsafe_flags.pwa_id, None);
+        assert_eq!(unsafe_flags.workspace_id, None);
+
+        let ssrf_flag = super::parse_cli_launch_overrides([
+            "aether-browser.exe",
+            "--app",
+            "http://127.0.0.1:8080/internal",
+        ]);
+        assert_eq!(ssrf_flag.app_url, None);
     }
 }

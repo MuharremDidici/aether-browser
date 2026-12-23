@@ -125,3 +125,154 @@ fn biometric_locked_workspace_strictly_redacts_tab_ipc_metadata() {
     assert!(redacted[1].favicon.is_empty());
     assert!(redacted[1].thumbnail_url.is_none());
 }
+
+#[test]
+fn bypass_for_test_is_strictly_ignored_in_non_test_builds() {
+    let payload = json!({ "workspaceId": "ws-secret", "bypassForTest": true });
+    let obj = payload.as_object();
+    assert!(!super::handlers_lock_routing::parse_bypass_for_test(
+        obj, false
+    ));
+    assert!(super::handlers_lock_routing::parse_bypass_for_test(
+        obj, true
+    ));
+    let no_flag = json!({ "workspaceId": "ws-secret" });
+    assert!(!super::handlers_lock_routing::parse_bypass_for_test(
+        no_flag.as_object(),
+        true
+    ));
+    assert!(!super::handlers_lock_routing::parse_bypass_for_test(
+        None, true
+    ));
+}
+
+#[test]
+fn biometric_unavailable_fails_closed_without_verified_vault_password() {
+    use super::handlers_lock_routing::{
+        resolve_workspace_unlock_outcome, BIOMETRIC_UNAVAILABLE_ERR,
+    };
+    use aether_platform::BiometricOutcome;
+
+    assert_eq!(
+        resolve_workspace_unlock_outcome(BiometricOutcome::Verified, None, |_| {
+            panic!("vault verifier must not run when biometric succeeds")
+        }),
+        Ok("verified")
+    );
+
+    // Unavailable without password fails closed with clear error
+    assert_eq!(
+        resolve_workspace_unlock_outcome(BiometricOutcome::Unavailable, None, |_| {
+            panic!("vault verifier must not run without masterPassword")
+        }),
+        Err(BIOMETRIC_UNAVAILABLE_ERR.to_string())
+    );
+
+    // Unavailable with empty password fails closed
+    assert_eq!(
+        resolve_workspace_unlock_outcome(BiometricOutcome::Unavailable, Some(""), |_| {
+            panic!("vault verifier must not run for empty masterPassword")
+        }),
+        Err(BIOMETRIC_UNAVAILABLE_ERR.to_string())
+    );
+
+    // Unavailable with wrong password fails closed
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::Unavailable,
+        Some("wrong-pass"),
+        |_| Ok(false)
+    )
+    .unwrap_err()
+    .contains("Invalid Vault master password"));
+
+    // Unavailable with vault error (e.g. lockout) fails closed
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::Unavailable,
+        Some("any-pass"),
+        |_| Err("Vault temporarily locked out".to_string())
+    )
+    .unwrap_err()
+    .contains("Vault temporarily locked out"));
+
+    // Unavailable with verified master password unlocks with vault-password-fallback
+    assert_eq!(
+        resolve_workspace_unlock_outcome(
+            BiometricOutcome::Unavailable,
+            Some("correct-horse-battery"),
+            |pw| Ok(pw == "correct-horse-battery")
+        ),
+        Ok("vault-password-fallback")
+    );
+
+    // Other biometric outcomes always fail closed even if a password is supplied
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::Cancelled,
+        Some("correct-horse-battery"),
+        |_| Ok(true)
+    )
+    .is_err());
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::Failed("sensor error".into()),
+        Some("correct-horse-battery"),
+        |_| Ok(true)
+    )
+    .is_err());
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::LockedOut,
+        Some("correct-horse-battery"),
+        |_| Ok(true)
+    )
+    .is_err());
+
+    // End-to-end check against a real PasswordVault instance on disk
+    let vault_dir = std::env::temp_dir().join(format!("aether-ws-unlock-vault-{}", Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&vault_dir);
+    let mut vault = aether_vault::PasswordVault::new(vault_dir.join("vault.json"));
+    vault.setup("StrongMaster!2026").unwrap();
+    vault.lock();
+
+    assert!(resolve_workspace_unlock_outcome(
+        BiometricOutcome::Unavailable,
+        Some("WrongPassword!"),
+        |pw| vault.unlock(pw)
+    )
+    .is_err());
+    assert!(!vault.is_unlocked());
+
+    assert_eq!(
+        resolve_workspace_unlock_outcome(
+            BiometricOutcome::Unavailable,
+            Some("StrongMaster!2026"),
+            |pw| vault.unlock(pw)
+        ),
+        Ok("vault-password-fallback")
+    );
+    assert!(vault.is_unlocked());
+
+    let _ = std::fs::remove_dir_all(&vault_dir);
+}
+
+#[test]
+fn sanitize_external_agent_policy_validates_allowlist_and_forces_private_blocked() {
+    use super::handlers_crud::sanitize_external_agent_policy;
+
+    for valid in [
+        "blocked",
+        "read-only",
+        "interactive-with-checkpoints",
+        "autonomous-localhost",
+    ] {
+        assert_eq!(sanitize_external_agent_policy(valid, false), Some(valid));
+        assert_eq!(sanitize_external_agent_policy(valid, true), Some("blocked"));
+    }
+    assert_eq!(
+        sanitize_external_agent_policy("  READ-ONLY  ", false),
+        Some("read-only")
+    );
+    assert_eq!(sanitize_external_agent_policy("full-admin", false), None);
+    assert_eq!(sanitize_external_agent_policy("", false), None);
+    assert_eq!(
+        sanitize_external_agent_policy("autonomous-localhost", true),
+        Some("blocked")
+    );
+}

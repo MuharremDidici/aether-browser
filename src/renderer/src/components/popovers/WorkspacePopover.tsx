@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Fingerprint, Layers, Network, Plus } from 'lucide-react';
+import { Bot, Fingerprint, Layers, Network, Plus } from 'lucide-react';
 import { createDefaultSpaceRoutingRule, normalizeWorkspaceRouteMode } from '@shared/constants';
 import type {
+  ExternalAgentPolicy,
   SessionSnapshot,
   SpaceRouteBehavior,
   SpaceRouteMatchType,
@@ -107,6 +108,28 @@ export const WorkspacePopover: React.FC = () => {
   if (!isOpen) return null;
 
   const getColorLabel = (c: TabGroupColor) => t(GROUP_COLOR_I18N_KEYS[c]);
+  const tOr = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
+  const agentPolicies: ReadonlyArray<{ id: ExternalAgentPolicy; label: string }> = [
+    { id: 'blocked', label: tOr('pilot.policyBlocked', lang === 'tr' ? 'Engelli' : 'Blocked') },
+    { id: 'read-only', label: tOr('pilot.policyReadOnly', lang === 'tr' ? 'Salt Okunur' : 'Read-Only') },
+    {
+      id: 'interactive-with-checkpoints',
+      label: tOr(
+        'pilot.policyCheckpoints',
+        lang === 'tr' ? 'Etkileşimli + Onay Noktalı' : 'Interactive + Checkpoints'
+      ),
+    },
+    {
+      id: 'autonomous-localhost',
+      label: tOr(
+        'pilot.policyAutonomous',
+        lang === 'tr' ? 'Otonom (Localhost)' : 'Autonomous (Localhost)'
+      ),
+    },
+  ];
 
   const startEdit = (ws: Workspace) => {
     setCreating(false);
@@ -538,6 +561,43 @@ export const WorkspacePopover: React.FC = () => {
                     {ROUTE_MODES.map((rm) => (
                       <option key={rm.id} value={rm.id}>
                         {rm.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[color-mix(in_srgb,var(--aether-border)_60%,transparent)]">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-chrome min-w-0">
+                    <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
+                    <span className="truncate">
+                      {tOr(
+                        'pilot.externalAgentPolicy',
+                        lang === 'tr' ? 'Harici Ajan Erişimi' : 'External Agent Access'
+                      )}
+                    </span>
+                  </span>
+                  <select
+                    aria-label={tOr(
+                      'pilot.externalAgentPolicy',
+                      lang === 'tr' ? 'Harici Ajan Erişimi' : 'External Agent Access'
+                    )}
+                    disabled={activeWorkspace.isPrivate}
+                    value={
+                      activeWorkspace.isPrivate
+                        ? 'blocked'
+                        : (activeWorkspace.externalAgentPolicy ?? 'read-only')
+                    }
+                    onChange={(e) =>
+                      void api.workspaces
+                        .update(activeWorkspace.id, {
+                          externalAgentPolicy: e.target.value as ExternalAgentPolicy,
+                        })
+                        .catch(() => showToast(t('common.actionFailed'), 'error'))
+                    }
+                    className="aether-input px-2 py-1 text-[11px] disabled:opacity-60 disabled:cursor-not-allowed max-w-[175px]"
+                  >
+                    {agentPolicies.map((pol) => (
+                      <option key={pol.id} value={pol.id}>
+                        {pol.label}
                       </option>
                     ))}
                   </select>

@@ -9,8 +9,27 @@ use super::super::{ipc_vault, BrowserEngine, MAX_CLOSED_TABS};
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, ClosedTabEntry, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL};
 use aether_core::omnibox::resolve_omnibox_input_with_custom;
-use serde_json::json;
+use serde_json::{json, Value};
 use tao::window::Window;
+
+/// Builds the IPC payload for `event:space-routed` and `event:space-route-prompt`.
+pub(super) fn build_space_route_event_payload(
+    tab_id: &str,
+    url: &str,
+    rule_id: &str,
+    source_workspace_id: &str,
+    target_workspace_id: &str,
+    target_workspace_name: &str,
+) -> Value {
+    json!({
+        "tabId": tab_id,
+        "url": url,
+        "ruleId": rule_id,
+        "sourceWorkspaceId": source_workspace_id,
+        "targetWorkspaceId": target_workspace_id,
+        "targetWorkspaceName": target_workspace_name,
+    })
+}
 
 impl BrowserEngine {
     pub fn activate_tab(&mut self, tab_id: &str, window: &Window) {
@@ -336,18 +355,20 @@ impl BrowserEngine {
                         target_workspace_id,
                         behavior,
                         ..
-                    } => {
-                        let target_unlocked = self
-                            .tab_state
-                            .workspaces
-                            .iter()
-                            .any(|w| w.id == target_workspace_id && !w.locked_by_biometric);
-                        if target_unlocked {
-                            Some((rule_id, target_workspace_id, behavior))
-                        } else {
-                            None
-                        }
-                    }
+                    } => self
+                        .tab_state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == target_workspace_id && !w.locked_by_biometric)
+                        .map(|w| {
+                            (
+                                rule_id,
+                                t.workspace_id.clone(),
+                                target_workspace_id,
+                                w.name.clone(),
+                                behavior,
+                            )
+                        }),
                     _ => None,
                 }
             });
@@ -364,7 +385,9 @@ impl BrowserEngine {
         tab.is_suspended = false;
         tab.last_active_at = now_ts;
         tab.last_touched_at = now_ts;
-        if let Some((ref _rule_id, ref target_ws, behavior)) = route_event {
+        if let Some((ref _rule_id, ref _source_ws, ref target_ws, ref _target_name, behavior)) =
+            route_event
+        {
             if matches!(
                 behavior,
                 aether_core::models::SpaceRouteBehavior::SwitchAndOpen
@@ -435,42 +458,26 @@ impl BrowserEngine {
                 self.ensure_tab_webview(tab_id, &target, window);
             }
         }
-        if let Some((rule_id, target_ws, behavior)) = route_event {
+        if let Some((rule_id, source_ws, target_ws, target_name, behavior)) = route_event {
+            let payload = build_space_route_event_payload(
+                tab_id,
+                &target,
+                &rule_id,
+                &source_ws,
+                &target_ws,
+                &target_name,
+            );
             match behavior {
                 aether_core::models::SpaceRouteBehavior::SwitchAndOpen => {
-                    self.tab_state.active_workspace_id = target_ws.clone();
+                    self.tab_state.active_workspace_id = target_ws;
                     self.emit_workspaces_updated();
-                    self.emit(
-                        "event:space-routed",
-                        json!({
-                            "tabId": tab_id,
-                            "url": target,
-                            "ruleId": rule_id,
-                            "targetWorkspaceId": target_ws,
-                        }),
-                    );
+                    self.emit("event:space-routed", payload);
                 }
                 aether_core::models::SpaceRouteBehavior::OpenInBackground => {
-                    self.emit(
-                        "event:space-routed",
-                        json!({
-                            "tabId": tab_id,
-                            "url": target,
-                            "ruleId": rule_id,
-                            "targetWorkspaceId": target_ws,
-                        }),
-                    );
+                    self.emit("event:space-routed", payload);
                 }
                 aether_core::models::SpaceRouteBehavior::Ask => {
-                    self.emit(
-                        "event:space-route-prompt",
-                        json!({
-                            "tabId": tab_id,
-                            "url": target,
-                            "ruleId": rule_id,
-                            "targetWorkspaceId": target_ws,
-                        }),
-                    );
+                    self.emit("event:space-route-prompt", payload);
                 }
             }
         }
@@ -485,5 +492,28 @@ impl BrowserEngine {
         {
             self.focus_active_tab();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_space_route_event_payload;
+
+    #[test]
+    fn space_route_event_payload_includes_source_and_target_metadata() {
+        let payload = build_space_route_event_payload(
+            "tab-7",
+            "https://linear.app/issues",
+            "rule-work",
+            "ws-default",
+            "ws-work",
+            "Work",
+        );
+        assert_eq!(payload["tabId"], "tab-7");
+        assert_eq!(payload["url"], "https://linear.app/issues");
+        assert_eq!(payload["ruleId"], "rule-work");
+        assert_eq!(payload["sourceWorkspaceId"], "ws-default");
+        assert_eq!(payload["targetWorkspaceId"], "ws-work");
+        assert_eq!(payload["targetWorkspaceName"], "Work");
     }
 }

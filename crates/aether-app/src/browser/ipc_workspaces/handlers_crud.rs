@@ -8,6 +8,21 @@ use serde_json::{json, Value};
 use tao::window::Window;
 use uuid::Uuid;
 
+/// Validates `externalAgentPolicy` against the canonical workspace policy allowlist.
+/// Private workspaces are ALWAYS forced to `"blocked"`.
+pub(super) fn sanitize_external_agent_policy(raw: &str, is_private: bool) -> Option<&'static str> {
+    if is_private {
+        return Some("blocked");
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blocked" => Some("blocked"),
+        "read-only" => Some("read-only"),
+        "interactive-with-checkpoints" => Some("interactive-with-checkpoints"),
+        "autonomous-localhost" => Some("autonomous-localhost"),
+        _ => None,
+    }
+}
+
 impl BrowserEngine {
     pub(super) fn handle_ipc_workspaces_crud(
         &mut self,
@@ -96,6 +111,30 @@ impl BrowserEngine {
                 } else {
                     (arg_str(args, 0), args.get(1).cloned().unwrap_or(json!({})))
                 };
+                let target_is_private = self
+                    .tab_state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.is_private);
+                let parsed_external_agent_policy = if target_is_private == Some(false) {
+                    if let Some(policy_val) = patch.get("externalAgentPolicy") {
+                        let Some(raw_policy) = policy_val.as_str() else {
+                            return Some(Err(
+                                "Invalid externalAgentPolicy: expected string".to_string()
+                            ));
+                        };
+                        let Some(valid_policy) = sanitize_external_agent_policy(raw_policy, false)
+                        else {
+                            return Some(Err(format!("Invalid externalAgentPolicy: {raw_policy}")));
+                        };
+                        Some(valid_policy.to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let updated = self
                     .tab_state
                     .workspaces
@@ -123,6 +162,11 @@ impl BrowserEngine {
                             {
                                 w.strict_isolation = strict;
                             }
+                        }
+                        if w.is_private {
+                            w.external_agent_policy = "blocked".to_string();
+                        } else if let Some(ref policy) = parsed_external_agent_policy {
+                            w.external_agent_policy = policy.clone();
                         }
                         if let Some(theme_val) = patch.get("themeOverride") {
                             w.theme_override = theme_val

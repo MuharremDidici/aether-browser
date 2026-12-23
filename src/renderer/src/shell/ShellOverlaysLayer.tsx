@@ -1,5 +1,11 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import { Route, X } from 'lucide-react';
+import type { SpaceRouteEventPayload } from '@shared/types';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
+import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useI18n } from '../i18n';
+import { getHostname, isSafeNavigationUrl } from '../utils/format';
+import { getLocalizedWorkspaceName } from '../utils/workspace';
 import { ToastContainer } from '../components/ToastContainer';
 import { CapabilityGate } from '../store/CapabilityGate';
 import {
@@ -38,6 +44,122 @@ import {
   UpdateBannerRegion,
 } from './ShellRegions';
 import { FullscreenChromeOverlay } from './FullscreenChromeOverlay';
+
+type SpaceRoutePromptPayload = SpaceRouteEventPayload & {
+  sourceWorkspaceId?: string;
+  targetWorkspaceName?: string;
+};
+
+const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
+  ({ isFullScreen }) => {
+    const api = useApi();
+    const { workspaces } = useTabsCore();
+    const { showToast } = useToast();
+    const { t, lang } = useI18n();
+    const [prompt, setPrompt] = useState<SpaceRoutePromptPayload | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+      const unsub = api.on.spaceRoutePrompt?.((raw) => {
+        if (!raw?.tabId || !raw?.targetWorkspaceId || !raw?.url) return;
+        setPrompt(raw as SpaceRoutePromptPayload);
+      });
+      return () => {
+        unsub?.();
+      };
+    }, [api]);
+
+    useEffect(() => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+      }
+    }, [prompt, isFullScreen]);
+
+    const handleStayHere = useCallback(() => {
+      if (busy) return;
+      setPrompt(null);
+    }, [busy]);
+
+    const handleSwitchSpace = useCallback(async () => {
+      if (!prompt || busy) return;
+      setBusy(true);
+      try {
+        await api.tabs.moveToWorkspace(prompt.tabId, prompt.targetWorkspaceId);
+        await api.workspaces.switch(prompt.targetWorkspaceId, prompt.tabId);
+        setPrompt(null);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      } finally {
+        setBusy(false);
+      }
+    }, [api, prompt, busy, showToast, t]);
+
+    if (isFullScreen || !prompt) return null;
+
+    const targetWs = workspaces.find((w) => w.id === prompt.targetWorkspaceId);
+    const targetName =
+      prompt.targetWorkspaceName?.trim() ||
+      (targetWs ? getLocalizedWorkspaceName(targetWs, t) : prompt.targetWorkspaceId);
+    const safeUrl = isSafeNavigationUrl(prompt.url) ? prompt.url : '';
+    const displayHost = safeUrl ? getHostname(safeUrl) || safeUrl : prompt.url;
+    const isTr = lang === 'tr';
+
+    return (
+      <div
+        role="dialog"
+        aria-live="polite"
+        aria-label={isTr ? 'Space yönlendirme onayı' : 'Switch Space confirmation'}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
+        className="aether-pop-in fixed bottom-12 right-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-r-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-[var(--aether-shadow-modal)] p-3.5 space-y-2.5"
+      >
+        <div className="flex items-start gap-2.5">
+          <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
+            <Route className="w-3.5 h-3.5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[12.5px] font-semibold text-chrome leading-snug">
+              {isTr
+                ? `${targetName} alanına geçilsin mi?`
+                : `Open in ${targetName}?`}
+            </p>
+            <p className="text-[11px] text-chrome-muted mt-0.5 font-mono truncate">
+              {displayHost}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={t('common.close')}
+            onClick={handleStayHere}
+            className="btn-ghost w-6 h-6 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleStayHere}
+            className="aether-btn-secondary px-2.5 py-1 rounded-r-md text-[11.5px] font-medium"
+          >
+            {isTr ? 'Burada Kal' : 'Stay Here'}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSwitchSpace()}
+            className="inline-flex items-center justify-center px-3 py-1 rounded-r-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-[11.5px] font-semibold hover:opacity-95 disabled:opacity-50"
+          >
+            {isTr ? 'Alana Geç' : 'Switch Space'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+);
+SpaceRoutePromptRegion.displayName = 'SpaceRoutePromptRegion';
 
 export interface ShellOverlaysLayerProps {
   overlayRegionRef: React.RefObject<HTMLDivElement | null>;
@@ -171,6 +293,9 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
 
         {/* Compact Inline Vault Autofill Pill/Banner */}
         <InlineAutofillRegion isFullScreen={isFullScreen} />
+
+        {/* Space Auto-Router Ask confirmation card */}
+        <SpaceRoutePromptRegion isFullScreen={isFullScreen} />
 
         {/* Lightweight Bottom-Right Toast Stack */}
         {!isFullScreen && <ToastContainer />}

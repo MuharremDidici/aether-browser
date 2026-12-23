@@ -1,5 +1,15 @@
-import React, { useCallback, useState } from 'react';
-import { Columns2, Copy, ExternalLink, Eye, Loader2, Maximize2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Columns2,
+  Copy,
+  ExternalLink,
+  Eye,
+  Loader2,
+  Lock,
+  Maximize2,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import {
   useApi,
   useOverlayCore,
@@ -10,6 +20,53 @@ import { useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
 import { ModalShell } from './ModalShell';
 
+interface NormalizedGlanceView {
+  open: boolean;
+  url: string;
+  title: string;
+  sourceTabId: string | null;
+  faviconUrl: string | null;
+  loading: boolean;
+}
+
+function isSafeFaviconUrl(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('data:image/png;') ||
+    lower.startsWith('data:image/jpeg;') ||
+    lower.startsWith('data:image/webp;')
+  );
+}
+
+/** Supports both frontend `GlanceState` (`open`, `sourceTabId`) and Rust `ipc_v4.rs` (`isOpen`, `parentTabId`, `faviconUrl`). */
+function normalizeGlanceView(raw: unknown): NormalizedGlanceView {
+  if (!raw || typeof raw !== 'object') {
+    return { open: false, url: '', title: '', sourceTabId: null, faviconUrl: null, loading: false };
+  }
+  const rec = raw as Record<string, unknown>;
+  const openFlag = rec.open === true || rec.isOpen === true;
+  const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+  const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+  const sourceTabId =
+    typeof rec.sourceTabId === 'string' && rec.sourceTabId
+      ? rec.sourceTabId
+      : typeof rec.parentTabId === 'string' && rec.parentTabId
+        ? rec.parentTabId
+        : null;
+  const rawFav = typeof rec.faviconUrl === 'string' ? rec.faviconUrl.trim() : '';
+  const faviconUrl = rawFav && isSafeFaviconUrl(rawFav) ? rawFav : null;
+  return {
+    open: openFlag && url.length > 0,
+    url,
+    title,
+    sourceTabId,
+    faviconUrl,
+    loading: rec.loading === true,
+  };
+}
+
 export const GlanceOverlay: React.FC = () => {
   const api = useApi();
   const { glance, closeGlance, promoteGlanceToTab, promoteGlanceToSplit } = useOverlayCore();
@@ -17,15 +74,30 @@ export const GlanceOverlay: React.FC = () => {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
 
-  const isOpen = Boolean(glance?.open && glance?.url);
-  const targetUrl = glance?.url ?? '';
+  const view = normalizeGlanceView(glance);
+  const isOpen = view.open;
+  const targetUrl = view.url;
   const safeUrl = isSafeNavigationUrl(targetUrl) ? targetUrl : '';
+  const isHttps = safeUrl.toLowerCase().startsWith('https://');
   const host = safeUrl ? getHostname(safeUrl) : '';
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+  }, [isOpen, safeUrl, view.loading]);
 
   const handleClose = useCallback(async () => {
     if (busy) return;
-    await closeGlance?.();
-  }, [busy, closeGlance]);
+    try {
+      if (closeGlance) {
+        await closeGlance();
+      } else {
+        await api.glance?.close();
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  }, [busy, closeGlance, api, showToast, t]);
 
   const handleExpandToTab = useCallback(async () => {
     if (busy || !safeUrl) return;
@@ -63,8 +135,8 @@ export const GlanceOverlay: React.FC = () => {
     if (!safeUrl) return;
     try {
       let copied = '';
-      if (glance?.sourceTabId) {
-        copied = await api.tabs.copyCleanUrl(glance.sourceTabId, safeUrl);
+      if (view.sourceTabId) {
+        copied = await api.tabs.copyCleanUrl(view.sourceTabId, safeUrl);
       }
       if (!copied) {
         copied = stripTrackingParamsLocal(safeUrl);
@@ -76,7 +148,7 @@ export const GlanceOverlay: React.FC = () => {
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
-  }, [safeUrl, glance?.sourceTabId, api, showToast, t]);
+  }, [safeUrl, view.sourceTabId, api, showToast, t]);
 
   if (!isOpen) return null;
 
@@ -85,15 +157,24 @@ export const GlanceOverlay: React.FC = () => {
       isOpen={isOpen}
       onClose={() => void handleClose()}
       ariaLabel={t('glance.title')}
-      title={glance?.title || host || t('glance.title')}
+      title={view.title || host || t('glance.title')}
       subtitle={safeUrl || targetUrl}
       closeLabel={t('glance.close')}
       closeDisabled={busy}
       maxWidthClassName="max-w-3xl"
       scrim={true}
       icon={
-        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">
-          <Eye className="w-4 h-4" />
+        <div className="w-7 h-7 rounded-r-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center overflow-hidden">
+          {view.faviconUrl ? (
+            <img
+              src={view.faviconUrl}
+              alt=""
+              className="w-4 h-4 object-contain"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <Eye className="w-4 h-4" />
+          )}
         </div>
       }
       headerExtra={
@@ -154,23 +235,35 @@ export const GlanceOverlay: React.FC = () => {
       >
         <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-tonal-surface)] border border-chrome">
           <div className="flex items-center gap-2 min-w-0">
-            <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
+            {!safeUrl ? (
+              <ShieldAlert className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />
+            ) : isHttps ? (
+              <Lock className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
+            ) : (
+              <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
+            )}
             <span className="text-[12px] font-mono text-chrome truncate">{safeUrl || targetUrl}</span>
           </div>
-          {glance?.loading && (
+          {view.loading && (
             <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
           )}
         </div>
 
         <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl border border-dashed border-chrome bg-[var(--aether-tonal-surface)]/45">
-          <div className="w-11 h-11 rounded-2xl bg-accent-soft text-accent flex items-center justify-center mb-3">
-            <Eye className="w-5 h-5" />
+          <div
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center mb-3 ${
+              safeUrl
+                ? 'bg-accent-soft text-accent'
+                : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+            }`}
+          >
+            {safeUrl ? <Eye className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
           </div>
           <p className="text-[14px] font-semibold text-chrome max-w-md truncate">
-            {glance?.title || host || t('glance.title')}
+            {safeUrl ? view.title || host || t('glance.title') : t('common.actionFailed')}
           </p>
           <p className="text-[12px] text-chrome-muted mt-1 max-w-md break-all">
-            {host || safeUrl || targetUrl}
+            {safeUrl ? host || safeUrl : targetUrl}
           </p>
         </div>
       </div>
