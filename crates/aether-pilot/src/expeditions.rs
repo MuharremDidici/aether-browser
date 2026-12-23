@@ -263,6 +263,13 @@ impl ExpeditionManager {
         self.expeditions.get(id)
     }
 
+    /// Lists all tracked expeditions in deterministic ID order.
+    pub fn list(&self) -> Vec<&Expedition> {
+        let mut items: Vec<&Expedition> = self.expeditions.values().collect();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        items
+    }
+
     /// Returns the number of active (`Pending`, `Running`, or `PausedForCheckpoint`) expeditions.
     pub fn active_count(&self) -> usize {
         self.expeditions
@@ -430,5 +437,35 @@ impl WorkCanvasBuilder {
             columns: self.columns,
             rows: self.rows,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expedition_manager_supports_prefix_get_list_and_cancel_all() {
+        let mut mgr = ExpeditionManager::new();
+        let e1 = mgr.start_expedition("First goal", 4).unwrap();
+        let e2 = mgr.start_expedition("Second goal", 6).unwrap();
+
+        assert!(e1.container_id.starts_with("ws-pilot-"));
+        assert!(e2.container_id.starts_with("ws-pilot-"));
+        assert_eq!(mgr.get(&e1.id).unwrap().goal, "First goal");
+        assert!(mgr.get("missing-id").is_none());
+
+        let listed = mgr.list();
+        assert_eq!(listed.len(), 2);
+        assert!(listed[0].id <= listed[1].id);
+        assert_eq!(mgr.active_count(), 2);
+
+        mgr.complete(&e1.id).unwrap();
+        assert_eq!(mgr.active_count(), 1);
+
+        mgr.cancel_all();
+        assert_eq!(mgr.active_count(), 0);
+        assert_eq!(mgr.get(&e1.id).unwrap().status, ExpeditionStatus::Completed);
+        assert_eq!(mgr.get(&e2.id).unwrap().status, ExpeditionStatus::Cancelled);
     }
 }

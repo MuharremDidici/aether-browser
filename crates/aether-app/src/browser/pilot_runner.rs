@@ -21,12 +21,13 @@ use crate::webview2_hooks::AsWebViewRef;
 use aether_core::models::now_millis;
 use aether_pilot::agent_loop::{
     canonical_pilot_tools, classify_pilot_tool_action, validate_tool_call_arguments, PilotRunState,
-    PilotRunStatus, PilotToolCall, PilotToolResult, DEFAULT_PILOT_MAX_STEPS, HARD_PILOT_MAX_STEPS,
+    PilotRunStatus, PilotToolCall, PilotToolResult, PilotToolSpec, DEFAULT_PILOT_MAX_STEPS,
+    HARD_PILOT_MAX_STEPS,
 };
 use aether_pilot::{
-    canonical_origin, classify_action, enforce_llm_policy, ActionKind, ExternalAgentPolicy,
-    LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree, TabPrivacyContext,
-    TaintTracker,
+    canonical_origin, classify_action, effective_skill_risk_tier, enforce_llm_policy, ActionKind,
+    ExternalAgentPolicy, LlmEndpointKind, PilotPosture, RiskTier, SanitizedAxNode, SanitizedAxTree,
+    TabPrivacyContext, TaintTracker,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -73,6 +74,8 @@ pub(crate) struct ActivePilotRunEntry {
     pub state: PilotRunState,
     pub cancel_flag: Arc<AtomicBool>,
     pub last_dispatch_risk_tier: Option<RiskTier>,
+    pub allowed_tools: Option<HashSet<String>>,
+    pub min_tier_override: Option<RiskTier>,
 }
 
 /// Process-wide registry of active and recent bounded Pilot runs.
@@ -159,7 +162,12 @@ fn take_last_dispatch_risk_tier(run_id: &str) -> Option<RiskTier> {
         .take()
 }
 
-fn insert_active_run(state: PilotRunState, cancel_flag: Arc<AtomicBool>) {
+fn insert_active_run(
+    state: PilotRunState,
+    cancel_flag: Arc<AtomicBool>,
+    allowed_tools: Option<HashSet<String>>,
+    min_tier_override: Option<RiskTier>,
+) {
     let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() else {
         return;
     };
@@ -183,8 +191,83 @@ fn insert_active_run(state: PilotRunState, cancel_flag: Arc<AtomicBool>) {
             state,
             cancel_flag,
             last_dispatch_risk_tier: None,
+            allowed_tools,
+            min_tier_override,
         },
     );
+}
+
+fn run_constraints(run_id: &str) -> (Option<HashSet<String>>, Option<RiskTier>) {
+    let Ok(map) = ACTIVE_PILOT_RUNS.lock() else {
+        return (None, None);
+    };
+    map.get(run_id)
+        .map(|entry| (entry.allowed_tools.clone(), entry.min_tier_override))
+        .unwrap_or((None, None))
+}
+
+pub(crate) fn normalize_allowed_tools(
+    allowed_tools: Option<Vec<String>>,
+) -> Result<Option<HashSet<String>>, String> {
+    let Some(list) = allowed_tools else {
+        return Ok(None);
+    };
+    let canonical: HashSet<&'static str> = canonical_pilot_tools()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    let mut set = HashSet::new();
+    for raw in list {
+        let name = raw.trim();
+        if name.is_empty() || !canonical.contains(name) {
+            return Err(format!("Unknown Pilot tool in allowedTools: '{name}'"));
+        }
+        set.insert(name.to_string());
+    }
+    if set.is_empty() {
+        return Err("Skill allowedTools cannot be empty".to_string());
+    }
+    Ok(Some(set))
+}
+
+pub(crate) fn filter_allowed_pilot_tools(allowed: Option<&HashSet<String>>) -> Vec<PilotToolSpec> {
+    let all = canonical_pilot_tools();
+    match allowed {
+        None => all,
+        Some(set) => all
+            .into_iter()
+            .filter(|spec| set.contains(spec.name))
+            .collect(),
+    }
+}
+
+pub(crate) fn is_tool_allowed(allowed: Option<&HashSet<String>>, tool_name: &str) -> bool {
+    match allowed {
+        None => true,
+        Some(set) => set.contains(tool_name),
+    }
+}
+
+pub(crate) fn escalate_action_kind_for_tier(base: ActionKind, target_tier: RiskTier) -> ActionKind {
+    if classify_action(base) >= target_tier {
+        return base;
+    }
+    match target_tier {
+        RiskTier::Tier0ReadOnly | RiskTier::Tier1LowRisk => base,
+        RiskTier::Tier2MediumConfirm => match base {
+            ActionKind::NavigateSameOrigin => ActionKind::NavigateCrossOrigin,
+            ActionKind::ClickSafe | ActionKind::ReadDom | ActionKind::Scroll => {
+                ActionKind::FormInput
+            }
+            other => other,
+        },
+        RiskTier::Tier3HardStop => match base {
+            ActionKind::NavigateSameOrigin | ActionKind::NavigateCrossOrigin => {
+                ActionKind::ExternalNetworkPost
+            }
+            _ => ActionKind::FormSubmit,
+        },
+    }
 }
 
 fn update_run_state(
@@ -420,6 +503,8 @@ struct PilotLoopWorkerConfig {
     model: String,
     api_key: String,
     memory_block: Option<String>,
+    allowed_tools: Option<HashSet<String>>,
+    min_tier_override: Option<RiskTier>,
     cancel_flag: Arc<AtomicBool>,
     concurrency_guard: super::ipc_media_ai::AiConcurrencyGuard<'static>,
 }
@@ -430,7 +515,7 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
         .spawn(move || {
             let _concurrency_guard = cfg.concurrency_guard;
             let deadline = Instant::now() + PILOT_RUN_DEADLINE;
-            let tools = canonical_pilot_tools();
+            let tools = filter_allowed_pilot_tools(cfg.allowed_tools.as_ref());
 
             let (system_prompt, initial_spot_ok) = {
                 let raw_meta = format!("Title: {}\nURL: {}", cfg.tab_title, cfg.tab_url);
@@ -445,15 +530,30 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                         mark_tainted,
                     )
                 }) {
-                    Ok(spot) => (
-                        build_pilot_system_prompt(
+                    Ok(spot) => {
+                        let mut prompt = build_pilot_system_prompt(
                             &cfg.tab_id,
                             &spot.wrapped_payload,
                             cfg.memory_block.as_deref(),
                             &spot.nonce,
-                        ),
-                        Ok(()),
-                    ),
+                        );
+                        if let Some(ref allowed) = cfg.allowed_tools {
+                            let mut names: Vec<&str> =
+                                allowed.iter().map(String::as_str).collect();
+                            names.sort_unstable();
+                            prompt.push_str(&format!(
+                                "\nAllowed tools restriction for this run: {}. Do NOT call any other tool.",
+                                names.join(", ")
+                            ));
+                        }
+                        if let Some(floor) = cfg.min_tier_override {
+                            prompt.push_str(&format!(
+                                "\nMinimum confirmation tier floor for mutating actions: Tier {}.",
+                                floor as u8
+                            ));
+                        }
+                        (prompt, Ok(()))
+                    }
                     Err(violation) => (String::new(), Err(violation.to_string())),
                 }
             };
@@ -569,6 +669,41 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                             }
                             step_counter = step_counter.saturating_add(1);
 
+                            if !is_tool_allowed(cfg.allowed_tools.as_ref(), &call.name) {
+                                let err = format!(
+                                    "Tool '{}' is not permitted by the active skill manifest",
+                                    call.name
+                                );
+                                let tool_res = PilotToolResult {
+                                    call_id: call.id.clone(),
+                                    name: call.name.clone(),
+                                    ok: false,
+                                    output: json!({}),
+                                    tainted_origin: None,
+                                    error: Some(err.clone()),
+                                };
+                                messages.push(LlmTurnMessage::ToolResult {
+                                    call_id: call.id.clone(),
+                                    name: call.name.clone(),
+                                    content: json!(tool_res).to_string(),
+                                });
+                                if let Some(st) = update_run_state(&cfg.run_id, |s| {
+                                    s.record_step(
+                                        Some(call.name.clone()),
+                                        effective_skill_risk_tier(
+                                            RiskTier::Tier2MediumConfirm,
+                                            cfg.min_tier_override,
+                                        ),
+                                        err,
+                                        "denied",
+                                        now_millis(),
+                                    );
+                                }) {
+                                    emit_run_state(&cfg.proxy, cfg.window_id, &st);
+                                }
+                                continue;
+                            }
+
                             if let Err(err) = validate_tool_call_arguments(&call) {
                                 let tool_res = PilotToolResult {
                                     call_id: call.id.clone(),
@@ -652,11 +787,15 @@ fn spawn_pilot_loop_worker(cfg: PilotLoopWorkerConfig) -> Result<(), String> {
                             }
 
                             let current_origin = canonical_origin(&cfg.tab_url).ok();
-                            let fallback_tier = classify_action(classify_pilot_tool_action(
+                            let base_fallback_tier = classify_action(classify_pilot_tool_action(
                                 &call,
                                 current_origin.as_deref(),
                                 None,
                             ));
+                            let fallback_tier = effective_skill_risk_tier(
+                                base_fallback_tier,
+                                cfg.min_tier_override,
+                            );
                             let risk_tier = take_last_dispatch_risk_tier(&cfg.run_id)
                                 .map(|dispatched| fallback_tier.max(dispatched))
                                 .unwrap_or(fallback_tier);
@@ -859,8 +998,6 @@ impl BrowserEngine {
 
     /// Starts a bounded background ReAct Pilot agent run (`PilotPosture::Pilot` strictly required).
     pub(crate) fn handle_pilot_run_start(&mut self, args: &[Value]) -> Result<Value, String> {
-        ensure_pilot_posture_allows_runner(self.pilot.is_dormant(), self.pilot.posture())?;
-
         let obj = args
             .first()
             .and_then(|v| v.as_object())
@@ -871,20 +1008,52 @@ impl BrowserEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Pilot run requires a non-empty 'goal'".to_string())?;
-        let goal = truncate_chars(raw_goal, MAX_GOAL_CHARS);
-
         let requested_steps = obj
             .get("maxSteps")
             .or_else(|| obj.get("max_steps"))
             .and_then(|v| v.as_u64())
             .map(|n| n.min(u64::from(u32::MAX)) as u32)
             .unwrap_or(DEFAULT_PILOT_MAX_STEPS);
-        let max_steps = clamp_pilot_max_steps(requested_steps);
-
         let tab_id = obj
             .get("tabId")
             .or_else(|| obj.get("tab_id"))
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        self.start_pilot_run(raw_goal, tab_id, requested_steps)
+    }
+
+    /// Starts an unconstrained bounded Pilot run (delegates to [`Self::start_pilot_run_with_constraints`]).
+    pub(crate) fn start_pilot_run(
+        &mut self,
+        goal: &str,
+        tab_id: Option<&str>,
+        max_steps: u32,
+    ) -> Result<Value, String> {
+        self.start_pilot_run_with_constraints(goal, tab_id, max_steps, None, None)
+    }
+
+    /// Starts a bounded Pilot run optionally restricted to `allowed_tools` and a monotonic
+    /// `min_tier_override` floor (can never lower `Tier3HardStop` or bypass `TaintTracker`).
+    pub(crate) fn start_pilot_run_with_constraints(
+        &mut self,
+        raw_goal: &str,
+        requested_tab_id: Option<&str>,
+        requested_steps: u32,
+        allowed_tools: Option<Vec<String>>,
+        min_tier_override: Option<RiskTier>,
+    ) -> Result<Value, String> {
+        ensure_pilot_posture_allows_runner(self.pilot.is_dormant(), self.pilot.posture())?;
+
+        let trimmed_goal = raw_goal.trim();
+        if trimmed_goal.is_empty() {
+            return Err("Pilot run requires a non-empty 'goal'".to_string());
+        }
+        let goal = truncate_chars(trimmed_goal, MAX_GOAL_CHARS);
+        let max_steps = clamp_pilot_max_steps(requested_steps);
+        let normalized_tools = normalize_allowed_tools(allowed_tools)?;
+
+        let tab_id = requested_tab_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
@@ -943,7 +1112,12 @@ impl BrowserEngine {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let initial_state =
             PilotRunState::new(run_id.clone(), tab.id.clone(), goal.clone(), max_steps);
-        insert_active_run(initial_state.clone(), Arc::clone(&cancel_flag));
+        insert_active_run(
+            initial_state.clone(),
+            Arc::clone(&cancel_flag),
+            normalized_tools.clone(),
+            min_tier_override,
+        );
         emit_run_state(&self.proxy, self.window_id, &initial_state);
 
         if let Err(err) = spawn_pilot_loop_worker(PilotLoopWorkerConfig {
@@ -962,6 +1136,8 @@ impl BrowserEngine {
             model: effective_model,
             api_key,
             memory_block,
+            allowed_tools: normalized_tools,
+            min_tier_override,
             cancel_flag,
             concurrency_guard,
         }) {
@@ -1046,6 +1222,19 @@ impl BrowserEngine {
             let _ = req.responder.send(Err((
                 ERR_POLICY_DENIED,
                 "Pilot tools are hard-blocked in private windows and ws-private".to_string(),
+                Some(json!({ "decision": "denied" })),
+            )));
+            return;
+        }
+
+        let (allowed_tools, min_tier_override) = run_constraints(&req.run_id);
+        if !is_tool_allowed(allowed_tools.as_ref(), &req.tool_name) {
+            let _ = req.responder.send(Err((
+                ERR_POLICY_DENIED,
+                format!(
+                    "Tool '{}' is not permitted by the active skill manifest",
+                    req.tool_name
+                ),
                 Some(json!({ "decision": "denied" })),
             )));
             return;
@@ -1299,15 +1488,24 @@ impl BrowserEngine {
                 }
                 let current_origin = canonical_origin(&tab.url).ok();
                 let base_kind = classify_pilot_tool_action(&call, current_origin.as_deref(), None);
-                let (effective_kind, effective_tier, taint_reason) =
-                    Self::ai_with_session_firewall(|fw| {
-                        evaluate_navigate_taint(base_kind, &clean_url, &fw.taint_tracker)
-                    });
+                let (taint_kind, taint_tier, taint_reason) = Self::ai_with_session_firewall(|fw| {
+                    evaluate_navigate_taint(base_kind, &clean_url, &fw.taint_tracker)
+                });
+                let effective_tier = effective_skill_risk_tier(taint_tier, min_tier_override);
+                let effective_kind = escalate_action_kind_for_tier(taint_kind, effective_tier);
                 set_last_dispatch_risk_tier(&req.run_id, effective_tier);
                 if effective_tier >= RiskTier::Tier2MediumConfirm {
                     self.pause_run_for_checkpoint(&req.run_id);
-                    let summary =
-                        taint_reason.unwrap_or_else(|| format!("Navigate tab to {clean_url}"));
+                    let summary = taint_reason.unwrap_or_else(|| {
+                        if effective_tier > taint_tier {
+                            format!(
+                                "Skill escalated navigation to Tier-{} checkpoint: {clean_url}",
+                                effective_tier as u8
+                            )
+                        } else {
+                            format!("Navigate tab to {clean_url}")
+                        }
+                    });
                     let target_hash = compute_target_hash(&clean_url);
                     let deferred = DeferredMcpAction {
                         command: DeferredMcpCommand::Navigate {
@@ -1458,12 +1656,14 @@ impl BrowserEngine {
                 }
 
                 let current_origin = canonical_origin(&tab.url).ok();
-                let action_kind = classify_pilot_tool_action(
+                let base_action_kind = classify_pilot_tool_action(
                     &call,
                     current_origin.as_deref(),
                     Some(&binding.name),
                 );
-                let risk_tier = classify_action(action_kind);
+                let base_risk_tier = classify_action(base_action_kind);
+                let risk_tier = effective_skill_risk_tier(base_risk_tier, min_tier_override);
+                let action_kind = escalate_action_kind_for_tier(base_action_kind, risk_tier);
                 set_last_dispatch_risk_tier(&req.run_id, risk_tier);
                 if risk_tier >= RiskTier::Tier2MediumConfirm {
                     self.pause_run_for_checkpoint(&req.run_id);
@@ -1614,6 +1814,8 @@ mod tests {
         insert_active_run(
             PilotRunState::new(run_id.clone(), "tab-1", "goal", 4),
             Arc::clone(&flag),
+            None,
+            None,
         );
         cancel_all_pilot_runs();
         assert!(flag.load(Ordering::Acquire));
@@ -1753,6 +1955,8 @@ mod tests {
         insert_active_run(
             PilotRunState::new(run_id.clone(), "tab-1", "goal", 4),
             Arc::clone(&flag),
+            None,
+            None,
         );
         assert!(!is_run_cancelled(&run_id));
         set_last_dispatch_risk_tier(&run_id, RiskTier::Tier3HardStop);
@@ -1768,5 +1972,58 @@ mod tests {
         if let Ok(mut map) = ACTIVE_PILOT_RUNS.lock() {
             map.remove(&run_id);
         }
+    }
+
+    #[test]
+    fn allowed_tools_filtering_and_min_tier_override_escalation_work() {
+        let allowed = normalize_allowed_tools(Some(vec![
+            "read_ax_tree".to_string(),
+            "click".to_string(),
+            "read_ax_tree".to_string(),
+        ]))
+        .unwrap()
+        .unwrap();
+        let filtered = filter_allowed_pilot_tools(Some(&allowed));
+        let names: HashSet<&str> = filtered.iter().map(|t| t.name).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains("read_ax_tree"));
+        assert!(names.contains("click"));
+        assert!(is_tool_allowed(Some(&allowed), "click"));
+        assert!(!is_tool_allowed(Some(&allowed), "navigate"));
+        assert!(normalize_allowed_tools(Some(vec!["eval_js".to_string()])).is_err());
+        assert!(normalize_allowed_tools(Some(vec![])).is_err());
+
+        // Escalation promotes ActionKind so checkpoint modal displays the escalated riskTier.
+        let escalated_tier = effective_skill_risk_tier(
+            classify_action(ActionKind::ClickSafe),
+            Some(RiskTier::Tier2MediumConfirm),
+        );
+        assert_eq!(escalated_tier, RiskTier::Tier2MediumConfirm);
+        let escalated_kind = escalate_action_kind_for_tier(ActionKind::ClickSafe, escalated_tier);
+        assert_eq!(
+            classify_action(escalated_kind),
+            RiskTier::Tier2MediumConfirm
+        );
+
+        let nav_tier = effective_skill_risk_tier(
+            classify_action(ActionKind::NavigateSameOrigin),
+            Some(RiskTier::Tier3HardStop),
+        );
+        assert_eq!(nav_tier, RiskTier::Tier3HardStop);
+        assert_eq!(
+            escalate_action_kind_for_tier(ActionKind::NavigateSameOrigin, nav_tier),
+            ActionKind::ExternalNetworkPost
+        );
+
+        // Tier3HardStop can never be weakened.
+        let floor_tier = effective_skill_risk_tier(
+            classify_action(ActionKind::PaymentCheckout),
+            Some(RiskTier::Tier0ReadOnly),
+        );
+        assert_eq!(floor_tier, RiskTier::Tier3HardStop);
+        assert_eq!(
+            escalate_action_kind_for_tier(ActionKind::PaymentCheckout, floor_tier),
+            ActionKind::PaymentCheckout
+        );
     }
 }

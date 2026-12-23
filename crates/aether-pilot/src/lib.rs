@@ -10,6 +10,7 @@ pub mod firewall;
 pub mod mcp;
 pub mod memory;
 pub mod perception;
+pub mod skills;
 pub mod tidy_boost;
 
 pub use agent_loop::{
@@ -37,6 +38,9 @@ pub use memory::{MemoryError, MemoryFact, MemoryStore};
 pub use perception::{
     compute_dom_node_hash, AxRect, ColorRgb, EphemeralHandle, NodeBinding, RawAxNode,
     SanitizeConfig, SanitizedAxNode, SanitizedAxTree,
+};
+pub use skills::{
+    effective_skill_risk_tier, validate_skill_manifest, PilotSkillManifest, SkillError, SkillStore,
 };
 pub use tidy_boost::{
     build_tidy_payloads, sanitize_boost_css, CssSanitizeError, RawTabMetadata, TidyTabPayload,
@@ -96,6 +100,8 @@ pub struct PilotRuntime {
     pub expeditions: ExpeditionManager,
     /// Editable local memory store.
     pub memory: MemoryStore,
+    /// Declarative built-in and custom Pilot skills registry.
+    pub skills: SkillStore,
     /// Registered MCP subprocess handles terminated on downgrade to `Pure`.
     pub mcp_handles: Vec<McpSubprocessHandle>,
 }
@@ -109,6 +115,7 @@ impl PilotRuntime {
             firewall: PromptInjectionFirewall::new(),
             expeditions: ExpeditionManager::new(),
             memory: MemoryStore::new(),
+            skills: SkillStore::new_with_builtins(),
             mcp_handles: Vec::new(),
         }
     }

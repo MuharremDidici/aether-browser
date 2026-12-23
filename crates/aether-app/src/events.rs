@@ -377,5 +377,13 @@ pub enum UserEvent {
     },
     McpBridgeRequest(crate::mcp_bridge::McpBridgeRequest),
     PilotToolRequest(crate::browser::PilotToolDispatchRequest),
+    WorkExpeditionFinished {
+        window_id: Option<WindowId>,
+        expedition_id: String,
+        ok: bool,
+        canvas: Option<aether_pilot::WorkCanvas>,
+        summary: String,
+        error: Option<String>,
+    },
     QuitApp,
 }

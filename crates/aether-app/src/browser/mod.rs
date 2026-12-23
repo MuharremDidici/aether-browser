@@ -35,6 +35,7 @@ mod tab_transfer;
 mod tab_webview_factory;
 mod telemetry_worker;
 mod window_bounds;
+mod work_orchestrator;
 
 #[cfg(test)]
 mod tests;
@@ -362,6 +363,7 @@ pub struct BrowserEngine {
     pub(super) installed_pwas: Vec<aether_core::pwa::InstalledWebApp>,
     pub(super) pilot: aether_pilot::PilotSlot,
     pub(super) pending_checkpoints: HashMap<String, ipc_v4::PendingCheckpoint>,
+    pub(super) work_state: work_orchestrator::WorkOrchestratorState,
     pub(super) engine_kind: aether_engine_api::EngineKind,
 }
 
@@ -454,6 +456,7 @@ impl BrowserEngine {
                 slot
             },
             pending_checkpoints: HashMap::new(),
+            work_state: work_orchestrator::WorkOrchestratorState::default(),
             engine_kind: if cfg!(target_os = "windows") {
                 aether_engine_api::EngineKind::WebView2
             } else {
@@ -464,6 +467,7 @@ impl BrowserEngine {
             !engine.pilot.is_dormant(),
         );
         engine.load_pilot_memory_if_active();
+        engine.load_pilot_skills_from_disk();
         engine
     }
 

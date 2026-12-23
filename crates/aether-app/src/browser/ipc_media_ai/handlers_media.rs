@@ -61,6 +61,12 @@ impl BrowserEngine {
         ipc_id: String,
         texts: Vec<String>,
     ) {
+        // Intercept Aether Work multi-tab DOM extractions before generic AI assistant jobs.
+        if ipc_id.starts_with(super::super::work_orchestrator::WORK_EXTRACT_PREFIX) {
+            let joined = texts.join("\n");
+            self.on_work_tab_extracted(&ipc_id, &tab_id, &joined);
+            return;
+        }
         // Intercept AI Assistant DOM text extractions cleanly
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.session.pending_ai_jobs.remove(&ipc_id) {
@@ -123,6 +129,10 @@ impl BrowserEngine {
     }
 
     pub fn on_translate_dom_extract_failed(&mut self, tab_id: String, ipc_id: String) {
+        if ipc_id.starts_with(super::super::work_orchestrator::WORK_EXTRACT_PREFIX) {
+            self.on_work_tab_extracted(&ipc_id, &tab_id, "");
+            return;
+        }
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.session.pending_ai_jobs.remove(&ipc_id) {
                 if job.request_id.starts_with(MT_REQ_PREFIX) {
