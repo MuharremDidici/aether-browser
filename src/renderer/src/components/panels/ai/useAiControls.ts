@@ -3,6 +3,42 @@ import type { AetherAPI } from '@shared/ipc';
 import type { AiPosture, BrowserSettings, MemoryFact, Workspace } from '@shared/types';
 import { AI_PROVIDER_DEFAULTS } from './aiChatUtils';
 import type { AiProviderId } from './AiModelSwitcher';
+import { isPilotRunActive, type PilotRunState } from './PilotRunTimeline';
+
+type PilotRunStartParams = {
+  goal: string;
+  tabId?: string;
+  maxSteps: number;
+};
+
+type PilotRunRpcResult = {
+  ok?: boolean;
+  run?: PilotRunState | null;
+  error?: string;
+};
+
+type PilotRunEventsExt = {
+  pilotStepUpdated?: (cb: (state: PilotRunState) => void) => () => void;
+};
+
+type PilotRunApiExt = {
+  runStart?: (
+    params: PilotRunStartParams
+  ) => Promise<PilotRunRpcResult | PilotRunState | null | undefined>;
+  runCancel?: (
+    runId: string
+  ) => Promise<PilotRunRpcResult | PilotRunState | null | undefined>;
+};
+
+function isPilotRunState(value: unknown): value is PilotRunState {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.runId === 'string' &&
+    typeof candidate.status === 'string' &&
+    Array.isArray(candidate.steps)
+  );
+}
 
 export interface UseAiControlsOptions {
   api: AetherAPI;
@@ -34,9 +70,26 @@ export function useAiControls({
   const [loadingMemories, setLoadingMemories] = useState(false);
   const [savingMemory, setSavingMemory] = useState(false);
   const [updatingPosture, setUpdatingPosture] = useState(false);
+  const [pilotRun, setPilotRun] = useState<PilotRunState | null>(null);
+  const [pilotAgentMode, setPilotAgentMode] = useState(false);
+  const [pilotMaxSteps, setPilotMaxSteps] = useState(8);
+  const [startingPilotRun, setStartingPilotRun] = useState(false);
 
   const switcherRef = useRef<HTMLDivElement>(null);
   const modelsReqSeqRef = useRef(0);
+  const pilotRunRef = useRef<PilotRunState | null>(pilotRun);
+  pilotRunRef.current = pilotRun;
+
+  useEffect(() => {
+    const eventsApi = api.on as unknown as PilotRunEventsExt | undefined;
+    const unsub = eventsApi?.pilotStepUpdated?.((state) => {
+      if (!isPilotRunState(state)) return;
+      setPilotRun(state);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [api]);
 
   const fetchOllamaModels = useCallback(async () => {
     const seq = ++modelsReqSeqRef.current;
@@ -253,6 +306,85 @@ export function useAiControls({
     [api, showToast, t]
   );
 
+  const startPilotRun = useCallback(
+    async (goal: string, tabId?: string | null): Promise<boolean> => {
+      const trimmed = goal.trim();
+      if (!trimmed || startingPilotRun) return false;
+      const runStart = (api.pilot as unknown as PilotRunApiExt | undefined)?.runStart;
+      if (typeof runStart !== 'function') {
+        showToast(t('common.actionFailed'), 'error');
+        return false;
+      }
+      setStartingPilotRun(true);
+      try {
+        const res = await runStart({
+          goal: trimmed,
+          tabId: tabId || undefined,
+          maxSteps: pilotMaxSteps,
+        });
+        if (isPilotRunState(res)) {
+          setPilotRun(res);
+          return true;
+        }
+        if (res && typeof res === 'object') {
+          if (res.ok === false) {
+            showToast(res.error || t('common.actionFailed'), 'error');
+            return false;
+          }
+          if (isPilotRunState(res.run)) {
+            setPilotRun(res.run);
+            return true;
+          }
+          return Boolean(res.ok);
+        }
+        return false;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        return false;
+      } finally {
+        setStartingPilotRun(false);
+      }
+    },
+    [api, pilotMaxSteps, startingPilotRun, showToast, t]
+  );
+
+  const cancelPilotRun = useCallback(async () => {
+    const current = pilotRunRef.current;
+    if (!current?.runId) return;
+    const runCancel = (api.pilot as unknown as PilotRunApiExt | undefined)?.runCancel;
+    if (typeof runCancel !== 'function') return;
+    try {
+      const res = await runCancel(current.runId);
+      if (isPilotRunState(res)) {
+        setPilotRun(res);
+        return;
+      }
+      if (res && typeof res === 'object') {
+        if (res.ok === false) {
+          showToast(res.error || t('common.actionFailed'), 'error');
+          return;
+        }
+        if (isPilotRunState(res.run)) {
+          setPilotRun(res.run);
+          return;
+        }
+        if (res.ok === true) {
+          setPilotRun((prev) =>
+            prev && prev.runId === current.runId && isPilotRunActive(prev.status)
+              ? { ...prev, status: 'cancelled' }
+              : prev
+          );
+        }
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  }, [api, showToast, t]);
+
+  const dismissPilotRun = useCallback(() => {
+    setPilotRun(null);
+  }, []);
+
   return {
     switcherRef,
     switcherOpen,
@@ -268,6 +400,12 @@ export function useAiControls({
     loadingMemories,
     savingMemory,
     updatingPosture,
+    pilotRun,
+    pilotAgentMode,
+    setPilotAgentMode,
+    pilotMaxSteps,
+    setPilotMaxSteps,
+    startingPilotRun,
     fetchOllamaModels,
     handleSelectProvider,
     handleSelectModel,
@@ -275,5 +413,8 @@ export function useAiControls({
     handleTidyTabs,
     handleSaveMemory,
     handleDeleteMemory,
+    startPilotRun,
+    cancelPilotRun,
+    dismissPilotRun,
   };
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AtSign, Check, FileText, Send, Square, X } from 'lucide-react';
-import type { Tab } from '@shared/types';
+import { AtSign, Check, Cpu, FileText, Send, Square, X } from 'lucide-react';
+import type { AiPosture, Tab } from '@shared/types';
 import { getHostname } from '../../../utils/format';
 import { Checkbox } from '../../Checkbox';
 import {
@@ -26,6 +26,11 @@ export interface AiComposerProps {
   onToggleContextTab?: (tabId: string) => void;
   onRemoveContextTab?: (tabId: string) => void;
   isPrivateMode?: boolean;
+  activePosture?: Exclude<AiPosture, 'pure'>;
+  pilotAgentMode?: boolean;
+  onChangePilotAgentMode?: (enabled: boolean) => void;
+  pilotMaxSteps?: number;
+  onChangePilotMaxSteps?: (maxSteps: number) => void;
   lang?: string;
   t: (key: string, vars?: Record<string, string | number>) => string;
   tl?: (key: string, fallback: string) => string;
@@ -49,6 +54,11 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     onToggleContextTab,
     onRemoveContextTab,
     isPrivateMode = false,
+    activePosture,
+    pilotAgentMode = false,
+    onChangePilotAgentMode,
+    pilotMaxSteps = 8,
+    onChangePilotMaxSteps,
     lang,
     t,
     tl,
@@ -68,6 +78,8 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     };
 
     const canAttachTabs = !isPrivateMode && eligibleContextTabs.length > 0 && Boolean(onToggleContextTab);
+    const showPilotAgentControls =
+      activePosture === 'pilot' && !isPrivateMode && Boolean(onChangePilotAgentMode);
 
     const activeMention = useMemo(
       () => (canAttachTabs ? extractAtMentionQuery(input, caretPos) : null),
@@ -220,6 +232,38 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {showPilotAgentControls && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              aria-pressed={pilotAgentMode}
+              onClick={() => onChangePilotAgentMode?.(!pilotAgentMode)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold transition-colors ${
+                pilotAgentMode
+                  ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+                  : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome-secondary shadow-[var(--aether-shadow-rest)]'
+              }`}
+            >
+              <Cpu aria-hidden="true" className="w-3 h-3 shrink-0" />
+              <span>{label('pilot.agentModeToggle', 'Pilot Agent')}</span>
+            </button>
+            {pilotAgentMode && onChangePilotMaxSteps && (
+              <select
+                aria-label={label('pilot.maxStepsLabel', 'Max Pilot steps')}
+                value={pilotMaxSteps}
+                onChange={(e) => onChangePilotMaxSteps(Number(e.target.value))}
+                className="px-2 py-0.5 rounded-full bg-tonal-tile border border-[var(--aether-border)] text-[11px] font-mono tabular-nums text-chrome shadow-[var(--aether-shadow-rest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                {[4, 8, 12].map((steps) => (
+                  <option key={steps} value={steps}>
+                    {steps} {label('pilot.maxStepsOption', 'steps')}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         )}
 

@@ -54,6 +54,7 @@ import { AiComposer } from './ai/AiComposer';
 import { AiMemoryDrawer } from './ai/AiMemoryDrawer';
 import { AiMessageBubble } from './ai/AiMessageBubble';
 import { AiModelSwitcher } from './ai/AiModelSwitcher';
+import { PilotRunTimeline } from './ai/PilotRunTimeline';
 import { useAiControls } from './ai/useAiControls';
 import { useAiStreams } from './ai/useAiStreams';
 
@@ -219,6 +220,31 @@ const AiAssistantPanelInner: React.FC = () => {
   langRef.current = lang;
   const configIncompleteRef = useRef(configIncomplete);
   configIncompleteRef.current = configIncomplete;
+  const completedPilotRunIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if ((activePosture !== 'pilot' || isPrivateMode) && controls.pilotAgentMode) {
+      controls.setPilotAgentMode(false);
+    }
+  }, [activePosture, isPrivateMode, controls.pilotAgentMode, controls.setPilotAgentMode]);
+
+  useEffect(() => {
+    const run = controls.pilotRun;
+    if (!run || run.status !== 'completed') return;
+    const answer = run.finalAnswer?.trim();
+    if (!answer) return;
+    if (completedPilotRunIdsRef.current.has(run.runId)) return;
+    completedPilotRunIdsRef.current.add(run.runId);
+    setSessionMessages('normal', (prev) => [
+      ...prev,
+      {
+        role: 'assistant',
+        content: answer,
+        timestamp: Date.now(),
+        requestId: `pilot:${run.runId}`,
+      },
+    ]);
+  }, [controls.pilotRun, setSessionMessages]);
 
   useEffect(() => {
     setConfirmClear(false);
@@ -273,6 +299,8 @@ const AiAssistantPanelInner: React.FC = () => {
       if (!text || loadingRef.current || configIncompleteRef.current) return;
       const targetSessionKey = sessionKeyRef.current;
       const targetPrivate = isPrivateRef.current;
+      const launchPilotAgent = activePosture === 'pilot' && !targetPrivate && controls.pilotAgentMode;
+      if (launchPilotAgent && controls.startingPilotRun) return;
       const nextHistory = [
         ...messagesRef.current,
         { role: 'user' as const, content: text, timestamp: Date.now() },
@@ -280,9 +308,21 @@ const AiAssistantPanelInner: React.FC = () => {
       setSessionMessages(targetSessionKey, nextHistory);
       if (!overrideText) setInput('');
       setConfirmClear(false);
+      if (launchPilotAgent) {
+        await controls.startPilotRun(text, activeTabIdRef.current);
+        return;
+      }
       await runChatRequest(nextHistory, targetSessionKey, targetPrivate, opts);
     },
-    [input, setSessionMessages, runChatRequest]
+    [
+      input,
+      activePosture,
+      controls.pilotAgentMode,
+      controls.startingPilotRun,
+      controls.startPilotRun,
+      setSessionMessages,
+      runChatRequest,
+    ]
   );
 
   const handleSendRef = useRef(handleSend);
@@ -621,6 +661,12 @@ const AiAssistantPanelInner: React.FC = () => {
   );
   const handleStopClick = useCallback(() => handleStop(), [handleStop]);
   const handleSubmitForm = useCallback((e?: React.FormEvent) => void handleSend(e), [handleSend]);
+  const handleCancelPilotRun = useCallback(() => {
+    void controls.cancelPilotRun();
+  }, [controls.cancelPilotRun]);
+  const handleDismissPilotRun = useCallback(() => {
+    controls.dismissPilotRun();
+  }, [controls.dismissPilotRun]);
 
   const rewriteModes: ReadonlyArray<{ id: AiRewriteMode; label: string }> = [
     { id: 'improve', label: tl('ai.rewriteImprove', 'Improve') },
@@ -941,6 +987,17 @@ const AiAssistantPanelInner: React.FC = () => {
         <div ref={bottomRef} />
       </div>
 
+      {controls.pilotRun && (
+        <div className="px-3 py-2 shrink-0 border-t border-[var(--aether-border)] bg-[var(--aether-tonal-surface-low)]">
+          <PilotRunTimeline
+            run={controls.pilotRun}
+            onCancel={handleCancelPilotRun}
+            onDismiss={handleDismissPilotRun}
+            tl={tl}
+          />
+        </div>
+      )}
+
       <AiComposer
         textareaRef={textareaRef}
         input={input}
@@ -958,6 +1015,11 @@ const AiAssistantPanelInner: React.FC = () => {
         onToggleContextTab={handleToggleContextTab}
         onRemoveContextTab={handleRemoveContextTab}
         isPrivateMode={isPrivateMode}
+        activePosture={activePosture}
+        pilotAgentMode={controls.pilotAgentMode}
+        onChangePilotAgentMode={controls.setPilotAgentMode}
+        pilotMaxSteps={controls.pilotMaxSteps}
+        onChangePilotMaxSteps={controls.setPilotMaxSteps}
         lang={lang}
         t={t}
         tl={tl}
