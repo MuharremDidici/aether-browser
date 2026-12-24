@@ -1,9 +1,9 @@
 {
   "name": "aether-browser",
-  "version": "4.5.1",
+  "version": "4.6.0",
   "private": true,
   "type": "module",
-  "description": "Aether Browser v4.5.1 — native Rust + WebView2 desktop web browser with ultra-low CPU/GPU usage and maximum privacy",
+  "description": "Aether Browser v4.6.0 — native Rust + WebView2 desktop web browser with ultra-low CPU/GPU usage and maximum privacy",
   "author": "Aether Browser Team",
   "license": "MIT",
   "scripts": {
