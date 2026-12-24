@@ -50,8 +50,8 @@ pub(crate) use profile::{
 pub use win_lifecycle::wait_for_browser_pid_exit;
 #[cfg(target_os = "windows")]
 pub use win_manager::{
-    take_or_create_tab_webview_unlocked, wait_for_envs_shutdown, warm_spare_if_idle_unlocked,
-    SharedTabEnvManager,
+    create_chrome_webview_unlocked, take_or_create_tab_webview_unlocked, wait_for_envs_shutdown,
+    warm_spare_if_idle_unlocked, SharedTabEnvManager,
 };
 #[cfg(target_os = "windows")]
 pub use win_webview::{set_webview_transparent_background, AetherWebView};

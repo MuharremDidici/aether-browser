@@ -249,7 +249,7 @@ export const AiVisionPreviewStrip: React.FC<AiVisionPreviewStripProps> = React.m
                   aria-label={`${removeLabel} ${idx + 1}`}
                   title={removeLabel}
                   onClick={() => onRemove(idx)}
-                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
+                  className="absolute top-0.5 end-0.5 w-4 h-4 rounded-ae-xs bg-tonal-surface-lowest/90 text-chrome hover:bg-status-danger-bg hover:text-status-danger-fg flex items-center justify-center transition-colors"
                 >
                   <X aria-hidden="true" className="w-2.5 h-2.5" />
                 </button>

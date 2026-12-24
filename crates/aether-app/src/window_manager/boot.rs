@@ -244,14 +244,14 @@ pub(super) fn build_chrome_webview_for_window(
     let raw_hwnd = window_raw_hwnd(window);
     let env_mgr = runtime.get_or_init_tab_env_manager(raw_hwnd, None);
     let chrome_webview = {
-        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(target_os = "windows")]
         {
             let parent = windows::Win32::Foundation::HWND(raw_hwnd as *mut _);
-            mgr.create_chrome_webview(parent, spec)
+            webview2_hooks::env_manager::create_chrome_webview_unlocked(&env_mgr, parent, spec)
         }
         #[cfg(not(target_os = "windows"))]
         {
+            let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
             mgr.create_chrome_webview(raw_hwnd, spec)
         }
     }

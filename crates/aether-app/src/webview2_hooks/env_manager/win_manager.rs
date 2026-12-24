@@ -375,11 +375,7 @@ impl SharedTabEnvManager {
         wait_for_envs_shutdown(handles, timeout);
     }
 
-    /// Lazily initializes and returns the isolated Chrome UI WebView2 environment.
-    /// Runs in `chrome_ui_dir` (`<data_root>/chrome-ui`) and exclusively registers
-    /// `aether-chrome://` custom schemes so privileged UI never shares a browser process
-    /// or locks `primary_user_data_dir` across Direct <-> Tunneled tab migrations.
-    pub fn ensure_chrome_env(&mut self) -> Result<ICoreWebView2Environment, String> {
+    fn prepare_chrome_env_plan(&mut self) -> Result<ICoreWebView2Environment, Box<EnvCreatePlan>> {
         self.invalidate_chrome_env_if_exited();
         if let Some(ref managed) = self.chrome_env {
             return Ok(managed.env.clone());
@@ -390,17 +386,34 @@ impl SharedTabEnvManager {
             self.config.external_args.as_deref(),
         );
         let chrome_dir = self.storage_layout.chrome_ui_dir.clone();
-        let chrome_schemes =
-            env_custom_schemes(ManagedEnvKind::Chrome, &self.config.custom_schemes);
-        let env = create_environment(
-            &chrome_dir,
+        let schemes =
+            env_custom_schemes(ManagedEnvKind::Chrome, &self.config.custom_schemes).to_vec();
+        Err(Box::new(EnvCreatePlan {
             args,
-            self.config.enable_browser_extensions,
-            self.config.fluent_overlay_scrollbars,
-            chrome_schemes,
-        )?;
-        self.chrome_env = Some(ManagedEnv::new(env.clone(), chrome_dir));
-        Ok(env)
+            primary_dir: chrome_dir.clone(),
+            fallback_dir: chrome_dir,
+            primary_in_use_by_opposite: false,
+            enable_browser_extensions: self.config.enable_browser_extensions,
+            fluent_overlay_scrollbars: self.config.fluent_overlay_scrollbars,
+            schemes,
+            shutdown_handles: Vec::new(),
+        }))
+    }
+
+    /// Lazily initializes and returns the isolated Chrome UI WebView2 environment.
+    /// Runs in `chrome_ui_dir` (`<data_root>/chrome-ui`) and exclusively registers
+    /// `aether-chrome://` custom schemes so privileged UI never shares a browser process
+    /// or locks `primary_user_data_dir` across Direct <-> Tunneled tab migrations.
+    #[allow(dead_code)]
+    pub fn ensure_chrome_env(&mut self) -> Result<ICoreWebView2Environment, String> {
+        match self.prepare_chrome_env_plan() {
+            Ok(env) => Ok(env),
+            Err(plan) => {
+                let (chrome_dir, env) = create_env_from_plan(*plan)?;
+                self.chrome_env = Some(ManagedEnv::new(env.clone(), chrome_dir));
+                Ok(env)
+            }
+        }
     }
 
     fn prepare_direct_env_plan(
@@ -643,6 +656,7 @@ impl SharedTabEnvManager {
 
     /// Takes a matching pre-warmed spare tab if available (and finishes configuring its
     /// init scripts, IPC, custom schemes, bounds, and navigation), or creates a new one.
+    #[allow(dead_code)]
     pub fn take_or_create_tab_webview(
         &mut self,
         parent_hwnd: HWND,
@@ -673,6 +687,7 @@ impl SharedTabEnvManager {
 
     /// Creates a fresh [`AetherWebView`] inside `parent_hwnd` using the shared Direct or
     /// lazy Tunneled WebView2 environment and workspace/private profile options.
+    #[allow(dead_code)]
     pub fn create_tab_webview(
         &mut self,
         parent_hwnd: HWND,
@@ -734,6 +749,7 @@ impl SharedTabEnvManager {
     /// Creates the privileged Chrome UI [`AetherWebView`] inside the isolated `chrome_env`
     /// using strict `ICoreWebView2Environment10` profile isolation (`SetProfileName("aether-chrome")`,
     /// never falling back to default profile and never prefixed with `"ws-"`).
+    #[allow(dead_code)]
     pub fn create_chrome_webview(
         &mut self,
         parent_hwnd: HWND,
@@ -824,6 +840,121 @@ impl SharedTabEnvManager {
         finalize_chrome_webview(&awv, &spec)?;
         Ok(awv)
     }
+}
+
+fn ensure_chrome_env_unlocked(
+    env_mgr: &Mutex<SharedTabEnvManager>,
+) -> Result<(ICoreWebView2Environment, bool), String> {
+    let plan = {
+        let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        match mgr.prepare_chrome_env_plan() {
+            Ok(env) => return Ok((env, true)),
+            Err(plan) => plan,
+        }
+    };
+    let (chosen_dir, created_env) = create_env_from_plan(*plan)?;
+    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref existing) = mgr.chrome_env {
+        return Ok((existing.env.clone(), true));
+    }
+    mgr.chrome_env = Some(ManagedEnv::new(created_env.clone(), chosen_dir));
+    Ok((created_env, false))
+}
+
+fn live_chrome_controller_count(env_mgr: &Mutex<SharedTabEnvManager>) -> usize {
+    let mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+    mgr.live_chrome_controllers.load(Ordering::Acquire)
+}
+
+fn invalidate_chrome_env_if_idle(env_mgr: &Mutex<SharedTabEnvManager>) {
+    let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+    if mgr.live_chrome_controllers.load(Ordering::Acquire) == 0 {
+        mgr.invalidate_chrome_env();
+    }
+}
+
+/// Creates the privileged Chrome UI [`AetherWebView`] inside the isolated `chrome_env`
+/// without ever holding the `Mutex<SharedTabEnvManager>` lock across Win32 message pumps
+/// (`create_environment` or `create_controller_for_profile_strict`).
+pub fn create_chrome_webview_unlocked(
+    env_mgr: &Mutex<SharedTabEnvManager>,
+    parent_hwnd: HWND,
+    spec: ChromeWebViewSpec,
+) -> Result<AetherWebView, String> {
+    let (mut env, reused_cached_env) = ensure_chrome_env_unlocked(env_mgr)?;
+    let hwnd =
+        create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible, spec.z_order_bottom)?;
+    let controller =
+        match create_controller_for_profile_strict(hwnd, &env, CHROME_PROFILE_NAME, false) {
+            Ok(c) => c,
+            Err(first_err) => {
+                let live = live_chrome_controller_count(env_mgr);
+                if should_retry_stale_cached_env(reused_cached_env, live) {
+                    // Cached chrome_env had zero live controllers and likely exited right
+                    // before controller creation; recreate once on a fresh environment.
+                    invalidate_chrome_env_if_idle(env_mgr);
+                    match ensure_chrome_env_unlocked(env_mgr).and_then(|(fresh_env, _)| {
+                        env = fresh_env;
+                        create_controller_for_profile_strict(hwnd, &env, CHROME_PROFILE_NAME, false)
+                    }) {
+                        Ok(c) => c,
+                        Err(retry_err) => {
+                            // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
+                            unsafe {
+                                let _ = DestroyWindow(hwnd);
+                            }
+                            invalidate_chrome_env_if_idle(env_mgr);
+                            return Err(retry_err);
+                        }
+                    }
+                } else {
+                    // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    invalidate_chrome_env_if_idle(env_mgr);
+                    return Err(first_err);
+                }
+            }
+        };
+    // SAFETY: Queries the `ICoreWebView2` belonging to `controller` on the UI STA thread.
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(core) => core,
+        Err(e) => {
+            // SAFETY: Closes failed Chrome controller and destroys its container HWND.
+            unsafe {
+                let _ = controller.Close();
+                let _ = DestroyWindow(hwnd);
+            }
+            invalidate_chrome_env_if_idle(env_mgr);
+            return Err(format!("Controller::CoreWebView2 failed: {e}"));
+        }
+    };
+
+    let controller_guard = {
+        let mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref managed) = mgr.chrome_env {
+            managed.note_controller_created(&webview);
+        }
+        ControllerCounterGuard::acquire(&mgr.live_chrome_controllers)
+    };
+
+    let awv = AetherWebView {
+        id: "aether-chrome".to_string(),
+        parent: Cell::new(parent_hwnd),
+        hwnd,
+        controller,
+        webview,
+        env,
+        profile_name: CHROME_PROFILE_NAME.to_string(),
+        is_private: false,
+        is_tunneled: false,
+        closed: Cell::new(false),
+        controller_guard,
+    };
+
+    finalize_chrome_webview(&awv, &spec)?;
+    Ok(awv)
 }
 
 fn ensure_tab_env_unlocked(

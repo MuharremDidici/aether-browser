@@ -40,7 +40,7 @@ export const StatusBarPill: React.FC<{
     <div
       data-aether-cutout={needsCutout ? 'true' : undefined}
       data-aether-cutout-persistent={needsCutout ? 'true' : undefined}
-      className="fixed bottom-1.5 left-1.5 z-popover max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-micro text-chrome-muted truncate pointer-events-none shadow-ae-rest"
+      className="fixed bottom-1.5 start-1.5 z-popover max-w-[60vw] px-2.5 py-0.5 rounded-ae-md bg-chrome-surface border border-chrome text-micro text-chrome-muted truncate pointer-events-none shadow-ae-rest"
     >
       {trimmed}
     </div>
