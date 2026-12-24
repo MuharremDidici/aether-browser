@@ -19,6 +19,7 @@ pub(crate) use bookmarks_history::validate_http_https_url;
 pub use boost_css::compile_boost_css;
 #[cfg(test)]
 pub use boost_css::parse_site_boost_payload;
+pub(in crate::browser) use boost_css::sanitize_boost_css;
 pub(super) use sessions_eco::build_session_data;
 #[cfg(test)]
 pub(super) use sessions_eco::{build_session_data_from_parts, SessionBuildInput};

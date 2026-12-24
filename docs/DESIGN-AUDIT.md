@@ -475,7 +475,8 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
 - **`TabItem.tsx`:** Dikey aktif/sesli sekmelerde başlık sağ dolgusunun sıkılaştırılmasıyla (`pe-[50px]` / `pe-7`) okunabilir başlık alanı genişletildi.
 - **İç sayfalar alan verimliliği:** `BookmarksPage` (`1320px`), `PerformancePage` (`1280px`), `ExtensionsPage` (`1180px`), `NewTabPage`/`DownloadsPage`/`HistoryPage` (`1160px`), `SettingsPage` (`920px` + `244px` sol ray).
 - **Mica alfa katmanları (`src/renderer/src/index.css`):** Koyu/özel başlık `0.98`, koyu/özel kenar çubuğu/çubuklar `0.88`, açık başlık `0.78`, açık kenar çubuğu/çubuklar `0.80` (derlenmiş CSS çıktısında doğrulandı).
-- **Korunan sınırlar:** `Sidebar.tsx` sağ ray açma/kapama mantığı (`aether.sidebarRailPinned`) ve `src/renderer/src/utils/downloadIcons.tsx` değiştirilmeden korundu.
+- **Korunan sınırlar:** `Sidebar.tsx` sağ ray açma/kapama mantığı (`aether.sidebarRailPinned`) korundu. `src/renderer/src/utils/downloadIcons.tsx` dosyası da `rounded-ae-xl` tokenına taşınmıştır.
+- **Wave 1–2 v4.6.0 hijyen ve RTL kapanışı:** `surface-2` (`tailwind.config.js`) ve `surface2`/`accentSoft30` (`design-tokens.json`) temizlendi; `--aether-workspace-tint` ve `--aether-ambient` CSS'te bağlandı; `.bg-accent-soft/40|/50|/60` `color-mix` ile düzeltildi; ölü `.aether-ntp-glass-bg` / `.aether-ntp-surface` CSS sınıfları ve yetim `StudioLayoutButton.tsx` / `NtpQuickControls.tsx` dosyaları kaldırıldı; **107** kullanılmayan i18n anahtarı 8 dilin tamamından eşzamanlı temizlendi; `ToggleSwitch` RTL thumb transformları (`rtl:-translate-x-[16px]`/`[2px]`/`[20px]`), `AnchoredPopover` RTL hizalama aynalaması, `VisualTabSwitcher` RTL ok terslemesi ve `StudioPaletteCard` klavye erişilebilirliği eklendi; `boot.rs` ve `aether-shell-native` `palette.rs` yüksek kontrast (`high_contrast: true`) WCAG AAA uyumu doğrulandı; 3 yıkıcı aksiyona (`AiPhase4Card` RAG temizleme, `TabGroupContextMenu` grup kapatma + `aria-modal="true"`, `ModsManagerCard` mod silme) 2 adımlı satır içi onay eklendi; 8 büyük bileşen (`PasswordPopover`, `TunnelPopover`, `TranslatePopover`, `VisualTabSwitcher`, `AiAssistantPanel`, `VaultPasskeysTab`, `Sidebar`, `StartupUpdaterSection`) bölünerek **tüm yerel dışı renderer `.ts/.tsx` dosyaları `<= 892` satır** altına indirildi.
 - **Repo hijyeni (`.gitignore`):** Yerel `aether-sync-data/` dizini (içindeki `server.secret` dahil) diskten silinmeden `.gitignore` içine eklendi ve `git check-ignore aether-sync-data/server.secret` ile doğrulandı.
 - **LOC güvenliği ayrıştırması:** `src/renderer/src/store/providers/TabsProvider.tsx` içindeki saf yardımcılar (`executeSiteSecurityRefresh`, `SINGLETON_INTERNAL_HOSTS`, `getInternalPageHost`, `buildNormalizedTabUrlMap`, `pruneTranslateStates`, `applyTranslateStateUpdate`, `resolveActiveTabForWorkspace`) `src/renderer/src/store/providers/tabsProviderHelpers.ts` (**`146` satır**) modülüne taşındı; `TabsProvider.tsx` **`1.000 → 875` satıra** indi ve `executeSiteSecurityRefresh` re-export edilerek tüm dış importlar korundu.
 
@@ -483,18 +484,25 @@ Bu bölüm, §8 yol haritasının uygulanması ve denetim sonrası cilalama turl
 
 | Kontrol | Kapsam | Sonuç |
 | :--- | :--- | :---: |
-| Legacy `rounded-(sm\|md\|lg\|xl\|2xl\|3xl)` / `rounded-[Npx]` / bare `rounded` | `src/renderer/src/components/**` + `shell/**` | **`0`** *(dokunulmamış `utils/downloadIcons.tsx` hariç)* |
+| Legacy `rounded-(sm\|md\|lg\|xl\|2xl\|3xl)` / `rounded-[Npx]` / bare `rounded` | `src/renderer/src/**` (`downloadIcons.tsx` dahil) | **`0`** |
+| Ölü `surface-2` token / Tailwind sınıfı | `tailwind.config.js`, `src/shared/`, `src/renderer/src/` | **`0`** |
+| Progress bar `origin-left` + `rtl:origin-right` eşleşmesi | `src/renderer/src/` | **`12/12`** *(Wave 2'de `PilotRunTimeline.tsx:260` dahil kapatıldı)* |
+| Yönlü ikon `rtl:rotate-180` kullanımı | `src/renderer/src/` | **`46` satır** *(Wave 1'de eksik `19/19` ikon tamamlandı)* |
+| `ToggleSwitch` RTL thumb transformları | `ToggleSwitch.tsx` | **`sm` & `md` tam** (`rtl:-translate-x-[16px]`/`[2px]`/`[20px]`) |
+| Native/Boot yüksek kontrast (`high_contrast: true`) | `boot.rs` & `aether-shell-native/src/theme/palette.rs` | **WCAG AAA PASS** |
 | Ham / verbose `shadow-(sm\|md\|lg\|xl\|2xl)` / `shadow-[var(--aether-shadow-*)]` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | `uppercase` + `tracking-wider` (her iki sıra) | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | `backdrop-blur` / `backdrop-filter: blur(` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | `motion-reduce:animate-none` eksik `animate-pulse` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
 | `<Sparkles>` / `<Brain>` | `src/renderer/src/components/**` + `shell/**` | **`0`** |
+| Yerel dışı renderer dosya boyutu | `src/renderer/src/` (`locales/` hariç) | **maks. `892` satır** (`AiAssistantPanel.tsx`) |
 | `npm run tokens:check` | Tasarım token senkronizasyonu | **exit `0`** |
+| `npm run typecheck` (4 tsconfig) | Web, Test, Node, `workers/sync-relay` | **exit `0`** |
 | Vite üretim derlemesi (`build:renderer`) | Renderer paketi | **`0` uyarı** |
-| Test paketi (`npm test`) | Tüm Vitest dosyaları | **`64/64` dosya · `493/493` test** |
+| Test paketi (`npm test`) | Tüm Vitest dosyaları | **`66/66` dosya · `509` geçti, `2` atlandı** *(`test:build` **`3/3`** geçti)* |
 
 ### 9.4 Görsel Doğrulama ve Ortam Notları
 
 - **Üst-orta turuncu şerit (`y=0..3px`):** Ekran görüntülerinde pencere üst kenarında görünen sıcak/turuncu çizgi kullanıcının sistemindeki başka bir uygulamaya aittir; Aether Browser ile ilgisizdir.
 - **Dar pencere taşma düzeltmesi (`1225x835`):** Dar pencere genişliğinde üst çubuk çakışmasını gideren responsive ızgara düzeltmesi kullanıcı tarafından temiz olarak doğrulanmıştır.
-- **Küçük bilinçli artık notları:** `index.css` içindeki `.bg-accent-soft/40` (`/60`) isimlendirme farkı ve kullanılmayan `--mod-chrome-density` / `--mod-accent-override` tanımları ile `TabsProvider.tsx` dışındaki 5 büyük dosyanın (967–997 satır) ileride bölünebilirliği bu kapanış kapsamı dışında bırakılmıştır.
+- **v4.6.0 Kapanış Durumu:** Önceki raporda açık bırakılan `.bg-accent-soft/40|/50|/60` `color-mix` uyumu, ölü `--mod-chrome-density` / `--mod-accent-override` tanımları, `downloadIcons.tsx` token uyumu ve tüm büyük renderer bileşenlerinin `< 900` satır altına bölünmesi Wave 1–2 kapsamında tamamen kapatılmıştır. *(Bölüm 3 ve 8'deki ilk denetim bulguları tarihsel başlangıç anlık görüntüsüdür.)*

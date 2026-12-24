@@ -147,7 +147,7 @@ fn strip_comments_and_decode_unquoted(input: &str) -> (String, bool) {
 /// `url(...)`, `expression(`, `javascript:`, `vbscript:`, `behavior:`, `-moz-binding`)
 /// in a multi-pass convergence loop, stripping `/*...*/` comments and decoding `\xx` escapes
 /// while preserving quoted `content: "..."` strings.
-pub(super) fn sanitize_boost_css(raw: &str) -> String {
+pub(in crate::browser) fn sanitize_boost_css(raw: &str) -> String {
     let mut s: String = raw
         .chars()
         .filter(|&c| !c.is_control() || c == '\n' || c == '\r' || c == '\t')

@@ -4,8 +4,6 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Globe,
   GlobeLock,
   RefreshCw,
@@ -15,7 +13,6 @@ import {
   Waypoints,
   Zap,
 } from 'lucide-react';
-import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { TunnelMode, TunnelStatus } from '@shared/security-types';
 
 type ExtendedTunnelStatus = TunnelStatus & {
@@ -43,6 +40,7 @@ import {
 } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { TunnelPopoverTorAdvanced } from './TunnelPopoverTorAdvanced';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
@@ -664,153 +662,33 @@ export const TunnelPopover: React.FC = () => {
               {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
             </button>
 
-            {/* Collapsible Advanced Tor Settings */}
-            <div className="pt-1 border-t border-[var(--aether-border)]/70">
-              <button
-                type="button"
-                aria-expanded={torAdvancedOpen}
-                onClick={() => setTorAdvancedOpen((v) => !v)}
-                className="w-full flex items-center justify-between py-1.5 text-caption font-semibold text-chrome-secondary hover:text-chrome transition-colors"
-              >
-                <span>{tl(t, 'tunnel.advancedTor', 'Advanced Tor Settings')}</span>
-                {torAdvancedOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted rtl:rotate-180" />
-                )}
-              </button>
-
-              {torAdvancedOpen && (
-                <div className="pt-2 space-y-3">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="tunnel-tor-exit-country"
-                      className="block text-micro font-semibold text-chrome"
-                    >
-                      {t('tunnel.exitCountry')}
-                    </label>
-                    <select
-                      id="tunnel-tor-exit-country"
-                      aria-label={t('tunnel.exitCountry')}
-                      value={tunnelConfig.torExitCountry || ''}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        void updateTunnelConfig({ torExitCountry: next })
-                          .then((res) => {
-                            if (res && activeTab && !isInternalUrl(activeTab.url)) {
-                              api.tabs.reload(activeTab.id, true).catch(() => {});
-                            }
-                          })
-                          .catch(() => showToast(t('common.actionFailed'), 'error'));
-                      }}
-                      className="aether-input w-full px-2.5 py-1.5 text-caption"
-                    >
-                      <option value="">{t('tunnel.exitCountryAuto')}</option>
-                      {TOR_EXIT_COUNTRIES.map((c) => {
-                        const code = c.code.toUpperCase();
-                        let localized: string | undefined;
-                        try {
-                          localized = regionNames?.of(code);
-                        } catch {
-                          localized = undefined;
-                        }
-                        const displayLabel = localized ? `${localized} (${code})` : c.label;
-                        return (
-                          <option key={c.code} value={c.code}>
-                            {displayLabel}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <p className="text-micro text-chrome-muted leading-snug">
-                      {t('tunnel.exitCountryHint')}
-                    </p>
-                    <p className="text-micro text-[var(--aether-warning-fg)] leading-snug">
-                      {t('tunnel.torCloudflareHint')}
-                    </p>
-                  </div>
-
-                  {/* Ephemeral Private Isolation in Tor */}
-                  <div className="pt-2 border-t border-[var(--aether-border)]/70 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-micro font-semibold text-chrome">
-                        {t('tunnel.torEphemeralPrivate')}
-                      </div>
-                      <p className="text-micro text-chrome-muted leading-snug">
-                        {tl(
-                          t,
-                          'tunnel.torEphemeralPrivateDesc',
-                          'Keep Tor tabs in isolated in-memory private sessions so regular site logins stay protected and are restored on exit'
-                        )}
-                      </p>
-                    </div>
-                    <ToggleSwitch
-                      size="sm"
-                      ariaLabel={t('tunnel.torEphemeralPrivate')}
-                      checked={Boolean(
-                        tunnelConfig.torEphemeralPrivate ??
-                          extTunnelStatus.torEphemeralPrivate ??
-                          true
-                      )}
-                      onChange={(v) => {
-                        void updateTunnelConfig({ torEphemeralPrivate: v }).catch(() =>
-                          showToast(t('common.actionFailed'), 'error')
-                        );
-                      }}
-                    />
-                  </div>
-
-                  {/* Pluggable Transport Bridges Editor */}
-                  <div className="pt-2 border-t border-[var(--aether-border)]/70 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="tunnel-tor-bridges"
-                        className="text-micro font-semibold text-chrome"
-                      >
-                        {t('tunnel.torBridgesLabel')}
-                      </label>
-                      <button
-                        type="button"
-                        disabled={savingBridges}
-                        onClick={() => void handleSaveBridges()}
-                        className="aether-btn-primary px-2.5 py-1 rounded-ae-md text-micro shrink-0"
-                      >
-                        <Check className="w-3 h-3" />
-                        {t('common.save')}
-                      </button>
-                    </div>
-                    <textarea
-                      id="tunnel-tor-bridges"
-                      aria-label={t('tunnel.torBridgesLabel')}
-                      rows={2}
-                      value={bridgesDraft}
-                      onChange={(e) => setBridgesDraft(e.target.value)}
-                      placeholder={t('tunnel.torBridgesPlaceholder')}
-                      className="aether-input w-full px-2.5 py-1.5 text-micro font-mono resize-y"
-                    />
-                    <p className="text-micro text-chrome-muted leading-snug">
-                      {t('tunnel.torBridgesHint')}
-                    </p>
-                  </div>
-
-                  {/* Tor & .onion notices tucked inside disclosure */}
-                  <div className="space-y-1.5 pt-2 border-t border-[var(--aether-border)]/70 text-micro text-chrome-muted leading-snug">
-                    <p>{t('tunnel.torNotice')}</p>
-                    {extTunnelStatus.onionSupported ? (
-                      <p className="text-[var(--aether-tonal-teal)] flex items-center gap-1 font-medium">
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                        <span>{t('tunnel.onionSupportedBadge')}</span>
-                      </p>
-                    ) : (
-                      <p className="text-[var(--aether-warning-fg)] flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span>{t('tunnel.torOnionUnsupported')}</span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <TunnelPopoverTorAdvanced
+              torAdvancedOpen={torAdvancedOpen}
+              onToggleOpen={() => setTorAdvancedOpen((v) => !v)}
+              tunnelConfig={tunnelConfig}
+              torEphemeralFallback={extTunnelStatus.torEphemeralPrivate}
+              onionSupported={extTunnelStatus.onionSupported}
+              regionNames={regionNames}
+              bridgesDraft={bridgesDraft}
+              savingBridges={savingBridges}
+              onBridgesDraftChange={setBridgesDraft}
+              onSaveBridges={() => void handleSaveBridges()}
+              onChangeExitCountry={(next) => {
+                void updateTunnelConfig({ torExitCountry: next })
+                  .then((res) => {
+                    if (res && activeTab && !isInternalUrl(activeTab.url)) {
+                      api.tabs.reload(activeTab.id, true).catch(() => {});
+                    }
+                  })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
+              onToggleEphemeralPrivate={(v) => {
+                void updateTunnelConfig({ torEphemeralPrivate: v }).catch(() =>
+                  showToast(t('common.actionFailed'), 'error')
+                );
+              }}
+              t={t}
+            />
           </div>
         )}
 

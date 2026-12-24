@@ -177,7 +177,7 @@ export function getGroupColorHex(color?: TabGroupColor | string | null): string 
 
 const RTL_LANG_CODES = new Set(['ar', 'he', 'fa', 'iw']);
 
-export function isRtlLanguage(locale?: string | null): boolean {
+function isRtlLanguage(locale?: string | null): boolean {
   if (!locale) return false;
   const primary = locale.trim().split(/[-_]/)[0]?.toLowerCase() ?? '';
   return RTL_LANG_CODES.has(primary);
@@ -371,7 +371,7 @@ export function getEffectiveSurfaceHex(theme: ThemeMode, highContrast = false): 
   return EFFECTIVE_SURFACE_HEX[effective] ?? (darkPolarity ? '#191c1f' : '#ffffff');
 }
 
-export function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false): string {
+function getEffectiveElevatedHex(theme: ThemeMode, highContrast = false): string {
   const polarity = resolveThemePolarity(theme);
   const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
   const darkPolarity = polarity === 'dark';

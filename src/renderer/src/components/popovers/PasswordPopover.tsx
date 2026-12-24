@@ -2,16 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Check,
-  Copy,
-  Dices,
   ExternalLink,
   KeyRound,
   Loader2,
   Lock,
-  Plus,
   ShieldCheck,
   User,
-  Wand2,
 } from 'lucide-react';
 import type { VaultProtectionMode } from '@shared/security-types';
 import {
@@ -43,6 +39,8 @@ import {
   SeamlessUnlockCard,
   getClipboardTimeoutSecs,
 } from './PasswordPopoverAuthViews';
+import { PasswordPopoverAutofillEntries } from './PasswordPopoverAutofillEntries';
+import { PasswordPopoverLockedSection } from './PasswordPopoverLockedCard';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export const PasswordPopover: React.FC = () => {
@@ -803,174 +801,40 @@ export const PasswordPopover: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {autofillState?.locked ? (
-              isSeamlessLocked ? (
-                <div className="space-y-2.5">
-                  {renderSeamlessUnlock(false)}
-                  {errorMsg && (
-                    <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
-                      {errorMsg}
-                    </div>
-                  )}
-                </div>
-              ) : isHelloOnlyLocked ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-micro text-chrome-secondary leading-snug">
-                      {t('vault.lockedSiteHint')}
-                    </p>
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-medium shrink-0">
-                      {t('vault.modeHelloBadge')}
-                    </span>
-                  </div>
-                  {renderHelloUnlock()}
-                  {renderRecoveryUnlock()}
-                  {errorMsg && (
-                    <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
-                      {errorMsg}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <form onSubmit={(e) => void handleUnlockAndFill(e)} className="space-y-2.5">
-                  <p className="text-micro text-chrome-secondary leading-snug">
-                    {t('vault.lockedSiteHint')}
-                  </p>
-                  {autofillState.initialized && renderHelloUnlock()}
-                  <MasterPasswordFields
-                    inputRef={masterInputRef}
-                    showMaster={showMaster}
-                    masterPass={masterPass}
-                    confirmPass={confirmPass}
-                    masterStrength={masterStrength}
-                    showConfirm={!autofillState.initialized}
-                    inputHeightClass="h-9"
-                    onMasterPassChange={setMasterPass}
-                    onConfirmPassChange={setConfirmPass}
-                    onToggleShowMaster={() => setShowMaster((v) => !v)}
-                    t={t}
-                  />
-                  {errorMsg && (
-                    <div className="rounded-ae-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-micro text-[var(--aether-danger-fg)]">
-                      {errorMsg}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={busy || helloBusy}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-caption font-semibold hover:opacity-95 disabled:opacity-45"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    {t('vault.unlockAndFill')}
-                  </button>
-                </form>
-              )
-            ) : autofillState && autofillState.entries.length > 0 ? (
-              <div className="space-y-2">
-                <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                  {autofillState.entries.map((entry) => {
-                    const initial = (entry.username || entry.title || entry.origin || '?')
-                      .trim()
-                      .charAt(0)
-                      .toUpperCase();
-                    return (
-                      <div
-                        key={entry.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest transition-colors"
-                      >
-                        <div className="flex-1 min-w-0 flex items-center gap-2.5">
-                          <span className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-bold flex items-center justify-center shrink-0">
-                            {initial}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-caption font-semibold truncate text-chrome">
-                              {entry.username || entry.title || entry.origin}
-                            </div>
-                            <div className="text-micro text-chrome-muted truncate">
-                              {entry.title && entry.title !== entry.username
-                                ? entry.title
-                                : entry.origin}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {entry.hasTotp && (
-                            <button
-                              type="button"
-                              aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
-                              title={t('vault.copy2fa')}
-                              onClick={() => void handleCopyTotp(entry.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] text-micro font-mono font-semibold hover:opacity-90 transition-opacity"
-                            >
-                              {copiedTotpId === entry.id ? (
-                                <Check className="w-3 h-3" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                              {t('vault.totpBadge')}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleFillEntry(entry.id)}
-                            className="inline-flex items-center justify-center px-2.5 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95"
-                          >
-                            {t('vault.fillBtn')}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  disabled={fillingGenerated}
-                  onClick={() => void handleGenerateAndFill()}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-micro font-medium text-accent shadow-ae-rest disabled:opacity-45 transition-colors"
-                >
-                  {fillingGenerated ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
-                </button>
-              </div>
+              <PasswordPopoverLockedSection
+                isSeamlessLocked={isSeamlessLocked}
+                isHelloOnlyLocked={isHelloOnlyLocked}
+                initialized={autofillState.initialized}
+                masterInputRef={masterInputRef}
+                showMaster={showMaster}
+                masterPass={masterPass}
+                confirmPass={confirmPass}
+                masterStrength={masterStrength}
+                errorMsg={errorMsg}
+                busy={busy}
+                helloBusy={helloBusy}
+                renderSeamlessUnlock={renderSeamlessUnlock}
+                renderHelloUnlock={renderHelloUnlock}
+                renderRecoveryUnlock={renderRecoveryUnlock}
+                onUnlockAndFill={(e) => void handleUnlockAndFill(e)}
+                onMasterPassChange={setMasterPass}
+                onConfirmPassChange={setConfirmPass}
+                onToggleShowMaster={() => setShowMaster((v) => !v)}
+                t={t}
+              />
             ) : (
-              <div className="py-2 space-y-2.5 text-center">
-                <div className="text-caption text-chrome-muted">{t('vault.noSiteLogins')}</div>
-                <button
-                  type="button"
-                  disabled={fillingGenerated}
-                  onClick={() => void handleGenerateAndFill()}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-45"
-                >
-                  {fillingGenerated ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">{t('vault.inlineGenerateAndFill')}</span>
-                </button>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void openInternalPage('aether://vault?action=new')}
-                    className="aether-btn-secondary py-1.5 px-2.5 text-micro rounded-ae-md"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t('vault.newEntry')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={generating}
-                    onClick={() => void handleQuickGenerate()}
-                    className="aether-btn-secondary py-1.5 px-2.5 text-micro rounded-ae-md"
-                  >
-                    <Dices className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)] shrink-0" />
-                    <span className="truncate">{t('vault.generate')}</span>
-                  </button>
-                </div>
-              </div>
+              <PasswordPopoverAutofillEntries
+                entries={autofillState?.entries ?? []}
+                copiedTotpId={copiedTotpId}
+                fillingGenerated={fillingGenerated}
+                generating={generating}
+                onCopyTotp={(id) => void handleCopyTotp(id)}
+                onFillEntry={(id) => void handleFillEntry(id)}
+                onGenerateAndFill={() => void handleGenerateAndFill()}
+                onQuickGenerate={() => void handleQuickGenerate()}
+                onOpenNewEntry={() => void openInternalPage('aether://vault?action=new')}
+                t={t}
+              />
             )}
 
             {generatedPreview && (

@@ -1,9 +1,9 @@
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Route, X } from 'lucide-react';
 import type { SpaceRouteEventPayload } from '@shared/types';
 import type { ActivePopover, TabContextMenuState } from '../store/types';
 import { useApi, useTabsCore, useToast } from '../store/useBrowserStore';
-import { useI18n } from '../i18n';
+import { createTl, useI18n } from '../i18n';
 import { getHostname, isSafeNavigationUrl } from '../utils/format';
 import { getLocalizedWorkspaceName } from '../utils/workspace';
 import { ToastContainer } from '../components/ToastContainer';
@@ -56,20 +56,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
     const { workspaces } = useTabsCore();
     const { showToast } = useToast();
     const { t } = useI18n();
-    const tl = useCallback(
-      (key: string, fallback: string, vars?: Record<string, string | number>) => {
-        const val = t(key, vars);
-        if (val === key) {
-          if (!vars) return fallback;
-          return Object.entries(vars).reduce(
-            (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
-            fallback
-          );
-        }
-        return val;
-      },
-      [t]
-    );
+    const tl = useMemo(() => createTl(t), [t]);
     const [prompt, setPrompt] = useState<SpaceRoutePromptPayload | null>(null);
     const [busy, setBusy] = useState(false);
 

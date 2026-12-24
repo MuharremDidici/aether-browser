@@ -276,7 +276,14 @@ describe('Faz 4: Local Hybrid RAG, Local Voice, Unified Policy & Bounded Schedul
     // Unsafe javascript: citation must not render an Open button.
     expect(screen.getAllByRole('button', { name: /^Open$/i })).toHaveLength(1);
 
+    // 2-step confirmation for Clear Index (cancel leaves index intact, confirm clears)
     fireEvent.click(screen.getByRole('button', { name: /Clear Index/i }));
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Clear Index/i }));
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Clear local RAG index\?/i }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
 
     // Whisper model download + honest local .wav file picker (no fake live mic toggle)

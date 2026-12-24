@@ -31,7 +31,10 @@ impl BrowserEngine {
         let origin = target_tab
             .as_ref()
             .and_then(|tab| extract_origin_strict(&tab.url));
-        let tor_eph = self.is_tor_ephemeral_private_active();
+        let tor_eph = target_tab
+            .as_ref()
+            .map(|t| self.is_tor_ephemeral_private_active_for_workspace(&t.workspace_id))
+            .unwrap_or_else(|| self.is_tor_ephemeral_private_active());
 
         let profile_dir = self.runtime.data_dir.clone();
         let (auto_locked, status, protection_mode, entries) = {
@@ -172,8 +175,10 @@ impl BrowserEngine {
             return;
         }
         self.vault_ui.password_form_tabs.insert(tab_id.clone());
-        let is_private_ctx =
-            is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active());
+        let is_private_ctx = is_password_autofill_blocked(
+            tab.is_private,
+            self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id),
+        );
         let profile_dir = self.runtime.data_dir.clone();
         let Some((auto_locked, status, protection_mode, entries)) =
             self.try_vault_lock().map(|mut vault| {
@@ -247,7 +252,10 @@ impl BrowserEngine {
             aether_vault::zeroize_string(&mut password);
             return;
         };
-        if is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active()) {
+        if is_password_autofill_blocked(
+            tab.is_private,
+            self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id),
+        ) {
             aether_vault::zeroize_string(&mut password);
             return;
         }
@@ -499,8 +507,10 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false });
         };
-        if is_password_autofill_blocked(tab.is_private, self.is_tor_ephemeral_private_active())
-            || !is_autofill_origin_allowed(&tab.url, "password")
+        if is_password_autofill_blocked(
+            tab.is_private,
+            self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id),
+        ) || !is_autofill_origin_allowed(&tab.url, "password")
         {
             return json!({ "ok": false });
         }
@@ -636,7 +646,7 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
             return;
         };
-        let tor_eph = self.is_tor_ephemeral_private_active();
+        let tor_eph = self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id);
         let Some(verified_origin) = validate_inline_autofill_request_context(
             &tab.url,
             tab.is_private,
@@ -685,7 +695,7 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false, "reason": "tab-not-found" });
         };
-        let tor_eph = self.is_tor_ephemeral_private_active();
+        let tor_eph = self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id);
         let Some(tab_origin) = validate_inline_autofill_request_context(
             &tab.url,
             tab.is_private,

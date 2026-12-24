@@ -9,7 +9,6 @@ import { BrowserProvider, OverlayContext } from '../src/renderer/src/store/useBr
 import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS, type LanguageCode } from '../src/renderer/src/i18n/translations';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
-import { StudioLayoutButton } from '../src/renderer/src/components/StudioLayoutButton';
 import { ZenCommandIsland } from '../src/renderer/src/components/ZenCommandIsland';
 import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';
 import {
@@ -63,7 +62,6 @@ describe('Aether Spatial Studio Design Overhaul', () => {
       'newtab.modeTabs',
       'newtab.jumpBackIn',
       'newtab.recentlyClosed',
-      'newtab.quickControls',
       'newtab.openTabsCount',
       'switcher.allWorkspaces',
       'switcher.audibleOnly',
@@ -79,7 +77,7 @@ describe('Aether Spatial Studio Design Overhaul', () => {
     }
   });
 
-  it('renders StudioLayoutButton, UnifiedIslandBar, and Bento NewTabPage cleanly via SSR', () => {
+  it('renders UnifiedIslandBar and Bento NewTabPage cleanly via SSR', () => {
     const html = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
@@ -91,7 +89,6 @@ describe('Aether Spatial Studio Design Overhaul', () => {
             React.Fragment,
             null,
             React.createElement(UnifiedIslandBar),
-            React.createElement(StudioLayoutButton),
             React.createElement(NewTabPage)
           )
         )
@@ -99,12 +96,10 @@ describe('Aether Spatial Studio Design Overhaul', () => {
     );
 
     expect(html).toContain('aether-island-bar');
-    expect(html).toContain(TRANSLATIONS.tr['shell.quickSwitch']);
     expect(html).toContain('aether-ntp-stage');
     expect(html).toContain('backdrop-minimal');
     expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeAi']);
     expect(html).not.toContain(TRANSLATIONS.tr['newtab.modeCommands']);
-    expect(html).not.toContain(TRANSLATIONS.tr['newtab.quickControls']);
   });
 
   it('renders ZenCommandIsland at rest with persistent cutout and without interactive focus-stealing lock', () => {

@@ -958,7 +958,7 @@ impl BrowserEngine {
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false, "reason": "tab-not-found" });
         };
-        if tab.is_private || self.is_tor_ephemeral_private_active() {
+        if tab.is_private || self.is_tor_ephemeral_private_active_for_workspace(&tab.workspace_id) {
             return json!({ "ok": false, "reason": "private-tab" });
         }
         let mut password = {

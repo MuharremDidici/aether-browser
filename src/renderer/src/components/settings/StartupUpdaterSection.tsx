@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ExternalLink,
   FolderOpen,
-  HardDriveDownload,
   Layers,
   Loader2,
   MousePointerClick,
@@ -22,10 +21,10 @@ import {
 } from '../../store/useBrowserStore';
 import { tl, useI18n } from '../../i18n';
 import { formatBytes, formatDate, formatDateTime } from '../../utils/format';
-import { isSafeHttpUrl } from '../../utils/navigation';
 import { SafeMarkdownPreview } from '../panels/SafeMarkdownPreview';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
+import { StartupInstallerCards } from './StartupInstallerCards';
 
 function normalizeValidHomepageUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -830,84 +829,21 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
         </SettingCard>
       )}
 
-      <SettingCard title={t('installer.title')}>
-        <p className="text-caption text-chrome-muted">{t('installer.desc')}</p>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <span
-              className={`aether-badge font-mono ${
-                installStatus?.installed
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                  : 'bg-tonal-tile text-chrome-muted shadow-ae-rest'
-              }`}
-            >
-              {installStatus?.installed
-                ? t('installer.statusInstalled')
-                : t('installer.statusPortable')}
-            </span>
-            {installStatus?.installPath && (
-              <div className="text-micro text-chrome-muted font-mono truncate">
-                {t('installer.installPathLabel')}: {installStatus.installPath}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={installingWindows}
-              onClick={() => void handleInstallWindows()}
-              className="aether-btn-primary"
-            >
-              <HardDriveDownload className="w-3.5 h-3.5" />
-              {installingWindows
-                ? t('installer.installing')
-                : installStatus?.installed
-                  ? t('installer.reinstallBtn')
-                  : t('installer.installBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleOpenDefaultApps()}
-              className="aether-btn-secondary"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              {t('installer.defaultAppsBtn')}
-            </button>
-          </div>
-        </div>
-        <SettingRow label={t('installer.desktopShortcut')}>
-          <ToggleSwitch
-            ariaLabel={t('installer.desktopShortcut')}
-            checked={desktopShortcut}
-            onChange={setDesktopShortcut}
-          />
-        </SettingRow>
-      </SettingCard>
-
-      <SettingCard title={t('updater.linksTitle')}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="font-mono text-caption text-chrome-muted">
-            github.com/MuharremDidici/aether-browser
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              void api.tabs
-                .create({
-                  url:
-                    isSafeHttpUrl(updateState.releaseUrl) ??
-                    'https://github.com/MuharremDidici/aether-browser/releases',
-                  activate: true,
-                })
-                .catch(() => showToast(t('common.actionFailed'), 'error'))
-            }
-            className="aether-btn-secondary"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            {t('updater.viewReleases')}
-          </button>
-        </div>
-      </SettingCard>
+      <StartupInstallerCards
+        installStatus={installStatus}
+        installingWindows={installingWindows}
+        desktopShortcut={desktopShortcut}
+        releaseUrl={updateState.releaseUrl}
+        onInstallWindows={() => void handleInstallWindows()}
+        onOpenDefaultApps={() => void handleOpenDefaultApps()}
+        onDesktopShortcutChange={setDesktopShortcut}
+        onOpenReleases={(url) =>
+          void api.tabs
+            .create({ url, activate: true })
+            .catch(() => showToast(t('common.actionFailed'), 'error'))
+        }
+        t={t}
+      />
     </>
   );
 };

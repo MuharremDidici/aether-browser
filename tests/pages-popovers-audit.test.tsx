@@ -492,7 +492,9 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
     expect(screenshotSrc).toContain('toolbar.moreTools');
     expect(screenshotSrc).toContain('toolbar.menu');
 
-    const pwdSrc = readComponent(path.join('popovers', 'PasswordPopover.tsx'));
+    const pwdSrc =
+      readComponent(path.join('popovers', 'PasswordPopover.tsx')) +
+      readComponent(path.join('popovers', 'PasswordPopoverAutofillEntries.tsx'));
     expect(pwdSrc).toContain("aria-label={`${t('vault.copy2fa')}:");
 
     const siteSrc = readComponent(path.join('popovers', 'SiteInfoPopover.tsx'));

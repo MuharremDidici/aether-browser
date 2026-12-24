@@ -329,7 +329,7 @@ const INTERNAL_PAGE_TITLE_KEYS: Record<string, string> = {
   error: 'error.pageTitle',
 };
 
-export function getInternalPageTitleKey(url: string): string | null {
+function getInternalPageTitleKey(url: string): string | null {
   if (!isInternalUrl(url)) return null;
   const host = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
   return INTERNAL_PAGE_TITLE_KEYS[host || 'newtab'] ?? null;

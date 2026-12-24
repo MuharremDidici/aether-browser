@@ -56,7 +56,6 @@ import { ToggleSwitch } from '../src/renderer/src/components/ToggleSwitch';
 import { TranslatePopover } from '../src/renderer/src/components/TranslatePopover';
 import { DownloadsPage } from '../src/renderer/src/components/pages/DownloadsPage';
 import { InternalPageRouter } from '../src/renderer/src/components/pages/InternalPageRouter';
-import { NtpQuickControls } from '../src/renderer/src/components/pages/newtab/NtpQuickControls';
 import { PerformancePage } from '../src/renderer/src/components/pages/PerformancePage';
 import { SettingsPage } from '../src/renderer/src/components/pages/SettingsPage';
 import {
@@ -505,14 +504,12 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
       <CoverageBrowserWrapper>
         <div>
           <PerformancePage />
-          <NtpQuickControls />
         </div>
       </CoverageBrowserWrapper>
     );
     expect(
       screen.getAllByText(translateCached('en', 'perf.totalCpu')).length
     ).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(translateCached('en', 'newtab.quickControls'))).toBeTruthy();
     pRender.unmount();
 
     const sRender = render(

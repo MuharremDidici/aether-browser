@@ -1,5 +1,6 @@
 //! Async AI Site Boost CSS generation, PWA manifest/install/launch/remove, and Aether Mods IPC.
 
+use crate::browser::ipc_data::sanitize_boost_css as strip_boost_css_safe;
 use crate::browser::{arg_str, BrowserEngine, IpcMessage, IpcReply};
 use crate::events::UserEvent;
 use aether_core::models::AetherModManifest;
@@ -7,8 +8,12 @@ use aether_core::pwa::{parse_web_app_manifest, validate_public_pwa_url, Installe
 use aether_core::storage::write_bytes_atomic;
 use aether_pilot::{
     enforce_llm_policy, sanitize_boost_css, sanitize_hidden_unicode_and_beacons,
-    spotlight_untrusted_web_data, SpotlightedWebData, TabPrivacyContext,
+    spotlight_untrusted_web_data, CssSanitizeError, SpotlightedWebData, TabPrivacyContext,
 };
+
+fn sanitize_boost_css_dual(raw: &str) -> Result<String, CssSanitizeError> {
+    sanitize_boost_css(raw).map(|validated| strip_boost_css_safe(&validated))
+}
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -153,7 +158,7 @@ impl BrowserEngine {
         let (clean_domain, _, _) = sanitize_hidden_unicode_and_beacons(&domain);
         if let Some(css) = explicit_css {
             let (clean_css, _, _) = sanitize_hidden_unicode_and_beacons(css);
-            return match sanitize_boost_css(&clean_css) {
+            return match sanitize_boost_css_dual(&clean_css) {
                 Ok(sanitized_css) => IpcReply::Immediate(
                     msg.id.clone(),
                     true,
@@ -173,7 +178,7 @@ impl BrowserEngine {
             };
         }
         if clean_prompt.contains('{') {
-            return match sanitize_boost_css(&clean_prompt) {
+            return match sanitize_boost_css_dual(&clean_prompt) {
                 Ok(sanitized_css) => IpcReply::Immediate(
                     msg.id.clone(),
                     true,
@@ -249,7 +254,7 @@ impl BrowserEngine {
                         &worker_prompt,
                     )
                     .ok()
-                    .and_then(|raw| sanitize_boost_css(&raw).ok());
+                    .and_then(|raw| sanitize_boost_css_dual(&raw).ok());
 
                     let (ok, payload) = if let Some(sanitized_css) = ai_css {
                         (
@@ -264,7 +269,7 @@ impl BrowserEngine {
                         )
                     } else {
                         let fallback = deterministic_boost_css_template(&worker_prompt);
-                        match sanitize_boost_css(fallback) {
+                        match sanitize_boost_css_dual(fallback) {
                             Ok(sanitized_css) => (
                                 true,
                                 json!({
@@ -293,7 +298,7 @@ impl BrowserEngine {
         }
 
         let fallback = deterministic_boost_css_template(&clean_prompt);
-        match sanitize_boost_css(fallback) {
+        match sanitize_boost_css_dual(fallback) {
             Ok(sanitized_css) => IpcReply::Immediate(
                 msg.id.clone(),
                 true,
@@ -511,5 +516,20 @@ impl BrowserEngine {
         let saved = self.save_and_emit_settings(settings);
         self.emit("event:mods-updated", json!(&saved.aether_mods));
         Ok(json!(saved.aether_mods))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_boost_css_dual;
+
+    #[test]
+    fn sanitize_boost_css_dual_strips_image_src_and_handles_utf8() {
+        let out = sanitize_boost_css_dual(
+            "body { /* ğüşöçıİ */ background: image(https://evil.example/a.png); border-image: src(https://evil.example/b.png); color: #ececf0; }",
+        )
+        .expect("safe braces and no forbidden url()");
+        assert!(!out.contains("evil.example"));
+        assert!(out.contains("color: #ececf0"));
     }
 }

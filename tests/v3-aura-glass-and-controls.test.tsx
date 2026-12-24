@@ -286,7 +286,6 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(css).toContain('.aether-glass');
     expect(css).toContain('.aether-glass-popover');
     expect(css).toContain('.aether-glass-capsule');
-    expect(css).toContain('.aether-ntp-glass-bg');
     expect(css).toContain('backdrop-filter: blur(');
     expect(css).toMatch(/\.eco-reduced-motion[\s\S]*backdrop-filter:\s*none\s*!important/);
     expect(css).toMatch(/\.high-contrast[\s\S]*backdrop-filter:\s*none\s*!important/);
@@ -597,14 +596,14 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(ntpHtml).toContain('aether-ntp-stage');
     expect(ntpHtml).toContain('backdrop-minimal');
     expect(ntpHtml).toContain('aether-glass-capsule');
-    expect(ntpHtml).not.toContain('aether-ntp-surface');
     expect(ntpHtml).not.toMatch(/class="[^"]*\baether-glass\b(?![-_])/);
 
     const css = fs.readFileSync(
       path.resolve(__dirname, '../src/renderer/src/index.css'),
       'utf8'
     );
-    expect(css).toContain('.aether-ntp-surface');
+    expect(css).not.toContain('.aether-ntp-surface');
+    expect(css).not.toContain('.aether-ntp-glass-bg');
     expect(css).toMatch(/\.aether-ntp-stage\s+\.aether-glass-capsule[\s\S]*backdrop-filter:\s*none/);
   });
 });

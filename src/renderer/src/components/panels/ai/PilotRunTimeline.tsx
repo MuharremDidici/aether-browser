@@ -257,7 +257,7 @@ export const PilotRunTimeline: React.FC<PilotRunTimelineProps> = React.memo(
           className="h-1.5 w-full rounded-ae-pill bg-tonal-surface overflow-hidden"
         >
           <div
-            className="h-full w-full origin-left transition-transform duration-ae-state"
+            className="h-full w-full origin-left rtl:origin-right transition-transform duration-ae-state"
             style={{
               backgroundColor: statusMeta.barColor,
               transform: `scaleX(${progressRatio})`,

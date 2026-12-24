@@ -439,8 +439,6 @@ export interface SecurityAuditSummary {
   helloHardwareBacked?: boolean;
 }
 
-export type SecurityAudit = SecurityAuditSummary;
-
 export type TunnelMode = 'off' | 'doh' | 'fast-dpi' | 'tor' | 'proxy';
 
 export type TunnelConnectionState = 'off' | 'connecting' | 'connected' | 'error';

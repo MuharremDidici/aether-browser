@@ -47,7 +47,6 @@ export const APP_NAME = 'Aether Browser';
 export const APP_VERSION = '4.6.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_EXTENSIONS_URL = 'aether://extensions';
-export const INTERNAL_PROFILES_URL = 'aether://profiles';
 export const INTERNAL_PROTOCOL = 'aether:';
 export const BOOKMARKS_BAR_FOLDER_ID = 'Bookmarks Bar';
 
@@ -226,23 +225,6 @@ export const PERSONA_PRESETS: ReadonlyArray<PersonaPresetMeta> = [
     descKey: 'persona.aiStudioDesc',
     capabilities: FEATURE_CAPABILITIES_BY_PRESET['ai-studio'],
   },
-];
-
-export const VMP_PROTECTED_DOMAINS: ReadonlyArray<string> = [
-  'netflix.com',
-  'open.spotify.com',
-  'spotify.com',
-  'primevideo.com',
-  'disneyplus.com',
-  'max.com',
-  'tv.apple.com',
-];
-
-export const DEFAULT_OAUTH_BYPASS_HOSTS: ReadonlyArray<string> = [
-  'accounts.google.com',
-  'login.microsoftonline.com',
-  'okta.com',
-  'auth0.com',
 ];
 
 export function normalizePersonaPreset(raw?: string | null): PersonaPreset {

@@ -2,7 +2,7 @@
 
 **A privacy-focused, low-overhead native desktop web browser** built with **Rust (`tao` + `http = "1"` + `webview2-com` + `aether-shell-native`)**, **Unified System WebView2 (`SharedTabEnvManager`)**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / Fast-DPI / Arti Tor `.onion` v3 & per-workspace lanes)**, **pure-Rust Vault v4 (Passwords, TOTP, Cards, Addresses, Passkeys, SSH Keys & Workspace API/Env Secrets + TPM-CNG Windows Hello)**, **multi-tier E2EE Sync**, **dual-posture Aether Pilot + local Named Pipe MCP Bridge**, and a **React 19 + TypeScript + Pure Vite 6 + Tailwind** Chrome UI.
 
-> **Verified Suite (Faz 1–4 AI Shipped & Wave 1–2 Hardened):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`) · **`aether-core` lib `122/122` & strict `cargo clippy -p aether-app -p aether-core --all-targets -- -D warnings` clean** · **498 passed Vitest tests** (`2` build-audit tests gated behind `npm run test:build` / `AETHER_BUILD_AUDIT=1`) across **65** test files · **4** `cargo-fuzz` / libFuzzer targets · **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity verified by `tests/i18n-parity.test.ts` · Faz 4 ships offline Hybrid RAG, opt-in local Whisper `.wav` file transcription (zero cloud audio upload; no live mic capture yet), `UnifiedActionPolicy`, and bounded scheduled tasks (which pause/checkpoint until an interactive Aether Work session).
+> **Verified Suite (Faz 1–4 AI Shipped & Wave 1–2 Hardened):** **14 active Cargo workspace crates** (+ `1` excluded standalone experimental crate: `aether-chrome-gpui`) · **strict `cargo clippy --workspace --all-targets -- -D warnings` clean** (`0` warnings) · **`cargo check -p aether-app --features cef,require-release-signing` clean** · **`961` passed, `0` failed, `2` ignored Rust workspace tests** (`aether-app` 524, `aether-core` 132, `aether-tunnel` 81, `aether-shield` 77, `aether-vault` 44, `aether-pilot` 34, `aether-shell-native` 17, `aether-sync-server` 12, `aether-cli` 10, `aether-engine-cef` 9, `aether-platform` 7, `aether-platform-win` 5, `aether-engine-api` 5, `aether-platform-linux` 4) · **`509` passed Vitest tests** (`2` build-audit tests gated behind `npm run test:build` / `AETHER_BUILD_AUDIT=1`, `3/3` passed) across **66** test files · **4** `cargo-fuzz` / libFuzzer targets · **8 locales** (`en`, `tr`, `de`, `fr`, `es`, `ar`, `he`, `fa`) with 100% key/placeholder parity verified by `tests/i18n-parity.test.ts` (107 dead keys pruned cleanly).
 
 ---
 
@@ -95,7 +95,7 @@ All synced payloads are encrypted client-side before leaving the device using `s
 - **`aether-chrome-gpui` — Excluded / Experimental:** Standalone GPUI chrome prototype excluded from the default Cargo workspace.
 - **Local Voice (Whisper) — `.wav` File Transcription Only:** Opt-in local Whisper currently transcribes user-selected `.wav` files (<= 10 MiB, SHA-256 pinned GGML weights, zero cloud audio upload). **Live microphone capture is not yet implemented.**
 - **Faz 4 Scheduled Tasks — Checkpoint-Gated:** Bounded headless scheduled tasks pause at `PausedForCheckpoint` until approved/resumed in an interactive Aether Work session.
-- **Wave 1–2 Security & UX Upgrades:** True 256-bit `OsRng` tokens across tab bridge (separated inbound/outbound/zapper nonces) and MCP Named Pipe, zero `window.__aether*` page globals (`__aetherFind` and `Symbol.for('aether.ax.v1')` replaced with random non-enumerable keys), strict external protocol allowlist, `tor_ephemeral_private: true` default, Sync v2 required pairing code (never `?code=`) + atomic lockout + versioned R2-CAS, CNAME DoH proxy-skip/SSRF pinning, Boost CSS `image-set` blocking, `http://` autofill restriction (loopback only), Whisper SHA-256 pinning, RTL split-view mirroring, two-step destructive confirmations, WCAG contrast fixes, and 8-locale i18n parity.
+- **Wave 1–2 Security, Architecture & UX Upgrades:** Modularized `ipc_v4/` into 7 focused submodules (`mod`, `pilot_core`, `mcp_classify`, `mcp_ax`, `boost_pwa_mods`, `folders_archive`, `tests`, all `< 930` LOC); added `pwa:list` + `installedPwas` mount hydration; upgraded autofill/save Tor ephemeral checks to per-workspace `is_tor_ephemeral_private_active_for_workspace`; dual-sanitized `pilot:generate-boost` via both `aether_pilot::sanitize_boost_css` and UTF-8-safe `ipc_data::boost_css::sanitize_boost_css`; enforced `require_verify_on_reveal` server-side on `vault:get-card` (deferred OS prompt); added dedicated `zapper_inbound_token` (`BridgeMessageAuth::ZapperOnly`); scoped external protocol grants per scheme (`openExternal:<scheme>`); hardened Whisper streaming SHA-256 verification and restricted binary lookup strictly to `<data_dir>/voice-models` (no `PATH`/symlink fallback); hardened Sync v2 versioned R2-CAS, pre-body Bearer auth, atomic pairing/send-tab, and strict HTTP request-head/EOF parsing; tightened `FrameNavigationStarting` allow-list on `chrome_webview` and `frame-src 'none'` in `CHROME_CSP`; enforced RFC 5480 `parse_p256_spki_der` + `CONIN$`/`CONOUT$` & duplicate CD entry rejection across CRX/ZIP loaders; removed unused `aether-platform-linux` dep from `aether-app`; split all 8 oversized renderer components comfortably below `900` LOC (max non-locale file: `892` LOC); pruned orphan components/CSS classes and 107 dead i18n keys across all 8 locales; added `tests/v46-10of10-regressions.test.tsx` (`11/11` behavioral regression tests).
 - **macOS / iOS / iPadOS / Android:** Not yet supported.
 - **Extensions (WebView2 API Limits):** MV3 extensions install via WebView2 `AddBrowserExtension` with real **CRX2/CRX3 cryptographic signature verification** (`RSA-SHA256`, `ECDSA P-256`, `Ed25519` + `SignedData.crx_id` match) and zip-slip-safe unpacking (`64 MB` / `2,048` files). Due to WebView2 runtime limits, there is **no 1-click Chrome Web Store install/auto-update**, **no `chrome.action` popups**, **no `chrome.sidePanel`**, and **no MV2 opt-in policy on WebView2**.
 - **Code Signing:** Commercial Windows Authenticode signing (`WINDOWS_SIGN_PFX`) requires an external certificate; unsigned builds report `authenticodeSigned: false` in `security:get-audit`. Ed25519 release signature verification (`ed25519-dalek::verify_strict`) is built in (`require-release-signing` feature).
@@ -129,7 +129,7 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 & sign-release-ed25519.mjs
 ├── src/                                 # Shared TS/IPC contracts + React 19 + Vite 6 + Tailwind Chrome UI (8 locales)
-├── tests/                               # 65 Vitest test files (498 passed, 2 build-audit skipped opt-in via test:build)
+├── tests/                               # 66 Vitest test files (509 passed, 2 build-audit skipped opt-in via test:build)
 └── docs/                                # PRD, Architecture, Security, Performance & milestone PRDs
 ```
 
@@ -146,11 +146,11 @@ aether-browser/
 pnpm install
 pnpm build:renderer
 
-# 2. Typecheck & run Vitest (65 files / 498 passed, 2 build-audit skipped opt-in via test:build)
+# 2. Typecheck & run Vitest (66 files / 509 passed, 2 build-audit skipped opt-in via test:build)
 pnpm run typecheck
 pnpm test
 
-# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 914 passed, 2 ignored)
+# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 961 passed, 0 failed, 2 ignored)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

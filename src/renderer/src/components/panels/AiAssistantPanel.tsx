@@ -1,8 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle, BookOpen, Bot, Columns2, Compass, Database, EyeOff,
-  FileText, Layers, Loader2, Search, Settings, Square, Trash2, Workflow, X,
-} from 'lucide-react';
+import { Database, EyeOff } from 'lucide-react';
 import type { AiImageAttachment, AiPosture, PilotRunState } from '@shared/types';
 import {
   isCapabilityEnabled,
@@ -35,15 +32,15 @@ import {
 } from './ai/aiChatUtils';
 import { AiComposer } from './ai/AiComposer';
 import { AiMemoryDrawer } from './ai/AiMemoryDrawer';
-import { AiMessageBubble } from './ai/AiMessageBubble';
-import { AiModelSwitcher } from './ai/AiModelSwitcher';
+import { AiPanelAlerts } from './ai/AiPanelAlerts';
+import { AiPanelIdentityRow } from './ai/AiPanelIdentityRow';
+import { AiPanelMessagesArea } from './ai/AiPanelMessagesArea';
 import { AiRewriteBar } from './ai/AiRewriteBar';
 import { AiRagCitationsDrawer } from './ai/AiRagCitationsDrawer';
 import { AiSkillsDrawer } from './ai/AiSkillsDrawer';
-import { AiVoiceIndicator } from './ai/AiVoiceIndicator';
 import { useAiVisionAttachments } from './ai/AiVisionAttachments';
 import { PilotRunTimeline, isPilotRunActive } from './ai/PilotRunTimeline';
-import { EmptyState } from '../ui/EmptyState';
+import { AiPanelToolStrip } from './ai/AiPanelToolStrip';
 import { useAiControls } from './ai/useAiControls';
 import { useAiStreams } from './ai/useAiStreams';
 
@@ -673,161 +670,125 @@ const AiAssistantPanelInner: React.FC = () => {
   const copiedLabel = t('ai.copied');
   const commonCopyLabel = t('common.copy');
   const regenerateLabel = t('ai.regenerate');
-
   const starterChips = [
-    ...(canUsePageContext
-      ? [
-          { label: t('ai.summarizePage'), onClick: () => void handleSummarize(), disabled: configIncomplete },
-          {
-            label: t('ai.starterBullets'),
-            onClick: () => void handleSend(undefined, t('ai.starterBulletsPrompt', { page: activeTab?.title || activeTab?.url || '' })),
-            disabled: configIncomplete,
-          },
-        ]
-      : []),
-    {
-      label: t('ai.starterExplain'),
-      onClick: () => void handleSend(undefined, canUsePageContext ? t('ai.starterExplainPagePrompt') : t('ai.starterHelpPrompt')),
-      disabled: configIncomplete,
-    },
+    ...(canUsePageContext ? [
+      { label: t('ai.summarizePage'), onClick: () => void handleSummarize(), disabled: configIncomplete },
+      { label: t('ai.starterBullets'), onClick: () => void handleSend(undefined, t('ai.starterBulletsPrompt', { page: activeTab?.title || activeTab?.url || '' })), disabled: configIncomplete },
+    ] : []),
+    { label: t('ai.starterExplain'), onClick: () => void handleSend(undefined, canUsePageContext ? t('ai.starterExplainPagePrompt') : t('ai.starterHelpPrompt')), disabled: configIncomplete },
   ];
 
   return (
     <div className="h-full flex flex-col bg-tonal-surface-low text-chrome">
       <div className="px-3 py-2.5 border-b border-[var(--aether-border)] bg-tonal-surface-lowest/75 space-y-2 shrink-0">
         {/* Row 1: Identity + compact model switcher + actions */}
-        <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <div className="w-7 h-7 rounded-ae-md bg-tonal-teal-soft text-tonal-on-teal-soft flex items-center justify-center shrink-0">
-              <Bot className="w-3.5 h-3.5" />
-            </div>
-            <span className="text-body font-bold truncate shrink-0">{t('ai.title')}</span>
-            <AiModelSwitcher
-              switcherRef={controls.switcherRef} switcherOpen={controls.switcherOpen}
-              onToggleOpen={handleToggleSwitcher} provider={provider} providerLabel={providerLabel}
-              model={model} updatingModel={controls.updatingModel} ollamaModels={controls.ollamaModels}
-              loadingModels={controls.loadingModels} modelsError={controls.modelsError}
-              onRefreshModels={() => void controls.fetchOllamaModels()}
-              onSelectProvider={(p) => void controls.handleSelectProvider(p)}
-              onSelectModel={(m, p) => void controls.handleSelectModel(m, p)}
-              onOpenSettings={handleOpenAiSettings} t={t} tl={tl}
-            />
-          </div>
-          <div className="flex items-center gap-0.5 shrink-0">
-            <AiVoiceIndicator api={api} disabled={configIncomplete} onTranscript={handleVoiceTranscript} showToast={showToast} tl={tl} />
-            <button
-              type="button"
-              disabled={!canUsePageContext || loading || configIncomplete}
-              aria-label={t('ai.summarizePage')}
-              title={canUsePageContext ? t('ai.summarizePage') : t('ai.placeholder')}
-              onClick={() => void handleSummarize()}
-              className="w-7 h-7 rounded-ae-md text-tonal-indigo hover:bg-tonal-surface flex items-center justify-center transition-colors disabled:opacity-45"
-            >
-              <FileText className="w-3.5 h-3.5" />
-            </button>
-            {messages.length > 0 && !confirmClear && (
-              <button type="button" aria-label={t('ai.clear')} title={t('ai.clear')} onClick={() => setConfirmClear(true)} className="w-7 h-7 rounded-ae-md text-chrome-muted hover:text-status-danger-fg hover:bg-tonal-surface flex items-center justify-center transition-colors">
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button type="button" aria-label={t('settings.title')} title={t('settings.title')} onClick={() => void openInternalPage('settings?section=ai')} className="w-7 h-7 rounded-ae-md text-chrome-muted hover:text-chrome hover:bg-tonal-surface flex items-center justify-center transition-colors">
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        <AiPanelIdentityRow
+          api={api}
+          switcherRef={controls.switcherRef}
+          switcherOpen={controls.switcherOpen}
+          provider={provider}
+          providerLabel={providerLabel}
+          model={model}
+          updatingModel={controls.updatingModel}
+          ollamaModels={controls.ollamaModels}
+          loadingModels={controls.loadingModels}
+          modelsError={controls.modelsError}
+          configIncomplete={configIncomplete}
+          canUsePageContext={canUsePageContext}
+          loading={loading}
+          hasMessages={messages.length > 0}
+          confirmClear={confirmClear}
+          onToggleOpen={handleToggleSwitcher}
+          onRefreshModels={() => void controls.fetchOllamaModels()}
+          onSelectProvider={(p) => void controls.handleSelectProvider(p)}
+          onSelectModel={(m, p) => void controls.handleSelectModel(m, p)}
+          onOpenSettings={handleOpenAiSettings}
+          onVoiceTranscript={handleVoiceTranscript}
+          onSummarize={() => void handleSummarize()}
+          onRequestClear={() => setConfirmClear(true)}
+          showToast={showToast}
+          t={t}
+          tl={tl}
+        />
 
         {/* Row 2: Posture segmented control + flat compact tool strip */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div role="group" aria-label={t('pilot.postureLabel')} className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-tile shadow-ae-rest shrink-0 text-micro">
-            <button type="button" aria-pressed={activePosture === 'assist'} disabled={controls.updatingPosture} onClick={() => void controls.handleTogglePosture('assist')} className={`px-2 py-1 rounded-ae-sm font-semibold transition-colors whitespace-nowrap ${activePosture === 'assist' ? 'bg-tonal-indigo text-tonal-on-indigo' : 'text-chrome-muted hover:text-chrome'}`}>
-              {t('ai.postureAssist')}
-            </button>
-            <button type="button" aria-pressed={activePosture === 'pilot'} disabled={controls.updatingPosture} onClick={() => void controls.handleTogglePosture('pilot')} className={`px-2 py-1 rounded-ae-sm font-semibold transition-colors whitespace-nowrap ${activePosture === 'pilot' ? 'bg-tonal-indigo text-tonal-on-indigo' : 'text-chrome-muted hover:text-chrome'}`}>
-              {t('ai.posturePilot')}
-            </button>
-          </div>
-          <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-            <button type="button" disabled={controls.tidyingTabs} onClick={() => void controls.handleTidyTabs()} className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md hover:bg-tonal-surface text-micro font-medium text-chrome-secondary hover:text-chrome whitespace-nowrap shrink-0 transition-colors disabled:opacity-50">
-              <Layers className="w-3 h-3 text-tonal-teal shrink-0" />
-              <span>{t('pilot.tidyTabs')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={loading || configIncomplete}
-              onClick={() => {
-                const workTabs = eligibleContextTabs.slice(0, AI_MAX_CONTEXT_TABS);
-                const workIds = workTabs.map((tab) => tab.id);
-                if (workIds.length > 0) setSelectedContextTabIds(workIds);
-                const labels = workTabs
-                  .map((tab) => tab.title?.trim() || getHostname(tab.url))
-                  .filter(Boolean)
-                  .join(', ');
-                void handleSend(
-                  undefined,
-                  labels
-                    ? t('ai.workComparisonPrompt', { tabs: labels })
-                    : t('palette.aiSynthesizeTabsSubtitle'),
-                  {
-                    includeContext: workIds.length > 0,
-                    ...(workIds.length > 0 ? { contextTabIds: workIds } : {}),
-                  }
-                );
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md hover:bg-tonal-surface text-micro font-medium text-chrome-secondary hover:text-chrome whitespace-nowrap shrink-0 transition-colors disabled:opacity-45"
-            >
-              <Columns2 className="w-3 h-3 text-tonal-indigo shrink-0" />
-              <span>{t('ai.workLabel')}</span>
-            </button>
-            <button type="button" onClick={() => void openInternalPage('aether://work')} title={tl('work.openCanvasTitle', 'Open Aether Work Canvas')} aria-label={tl('work.openCanvasTitle', 'Open Aether Work Canvas')} className="inline-flex items-center gap-1 px-2 py-1 rounded-ae-md hover:bg-tonal-surface text-micro font-medium text-chrome-secondary hover:text-chrome whitespace-nowrap shrink-0 transition-colors">
-              <Compass className="w-3 h-3 text-tonal-teal shrink-0" />
-              <span>{tl('work.openCanvas', 'Canvas')}</span>
-            </button>
-            <button type="button" aria-expanded={ragOpen} onClick={() => { setRagOpen((v) => !v); setSkillsOpen(false); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-medium whitespace-nowrap shrink-0 transition-colors ${ragOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'}`}>
-              <Search className="w-3 h-3 shrink-0" />
-              <span>{tl('rag.chipLabel', 'RAG')}</span>
-            </button>
-            <button type="button" aria-expanded={skillsOpen} onClick={() => { setSkillsOpen((v) => !v); setRagOpen(false); controls.setMemoryOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-medium whitespace-nowrap shrink-0 transition-colors ${skillsOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'}`}>
-              <Workflow className="w-3 h-3 shrink-0" />
-              <span>{tl('skills.title', 'Skills')}</span>
-            </button>
-            <button type="button" aria-expanded={controls.memoryOpen} onClick={() => { controls.setMemoryOpen((v) => !v); setSkillsOpen(false); setRagOpen(false); }} className={`inline-flex items-center gap-1 px-2 py-1 rounded-ae-md text-micro font-medium whitespace-nowrap shrink-0 transition-colors ${controls.memoryOpen ? 'bg-tonal-teal-soft text-tonal-on-teal-soft' : 'text-chrome-secondary hover:text-chrome hover:bg-tonal-surface'}`}>
-              <BookOpen className="w-3 h-3 shrink-0" />
-              <span>{t('pilot.memoryTitle')}</span>
-            </button>
-          </div>
-        </div>
+        <AiPanelToolStrip
+          activePosture={activePosture}
+          updatingPosture={controls.updatingPosture}
+          tidyingTabs={controls.tidyingTabs}
+          loading={loading}
+          configIncomplete={configIncomplete}
+          ragOpen={ragOpen}
+          skillsOpen={skillsOpen}
+          memoryOpen={controls.memoryOpen}
+          onTogglePosture={(posture) => void controls.handleTogglePosture(posture)}
+          onTidyTabs={() => void controls.handleTidyTabs()}
+          onCompareWork={() => {
+            const workTabs = eligibleContextTabs.slice(0, AI_MAX_CONTEXT_TABS);
+            const workIds = workTabs.map((tab) => tab.id);
+            if (workIds.length > 0) setSelectedContextTabIds(workIds);
+            const labels = workTabs
+              .map((tab) => tab.title?.trim() || getHostname(tab.url))
+              .filter(Boolean)
+              .join(', ');
+            void handleSend(
+              undefined,
+              labels
+                ? t('ai.workComparisonPrompt', { tabs: labels })
+                : t('palette.aiSynthesizeTabsSubtitle'),
+              {
+                includeContext: workIds.length > 0,
+                ...(workIds.length > 0 ? { contextTabIds: workIds } : {}),
+              }
+            );
+          }}
+          onOpenWorkCanvas={() => void openInternalPage('aether://work')}
+          onToggleRag={() => {
+            setRagOpen((v) => !v);
+            setSkillsOpen(false);
+            controls.setMemoryOpen(false);
+          }}
+          onToggleSkills={() => {
+            setSkillsOpen((v) => !v);
+            setRagOpen(false);
+            controls.setMemoryOpen(false);
+          }}
+          onToggleMemory={() => {
+            controls.setMemoryOpen((v) => !v);
+            setSkillsOpen(false);
+            setRagOpen(false);
+          }}
+          t={t}
+          tl={tl}
+        />
 
-        {confirmClear && (
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-micro">
-            <span className="text-status-danger-fg font-semibold truncate">{t('common.confirm')}</span>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  handleStop(false);
-                  setSessionMessages(sessionKey, []);
-                  if (!isPrivateMode) {
-                    try {
-                      if (typeof localStorage !== 'undefined') localStorage.removeItem(AI_CHAT_STORAGE_KEY);
-                      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_AI_CHAT_STORAGE_KEY);
-                    } catch {
-                      // ignore storage errors
-                    }
-                  }
-                  setErrorBanner(null);
-                  setStoppedNotice(false);
-                  setConfirmClear(false);
-                }}
-                className="aether-btn-danger py-0.5 px-2 text-micro"
-              >
-                {t('ai.clear')}
-              </button>
-              <button type="button" onClick={() => setConfirmClear(false)} className="px-2 py-0.5 rounded-ae-sm bg-tonal-tile text-chrome text-micro font-medium shadow-ae-rest">
-                {t('common.cancel')}
-              </button>
-            </div>
-          </div>
-        )}
+        <AiPanelAlerts
+          confirmClear={confirmClear}
+          needsKey={needsKey}
+          needsEndpoint={needsEndpoint}
+          errorBanner={errorBanner}
+          stoppedNotice={stoppedNotice}
+          onConfirmClear={() => {
+            handleStop(false);
+            setSessionMessages(sessionKey, []);
+            if (!isPrivateMode) {
+              try {
+                if (typeof localStorage !== 'undefined') localStorage.removeItem(AI_CHAT_STORAGE_KEY);
+                if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_AI_CHAT_STORAGE_KEY);
+              } catch {
+                // ignore storage errors
+              }
+            }
+            setErrorBanner(null);
+            setStoppedNotice(false);
+            setConfirmClear(false);
+          }}
+          onCancelClear={() => setConfirmClear(false)}
+          onOpenAiSettings={() => void openInternalPage('settings?section=ai')}
+          onDismissError={() => setErrorBanner(null)}
+          onDismissStopped={() => setStoppedNotice(false)}
+          t={t}
+        />
 
         {ragOpen && (
           <AiRagCitationsDrawer
@@ -854,21 +815,6 @@ const AiAssistantPanelInner: React.FC = () => {
             onDeleteMemory={(id) => void controls.handleDeleteMemory(id)} t={t} tl={tl}
           />
         )}
-
-        {needsKey && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-start px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.apiKey')} → {t('settings.title')}</button>}
-        {needsEndpoint && <button type="button" onClick={() => void openInternalPage('settings?section=ai')} className="w-full text-start px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro font-medium text-status-warning-fg hover:opacity-90 transition-opacity">{t('ai.endpoint')} → {t('settings.title')}</button>}
-        {errorBanner && (
-          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-status-danger-bg border border-status-danger-border text-micro text-status-danger-fg">
-            <span className="flex items-start gap-1.5 min-w-0"><AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" /><span className="break-words">{errorBanner}</span></span>
-            <button type="button" aria-label={t('common.dismiss')} onClick={() => setErrorBanner(null)} className="shrink-0 p-0.5 rounded-ae-xs hover:bg-tonal-surface"><X className="w-3 h-3" /></button>
-          </div>
-        )}
-        {stoppedNotice && (
-          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-ae-lg bg-status-warning-bg border border-status-warning-border text-micro text-status-warning-fg">
-            <span className="break-words">{t('ai.stoppedClientNotice')}</span>
-            <button type="button" aria-label={t('common.dismiss')} onClick={() => setStoppedNotice(false)} className="shrink-0 p-0.5 rounded-ae-xs hover:bg-tonal-surface"><X className="w-3 h-3" /></button>
-          </div>
-        )}
         {rewriteState && (
           <AiRewriteBar
             state={rewriteState} modes={rewriteModes} configIncomplete={configIncomplete}
@@ -880,43 +826,28 @@ const AiAssistantPanelInner: React.FC = () => {
         )}
       </div>
 
-      <div ref={messagesContainerRef} onScroll={handleMessagesScroll} className="flex-1 overflow-y-auto p-3 space-y-2.5 select-text">
-        {messages.length === 0 ? (
-          <EmptyState
-            compact
-            icon={<Bot className="w-5 h-5 text-tonal-on-teal-soft" />}
-            title={t('ai.title')}
-            description={t('ai.placeholder')}
-            action={
-              <div className="flex flex-wrap justify-center gap-1.5">
-                {starterChips.map((chip) => (
-                  <button key={chip.label} type="button" disabled={chip.disabled || loading} onClick={chip.onClick} className="px-2.5 py-1.5 rounded-ae-md bg-tonal-tile hover:bg-tonal-surface text-micro font-medium text-chrome-secondary hover:text-tonal-indigo shadow-ae-rest transition-colors disabled:opacity-40">{chip.label}</button>
-                ))}
-              </div>
-            }
-          />
-        ) : (
-          messages.map((m, idx) => (
-            <AiMessageBubble
-              key={m.requestId ? `${m.requestId}-${idx}` : `${m.timestamp ?? idx}-${idx}`}
-              message={m} index={idx} isCopied={copiedIdx === idx}
-              isLastAssistant={m.role !== 'user' && idx === messages.length - 1}
-              actionDisabled={loading || configIncomplete}
-              copyCodeLabel={copyCodeLabel} copiedCodeLabel={copiedCodeLabel}
-              copyLabel={copyLabel} copiedLabel={copiedLabel}
-              commonCopyLabel={commonCopyLabel} regenerateLabel={regenerateLabel}
-              onOpenLink={handleOpenLink} onCopy={handleCopyMessage} onRegenerate={handleRegenerate}
-            />
-          ))
-        )}
-        {loading && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-caption text-chrome-muted me-2">
-            <span className="flex items-center gap-2 min-w-0"><Loader2 className="w-3.5 h-3.5 animate-spin text-tonal-teal shrink-0" /><span className="truncate font-mono text-micro">{model}...</span></span>
-            <button type="button" onClick={handleStopClick} aria-label={t('ai.stop')} className="inline-flex items-center gap-1 py-1 px-2 rounded-ae-sm bg-tonal-surface hover:bg-tonal-surface-high text-chrome text-micro font-medium shrink-0"><Square className="w-3 h-3 fill-current" />{t('ai.stop')}</button>
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
+      <AiPanelMessagesArea
+        messagesContainerRef={messagesContainerRef}
+        bottomRef={bottomRef}
+        messages={messages}
+        starterChips={starterChips}
+        loading={loading}
+        configIncomplete={configIncomplete}
+        model={model}
+        copiedIdx={copiedIdx}
+        copyCodeLabel={copyCodeLabel}
+        copiedCodeLabel={copiedCodeLabel}
+        copyLabel={copyLabel}
+        copiedLabel={copiedLabel}
+        commonCopyLabel={commonCopyLabel}
+        regenerateLabel={regenerateLabel}
+        onScroll={handleMessagesScroll}
+        onOpenLink={handleOpenLink}
+        onCopy={handleCopyMessage}
+        onRegenerate={handleRegenerate}
+        onStop={handleStopClick}
+        t={t}
+      />
 
       {displayedPilotRun && (
         <div className="px-3 py-2 shrink-0 border-t border-[var(--aether-border)] bg-tonal-surface-low">
