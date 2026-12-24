@@ -12,6 +12,7 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Debug)]
 pub(super) struct HttpResponse {
     pub(super) status: StatusCode,
     pub(super) headers: Vec<(String, String)>,
@@ -92,26 +93,97 @@ fn max_body_limit_for_route(config: &SyncServerConfig, method: &Method, path: &s
     }
 }
 
+async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, HttpResponse> {
+    let fut = async {
+        let mut buf = Vec::new();
+        loop {
+            let available = reader
+                .fill_buf()
+                .await
+                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "malformed request"))?;
+            if available.is_empty() {
+                return if buf.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(buf))
+                };
+            }
+            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if buf.len().saturating_add(take) > max_bytes {
+                    reader.consume(take);
+                    return Err(json_error(
+                        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                        "header line too large",
+                    ));
+                }
+                buf.extend_from_slice(&available[..take]);
+                reader.consume(take);
+                return Ok(Some(buf));
+            }
+            let take = available.len();
+            if buf.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(json_error(
+                    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                    "header line too large",
+                ));
+            }
+            buf.extend_from_slice(available);
+            reader.consume(take);
+        }
+    };
+
+    tokio::time::timeout(IO_TIMEOUT, fut)
+        .await
+        .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "request timeout"))?
+}
+
+fn parse_content_length(headers: &HeaderMap) -> Result<usize, HttpResponse> {
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Transfer-Encoding is not supported",
+        ));
+    }
+
+    let mut values = headers.get_all(http::header::CONTENT_LENGTH).iter();
+    let Some(first) = values.next() else {
+        return Ok(0);
+    };
+    if values.next().is_some() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "duplicate Content-Length header",
+        ));
+    }
+    let raw = first
+        .to_str()
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid Content-Length header"))?
+        .trim();
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid Content-Length header",
+        ));
+    }
+    raw.parse::<usize>()
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid Content-Length header"))
+}
+
 pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     config: &SyncServerConfig,
 ) -> Result<Option<ParsedRequest>, HttpResponse> {
-    let mut request_line = String::new();
-    let read_res = tokio::time::timeout(IO_TIMEOUT, reader.read_line(&mut request_line))
-        .await
-        .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "request timeout"))?;
-    match read_res {
-        Ok(0) => return Ok(None),
-        Ok(_) => {}
-        Err(_) => return Ok(None),
-    }
+    let Some(raw_request_line) = read_bounded_line(reader, MAX_HEADER_BYTES).await? else {
+        return Ok(None);
+    };
+    let request_line = std::str::from_utf8(&raw_request_line)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in request line"))?;
 
-    if request_line.len() > MAX_HEADER_BYTES {
-        return Err(json_error(
-            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            "request line too large",
-        ));
-    }
     let trimmed_line = request_line.trim_end_matches(['\r', '\n']);
     let mut parts = trimmed_line.split_whitespace();
     let method_str = parts
@@ -121,42 +193,52 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
         .next()
         .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "missing request target"))?;
     let version = parts.next().unwrap_or("HTTP/1.1");
+    if parts.next().is_some() || (version != "HTTP/1.0" && version != "HTTP/1.1") {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid HTTP request line",
+        ));
+    }
 
     let method = Method::from_bytes(method_str.as_bytes())
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid HTTP method"))?;
 
     let mut headers = HeaderMap::new();
-    let mut header_bytes = request_line.len();
+    let mut header_bytes = raw_request_line.len();
     let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let n = tokio::time::timeout(IO_TIMEOUT, reader.read_line(&mut line))
-            .await
-            .map_err(|_| json_error(StatusCode::REQUEST_TIMEOUT, "header timeout"))?
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "malformed headers"))?;
-        if n == 0 {
-            break;
-        }
-        header_bytes += n;
-        header_count += 1;
-        if header_bytes > MAX_HEADER_BYTES || header_count > MAX_HEADER_COUNT {
+        let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
+        if remaining == 0 {
             return Err(json_error(
                 StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
                 "headers too large",
             ));
         }
+        let Some(raw_line) = read_bounded_line(reader, remaining).await? else {
+            break;
+        };
+        header_bytes = header_bytes.saturating_add(raw_line.len());
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Err(json_error(
+                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                "headers too large",
+            ));
+        }
+        let line = std::str::from_utf8(&raw_line)
+            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid UTF-8 in headers"))?;
         let clean = line.trim_end_matches(['\r', '\n']);
         if clean.is_empty() {
             break;
         }
-        if let Some((k, v)) = clean.split_once(':') {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.trim().as_bytes()),
-                HeaderValue::from_str(v.trim()),
-            ) {
-                headers.append(name, val);
-            }
-        }
+        let (k, v) = clean
+            .split_once(':')
+            .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "malformed header line"))?;
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header name"))?;
+        let val = HeaderValue::from_str(v.trim())
+            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid header value"))?;
+        headers.append(name, val);
     }
 
     let (path, query) = match target.split_once('?') {
@@ -164,11 +246,7 @@ pub(super) async fn read_http_request<R: tokio::io::AsyncRead + Unpin>(
         None => (target.to_string(), HashMap::new()),
     };
 
-    let content_length = headers
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let content_length = parse_content_length(&headers)?;
 
     let max_body = max_body_limit_for_route(config, &method, &path);
     if content_length > max_body {
@@ -241,5 +319,64 @@ pub(super) fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
         None
     } else {
         Some(tok.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    fn test_cfg() -> SyncServerConfig {
+        SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), PathBuf::from("."))
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_rejects_unterminated_oversized_line() {
+        let data = vec![b'x'; 256];
+        let mut reader = BufReader::new(Cursor::new(data));
+        let err = read_bounded_line(&mut reader, 64).await.unwrap_err();
+        assert_eq!(err.status, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn parse_content_length_rejects_duplicate_invalid_and_transfer_encoding() {
+        let mut h = HeaderMap::new();
+        h.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+        h.append(http::header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+        assert_eq!(
+            parse_content_length(&h).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut h_te = HeaderMap::new();
+        h_te.insert(
+            http::header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
+        assert_eq!(
+            parse_content_length(&h_te).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut h_bad = HeaderMap::new();
+        h_bad.insert(
+            http::header::CONTENT_LENGTH,
+            HeaderValue::from_static("+12"),
+        );
+        assert_eq!(
+            parse_content_length(&h_bad).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut reader = BufReader::new(Cursor::new(
+            b"GET /health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        ));
+        let parsed = read_http_request(&mut reader, &test_cfg())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.path, "/health");
     }
 }

@@ -14,8 +14,8 @@ Zero-knowledge End-to-End Encrypted Sync v2 + opaque pairing code-room relay for
 ## API Endpoints
 
 - `GET /health` — Service liveness probe
-- `POST /v2/pair/create` — Creates a 1-RTT SPAKE2 pairing room with a 6-character Crockford Base32 code (`180s` TTL, `3` max failed attempts)
-- `POST /v2/pair/:room_id/msg` & `GET /v2/pair/:room_id/msg` — Exchanging opaque SPAKE2 messages (verifies `X-Pairing-Code` / `pairingCode` / `?code=` in constant time)
+- `POST /v2/pair/create` — Creates a scrypt + AES-256-GCM pairing code-room relay room with a 6-character Crockford Base32 code (`180s` TTL, `3` max failed attempts)
+- `POST /v2/pair/:room_id/msg` & `GET /v2/pair/:room_id/msg` — Exchanges opaque scrypt + AES-256-GCM pairing envelopes (verifies `X-Pairing-Code` header or `pairingCode` JSON body in constant time; `?code=` query string is not accepted)
 - `POST /v2/ns/:ns/deltas` & `GET /v2/ns/:ns/deltas?since_seq=N` — Append-only encrypted `AED2` delta push/pull with Bearer HMAC capability auth
 - `PUT /v2/ns/:ns/checkpoint` & `GET /v2/ns/:ns/checkpoint` — `ETag` / `If-Match` CAS compacted checkpoint upload/fetch + automatic R2/D1 delta pruning
 - `POST /v2/ns/:ns/send-tab` & `GET /v2/ns/:ns/send-tab` — Cross-device Send-Tab continuity inbox

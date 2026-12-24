@@ -26,6 +26,7 @@ export interface Env {
   MAX_CHECKPOINT_BYTES?: string;
   MAX_SEND_TAB_BYTES?: string;
   MAX_SEND_TAB_INBOX?: string;
+  MAX_OPEN_NAMESPACES?: string;
 }
 
 const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -37,6 +38,7 @@ const DEFAULT_MAX_DELTA_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_SEND_TAB_BYTES = 64 * 1024;
 const DEFAULT_MAX_SEND_TAB_INBOX = 100;
+const DEFAULT_MAX_OPEN_NAMESPACES = 1000;
 const MAX_DELTAS_PER_PULL = 500;
 const DEFAULT_DELTAS_PER_PULL = 100;
 
@@ -56,6 +58,7 @@ interface NamespaceRow {
   head_seq: number;
   compacted_before_seq: number;
   checkpoint_etag: string | null;
+  checkpoint_r2_key: string | null;
   checkpoint_bytes: number;
   checkpoint_updated_at_ms: number | null;
   send_tab_head_seq: number;
@@ -112,11 +115,27 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 function toHex(bytes: ArrayBuffer | Uint8Array): string {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let out = "";
   for (let i = 0; i < arr.length; i++) {
-    out += arr[i].toString(16).padStart(2, "0");
+    const b = arr[i];
+    if (b !== undefined) {
+      out += b.toString(16).padStart(2, "0");
+    }
   }
   return out;
 }
@@ -126,7 +145,10 @@ function generatePairingCode(): string {
   crypto.getRandomValues(rnd);
   let out = "";
   for (let i = 0; i < 6; i++) {
-    out += CROCKFORD_ALPHABET[rnd[i] & 0x1f];
+    const ch = CROCKFORD_ALPHABET[(rnd[i] ?? 0) & 0x1f];
+    if (ch !== undefined) {
+      out += ch;
+    }
   }
   return out;
 }
@@ -135,7 +157,8 @@ function normalizePairingCode(raw: string): string | null {
   const cleaned = raw.replace(/[\s-]/g, "").toUpperCase();
   if (cleaned.length !== 6) return null;
   for (let i = 0; i < 6; i++) {
-    if (!CROCKFORD_ALPHABET.includes(cleaned[i])) {
+    const ch = cleaned[i];
+    if (ch === undefined || !CROCKFORD_ALPHABET.includes(ch)) {
       return null;
     }
   }
@@ -175,12 +198,12 @@ async function hmacSha256Bytes(keyRaw: string, msg: string): Promise<Uint8Array>
   const keyBytes = enc.encode(keyRaw);
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
-    keyBytes,
+    toArrayBuffer(keyBytes),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(msg));
+  const sig = await crypto.subtle.sign("HMAC", cryptoKey, toArrayBuffer(enc.encode(msg)));
   return new Uint8Array(sig);
 }
 
@@ -189,7 +212,7 @@ async function hmacSha256Hex(keyRaw: string, msg: string): Promise<string> {
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = await crypto.subtle.digest("SHA-256", toArrayBuffer(bytes));
   return toHex(digest);
 }
 
@@ -202,7 +225,7 @@ function constantTimeEqualStrings(a: string, b: string): boolean {
   }
   let diff = 0;
   for (let i = 0; i < aBytes.length; i++) {
-    diff |= aBytes[i] ^ bBytes[i];
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
   }
   return diff === 0;
 }
@@ -259,9 +282,11 @@ async function authorizeNamespace(
   nowMs: number,
 ): Promise<{ ok: true; row: NamespaceRow } | { ok: false; response: Response }> {
   const pepper = requireHmacPepper(env);
-  if (env.SYNC_CAPABILITY_SECRET && env.SYNC_CAPABILITY_SECRET.length > 0) {
+  const capSecret = env.SYNC_CAPABILITY_SECRET?.trim() ?? "";
+  const hasCapSecret = capSecret.length > 0;
+  if (hasCapSecret) {
     const expectedCap = await hmacSha256Hex(
-      env.SYNC_CAPABILITY_SECRET,
+      capSecret,
       `aether-sync:v2:cap:${ns}`,
     );
     if (!constantTimeEqualStrings(token, expectedCap)) {
@@ -274,7 +299,7 @@ async function authorizeNamespace(
 
   const presentedMac = await hmacSha256Hex(pepper, `aether-sync:v2:bearer:${ns}:${token}`);
   const existing = await env.SYNC_DB.prepare(
-    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
+    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
   )
     .bind(ns)
     .first<NamespaceRow>();
@@ -296,23 +321,50 @@ async function authorizeNamespace(
     };
   }
 
-  await env.SYNC_DB.prepare(
-    `INSERT OR IGNORE INTO namespaces (
-       namespace_id, auth_hmac, head_seq, compacted_before_seq,
-       checkpoint_etag, checkpoint_bytes, checkpoint_updated_at_ms,
-       send_tab_head_seq, created_at_ms, updated_at_ms
-     ) VALUES (?, ?, 0, 0, NULL, 0, NULL, 0, ?, ?)`,
-  )
-    .bind(ns, presentedMac, nowMs, nowMs)
-    .run();
+  if (hasCapSecret) {
+    await env.SYNC_DB.prepare(
+      `INSERT OR IGNORE INTO namespaces (
+         namespace_id, auth_hmac, head_seq, compacted_before_seq,
+         checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms,
+         send_tab_head_seq, created_at_ms, updated_at_ms
+       ) VALUES (?, ?, 0, 0, NULL, NULL, 0, NULL, 0, ?, ?)`,
+    )
+      .bind(ns, presentedMac, nowMs, nowMs)
+      .run();
+  } else {
+    // Guard open self-hosted mode against unbounded namespace creation when SYNC_CAPABILITY_SECRET is unset.
+    const maxOpenNamespaces = parsePositiveInt(
+      env.MAX_OPEN_NAMESPACES,
+      DEFAULT_MAX_OPEN_NAMESPACES,
+    );
+    await env.SYNC_DB.prepare(
+      `INSERT OR IGNORE INTO namespaces (
+         namespace_id, auth_hmac, head_seq, compacted_before_seq,
+         checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms,
+         send_tab_head_seq, created_at_ms, updated_at_ms
+       )
+       SELECT ?, ?, 0, 0, NULL, NULL, 0, NULL, 0, ?, ?
+       WHERE (SELECT COUNT(*) FROM namespaces) < ?`,
+    )
+      .bind(ns, presentedMac, nowMs, nowMs, maxOpenNamespaces)
+      .run();
+  }
 
   const created = await env.SYNC_DB.prepare(
-    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
+    "SELECT namespace_id, auth_hmac, head_seq, compacted_before_seq, checkpoint_etag, checkpoint_r2_key, checkpoint_bytes, checkpoint_updated_at_ms, send_tab_head_seq FROM namespaces WHERE namespace_id = ?",
   )
     .bind(ns)
     .first<NamespaceRow>();
 
-  if (!created || !constantTimeEqualStrings(presentedMac, created.auth_hmac)) {
+  if (!created) {
+    return {
+      ok: false,
+      response: jsonResponse(429, {
+        error: "open namespace limit reached; configure SYNC_CAPABILITY_SECRET",
+      }),
+    };
+  }
+  if (!constantTimeEqualStrings(presentedMac, created.auth_hmac)) {
     return {
       ok: false,
       response: jsonResponse(403, { error: "invalid bearer credential" }),
@@ -337,7 +389,11 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
   } = {};
   if (rawBody.byteLength > 0) {
     try {
-      body = JSON.parse(new TextDecoder().decode(rawBody));
+      const parsed: unknown = JSON.parse(new TextDecoder().decode(toArrayBuffer(rawBody)));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return jsonResponse(400, { error: "invalid JSON body" });
+      }
+      body = parsed as typeof body;
     } catch {
       return jsonResponse(400, { error: "invalid JSON body" });
     }
@@ -394,6 +450,10 @@ async function verifyRoomAndCode(
   suppliedCode: string | null,
   nowMs: number,
 ): Promise<{ ok: true; room: PairingRoomRow } | { ok: false; response: Response }> {
+  if (suppliedCode === null || suppliedCode.trim().length === 0) {
+    return { ok: false, response: jsonResponse(401, { error: "missing pairing code" }) };
+  }
+
   const room = await env.SYNC_DB.prepare(
     "SELECT room_id, code_hmac, failed_attempts, max_attempts, created_at_ms, expires_at_ms, locked FROM pairing_rooms WHERE room_id = ?",
   )
@@ -417,43 +477,41 @@ async function verifyRoomAndCode(
     };
   }
 
-  if (suppliedCode !== null) {
-    const normalized = normalizePairingCode(suppliedCode);
-    const pepper = requireHmacPepper(env);
-    const candidateHmac = normalized
-      ? await hmacSha256Hex(pepper, `aether-sync:v2:pair:${roomId}:${normalized}`)
-      : "";
-    if (!normalized || !constantTimeEqualStrings(candidateHmac, room.code_hmac)) {
-      const nextAttempts = room.failed_attempts + 1;
-      const shouldLock = nextAttempts >= room.max_attempts ? 1 : 0;
-      if (shouldLock) {
-        await env.SYNC_DB.prepare(
-          "UPDATE pairing_rooms SET failed_attempts = ?, locked = 1 WHERE room_id = ?",
-        )
-          .bind(nextAttempts, roomId)
-          .run();
-        await env.SYNC_DB.prepare("DELETE FROM pairing_messages WHERE room_id = ?")
-          .bind(roomId)
-          .run();
-        return {
-          ok: false,
-          response: jsonResponse(429, {
-            error: "pairing room locked after max failed attempts",
-            attemptsRemaining: 0,
-          }),
-        };
-      }
-      await env.SYNC_DB.prepare("UPDATE pairing_rooms SET failed_attempts = ? WHERE room_id = ?")
-        .bind(nextAttempts, roomId)
+  const normalized = normalizePairingCode(suppliedCode);
+  const pepper = requireHmacPepper(env);
+  const candidateHmac = normalized
+    ? await hmacSha256Hex(pepper, `aether-sync:v2:pair:${roomId}:${normalized}`)
+    : "";
+  if (!normalized || !constantTimeEqualStrings(candidateHmac, room.code_hmac)) {
+    const updated = await env.SYNC_DB.prepare(
+      `UPDATE pairing_rooms
+       SET failed_attempts = failed_attempts + 1,
+           locked = CASE WHEN failed_attempts + 1 >= max_attempts THEN 1 ELSE 0 END
+       WHERE room_id = ? AND locked = 0 AND failed_attempts < max_attempts
+       RETURNING failed_attempts, max_attempts, locked`,
+    )
+      .bind(roomId)
+      .first<{ failed_attempts: number; max_attempts: number; locked: number }>();
+
+    if (!updated || updated.locked !== 0 || updated.failed_attempts >= updated.max_attempts) {
+      await env.SYNC_DB.prepare("DELETE FROM pairing_messages WHERE room_id = ?")
+        .bind(roomId)
         .run();
       return {
         ok: false,
-        response: jsonResponse(403, {
-          error: "invalid pairing code",
-          attemptsRemaining: Math.max(0, room.max_attempts - nextAttempts),
+        response: jsonResponse(429, {
+          error: "pairing room locked after max failed attempts",
+          attemptsRemaining: 0,
         }),
       };
     }
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        error: "invalid pairing code",
+        attemptsRemaining: Math.max(0, updated.max_attempts - updated.failed_attempts),
+      }),
+    };
   }
 
   return { ok: true, room };
@@ -471,20 +529,30 @@ async function handlePairPostMsg(
     return jsonResponse(413, { error: "pairing message exceeds size cap" });
   }
   let body: {
-    pairingCode?: string;
+    pairingCode?: unknown;
     senderRole?: string;
     role?: string;
     payloadB64?: string;
     message?: string;
   };
   try {
-    body = JSON.parse(new TextDecoder().decode(rawBody));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(toArrayBuffer(rawBody)));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: "invalid JSON body" });
+    }
+    body = parsed as typeof body;
   } catch {
     return jsonResponse(400, { error: "invalid JSON body" });
   }
 
   const headerCode = request.headers.get("X-Pairing-Code");
-  const suppliedCode = headerCode ?? body.pairingCode ?? null;
+  const bodyCode = typeof body.pairingCode === "string" ? body.pairingCode : null;
+  const suppliedCode =
+    headerCode !== null && headerCode.trim().length > 0
+      ? headerCode
+      : bodyCode !== null && bodyCode.trim().length > 0
+        ? bodyCode
+        : null;
   const check = await verifyRoomAndCode(env, roomId, suppliedCode, nowMs);
   if (!check.ok) return check.response;
 
@@ -525,7 +593,7 @@ async function handlePairGetMsg(
   roomId: string,
   nowMs: number,
 ): Promise<Response> {
-  const suppliedCode = request.headers.get("X-Pairing-Code") ?? url.searchParams.get("code");
+  const suppliedCode = request.headers.get("X-Pairing-Code");
   const check = await verifyRoomAndCode(env, roomId, suppliedCode, nowMs);
   if (!check.ok) return check.response;
 
@@ -574,11 +642,17 @@ async function handlePushDelta(
   const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
   if (contentType.includes("application/json")) {
     try {
-      const parsed = JSON.parse(new TextDecoder().decode(rawBody)) as { payloadB64?: string };
-      if (typeof parsed.payloadB64 !== "string" || parsed.payloadB64.length === 0) {
+      const parsed: unknown = JSON.parse(new TextDecoder().decode(toArrayBuffer(rawBody)));
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        typeof (parsed as { payloadB64?: unknown }).payloadB64 !== "string" ||
+        (parsed as { payloadB64: string }).payloadB64.length === 0
+      ) {
         return jsonResponse(400, { error: "JSON delta body must contain payloadB64" });
       }
-      deltaBytes = decodeBase64(parsed.payloadB64);
+      deltaBytes = decodeBase64((parsed as { payloadB64: string }).payloadB64);
       if (deltaBytes.byteLength > maxDelta) {
         return jsonResponse(413, { error: "decoded delta exceeds size cap" });
       }
@@ -606,7 +680,7 @@ async function handlePushDelta(
   const r2Key = `namespaces/${ns}/deltas/${seq.toString().padStart(12, "0")}.aetherdelta`;
   const digestHex = await sha256Hex(deltaBytes);
 
-  await env.SYNC_BUCKET.put(r2Key, deltaBytes, {
+  await env.SYNC_BUCKET.put(r2Key, toArrayBuffer(deltaBytes), {
     customMetadata: {
       namespaceId: ns,
       seq: String(seq),
@@ -614,12 +688,17 @@ async function handlePushDelta(
     },
   });
 
-  await env.SYNC_DB.prepare(
-    `INSERT INTO sync_deltas (namespace_id, seq, r2_key, sha256_hex, byte_len, created_at_ms)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(ns, seq, r2Key, digestHex, deltaBytes.byteLength, nowMs)
-    .run();
+  try {
+    await env.SYNC_DB.prepare(
+      `INSERT INTO sync_deltas (namespace_id, seq, r2_key, sha256_hex, byte_len, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(ns, seq, r2Key, digestHex, deltaBytes.byteLength, nowMs)
+      .run();
+  } catch (err) {
+    await env.SYNC_BUCKET.delete(r2Key).catch(() => undefined);
+    throw err;
+  }
 
   return jsonResponse(201, {
     namespaceId: ns,
@@ -709,7 +788,8 @@ async function handleGetCheckpoint(
     return jsonResponse(404, { error: "checkpoint not found" });
   }
 
-  const obj = await env.SYNC_BUCKET.get(`namespaces/${ns}/checkpoint.bin`);
+  const ckptKey = auth.row.checkpoint_r2_key ?? `namespaces/${ns}/checkpoint.bin`;
+  const obj = await env.SYNC_BUCKET.get(ckptKey);
   if (!obj) {
     return jsonResponse(404, { error: "checkpoint not found" });
   }
@@ -773,9 +853,11 @@ async function handlePutCheckpoint(
 
   const bodyHash = await sha256Hex(body);
   const nextEtag = `"ckpt-${throughSeq}-${nowMs}-${bodyHash.slice(0, 16)}"`;
-  const ckptKey = `namespaces/${ns}/checkpoint.bin`;
+  const ckptKey = `checkpoints/${ns}/${bodyHash}.bin`;
+  const previousKey =
+    auth.row.checkpoint_r2_key ?? (currentEtag !== null ? `namespaces/${ns}/checkpoint.bin` : null);
 
-  await env.SYNC_BUCKET.put(ckptKey, body, {
+  await env.SYNC_BUCKET.put(ckptKey, toArrayBuffer(body), {
     customMetadata: {
       namespaceId: ns,
       etag: nextEtag,
@@ -784,27 +866,47 @@ async function handlePutCheckpoint(
   });
 
   // Optimistic CAS in D1 ensuring concurrent checkpoint writers cannot overwrite silently
-  const casUpdate =
-    currentEtag !== null
-      ? await env.SYNC_DB.prepare(
-          `UPDATE namespaces
-           SET checkpoint_etag = ?, checkpoint_bytes = ?, checkpoint_updated_at_ms = ?,
-               compacted_before_seq = MAX(compacted_before_seq, ?), updated_at_ms = ?
-           WHERE namespace_id = ? AND checkpoint_etag = ?`,
-        )
-          .bind(nextEtag, body.byteLength, nowMs, throughSeq, nowMs, ns, currentEtag)
-          .run()
-      : await env.SYNC_DB.prepare(
-          `UPDATE namespaces
-           SET checkpoint_etag = ?, checkpoint_bytes = ?, checkpoint_updated_at_ms = ?,
-               compacted_before_seq = MAX(compacted_before_seq, ?), updated_at_ms = ?
-           WHERE namespace_id = ? AND checkpoint_etag IS NULL`,
-        )
-          .bind(nextEtag, body.byteLength, nowMs, throughSeq, nowMs, ns)
-          .run();
+  let casUpdate: D1Result;
+  try {
+    casUpdate =
+      currentEtag !== null
+        ? await env.SYNC_DB.prepare(
+            `UPDATE namespaces
+             SET checkpoint_etag = ?, checkpoint_r2_key = ?, checkpoint_bytes = ?, checkpoint_updated_at_ms = ?,
+                 compacted_before_seq = MAX(compacted_before_seq, ?), updated_at_ms = ?
+             WHERE namespace_id = ? AND checkpoint_etag = ?`,
+          )
+            .bind(nextEtag, ckptKey, body.byteLength, nowMs, throughSeq, nowMs, ns, currentEtag)
+            .run()
+        : await env.SYNC_DB.prepare(
+            `UPDATE namespaces
+             SET checkpoint_etag = ?, checkpoint_r2_key = ?, checkpoint_bytes = ?, checkpoint_updated_at_ms = ?,
+                 compacted_before_seq = MAX(compacted_before_seq, ?), updated_at_ms = ?
+             WHERE namespace_id = ? AND checkpoint_etag IS NULL`,
+          )
+            .bind(nextEtag, ckptKey, body.byteLength, nowMs, throughSeq, nowMs, ns)
+            .run();
+  } catch (err) {
+    if (previousKey !== ckptKey) {
+      await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+    }
+    throw err;
+  }
 
   if (!casUpdate.meta || (casUpdate.meta.changes ?? 0) === 0) {
+    const latest = await env.SYNC_DB.prepare(
+      "SELECT checkpoint_r2_key FROM namespaces WHERE namespace_id = ?",
+    )
+      .bind(ns)
+      .first<{ checkpoint_r2_key: string | null }>();
+    if (latest?.checkpoint_r2_key !== ckptKey) {
+      await env.SYNC_BUCKET.delete(ckptKey).catch(() => undefined);
+    }
     return jsonResponse(412, { error: "concurrent checkpoint CAS conflict" });
+  }
+
+  if (previousKey && previousKey !== ckptKey) {
+    await env.SYNC_BUCKET.delete(previousKey).catch(() => undefined);
   }
 
   // Prune compacted deltas from R2 and D1
@@ -857,7 +959,11 @@ async function handlePostSendTab(
     nonceB64?: string;
   };
   try {
-    parsed = JSON.parse(new TextDecoder().decode(rawBody));
+    const rawParsed: unknown = JSON.parse(new TextDecoder().decode(toArrayBuffer(rawBody)));
+    if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+      return jsonResponse(400, { error: "invalid JSON send-tab payload" });
+    }
+    parsed = rawParsed as typeof parsed;
   } catch {
     return jsonResponse(400, { error: "invalid JSON send-tab payload" });
   }
@@ -884,7 +990,7 @@ async function handlePostSendTab(
     .first<{ send_tab_head_seq: number }>();
 
   const seq = updated?.send_tab_head_seq ?? 1;
-  const payloadJson = new TextDecoder().decode(rawBody);
+  const payloadJson = new TextDecoder().decode(toArrayBuffer(rawBody));
   await env.SYNC_DB.prepare(
     `INSERT INTO send_tab_inbox (namespace_id, seq, item_id, target_device_id, payload_json, created_at_ms)
      VALUES (?, ?, ?, ?, ?, ?)`,
@@ -959,8 +1065,9 @@ async function handleGetSendTab(
           created_at_ms: number;
         }>();
 
-  if (consume && results.length > 0) {
-    const maxDeliveredSeq = results[results.length - 1].seq;
+  const lastItem = results[results.length - 1];
+  if (consume && lastItem !== undefined) {
+    const maxDeliveredSeq = lastItem.seq;
     if (targetDevice) {
       await env.SYNC_DB.prepare(
         `DELETE FROM send_tab_inbox
@@ -977,16 +1084,33 @@ async function handleGetSendTab(
     }
   }
 
-  return jsonResponse(200, {
-    namespaceId: ns,
-    headSeq: auth.row.send_tab_head_seq,
-    items: results.map((r) => ({
+  const items: Array<{
+    seq: number;
+    id: string;
+    targetDeviceId: string | null;
+    payload: unknown;
+    createdAtMs: number;
+  }> = [];
+  for (const r of results) {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(r.payload_json);
+    } catch {
+      continue;
+    }
+    items.push({
       seq: r.seq,
       id: r.item_id,
       targetDeviceId: r.target_device_id,
-      payload: JSON.parse(r.payload_json),
+      payload,
       createdAtMs: r.created_at_ms,
-    })),
+    });
+  }
+
+  return jsonResponse(200, {
+    namespaceId: ns,
+    headSeq: auth.row.send_tab_head_seq,
+    items,
   });
 }
 
@@ -1012,7 +1136,7 @@ export default {
       }
 
       const pairMsgMatch = path.match(/^\/v2\/pair\/([^/]+)\/msg$/);
-      if (pairMsgMatch) {
+      if (pairMsgMatch && pairMsgMatch[1] !== undefined) {
         const roomId = pairMsgMatch[1];
         if (!SAFE_SEGMENT_RE.test(roomId)) {
           return jsonResponse(400, { error: "invalid room_id" });
@@ -1026,7 +1150,7 @@ export default {
       }
 
       const nsMatch = path.match(/^\/v2\/ns\/([^/]+)\/(deltas|checkpoint|send-tab)$/);
-      if (nsMatch) {
+      if (nsMatch && nsMatch[1] !== undefined && nsMatch[2] !== undefined) {
         const ns = nsMatch[1];
         const resource = nsMatch[2];
         if (!SAFE_SEGMENT_RE.test(ns)) {

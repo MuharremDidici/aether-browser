@@ -1,9 +1,9 @@
-//! Self-Hosted Single-Binary Zero-Knowledge Sync v2 & SPAKE2 Pairing Server.
+//! Self-Hosted Single-Binary Zero-Knowledge Sync v2 & scrypt + AES-256-GCM Pairing Code-Room Relay Server.
 //!
 //! Endpoints:
 //! - `GET  /health`
 //! - `POST /v2/pair/create`               (6-char Crockford Base32, 180s TTL, max 3 failed attempts)
-//! - `POST /v2/pair/{room_id}/msg`        (1-RTT opaque SPAKE2 mailbox)
+//! - `POST /v2/pair/{room_id}/msg`        (opaque scrypt + AES-256-GCM pairing code-room relay mailbox)
 //! - `GET  /v2/pair/{room_id}/msg`
 //! - `POST /v2/ns/{ns}/deltas`            (Bearer HMAC capability auth w/ `subtle::ConstantTimeEq`)
 //! - `GET  /v2/ns/{ns}/deltas?since_seq=N`

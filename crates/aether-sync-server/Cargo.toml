@@ -3,7 +3,7 @@ name = "aether-sync-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Self-hosted zero-knowledge E2EE Sync v2 and 1-RTT SPAKE2 pairing server for Aether Browser"
+description = "Self-hosted zero-knowledge E2EE Sync v2 and scrypt + AES-256-GCM pairing code-room relay server for Aether Browser"
 
 [lib]
 name = "aether_sync_server"
@@ -21,6 +21,6 @@ http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-subtle = "2"
+subtle.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 uuid.workspace = true

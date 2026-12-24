@@ -1,4 +1,4 @@
-//! SPAKE2 pairing room creation, code verification, and mailbox endpoints.
+//! scrypt + AES-256-GCM pairing code-room relay creation, code verification, and mailbox endpoints.
 
 use std::fs;
 use std::sync::Arc;
@@ -115,6 +115,16 @@ fn verify_pair_room_and_code(
     supplied_code: Option<&str>,
     now: u64,
 ) -> Result<PairingRoomRecord, HttpResponse> {
+    let code_raw = match supplied_code.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => c,
+        None => {
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "missing pairing code",
+            ));
+        }
+    };
+
     let path = state.pairing_path(room_id);
     let raw = match fs::read(&path) {
         Ok(b) => b,
@@ -137,36 +147,34 @@ fn verify_pair_room_and_code(
         ));
     }
 
-    if let Some(code_raw) = supplied_code {
-        let candidate_hmac = validate_pairing_code(code_raw)
-            .ok()
-            .map(|norm| state.hmac_hex(format!("aether-sync:v2:pair:{room_id}:{norm}").as_bytes()))
-            .unwrap_or_default();
+    let candidate_hmac = validate_pairing_code(code_raw)
+        .ok()
+        .map(|norm| state.hmac_hex(format!("aether-sync:v2:pair:{room_id}:{norm}").as_bytes()))
+        .unwrap_or_default();
 
-        if !ct_eq_bytes(candidate_hmac.as_bytes(), room.code_hmac.as_bytes()) {
-            room.failed_attempts = room.failed_attempts.saturating_add(1);
-            if room.failed_attempts >= room.max_attempts {
-                room.locked = true;
-                room.messages.clear();
-                let _ = write_json_atomic(&path, &room);
-                return Err(json_resp(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    serde_json::json!({
-                        "error": "pairing room locked after max failed attempts",
-                        "attemptsRemaining": 0,
-                    }),
-                ));
-            }
+    if !ct_eq_bytes(candidate_hmac.as_bytes(), room.code_hmac.as_bytes()) {
+        room.failed_attempts = room.failed_attempts.saturating_add(1);
+        if room.failed_attempts >= room.max_attempts {
+            room.locked = true;
+            room.messages.clear();
             let _ = write_json_atomic(&path, &room);
-            let remaining = room.max_attempts.saturating_sub(room.failed_attempts);
             return Err(json_resp(
-                StatusCode::FORBIDDEN,
+                StatusCode::TOO_MANY_REQUESTS,
                 serde_json::json!({
-                    "error": "invalid pairing code",
-                    "attemptsRemaining": remaining,
+                    "error": "pairing room locked after max failed attempts",
+                    "attemptsRemaining": 0,
                 }),
             ));
         }
+        let _ = write_json_atomic(&path, &room);
+        let remaining = room.max_attempts.saturating_sub(room.failed_attempts);
+        return Err(json_resp(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": "invalid pairing code",
+                "attemptsRemaining": remaining,
+            }),
+        ));
     }
 
     Ok(room)
@@ -195,13 +203,24 @@ pub(super) async fn handle_pair_post_msg(
         .headers
         .get("x-pairing-code")
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let supplied_code = header_code.or(body.pairing_code);
+    let body_code = body
+        .pairing_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let supplied_code = header_code.or(body_code);
+    if supplied_code.is_none() {
+        return json_error(StatusCode::UNAUTHORIZED, "missing pairing code");
+    }
     let payload = body.payload_b64.or(body.message).unwrap_or_default();
     if payload.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "missing opaque SPAKE2 payloadB64/message",
+            "missing opaque pairing payloadB64/message",
         );
     }
 
@@ -252,8 +271,9 @@ pub(super) async fn handle_pair_get_msg(
         .headers
         .get("x-pairing-code")
         .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| req.query.get("code").cloned());
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let since_seq = req
         .query
         .get("since_seq")

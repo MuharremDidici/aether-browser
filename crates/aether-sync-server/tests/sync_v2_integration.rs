@@ -101,7 +101,7 @@ async fn http_call(
 }
 
 #[tokio::test]
-async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
+async fn live_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     let dir = temp_server_dir("pair");
     let mut cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
     cfg.pair_ttl_secs = 180;
@@ -116,10 +116,10 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(health.status, 200);
     assert_eq!(health.json()["status"], "ok");
 
-    // 2. Device A creates pairing room with initial 1-RTT SPAKE2 opaque message
+    // 2. Device A creates pairing room with initial opaque pairing envelope
     let create_body = serde_json::to_vec(&serde_json::json!({
         "senderRole": "initiator",
-        "payloadB64": B64.encode(b"spake2-msg-A-opaque-bytes")
+        "payloadB64": B64.encode(b"pairing-msg-A-opaque-bytes")
     }))
     .unwrap();
     let created = http_call(
@@ -139,12 +139,12 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(cjson["ttlSecs"], 180);
     assert_eq!(cjson["maxAttempts"], 3);
 
-    // 3. Device B reads initiator's opaque SPAKE2 message & posts responder message using Crockford code
+    // 3. Device B reads initiator's opaque envelope via X-Pairing-Code header & posts responder message
     let pull_init = http_call(
         addr,
         "GET",
-        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
-        &[],
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("X-Pairing-Code", &pairing_code)],
         b"",
     )
     .await;
@@ -152,7 +152,7 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     assert_eq!(pull_init.json()["messages"].as_array().unwrap().len(), 1);
     assert_eq!(
         pull_init.json()["messages"][0]["payloadB64"],
-        B64.encode(b"spake2-msg-A-opaque-bytes")
+        B64.encode(b"pairing-msg-A-opaque-bytes")
     );
 
     let post_resp = http_call(
@@ -163,7 +163,7 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
         serde_json::to_vec(&serde_json::json!({
             "pairingCode": pairing_code,
             "senderRole": "responder",
-            "payloadB64": B64.encode(b"spake2-msg-B-opaque-bytes"),
+            "payloadB64": B64.encode(b"pairing-msg-B-opaque-bytes"),
         }))
         .unwrap()
         .as_slice(),
@@ -193,8 +193,8 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
         let bad = http_call(
             addr,
             "GET",
-            &format!("/v2/pair/{r2_id}/msg?code=000000"),
-            &[],
+            &format!("/v2/pair/{r2_id}/msg"),
+            &[("X-Pairing-Code", "000000")],
             b"",
         )
         .await;
@@ -202,8 +202,8 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
             let bad2 = http_call(
                 addr,
                 "GET",
-                &format!("/v2/pair/{r2_id}/msg?code=111111"),
-                &[],
+                &format!("/v2/pair/{r2_id}/msg"),
+                &[("X-Pairing-Code", "111111")],
                 b"",
             )
             .await;
@@ -216,8 +216,8 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     let locked_resp = http_call(
         addr,
         "GET",
-        &format!("/v2/pair/{r2_id}/msg?code={r2_real}"),
-        &[],
+        &format!("/v2/pair/{r2_id}/msg"),
+        &[("X-Pairing-Code", r2_real)],
         b"",
     )
     .await;
@@ -228,8 +228,8 @@ async fn live_spake2_pairing_mailbox_3_attempt_lockout_and_180s_ttl() {
     let expired = http_call(
         addr,
         "GET",
-        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
-        &[],
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("X-Pairing-Code", &pairing_code)],
         b"",
     )
     .await;
@@ -582,6 +582,208 @@ async fn live_open_tofu_namespace_constant_time_bearer_binding() {
     .await;
     assert_eq!(right.status, 200);
     assert_eq!(right.json()["deltas"].as_array().unwrap().len(), 1);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn raw_http_call(addr: SocketAddr, raw_req: &[u8]) -> TestResp {
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
+        .await
+        .expect("connect timeout")
+        .expect("connect to live sync server");
+    let _ = stream.write_all(raw_req).await;
+    let _ = stream.flush().await;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut status_line))
+        .await
+        .expect("status read timeout")
+        .unwrap();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("valid HTTP status code");
+
+    let mut resp_headers = HashMap::new();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let clean = line.trim_end_matches(['\r', '\n']);
+        if clean.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = clean.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            }
+            resp_headers.insert(key, val);
+        }
+    }
+    let mut resp_body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut resp_body).await.unwrap();
+    }
+    TestResp {
+        status,
+        headers: resp_headers,
+        body: resp_body,
+    }
+}
+
+#[tokio::test]
+async fn pairing_rejects_missing_empty_null_and_query_string_codes() {
+    let dir = temp_server_dir("pair-bypass");
+    let cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    let handle = spawn_server(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    let created = http_call(
+        addr,
+        "POST",
+        "/v2/pair/create",
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&serde_json::json!({
+            "senderRole": "initiator",
+            "payloadB64": B64.encode(b"secret-pairing-envelope")
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .await;
+    assert_eq!(created.status, 201);
+    let cjson = created.json();
+    let room_id = cjson["roomId"].as_str().unwrap();
+    let pairing_code = cjson["pairingCode"].as_str().unwrap();
+
+    // GET without any code -> 401
+    let no_code_get = http_call(addr, "GET", &format!("/v2/pair/{room_id}/msg"), &[], b"").await;
+    assert_eq!(no_code_get.status, 401);
+
+    // GET with empty / whitespace X-Pairing-Code -> 401
+    let empty_hdr_get = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("X-Pairing-Code", "   ")],
+        b"",
+    )
+    .await;
+    assert_eq!(empty_hdr_get.status, 401);
+
+    // GET with valid ?code= query parameter but no header -> 401 (query fallback removed)
+    let qs_get = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg?code={pairing_code}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(qs_get.status, 401);
+
+    // POST missing pairingCode, empty pairingCode, whitespace pairingCode, and null pairingCode -> 401
+    for body in [
+        serde_json::json!({ "payloadB64": B64.encode(b"x") }),
+        serde_json::json!({ "pairingCode": "", "payloadB64": B64.encode(b"x") }),
+        serde_json::json!({ "pairingCode": "   ", "payloadB64": B64.encode(b"x") }),
+        serde_json::json!({ "pairingCode": null, "payloadB64": B64.encode(b"x") }),
+    ] {
+        let resp = http_call(
+            addr,
+            "POST",
+            &format!("/v2/pair/{room_id}/msg"),
+            &[("Content-Type", "application/json")],
+            serde_json::to_vec(&body).unwrap().as_slice(),
+        )
+        .await;
+        assert_eq!(resp.status, 401, "expected 401 for body {body}");
+    }
+
+    // Wrong X-Pairing-Code header takes precedence over valid body pairingCode -> 403
+    let wrong_hdr = http_call(
+        addr,
+        "POST",
+        &format!("/v2/pair/{room_id}/msg"),
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Pairing-Code", "ZZZZZZ"),
+        ],
+        serde_json::to_vec(&serde_json::json!({
+            "pairingCode": pairing_code,
+            "payloadB64": B64.encode(b"x"),
+        }))
+        .unwrap()
+        .as_slice(),
+    )
+    .await;
+    assert_eq!(wrong_hdr.status, 403);
+
+    // Valid X-Pairing-Code header still works cleanly
+    let ok_get = http_call(
+        addr,
+        "GET",
+        &format!("/v2/pair/{room_id}/msg"),
+        &[("X-Pairing-Code", pairing_code)],
+        b"",
+    )
+    .await;
+    assert_eq!(ok_get.status, 200);
+    assert_eq!(ok_get.json()["messages"].as_array().unwrap().len(), 1);
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn http_proto_rejects_oversized_lines_duplicate_cl_and_chunked_te() {
+    let dir = temp_server_dir("http-smuggle");
+    let cfg = SyncServerConfig::new("127.0.0.1:0".parse().unwrap(), &dir);
+    let handle = spawn_server(cfg).await.unwrap();
+    let addr = handle.local_addr();
+
+    // 1. Oversized request line (> 16 KiB) rejected with 431 before unbounded allocation
+    let mut big_line = format!("GET /{} HTTP/1.1\r\nHost: {addr}\r\n\r\n", "a".repeat(20_000));
+    let too_long_line = raw_http_call(addr, big_line.as_bytes()).await;
+    assert_eq!(too_long_line.status, 431);
+    big_line.clear();
+
+    // 2. Oversized header line (> 16 KiB) rejected with 431
+    let big_hdr = format!(
+        "GET /health HTTP/1.1\r\nHost: {addr}\r\nX-Pad: {}\r\n\r\n",
+        "b".repeat(20_000)
+    );
+    let too_long_hdr = raw_http_call(addr, big_hdr.as_bytes()).await;
+    assert_eq!(too_long_hdr.status, 431);
+
+    // 3. Duplicate Content-Length rejected with 400
+    let dup_cl = format!(
+        "POST /v2/pair/create HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    assert_eq!(raw_http_call(addr, dup_cl.as_bytes()).await.status, 400);
+
+    // 4. Transfer-Encoding: chunked rejected with 400
+    let chunked = format!(
+        "POST /v2/pair/create HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n"
+    );
+    assert_eq!(raw_http_call(addr, chunked.as_bytes()).await.status, 400);
+
+    // 5. Invalid comma-separated Content-Length rejected with 400
+    let bad_cl = format!(
+        "POST /v2/pair/create HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2, 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    assert_eq!(raw_http_call(addr, bad_cl.as_bytes()).await.status, 400);
+
+    // 6. Space before colon in header name rejected with 400
+    let bad_hdr_name = format!(
+        "POST /v2/pair/create HTTP/1.1\r\nHost: {addr}\r\nContent-Length : 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    assert_eq!(raw_http_call(addr, bad_hdr_name.as_bytes()).await.status, 400);
 
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

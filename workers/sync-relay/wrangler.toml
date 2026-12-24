@@ -27,3 +27,5 @@ database_id = "00000000-0000-0000-0000-000000000000"
 # For local `wrangler dev`, set SYNC_HMAC_PEPPER in `.dev.vars`.
 # Optional closed-instance capability secret (enforces server-signed bearer caps):
 #   wrangler secret put SYNC_CAPABILITY_SECRET
+# Optional cap on namespaces created when SYNC_CAPABILITY_SECRET is unset (default: 1000):
+# MAX_OPEN_NAMESPACES = "1000"

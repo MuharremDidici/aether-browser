@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS namespaces (
   head_seq INTEGER NOT NULL DEFAULT 0,
   compacted_before_seq INTEGER NOT NULL DEFAULT 0,
   checkpoint_etag TEXT,
+  checkpoint_r2_key TEXT, -- Existing DBs: ALTER TABLE namespaces ADD COLUMN checkpoint_r2_key TEXT;
   checkpoint_bytes INTEGER NOT NULL DEFAULT 0,
   checkpoint_updated_at_ms INTEGER,
   send_tab_head_seq INTEGER NOT NULL DEFAULT 0,
