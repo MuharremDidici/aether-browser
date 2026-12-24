@@ -814,6 +814,7 @@ describe('fe-pages fixes verification', () => {
 
   it('9. AiAssistantPanel keeps Normal chat across Private Mode switches, hides context in Private, cancels backend request, and blocks empty custom endpoint', async () => {
     const api = createPreviewFallbackAPI();
+    (api.ai as { chatStream?: unknown }).chatStream = undefined;
     let resolveChat!: (v: { ok: boolean; message: string }) => void;
     const chatSpy = vi.spyOn(api.ai, 'chat').mockImplementation(
       () =>

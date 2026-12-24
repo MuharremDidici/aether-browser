@@ -189,10 +189,15 @@ describe('nativeTransport PostWebMessageAsJson envelopes & Phase 3 IPC', () => {
     const prompts: PermissionPromptPayload[] = [];
     const unsub = api.on.permissionPrompt((payload) => prompts.push(payload));
 
-    // Ignored malformed / unrelated payloads
-    mock.dispatchMessage('not-valid-json{');
-    mock.dispatchMessage(null);
-    mock.dispatchMessage({ t: 'unknown', ch: IPC_EVENTS.PERMISSION_PROMPT });
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    try {
+      // Ignored malformed / unrelated payloads
+      mock.dispatchMessage('not-valid-json{');
+      mock.dispatchMessage(null);
+      mock.dispatchMessage({ t: 'unknown', ch: IPC_EVENTS.PERMISSION_PROMPT });
+    } finally {
+      debugSpy.mockRestore();
+    }
 
     // Object envelope
     mock.dispatchMessage({

@@ -488,8 +488,13 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
       expect(installArchiveSpy).toHaveBeenCalledWith('C:\\Downloads\\addon.crx');
     });
 
-    // Remove extension
+    // Remove extension (two-step inline confirmation)
     fireEvent.click(screen.getByRole('button', { name: /Remove uBlock Origin Lite/i }));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${translateCached('en', 'vault.confirmDelete')} uBlock Origin Lite`,
+      })
+    );
     await waitFor(() => {
       expect(removeSpy).toHaveBeenCalledWith('ext-ublock');
     });
@@ -552,9 +557,14 @@ describe('Wave 7B Part 1: ExtensionsPage, ProfileSwitcherPopover, Docked Sidebar
     fireEvent.click(defaultDeleteBtn);
     expect(deleteSpy).not.toHaveBeenCalled();
 
-    // Delete non-default profile
+    // Delete non-default profile (two-step inline confirmation)
     fireEvent.click(
       screen.getByRole('button', { name: `${translateCached('en', 'profiles.delete')} Work` })
+    );
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Confirm delete: Work/i,
+      })
     );
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith('work');

@@ -670,15 +670,15 @@ export const BoostPopover: React.FC = () => {
                 ref={importInputRef}
                 type="file"
                 accept=".aetherboost,.json,application/json"
-                aria-label="Import .aetherboost"
+                aria-label={t('boost.importAria')}
                 onChange={(e) => void handleImportBoostFile(e)}
                 className="hidden"
               />
               <button
                 type="button"
                 disabled={isDisabled}
-                title="Export .aetherboost"
-                aria-label="Export .aetherboost"
+                title={t('boost.exportAria')}
+                aria-label={t('boost.exportAria')}
                 onClick={handleExportBoost}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
               >
@@ -688,8 +688,8 @@ export const BoostPopover: React.FC = () => {
               <button
                 type="button"
                 disabled={isDisabled}
-                title="Import .aetherboost"
-                aria-label="Import .aetherboost"
+                title={t('boost.importAria')}
+                aria-label={t('boost.importAria')}
                 onClick={() => importInputRef.current?.click()}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ae-md bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-micro font-mono text-chrome-secondary"
               >

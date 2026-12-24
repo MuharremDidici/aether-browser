@@ -123,6 +123,7 @@ export const SyncAdvancedSection: React.FC<{
               </span>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={bundlePassphrase}
                 onChange={(e) => onBundlePassphraseChange(e.target.value)}
                 placeholder={t('sync.bundlePassphrasePlaceholder')}

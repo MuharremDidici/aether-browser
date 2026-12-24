@@ -1633,6 +1633,8 @@ const ar: TranslationDictionary = {
   "boost.fontDefault": "افتراضي الموقع",
   "boost.generateAi": "توليد تحسين بالذكاء الاصطناعي",
   "boost.aiPromptPlaceholder": "صف تغييرات التصميم (مثل: عمود قراءة أوسع، خلفية كريمية دافئة)...",
+  "boost.exportAria": "تصدير .aetherboost",
+  "boost.importAria": "استيراد .aetherboost",
   "studio.title": "لوحة الاستوديو (OKLCH)",
   "studio.customOklch": "محرك ألوان OKLCH مخصص",
   "studio.hue": "الصبغة",

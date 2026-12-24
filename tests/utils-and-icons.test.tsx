@@ -141,7 +141,7 @@ describe('downloadIcons.renderDownloadFileIcon', () => {
       const badgeHtml = renderToStaticMarkup(
         React.createElement(React.Fragment, null, renderDownloadFileIcon(c.filename, c.mime))
       );
-      expect(badgeHtml).toContain('rounded-xl');
+      expect(badgeHtml).toContain('rounded-ae-xl');
       expect(badgeHtml).toContain('<svg');
       expect(badgeHtml).toContain(c.expectedClass);
 
@@ -152,7 +152,7 @@ describe('downloadIcons.renderDownloadFileIcon', () => {
           renderDownloadFileIcon(c.filename, c.mime, 'icon')
         )
       );
-      expect(iconHtml).not.toContain('rounded-xl');
+      expect(iconHtml).not.toContain('rounded-ae-xl');
       expect(iconHtml).toContain('<svg');
       expect(iconHtml).toContain(c.expectedClass);
     }

@@ -500,20 +500,19 @@ fn multi_device_deterministic_pairing_push_pull_and_legacy_random_salt_compat() 
 fn sync_with_byos_skips_os_dns_for_any_proxy_and_blocks_literal_lan_ips() {
     let (mut state, root_key, _) = make_test_sync_state("proxy-no-dns-leak-pass");
 
-    // Even when proxy_is_tor == false, literal private/loopback endpoints are rejected locally
+    // Even for any non-Tor proxy, literal private/loopback endpoints are rejected locally
     let err_local = sync_with_byos(
         &mut state,
         &root_key,
         "https://127.0.0.1/sync",
         None,
         Some("http://127.0.0.1:1"),
-        false,
         1000,
     )
     .unwrap_err();
     assert!(err_local.contains("SSRF"));
 
-    // Non-Tor proxy (proxy_is_tor = false) MUST NOT perform OS ToSocketAddrs on clearnet hostname:
+    // Any active proxy MUST NOT perform OS ToSocketAddrs on clearnet hostname:
     // connecting to dead local proxy port fails with transport error, NOT "Failed to resolve sync endpoint DNS"
     let err_proxy = sync_with_byos(
         &mut state,
@@ -521,7 +520,6 @@ fn sync_with_byos_skips_os_dns_for_any_proxy_and_blocks_literal_lan_ips() {
         "https://unresolvable-hostname.invalid/sync",
         None,
         Some("http://127.0.0.1:1"),
-        false,
         1000,
     )
     .unwrap_err();

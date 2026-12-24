@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_BOOST_CONFIG,
   compileBoostCss,
@@ -200,11 +200,16 @@ describe('createNativeRustAPI JSON-RPC transport', () => {
       win
     );
 
-    await expect(
-      api.boosts.save('https://example.com', { ...DEFAULT_BOOST_CONFIG, forceDark: true })
-    ).rejects.toThrow('Boost save failed');
-    await expect(api.boosts.delete('https://example.com')).rejects.toThrow('Boost save failed');
-    await expect(api.boosts.apply('tab-1', 'html {}')).rejects.toThrow('Boost save failed');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        api.boosts.save('https://example.com', { ...DEFAULT_BOOST_CONFIG, forceDark: true })
+      ).rejects.toThrow('Boost save failed');
+      await expect(api.boosts.delete('https://example.com')).rejects.toThrow('Boost save failed');
+      await expect(api.boosts.apply('tab-1', 'html {}')).rejects.toThrow('Boost save failed');
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('delivers push events via __aetherEmit and supports unsubscribing', () => {

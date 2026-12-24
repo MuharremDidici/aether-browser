@@ -31,18 +31,6 @@ fn post_tab_bridge_json<W: AsWebViewRef + ?Sized>(
     post_chrome_json(webview, &encoded)
 }
 
-pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(
-    webview: &W,
-    tab_id: &str,
-    translated: &str,
-) {
-    let payload = serde_json::json!({
-        "__aetherBridge": "selection-translation",
-        "text": translated,
-    });
-    let _ = post_tab_bridge_json(webview, tab_id, payload);
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn send_selection_translation_start<W: AsWebViewRef + ?Sized>(
     webview: &W,

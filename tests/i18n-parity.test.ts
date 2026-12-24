@@ -15,15 +15,15 @@ function extractPlaceholders(value: string): string[] {
   return [...matches].sort();
 }
 
-describe('i18n 5-Locale Translation Parity', () => {
-  it('supports all 5 required locales (tr, en, de, fr, es)', () => {
+describe('i18n 8-Locale Translation Parity', () => {
+  it('supports all 8 required locales (tr, en, de, fr, es, ar, he, fa)', () => {
     expect(SUPPORTED_LANGUAGES.map((l) => l.code)).toEqual(LOCALES);
     for (const loc of LOCALES) {
       expect(TRANSLATIONS[loc]).toBeDefined();
     }
   });
 
-  it('has 100% identical key sets across all 5 locales with zero missing or extra keys', () => {
+  it('has 100% identical key sets across all 8 locales with zero missing or extra keys', () => {
     const enKeys = Object.keys(TRANSLATIONS.en).sort();
     expect(enKeys.length).toBeGreaterThanOrEqual(500);
 
@@ -36,7 +36,7 @@ describe('i18n 5-Locale Translation Parity', () => {
     }
   });
 
-  it('has non-empty translations and matching interpolation placeholders across all 5 locales', () => {
+  it('has non-empty translations and matching interpolation placeholders across all 8 locales', () => {
     for (const key of Object.keys(TRANSLATIONS.en)) {
       const enVal = TRANSLATIONS.en[key] ?? '';
       const expectedVars = extractPlaceholders(enVal);
@@ -79,7 +79,7 @@ describe('i18n 5-Locale Translation Parity', () => {
     }
   });
 
-  it('includes all 19 private.* keys across all 5 locales with matching placeholders', () => {
+  it('includes all 19 private.* keys across all 8 locales with matching placeholders', () => {
     const privateKeys = [
       'private.badge',
       'private.newWindow',
@@ -118,7 +118,7 @@ describe('i18n 5-Locale Translation Parity', () => {
     }
   });
 
-  it('ensures every static t("...") key referenced across src/renderer/src exists in all 5 locales', () => {
+  it('ensures every static t/tr/trFallback/tl("...") key referenced across src/renderer/src exists in all 8 locales', () => {
     const srcRoot = path.resolve(__dirname, '../src/renderer/src');
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -134,7 +134,8 @@ describe('i18n 5-Locale Translation Parity', () => {
     };
     walk(srcRoot);
 
-    const keyPattern = /\b(?:t|tr|trFallback)\(\s*['"]([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.-]+)['"]/g;
+    const keyPattern =
+      /\b(?:t|tr|trFallback|tl)\(\s*(?:t\s*,\s*)?['"]([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.-]+)['"]/g;
     const missing: Array<{ file: string; key: string }> = [];
 
     for (const file of files) {
@@ -153,7 +154,7 @@ describe('i18n 5-Locale Translation Parity', () => {
     expect(missing).toEqual([]);
   });
 
-  it('includes all 46 Wave 3 onboarding, vault, security audit, sync scope, perf, translate, and tunnel keys across all 5 locales', () => {
+  it('includes all 46 Wave 3 onboarding, vault, security audit, sync scope, perf, translate, and tunnel keys across all 8 locales', () => {
     const wave3Keys = [
       'onboarding.stepCounter',
       'onboarding.welcomeTitle',

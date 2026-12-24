@@ -111,6 +111,7 @@ export const SyncKeyCard: React.FC<{
         <form onSubmit={onUseRecoverySecret} className="flex flex-col sm:flex-row gap-2">
           <input
             type="password"
+            autoComplete="off"
             value={recoveryInput}
             onChange={(e) => onRecoveryInputChange(e.target.value)}
             placeholder={t('sync.recoverySecretPlaceholder')}
@@ -142,6 +143,7 @@ export const SyncKeyCard: React.FC<{
             <input
               id="sync-passphrase-input"
               type="password"
+              autoComplete="new-password"
               value={passphrase}
               onChange={(e) => onPassphraseChange(e.target.value)}
               placeholder={t('sync.passphrasePlaceholder')}

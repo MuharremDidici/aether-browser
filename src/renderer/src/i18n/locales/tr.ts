@@ -1633,6 +1633,8 @@ const tr: TranslationDictionary = {
   "boost.fontDefault": "Site Varsayılanı",
   "boost.generateAi": "AI ile Boost Oluştur",
   "boost.aiPromptPlaceholder": "Stil değişikliklerini tarif edin (ör. geniş okuma sütunu, sıcak krem arka plan)...",
+  "boost.exportAria": ".aetherboost dışa aktar",
+  "boost.importAria": ".aetherboost içe aktar",
   "studio.title": "Stüdyo Paleti (OKLCH)",
   "studio.customOklch": "Özel OKLCH Renk Motoru",
   "studio.hue": "Ton (Hue)",

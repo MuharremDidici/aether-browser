@@ -249,7 +249,7 @@ export const ScreenshotPopover: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="flex items-center gap-2 p-2.5 pr-8 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
+                <div className="flex items-center gap-2 p-2.5 pe-8 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-micro text-chrome-muted">
                   <FileImage className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
                   <span className="truncate font-mono">{result.savedPath}</span>
                 </div>
@@ -259,7 +259,7 @@ export const ScreenshotPopover: React.FC = () => {
                 aria-label={t('common.clear')}
                 title={t('common.clear')}
                 onClick={() => setLastScreenshot(null)}
-                className="absolute top-1.5 right-1.5 w-6 h-6 rounded-ae-md bg-tonal-tile/95 shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
+                className="absolute top-1.5 end-1.5 w-6 h-6 rounded-ae-md bg-tonal-tile/95 shadow-ae-rest flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
               >
                 <X className="w-3 h-3" />
               </button>

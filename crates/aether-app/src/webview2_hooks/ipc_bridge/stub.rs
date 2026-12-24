@@ -14,12 +14,6 @@ pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
     false
 }
 pub fn paste_text_in_tab<W: AsWebViewRef + ?Sized>(_webview: &W) {}
-pub fn show_selection_translation<W: AsWebViewRef + ?Sized>(
-    _webview: &W,
-    _tab_id: &str,
-    _translated: &str,
-) {
-}
 #[allow(clippy::too_many_arguments)]
 pub fn send_selection_translation_start<W: AsWebViewRef + ?Sized>(
     _webview: &W,

@@ -1633,6 +1633,8 @@ const he: TranslationDictionary = {
   "boost.fontDefault": "ברירת מחדל של האתר",
   "boost.generateAi": "צור שדרוג באמצעות AI",
   "boost.aiPromptPlaceholder": "תאר שינויי עיצוב (לדוגמה עמודת קריאה רחבה יותר, רקע שמנת חם)...",
+  "boost.exportAria": "ייצא .aetherboost",
+  "boost.importAria": "ייבא .aetherboost",
   "studio.title": "פלטת סטודיו (OKLCH)",
   "studio.customOklch": "מנוע צבע OKLCH מותאם אישית",
   "studio.hue": "גוון",

@@ -192,10 +192,6 @@ pub enum UserEvent {
         text: String,
     },
     #[allow(dead_code)]
-    SelectionTranslationReady {
-        tab_id: String,
-        translated: String,
-    },
     SelectionTranslateRequested {
         tab_id: String,
         request_id: String,
@@ -204,16 +200,6 @@ pub enum UserEvent {
         target_lang: Option<String>,
         origin: String,
         truncated: bool,
-    },
-    #[allow(dead_code)]
-    SelectionTranslationStarted {
-        tab_id: String,
-        request_id: String,
-        source_text: String,
-        source_lang: String,
-        target_lang: String,
-        truncated: bool,
-        origin: String,
     },
     SelectionTranslationResult {
         tab_id: String,

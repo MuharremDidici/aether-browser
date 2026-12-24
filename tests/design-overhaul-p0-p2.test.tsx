@@ -489,7 +489,9 @@ describe('Design Overhaul P0-P2 Regression Suite', () => {
     const shieldBtn = screen.getByRole('button', { name: /12/ });
     expect(shieldBtn.textContent).toContain('12');
     expect(shieldBtn.textContent).toContain(tEn('shield.blockedShort'));
-    const sleepBtn = screen.getByRole('button', { name: tEn('tabs.sleepIdle') });
+    const sleepBtn = screen.getByRole('button', {
+      name: `${tEn('tabs.sleepIdle')} (1 ${tEn('tabs.hibernated')})`,
+    });
     expect(sleepBtn.textContent).toContain(tEn('tabs.sleepShort'));
   });
 

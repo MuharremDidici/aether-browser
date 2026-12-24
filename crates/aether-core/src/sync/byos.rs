@@ -262,7 +262,6 @@ pub fn sync_with_byos(
     raw_endpoint_url: &str,
     bearer_token: Option<&str>,
     proxy_url: Option<&str>,
-    _proxy_is_tor: bool,
     now_ms: u64,
 ) -> Result<(), String> {
     let kdf = state

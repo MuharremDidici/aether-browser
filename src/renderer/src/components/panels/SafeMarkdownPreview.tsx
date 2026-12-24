@@ -370,8 +370,8 @@ function parseTableHeader(lines: string[], idx: number): { headers: string[]; al
 
 function getAlignClass(align: TableAlign | undefined): string {
   if (align === 'center') return 'text-center';
-  if (align === 'right') return 'text-right';
-  return 'text-left';
+  if (align === 'right') return 'text-end';
+  return 'text-start';
 }
 
 export interface SafeMarkdownPreviewProps {
@@ -498,7 +498,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
         out.push(
           <blockquote
             key={`bq-${key++}`}
-            className="border-l-2 border-[var(--aether-accent)] pl-2.5 text-chrome-secondary italic space-y-1"
+            className="border-s-2 border-[var(--aether-accent)] ps-2.5 text-chrome-secondary italic space-y-1"
           >
             {quoteLines.map((ql, idx) =>
               ql ? (
@@ -551,7 +551,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
           i++;
         }
         out.push(
-          <ul key={`ul-${key++}`} className="list-disc pl-5 space-y-1">
+          <ul key={`ul-${key++}`} className="list-disc ps-5 space-y-1">
             {items.map((item, idx) => (
               <li key={idx}>{renderInlineMarkdown(item, linkHandler)}</li>
             ))}
@@ -567,7 +567,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
           i++;
         }
         out.push(
-          <ol key={`ol-${key++}`} className="list-decimal pl-5 space-y-1">
+          <ol key={`ol-${key++}`} className="list-decimal ps-5 space-y-1">
             {items.map((item, idx) => (
               <li key={idx}>{renderInlineMarkdown(item, linkHandler)}</li>
             ))}
@@ -606,7 +606,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
                   {headers.map((cell, cIdx) => (
                     <th
                       key={cIdx}
-                      className={`px-2.5 py-1.5 font-semibold text-chrome border-r last:border-r-0 border-chrome ${getAlignClass(alignments[cIdx])}`}
+                      className={`px-2.5 py-1.5 font-semibold text-chrome border-e last:border-e-0 border-chrome ${getAlignClass(alignments[cIdx])}`}
                     >
                       {renderInlineMarkdown(cell, linkHandler)}
                     </th>
@@ -622,7 +622,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = React.mem
                     {row.map((cell, cIdx) => (
                       <td
                         key={cIdx}
-                        className={`px-2.5 py-1.5 text-chrome-secondary border-r last:border-r-0 border-chrome/70 ${getAlignClass(alignments[cIdx])}`}
+                        className={`px-2.5 py-1.5 text-chrome-secondary border-e last:border-e-0 border-chrome/70 ${getAlignClass(alignments[cIdx])}`}
                       >
                         {renderInlineMarkdown(cell, linkHandler)}
                       </td>

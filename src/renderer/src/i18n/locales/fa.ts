@@ -1633,6 +1633,8 @@ const fa: TranslationDictionary = {
   "boost.fontDefault": "پیش‌فرض سایت",
   "boost.generateAi": "ساخت بهبود با هوش مصنوعی",
   "boost.aiPromptPlaceholder": "تغییرات ظاهری را توصیف کنید (مثلاً ستون مطالعه عریض‌تر، پس‌زمینه کرم گرم)...",
+  "boost.exportAria": "برون‌بری .aetherboost",
+  "boost.importAria": "درون‌ریزی .aetherboost",
   "studio.title": "پالت استودیو (OKLCH)",
   "studio.customOklch": "موتور رنگ سفارشی OKLCH",
   "studio.hue": "فام",

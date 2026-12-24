@@ -279,15 +279,26 @@ describe('Faz 4: Local Hybrid RAG, Local Voice, Unified Policy & Bounded Schedul
     fireEvent.click(screen.getByRole('button', { name: /Clear Index/i }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
 
-    // Whisper model download, start dictation, stop dictation
+    // Whisper model download + honest local .wav file picker (no fake live mic toggle)
     fireEvent.click(screen.getByRole('button', { name: /Download Model/i }));
     await waitFor(() =>
       expect(modelDownload).toHaveBeenCalledWith({ modelId: 'ggml-base.en.bin' })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Start Dictation/i }));
+    expect(screen.queryByRole('button', { name: /Start Dictation/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Transcribe Local WAV/i })).toBeTruthy();
+
+    const wavInput = document.querySelector('input[type="file"][accept=".wav,audio/wav"]') as HTMLInputElement;
+    expect(wavInput).toBeTruthy();
+    const fakeWavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46]);
+    const wavFile = new File([fakeWavBytes], 'sample.wav', { type: 'audio/wav' });
+    fireEvent.change(wavInput, { target: { files: [wavFile] } });
+
     await waitFor(() =>
-      expect(voiceStart).toHaveBeenCalledWith({ modelId: 'ggml-base.en.bin' })
+      expect(voiceStart).toHaveBeenCalledWith({
+        modelId: 'ggml-base.en.bin',
+        audioWavBase64: expect.any(String),
+      })
     );
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /Stop Dictation/i })).toBeTruthy()
@@ -413,8 +424,9 @@ describe('Faz 4: Local Hybrid RAG, Local Voice, Unified Policy & Bounded Schedul
     expect(banner.textContent).toContain('PausedForCheckpoint');
     expect(banner.textContent).toContain('Tier-2 FormInput requires human approval');
 
-    // Delete task
+    // Delete task (two-step inline confirmation)
     fireEvent.click(screen.getByRole('button', { name: /Delete: Daily Brief/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm delete: Daily Brief/i }));
     await waitFor(() => expect(tasksDelete).toHaveBeenCalledWith('task-2'));
     await waitFor(() => expect(screen.queryByText('Daily Brief')).toBeNull());
   });

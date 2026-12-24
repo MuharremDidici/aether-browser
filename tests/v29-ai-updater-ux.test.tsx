@@ -210,6 +210,7 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     }));
     localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(seeded95));
     vi.spyOn(api.ai, 'chat').mockResolvedValue({ ok: true, message: 'Reply 95' });
+    (api.ai as { chatStream?: unknown }).chatStream = undefined;
 
     render(
       <TestProviders api={api}>
@@ -259,6 +260,7 @@ describe('v2.9 AI Assistant & Updater UX', () => {
     const removeLocalSpy = vi.spyOn(Storage.prototype, 'removeItem');
 
     const api = createPreviewFallbackAPI();
+    (api.ai as { chatStream?: unknown }).chatStream = undefined;
     vi.spyOn(api.ai, 'chat').mockResolvedValue({ ok: true, message: 'Private memory reply' });
 
     const privateTab = makeTab({ id: 'tab-priv', isPrivate: true, url: 'https://private.example' });

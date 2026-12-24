@@ -77,6 +77,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiSplitSni: true,
       dpiChunkSize: 2,
       blockLanInTor: true,
+      torEphemeralPrivate: true,
       torExitCountry: '',
       customProxyUrl: '',
     });
@@ -156,6 +157,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiSplitSni: false,
       dpiChunkSize: 32,
       blockLanInTor: false,
+      torEphemeralPrivate: true,
       torExitCountry: '',
       customProxyUrl: '',
     });

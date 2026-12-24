@@ -1147,7 +1147,6 @@ impl BrowserEngine {
                     vault_write_gen: self.runtime.vault_write_gen.clone(),
                     active_ws_id: self.tab_state.active_workspace_id.clone(),
                     proxy_url: self.runtime.active_http_proxy_url(),
-                    proxy_is_tor: crate::translator::active_proxy_is_tor(),
                     proxy: self.proxy.clone(),
                     window_id: self.window_id,
                     ipc_id: Some(msg.id.clone()),

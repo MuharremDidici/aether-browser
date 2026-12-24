@@ -70,12 +70,12 @@ impl GlanceState {
     }
 }
 
-const ERR_POLICY_DENIED: i64 = -32003;
+use crate::mcp_bridge::{
+    BRIDGE_ERR_INTERNAL as ERR_INTERNAL, BRIDGE_ERR_INVALID_PARAMS as ERR_INVALID_PARAMS,
+    BRIDGE_ERR_NOT_FOUND as ERR_NOT_FOUND, BRIDGE_ERR_POLICY_DENIED as ERR_POLICY_DENIED,
+};
 const ERR_CHECKPOINT_REQUIRED: i64 = -32004;
-const ERR_NOT_FOUND: i64 = -32005;
 const ERR_METHOD_NOT_FOUND: i64 = -32601;
-const ERR_INVALID_PARAMS: i64 = -32602;
-const ERR_INTERNAL: i64 = -32603;
 
 #[allow(clippy::type_complexity)]
 pub type McpBridgeResponder = Sender<Result<Value, (i64, String, Option<Value>)>>;

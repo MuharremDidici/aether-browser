@@ -1633,6 +1633,8 @@ const es: TranslationDictionary = {
   "boost.fontDefault": "Predeterminada del sitio",
   "boost.generateAi": "Generar Boost con IA",
   "boost.aiPromptPlaceholder": "Describe los cambios de estilo (ej. columna de lectura ancha, fondo crema cálido)...",
+  "boost.exportAria": "Exportar .aetherboost",
+  "boost.importAria": "Importar .aetherboost",
   "studio.title": "Paleta Studio (OKLCH)",
   "studio.customOklch": "Motor de color OKLCH personalizado",
   "studio.hue": "Tono",

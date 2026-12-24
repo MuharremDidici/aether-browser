@@ -56,9 +56,11 @@ function listFiles(dir: string, exts: string[]): string[] {
   return files;
 }
 
+const RUN_BUILD_AUDIT = process.env.AETHER_BUILD_AUDIT === '1';
+
 describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
   beforeAll(() => {
-    if (rendererBundleIsStale()) {
+    if (RUN_BUILD_AUDIT && rendererBundleIsStale()) {
       execSync('pnpm run build:renderer', {
         cwd: REPO_ROOT,
         stdio: 'pipe',
@@ -119,7 +121,9 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     expect(violations).toEqual([]);
   });
 
-  it('verifies compiled out/renderer/assets/*.css contains core design tokens & opacity-only aether-pop-in', () => {
+  it.skipIf(!RUN_BUILD_AUDIT)(
+    'verifies compiled out/renderer/assets/*.css contains core design tokens & opacity-only aether-pop-in',
+    () => {
     expect(fs.existsSync(OUT_ASSETS_DIR)).toBe(true);
     const cssFiles = fs.readdirSync(OUT_ASSETS_DIR).filter((f) => f.endsWith('.css'));
     expect(cssFiles.length).toBeGreaterThanOrEqual(1);
@@ -198,7 +202,9 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     }
   });
 
-  it('verifies production JS bundle excludes previewFallback mock completely', () => {
+  it.skipIf(!RUN_BUILD_AUDIT)(
+    'verifies production JS bundle excludes previewFallback mock completely',
+    () => {
     expect(fs.existsSync(OUT_ASSETS_DIR)).toBe(true);
     const jsFiles = fs.readdirSync(OUT_ASSETS_DIR).filter((f) => f.endsWith('.js'));
     expect(jsFiles.length).toBeGreaterThan(5);

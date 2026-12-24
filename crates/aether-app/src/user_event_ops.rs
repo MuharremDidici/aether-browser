@@ -122,12 +122,6 @@ fn handle_tab_content_and_vault_event(
                     .on_selection_toolbar_action(tab_id, action, text, &bw.window);
             }
         }
-        UserEvent::SelectionTranslationReady { tab_id, translated } => {
-            if let Some(bw) = state.windows.values().find(|bw| bw.engine.has_tab(&tab_id)) {
-                bw.engine
-                    .on_selection_translation_ready(&tab_id, &translated);
-            }
-        }
         UserEvent::SelectionTranslateRequested {
             tab_id,
             request_id,
@@ -150,27 +144,6 @@ fn handle_tab_content_and_vault_event(
                     target_lang,
                     origin,
                     truncated,
-                );
-            }
-        }
-        UserEvent::SelectionTranslationStarted {
-            tab_id,
-            request_id,
-            source_text,
-            source_lang,
-            target_lang,
-            truncated,
-            origin,
-        } => {
-            if let Some(bw) = state.windows.values().find(|bw| bw.engine.has_tab(&tab_id)) {
-                bw.engine.on_selection_translation_started(
-                    &tab_id,
-                    &request_id,
-                    &source_text,
-                    &source_lang,
-                    &target_lang,
-                    truncated,
-                    &origin,
                 );
             }
         }

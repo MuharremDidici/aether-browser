@@ -263,7 +263,6 @@ pub(super) struct ByosSyncJob {
     pub(super) vault_write_gen: Arc<AtomicU64>,
     pub(super) active_ws_id: String,
     pub(super) proxy_url: Option<String>,
-    pub(super) proxy_is_tor: bool,
     pub(super) proxy: tao::event_loop::EventLoopProxy<UserEvent>,
     pub(super) window_id: Option<WindowId>,
     pub(super) ipc_id: Option<String>,
@@ -322,7 +321,6 @@ pub(super) fn spawn_byos_sync_task(job: ByosSyncJob) {
                 &endpoint_url,
                 bearer_token.as_deref().map(|s| s.as_str()),
                 job.proxy_url.as_deref(),
-                job.proxy_is_tor,
                 now_ms,
             );
 

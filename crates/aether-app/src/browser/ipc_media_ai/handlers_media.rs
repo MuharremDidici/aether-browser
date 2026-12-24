@@ -48,12 +48,6 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_selection_translation_ready(&self, tab_id: &str, translated: &str) {
-        if let Some(wv) = self.tab_state.tab_webviews.get(tab_id) {
-            webview2_hooks::show_selection_translation(wv, tab_id, translated);
-        }
-    }
-
     pub fn on_translate_dom_extracted(
         &mut self,
         tab_id: String,

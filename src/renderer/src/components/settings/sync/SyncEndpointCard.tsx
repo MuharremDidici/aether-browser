@@ -73,6 +73,7 @@ export const SyncEndpointCard: React.FC<{
             </span>
             <input
               type="password"
+              autoComplete="off"
               value={bearerToken}
               onChange={(e) => onBearerTokenChange(e.target.value)}
               placeholder={
