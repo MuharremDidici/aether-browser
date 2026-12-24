@@ -97,9 +97,9 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
     ): Promise<BrowserProfile | null> => {
       try {
         const created = await api.profiles.create(input);
+        const reqEpoch = ++epochRef.current;
         const manifest = await api.profiles.list().catch(() => null);
-        if (manifest && mountedRef.current) {
-          epochRef.current += 1;
+        if (manifest && mountedRef.current && epochRef.current === reqEpoch) {
           setProfilesManifest(manifest);
         }
         return created;
@@ -124,9 +124,9 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
     }): Promise<BrowserProfile | null> => {
       try {
         const updated = await api.profiles.update(patch);
+        const reqEpoch = ++epochRef.current;
         const manifest = await api.profiles.list().catch(() => null);
-        if (manifest && mountedRef.current) {
-          epochRef.current += 1;
+        if (manifest && mountedRef.current && epochRef.current === reqEpoch) {
           setProfilesManifest(manifest);
         }
         return updated;
@@ -145,9 +145,9 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const deleteProfile = useCallback(
     async (id: string): Promise<boolean> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const manifest = await api.profiles.delete(id);
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setProfilesManifest(manifest);
         }
         return true;
@@ -166,9 +166,9 @@ export const ProfilesProvider: React.FC<{ api?: AetherAPI; children: React.React
   const switchProfile = useCallback(
     async (id: string): Promise<ProfileSwitchResult | null> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const res = await api.profiles.switch(id);
-        if (res?.manifest && mountedRef.current) {
-          epochRef.current += 1;
+        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
           setProfilesManifest(res.manifest);
         }
         return res;

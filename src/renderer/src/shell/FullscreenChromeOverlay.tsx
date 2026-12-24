@@ -39,6 +39,7 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     const { findBarOpen, focusOmnibox } = useOverlayCore();
     const { omniboxDropdownOpen } = useOmniboxOverlay();
     const [hintVisible, setHintVisible] = useState(false);
+    const [revealedChromeHeight, setRevealedChromeHeight] = useState<number | null>(null);
     const chromeContainerRef = useRef<HTMLDivElement>(null);
     const pendingFocusSearchRef = useRef<boolean | null>(null);
     const omniboxOpenRef = useRef(omniboxDropdownOpen);
@@ -89,10 +90,28 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
     }, [isFullScreen, chromeRevealed, focusOmnibox]);
 
     useEffect(() => {
+      if (!isFullScreen || !chromeRevealed) {
+        setRevealedChromeHeight(null);
+        return;
+      }
+      const el = chromeContainerRef.current;
+      if (!el) return;
+      const measure = () => {
+        const h = Math.round(el.getBoundingClientRect().height);
+        if (h > 0) setRevealedChromeHeight(h);
+      };
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [isFullScreen, chromeRevealed, useVerticalAura, useIslandHeader]);
+
+    useEffect(() => {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
       }
-    }, [isFullScreen, chromeRevealed, hintVisible, findBarOpen]);
+    }, [isFullScreen, chromeRevealed, hintVisible, findBarOpen, revealedChromeHeight]);
 
     const handleRevealOnHover = useCallback(() => {
       setHintVisible(false);
@@ -205,8 +224,21 @@ export const FullscreenChromeOverlay: React.FC<FullscreenChromeOverlayProps> = R
             data-fullscreen-findbar="true"
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className={`fixed right-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden ${
-              chromeRevealed ? 'top-[86px]' : 'top-3'
+            style={
+              chromeRevealed && revealedChromeHeight !== null
+                ? { top: `${revealedChromeHeight + 8}px` }
+                : undefined
+            }
+            className={`fixed end-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden ${
+              chromeRevealed
+                ? revealedChromeHeight !== null
+                  ? ''
+                  : useVerticalAura
+                    ? 'top-[72px]'
+                    : useIslandHeader
+                      ? 'top-[80px]'
+                      : 'top-[112px]'
+                : 'top-3'
             }`}
           >
             <Suspense fallback={null}>

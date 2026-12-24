@@ -20,7 +20,7 @@ import {
   type Workspace,
   type WorkspaceRouteMode,
 } from './types';
-import type { ShieldConfig } from './security-types';
+import type { ShieldConfig, TunnelConfig } from './security-types';
 
 export { FEATURE_CAPABILITIES_BY_PRESET };
 
@@ -77,6 +77,17 @@ export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   smartscreenEnabled: true,
   strictOriginIsolation: false,
   strictTrackingPrevention: false,
+};
+
+export const DEFAULT_TUNNEL_CONFIG: TunnelConfig = {
+  mode: 'off',
+  autoConnectOnStart: false,
+  dpiSplitSni: true,
+  dpiChunkSize: 2,
+  blockLanInTor: true,
+  torExitCountry: '',
+  customProxyUrl: '',
+  torEphemeralPrivate: true,
 };
 
 export const DEFAULT_RESOURCE_LIMITER: ResourceLimiterConfig = {

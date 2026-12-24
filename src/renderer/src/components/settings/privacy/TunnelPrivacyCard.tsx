@@ -523,6 +523,28 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
 
         <SettingRow
+          label={t('tunnel.torEphemeralPrivate')}
+          description={(() => {
+            const val = t('tunnel.torEphemeralPrivateDesc');
+            return val === 'tunnel.torEphemeralPrivateDesc'
+              ? 'Keep Tor tabs in isolated in-memory private sessions so regular site logins stay protected and are restored on exit'
+              : val;
+          })()}
+        >
+          <ToggleSwitch
+            ariaLabel={t('tunnel.torEphemeralPrivate')}
+            checked={Boolean(
+              tunnelConfig.torEphemeralPrivate ?? tunnelStatus.torEphemeralPrivate ?? true
+            )}
+            onChange={(v) => {
+              void updateTunnelConfig({ torEphemeralPrivate: v })
+                .then(() => onSettingSaved?.())
+                .catch(() => showToast(t('common.actionFailed'), 'error'));
+            }}
+          />
+        </SettingRow>
+
+        <SettingRow
           label={t('tunnel.customProxyLabel')}
           description={t('tunnel.customProxyHint')}
         >

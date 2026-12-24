@@ -28,6 +28,10 @@ interface MultiPaneGutter {
   style: React.CSSProperties;
 }
 
+function isDocumentRtl(): boolean {
+  return typeof document !== 'undefined' && document.documentElement?.dir === 'rtl';
+}
+
 function buildMultiPaneLayout(
   layout: SplitLayoutPreset,
   ratio: number,
@@ -41,8 +45,8 @@ function buildMultiPaneLayout(
   if (layout === 'rows-2') {
     return {
       boxes: [
-        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: 0, right: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: 0, insetInlineEnd: 0 } },
       ],
       gutters: [
         {
@@ -52,7 +56,7 @@ function buildMultiPaneLayout(
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1})`, left: 0, right: 0, height: '6px' },
+          style: { top: `calc((100% - 6px) * ${r1})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
         },
       ],
     };
@@ -62,9 +66,9 @@ function buildMultiPaneLayout(
     const mid = Math.max(0.12, r2 - r1);
     return {
       boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, left: 0, width: `calc((100% - 12px) * ${r1})` } },
-        { paneIndex: 1, style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r1} + 6px)`, width: `calc((100% - 12px) * ${mid})` } },
-        { paneIndex: 2, style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r2} + 12px)`, right: 0 } },
+        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: `calc((100% - 12px) * ${r1})` } },
+        { paneIndex: 1, style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r1} + 6px)`, width: `calc((100% - 12px) * ${mid})` } },
+        { paneIndex: 2, style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r2} + 12px)`, insetInlineEnd: 0 } },
       ],
       gutters: [
         {
@@ -74,7 +78,7 @@ function buildMultiPaneLayout(
           valueNow: r1,
           minVal: 0.15,
           maxVal: Math.max(0.2, r2 - 0.15),
-          style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r1})`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r1})`, width: '6px' },
         },
         {
           id: 'gutter-cols-3-b',
@@ -83,7 +87,7 @@ function buildMultiPaneLayout(
           valueNow: r2,
           minVal: Math.min(0.8, r1 + 0.15),
           maxVal: 0.85,
-          style: { top: 0, bottom: 0, left: `calc((100% - 12px) * ${r2} + 6px)`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 12px) * ${r2} + 6px)`, width: '6px' },
         },
       ],
     };
@@ -93,9 +97,9 @@ function buildMultiPaneLayout(
     const mid = Math.max(0.12, r2 - r1);
     return {
       boxes: [
-        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 12px) * ${r1})` } },
-        { paneIndex: 1, style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r1} + 6px)`, height: `calc((100% - 12px) * ${mid})` } },
-        { paneIndex: 2, style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r2} + 12px)`, bottom: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 12px) * ${r1})` } },
+        { paneIndex: 1, style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r1} + 6px)`, height: `calc((100% - 12px) * ${mid})` } },
+        { paneIndex: 2, style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r2} + 12px)`, bottom: 0 } },
       ],
       gutters: [
         {
@@ -105,7 +109,7 @@ function buildMultiPaneLayout(
           valueNow: r1,
           minVal: 0.15,
           maxVal: Math.max(0.2, r2 - 0.15),
-          style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r1})`, height: '6px' },
+          style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r1})`, height: '6px' },
         },
         {
           id: 'gutter-rows-3-b',
@@ -114,7 +118,7 @@ function buildMultiPaneLayout(
           valueNow: r2,
           minVal: Math.min(0.8, r1 + 0.15),
           maxVal: 0.85,
-          style: { left: 0, right: 0, top: `calc((100% - 12px) * ${r2} + 6px)`, height: '6px' },
+          style: { insetInlineStart: 0, insetInlineEnd: 0, top: `calc((100% - 12px) * ${r2} + 6px)`, height: '6px' },
         },
       ],
     };
@@ -123,9 +127,9 @@ function buildMultiPaneLayout(
   if (layout === 'main-left-3') {
     return {
       boxes: [
-        { paneIndex: 0, style: { top: 0, bottom: 0, left: 0, width: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: `calc((100% - 6px) * ${rc})` } },
-        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0 } },
+        { paneIndex: 0, style: { top: 0, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: `calc((100% - 6px) * ${rc})` } },
+        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0 } },
       ],
       gutters: [
         {
@@ -135,7 +139,7 @@ function buildMultiPaneLayout(
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: 0, bottom: 0, left: `calc((100% - 6px) * ${r1})`, width: '6px' },
+          style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1})`, width: '6px' },
         },
         {
           id: 'gutter-main-left-h',
@@ -144,7 +148,7 @@ function buildMultiPaneLayout(
           valueNow: rc,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${rc})`, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: '6px' },
+          style: { top: `calc((100% - 6px) * ${rc})`, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: '6px' },
         },
       ],
     };
@@ -153,9 +157,9 @@ function buildMultiPaneLayout(
   if (layout === 'main-top-3') {
     return {
       boxes: [
-        { paneIndex: 0, style: { top: 0, left: 0, right: 0, height: `calc((100% - 6px) * ${r1})` } },
-        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: 0, width: `calc((100% - 6px) * ${rc})` } },
-        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${rc} + 6px)`, right: 0 } },
+        { paneIndex: 0, style: { top: 0, insetInlineStart: 0, insetInlineEnd: 0, height: `calc((100% - 6px) * ${r1})` } },
+        { paneIndex: 1, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${rc})` } },
+        { paneIndex: 2, style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${rc} + 6px)`, insetInlineEnd: 0 } },
       ],
       gutters: [
         {
@@ -165,7 +169,7 @@ function buildMultiPaneLayout(
           valueNow: r1,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1})`, left: 0, right: 0, height: '6px' },
+          style: { top: `calc((100% - 6px) * ${r1})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
         },
         {
           id: 'gutter-main-top-v',
@@ -174,7 +178,7 @@ function buildMultiPaneLayout(
           valueNow: rc,
           minVal: 0.2,
           maxVal: 0.8,
-          style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${rc})`, width: '6px' },
+          style: { top: `calc((100% - 6px) * ${r1} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${rc})`, width: '6px' },
         },
       ],
     };
@@ -182,10 +186,10 @@ function buildMultiPaneLayout(
 
   return {
     boxes: [
-      { paneIndex: 0, style: { top: 0, left: 0, width: `calc((100% - 6px) * ${r1})`, height: `calc((100% - 6px) * ${rc})` } },
-      { paneIndex: 1, style: { top: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0, height: `calc((100% - 6px) * ${rc})` } },
-      { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: 0, width: `calc((100% - 6px) * ${r1})` } },
-      { paneIndex: 3, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, left: `calc((100% - 6px) * ${r1} + 6px)`, right: 0 } },
+      { paneIndex: 0, style: { top: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})`, height: `calc((100% - 6px) * ${rc})` } },
+      { paneIndex: 1, style: { top: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0, height: `calc((100% - 6px) * ${rc})` } },
+      { paneIndex: 2, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: 0, width: `calc((100% - 6px) * ${r1})` } },
+      { paneIndex: 3, style: { top: `calc((100% - 6px) * ${rc} + 6px)`, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1} + 6px)`, insetInlineEnd: 0 } },
     ],
     gutters: [
       {
@@ -195,7 +199,7 @@ function buildMultiPaneLayout(
         valueNow: r1,
         minVal: 0.2,
         maxVal: 0.8,
-        style: { top: 0, bottom: 0, left: `calc((100% - 6px) * ${r1})`, width: '6px' },
+        style: { top: 0, bottom: 0, insetInlineStart: `calc((100% - 6px) * ${r1})`, width: '6px' },
       },
       {
         id: 'gutter-grid-4-h',
@@ -204,7 +208,7 @@ function buildMultiPaneLayout(
         valueNow: rc,
         minVal: 0.2,
         maxVal: 0.8,
-        style: { top: `calc((100% - 6px) * ${rc})`, left: 0, right: 0, height: '6px' },
+        style: { top: `calc((100% - 6px) * ${rc})`, insetInlineStart: 0, insetInlineEnd: 0, height: '6px' },
       },
     ],
   };
@@ -323,7 +327,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       }
                     }}
                     style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
-                    className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
+                    className="absolute top-0 bottom-0 start-0 overflow-hidden bg-chrome-bg"
                   >
                     <ErrorBoundary
                       key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
@@ -345,8 +349,8 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                         void api.splitView.setActivePane('right');
                       }
                     }}
-                    style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
-                    className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
+                    style={{ insetInlineStart: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
+                    className="absolute top-0 bottom-0 end-0 overflow-hidden bg-chrome-bg"
                   >
                     <ErrorBoundary
                       key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
@@ -427,15 +431,16 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                   void api.splitView.setRatio(0.5);
                 }}
                 onKeyDown={(e) => {
+                  const delta = isDocumentRtl() ? -0.05 : 0.05;
                   if (e.key === 'ArrowLeft') {
                     e.preventDefault();
                     void api.splitView.setRatio(
-                      Math.max(0.2, Number((splitRatio - 0.05).toFixed(3)))
+                      Math.max(0.2, Math.min(0.8, Number((splitRatio - delta).toFixed(3))))
                     );
                   } else if (e.key === 'ArrowRight') {
                     e.preventDefault();
                     void api.splitView.setRatio(
-                      Math.min(0.8, Number((splitRatio + 0.05).toFixed(3)))
+                      Math.max(0.2, Math.min(0.8, Number((splitRatio + delta).toFixed(3))))
                     );
                   } else if (e.key === 'Home') {
                     e.preventDefault();
@@ -495,7 +500,9 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
 
                   const onMove = (ev: PointerEvent) => {
                     if (ev.pointerId !== pointerId) return;
-                    const raw = (ev.clientX - cachedRect.left) / cachedRect.width;
+                    const raw = isDocumentRtl()
+                      ? (cachedRect.right - ev.clientX) / cachedRect.width
+                      : (ev.clientX - cachedRect.left) / cachedRect.width;
                     const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
                     if (nextRatio !== pendingRatio) {
                       moved = true;
@@ -568,7 +575,7 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                 }}
                 className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-[var(--aether-bg)] focus-visible:outline-none transition-colors"
                 style={{
-                  left: 'calc((100% - 6px) * var(--split-ratio))',
+                  insetInlineStart: 'calc((100% - 6px) * var(--split-ratio))',
                 }}
               >
                 <span
@@ -606,16 +613,17 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       commitGutterValue(gutter.ratioKey === 'secondaryRatio' ? 0.66 : 0.5)
                     }
                     onKeyDown={(e) => {
-                      if (
-                        (isVerticalGutter && e.key === 'ArrowLeft') ||
-                        (!isVerticalGutter && e.key === 'ArrowUp')
-                      ) {
+                      const vDelta = isDocumentRtl() ? -0.05 : 0.05;
+                      if (isVerticalGutter && e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        commitGutterValue(gutter.valueNow - vDelta);
+                      } else if (isVerticalGutter && e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        commitGutterValue(gutter.valueNow + vDelta);
+                      } else if (!isVerticalGutter && e.key === 'ArrowUp') {
                         e.preventDefault();
                         commitGutterValue(gutter.valueNow - 0.05);
-                      } else if (
-                        (isVerticalGutter && e.key === 'ArrowRight') ||
-                        (!isVerticalGutter && e.key === 'ArrowDown')
-                      ) {
+                      } else if (!isVerticalGutter && e.key === 'ArrowDown') {
                         e.preventDefault();
                         commitGutterValue(gutter.valueNow + 0.05);
                       }
@@ -641,7 +649,9 @@ export const SplitViewStage: React.FC<SplitViewStageProps> = React.memo(
                       const onMove = (ev: PointerEvent) => {
                         if (ev.pointerId !== pointerId) return;
                         const raw = isVerticalGutter
-                          ? (ev.clientX - rect.left) / rect.width
+                          ? isDocumentRtl()
+                            ? (rect.right - ev.clientX) / rect.width
+                            : (ev.clientX - rect.left) / rect.width
                           : (ev.clientY - rect.top) / rect.height;
                         const next = Number(
                           Math.max(gutter.minVal, Math.min(gutter.maxVal, raw)).toFixed(3)

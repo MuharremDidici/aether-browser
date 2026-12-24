@@ -31,7 +31,7 @@ import {
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 import { WorkspaceCardRow } from './workspace/WorkspaceCardRow';
-import { ROUTE_MODES, WorkspaceForm } from './workspace/WorkspaceForm';
+import { ROUTE_MODES, WorkspaceForm, formatRouteModeLabel } from './workspace/WorkspaceForm';
 import { WorkspaceRoutingSection } from './workspace/WorkspaceRoutingSection';
 import { WorkspaceSessionsSection } from './workspace/WorkspaceSessionsSection';
 
@@ -113,23 +113,26 @@ export const WorkspacePopover: React.FC = () => {
     return val === key ? fallback : val;
   };
   const agentPolicies: ReadonlyArray<{ id: ExternalAgentPolicy; label: string }> = [
-    { id: 'blocked', label: tOr('pilot.policyBlocked', lang === 'tr' ? 'Engelli' : 'Blocked') },
-    { id: 'read-only', label: tOr('pilot.policyReadOnly', lang === 'tr' ? 'Salt Okunur' : 'Read-Only') },
+    { id: 'blocked', label: tOr('pilot.policyBlocked', 'Blocked') },
+    { id: 'read-only', label: tOr('pilot.policyReadOnly', 'Read-Only') },
     {
       id: 'interactive-with-checkpoints',
-      label: tOr(
-        'pilot.policyCheckpoints',
-        lang === 'tr' ? 'Etkileşimli + Onay Noktalı' : 'Interactive + Checkpoints'
-      ),
+      label: tOr('pilot.policyCheckpoints', 'Interactive + Checkpoints'),
     },
     {
       id: 'autonomous-localhost',
-      label: tOr(
-        'pilot.policyAutonomous',
-        lang === 'tr' ? 'Otonom (Localhost)' : 'Autonomous (Localhost)'
-      ),
+      label: tOr('pilot.policyAutonomous', 'Autonomous (Localhost)'),
     },
   ];
+
+  const syncWorkspaceLane = async (workspaceId: string, routeMode: WorkspaceRouteMode) => {
+    if (routeMode === 'wire-guard') return;
+    if (routeMode === 'direct') {
+      await api.tunnel.removeWorkspaceLane?.(workspaceId);
+    } else {
+      await api.tunnel.setWorkspaceLane?.({ workspaceId, mode: routeMode });
+    }
+  };
 
   const startEdit = (ws: Workspace) => {
     setCreating(false);
@@ -151,6 +154,8 @@ export const WorkspacePopover: React.FC = () => {
     if (!editingId) return;
     const trimmed = editName.trim();
     if (!trimmed) return;
+    const nextRouteMode: WorkspaceRouteMode =
+      editRouteMode === 'wire-guard' ? 'direct' : editRouteMode;
     try {
       await api.workspaces.update(editingId, {
         name: trimmed,
@@ -159,9 +164,10 @@ export const WorkspacePopover: React.FC = () => {
         ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
         themeOverride: editThemeOverride,
         accentOverride: editAccentOverride,
-        routeMode: editRouteMode,
+        routeMode: nextRouteMode,
         biometricLockOnBlur: editBiometricLockOnBlur,
       });
+      await syncWorkspaceLane(editingId, nextRouteMode);
       setEditingId(null);
       showToast(`${t('common.save')}: ${trimmed}`, 'success');
     } catch {
@@ -551,16 +557,25 @@ export const WorkspacePopover: React.FC = () => {
                   <select
                     aria-label={t('spaces.routeModeLabel')}
                     value={normalizeWorkspaceRouteMode(activeWorkspace.routeMode)}
-                    onChange={(e) =>
-                      void api.workspaces.update(activeWorkspace.id, {
-                        routeMode: e.target.value as WorkspaceRouteMode,
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextMode = e.target.value as WorkspaceRouteMode;
+                      if (nextMode === 'wire-guard') return;
+                      void (async () => {
+                        try {
+                          await api.workspaces.update(activeWorkspace.id, {
+                            routeMode: nextMode,
+                          });
+                          await syncWorkspaceLane(activeWorkspace.id, nextMode);
+                        } catch {
+                          showToast(t('common.actionFailed'), 'error');
+                        }
+                      })();
+                    }}
                     className="aether-input px-2 py-1 text-micro"
                   >
                     {ROUTE_MODES.map((rm) => (
-                      <option key={rm.id} value={rm.id}>
-                        {rm.label}
+                      <option key={rm.id} value={rm.id} disabled={rm.disabled}>
+                        {formatRouteModeLabel(rm, t)}
                       </option>
                     ))}
                   </select>
@@ -569,17 +584,11 @@ export const WorkspacePopover: React.FC = () => {
                   <span className="inline-flex items-center gap-1.5 text-micro font-semibold text-chrome min-w-0">
                     <Bot className="w-3.5 h-3.5 text-accent shrink-0" />
                     <span className="truncate">
-                      {tOr(
-                        'pilot.externalAgentPolicy',
-                        lang === 'tr' ? 'Harici Ajan Erişimi' : 'External Agent Access'
-                      )}
+                      {tOr('pilot.externalAgentPolicy', 'External Agent Access')}
                     </span>
                   </span>
                   <select
-                    aria-label={tOr(
-                      'pilot.externalAgentPolicy',
-                      lang === 'tr' ? 'Harici Ajan Erişimi' : 'External Agent Access'
-                    )}
+                    aria-label={tOr('pilot.externalAgentPolicy', 'External Agent Access')}
                     disabled={activeWorkspace.isPrivate}
                     value={
                       activeWorkspace.isPrivate

@@ -362,37 +362,37 @@ export interface AetherAPI {
       kind: InlineAutofillKind;
       itemId?: string;
     }): Promise<InlineAutofillResult>;
-    passkeysList?(rpId?: string): Promise<VaultPasskeySummary[]>;
-    passkeysCreate?(payload: {
+    passkeysList(rpId?: string): Promise<VaultPasskeySummary[]>;
+    passkeysCreate(payload: {
       rpId: string;
       userName: string;
       userHandle?: string;
       algorithm: PasskeyAlgorithm;
     }): Promise<VaultPasskeySummary>;
-    passkeysDelete?(id: string): Promise<boolean>;
-    sshList?(workspaceId?: string): Promise<VaultSshKeySummary[]>;
-    sshGenerate?(payload: {
+    passkeysDelete(id: string): Promise<boolean>;
+    sshList(workspaceId?: string): Promise<VaultSshKeySummary[]>;
+    sshGenerate(payload: {
       label: string;
       algorithm: SshKeyAlgorithm;
       comment?: string;
       workspaceScope?: string;
     }): Promise<VaultSshKeySummary>;
-    sshImport?(payload: {
+    sshImport(payload: {
       label: string;
       privateKey: string;
       algorithm?: SshKeyAlgorithm;
       comment?: string;
       workspaceScope?: string;
     }): Promise<VaultSshKeySummary>;
-    sshDelete?(id: string): Promise<boolean>;
-    sshSign?(payload: { id: string; message?: string; dataB64?: string }): Promise<{
+    sshDelete(id: string): Promise<boolean>;
+    sshSign(payload: { id: string; message?: string; dataB64?: string }): Promise<{
       keyId: string;
       algorithm: SshKeyAlgorithm;
       fingerprintSha256: string;
       signatureB64: string;
     }>;
-    apiSecretsList?(workspaceId?: string): Promise<VaultApiSecretSummary[]>;
-    apiSecretsSave?(payload: {
+    apiSecretsList(workspaceId?: string): Promise<VaultApiSecretSummary[]>;
+    apiSecretsSave(payload: {
       workspaceId: string;
       name: string;
       service: string;
@@ -400,16 +400,16 @@ export interface AetherAPI {
       value: string;
       notes?: string;
     }): Promise<VaultApiSecretSummary>;
-    apiSecretsGet?(payload: {
+    apiSecretsGet(payload: {
       id: string;
       workspaceId: string;
     }): Promise<{ id: string; workspaceId: string; value: string }>;
-    apiSecretsExportEnv?(workspaceId: string): Promise<{
+    apiSecretsExportEnv(workspaceId: string): Promise<{
       workspaceId: string;
       envText: string;
       count: number;
     }>;
-    apiSecretsDelete?(id: string): Promise<boolean>;
+    apiSecretsDelete(id: string): Promise<boolean>;
   };
   extensions: {
     list(): Promise<ExtensionsManifest>;

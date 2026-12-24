@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import type { GlanceState, ReaderModeContent, ScreenshotResult } from '@shared/types';
+import type { GlanceState, PwaManifestSummary, ReaderModeContent, ScreenshotResult } from '@shared/types';
 import type {
   VaultAutofillStatePayload,
   VaultPasswordPromptPayload,
@@ -34,6 +34,13 @@ export interface ScreenshotStateContextValue {
 }
 
 export const ScreenshotStateContext = createContext<ScreenshotStateContextValue | null>(null);
+
+const EMPTY_PWA_APPS: PwaManifestSummary[] = [];
+export const PwaAppsContext = createContext<PwaManifestSummary[]>(EMPTY_PWA_APPS);
+
+export function useInstalledPwas(): PwaManifestSummary[] {
+  return useContext(PwaAppsContext);
+}
 
 /** Reads isolated screenshot state, falling back to AutofillOverlayContext for legacy unit-test wrappers. */
 export function useScreenshotState(): ScreenshotStateContextValue {
@@ -111,6 +118,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
   const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
+  const [installedPwas, setInstalledPwas] = useState<PwaManifestSummary[]>(EMPTY_PWA_APPS);
   const [glance, setGlance] = useState<GlanceState>({
     open: false,
     url: null,
@@ -125,6 +133,14 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   const findBarOpenRef = useRef<boolean>(findBarOpen);
   findBarOpenRef.current = findBarOpen;
   const autofillReqSeqRef = useRef(0);
+  const glanceReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const dismissHandlersRef = useRef<Set<() => void>>(new Set());
   const [cutoutCacheVersion, setCutoutCacheVersion] = useState(0);
 
@@ -171,6 +187,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       setVisualSwitcherOpen(false);
       setQrModalOpen(false);
       setRegionCaptureOpen(false);
+      glanceReqSeqRef.current += 1;
       setGlance((prev) =>
         prev.open ? { open: false, url: null, title: null, sourceTabId: null } : prev
       );
@@ -186,6 +203,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
 
   const openGlance = useCallback(
     async (url: string, sourceTabId?: string | null) => {
+      const seq = ++glanceReqSeqRef.current;
       setGlance({
         open: true,
         url,
@@ -196,17 +214,22 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       try {
         if (api.glance?.open) {
           const next = await api.glance.open(url, sourceTabId);
-          setGlance(next);
+          if (mountedRef.current && glanceReqSeqRef.current === seq) {
+            setGlance(next);
+          }
         }
       } catch (err) {
         console.warn('[OverlayProvider] Failed to open glance:', err);
-        setGlance((prev) => (prev.loading ? { ...prev, loading: false } : prev));
+        if (mountedRef.current && glanceReqSeqRef.current === seq) {
+          setGlance((prev) => (prev.loading ? { ...prev, loading: false } : prev));
+        }
       }
     },
     [api]
   );
 
   const closeGlance = useCallback(async () => {
+    glanceReqSeqRef.current += 1;
     setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
     try {
       await api.glance?.close();
@@ -216,18 +239,24 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   }, [api]);
 
   const promoteGlanceToTab = useCallback(async () => {
+    const seq = ++glanceReqSeqRef.current;
     try {
       await api.glance?.promoteToTab();
     } finally {
-      setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+      if (mountedRef.current && glanceReqSeqRef.current === seq) {
+        setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+      }
     }
   }, [api]);
 
   const promoteGlanceToSplit = useCallback(async () => {
+    const seq = ++glanceReqSeqRef.current;
     try {
       await api.glance?.promoteToSplit();
     } finally {
-      setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+      if (mountedRef.current && glanceReqSeqRef.current === seq) {
+        setGlance({ open: false, url: null, title: null, sourceTabId: null, loading: false });
+      }
     }
   }, [api]);
 
@@ -274,7 +303,17 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       ...(api.on.glanceUpdated
         ? [
             api.on.glanceUpdated((next) => {
+              glanceReqSeqRef.current += 1;
               setGlance(next);
+            }),
+          ]
+        : []),
+      ...(api.on.pwaAppsUpdated
+        ? [
+            api.on.pwaAppsUpdated((apps) => {
+              if (Array.isArray(apps)) {
+                setInstalledPwas(apps);
+              }
             }),
           ]
         : []),
@@ -403,6 +442,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   );
 
   // Keep screenshot state isolated so captures never re-render AutofillToastWatcher or password consumers.
+  // `lastScreenshot: null` is retained solely for legacy test wrappers typing against AutofillOverlayContextValue.
   const autofillValue = useMemo<AutofillOverlayContextValue>(
     () => ({
       autofillState,
@@ -420,7 +460,9 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       <CutoutVersionContext.Provider value={cutoutValue}>
         <ScreenshotStateContext.Provider value={screenshotValue}>
           <AutofillOverlayContext.Provider value={autofillValue}>
-            <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
+            <PwaAppsContext.Provider value={installedPwas}>
+              <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
+            </PwaAppsContext.Provider>
           </AutofillOverlayContext.Provider>
         </ScreenshotStateContext.Provider>
       </CutoutVersionContext.Provider>

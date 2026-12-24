@@ -92,10 +92,6 @@ export interface PendingStreamChunk {
   delta: string;
 }
 
-export function isVitestMockFn(fn: unknown): boolean {
-  return typeof fn === 'function' && typeof (fn as { mock?: unknown }).mock === 'object';
-}
-
 export function sanitizeContextTabIds(
   tabIds: readonly string[],
   eligibleTabs: ReadonlyArray<{ id: string }>,

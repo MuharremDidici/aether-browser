@@ -153,7 +153,11 @@ export const Sidebar: React.FC = React.memo(() => {
     navigateSidebarApp,
   } = useSidebarApp();
   const { showToast } = useToast();
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
+  const tl = (key: string, fallback: string) => {
+    const val = t(key);
+    return val === key ? fallback : val;
+  };
 
   const [railPinned, setRailPinned] = useState<boolean>(() =>
     loadBoolPref(SIDEBAR_RAIL_PINNED_KEY, false)
@@ -269,12 +273,20 @@ export const Sidebar: React.FC = React.memo(() => {
 
   const handleEnableAiPosture = async (mode: Exclude<AiPosture, 'pure'>) => {
     if (enablingPosture) return;
+    const prevPosture: AiPosture = settings.aiPosture ?? 'pure';
     setEnablingPosture(mode);
+    let postureUpdated = false;
     try {
-      await api.pilot?.setPosture(mode);
+      if (api.pilot?.setPosture) {
+        await api.pilot.setPosture(mode);
+        postureUpdated = true;
+      }
       await api.settings.update({ aiPosture: mode });
       showToast(t('settings.savedToast'), 'success');
     } catch {
+      if (postureUpdated && api.pilot?.setPosture) {
+        await api.pilot.setPosture(prevPosture).catch(() => {});
+      }
       showToast(t('common.actionFailed'), 'error');
     } finally {
       setEnablingPosture(null);
@@ -591,7 +603,7 @@ export const Sidebar: React.FC = React.memo(() => {
               {sidebarPanel === 'ai' &&
                 (capabilities.aiPosture === 'pure' ? (
                   <PureAiDormantState
-                    isTr={lang === 'tr'}
+                    tl={tl}
                     busyPosture={enablingPosture}
                     onEnablePosture={(mode) => void handleEnableAiPosture(mode)}
                     onOpenSettings={() => void openInternalPage('settings')}
@@ -838,15 +850,16 @@ const SidebarRailButton: React.FC<{
 );
 
 const PureAiDormantState: React.FC<{
-  isTr: boolean;
+  tl: (key: string, fallback: string) => string;
   busyPosture: Exclude<AiPosture, 'pure'> | null;
   onEnablePosture: (mode: Exclude<AiPosture, 'pure'>) => void;
   onOpenSettings: () => void;
-}> = ({ isTr, busyPosture, onEnablePosture, onOpenSettings }) => {
-  const heading = isTr ? 'Saf Mod — AI Uyku Durumunda' : 'Pure Mode — AI is Dormant';
-  const description = isTr
-    ? 'AI bileşenleri Saf modda devre dışıdır (0 iş parçacığı, 0 RAM, 0 ağ soketi). Devam etmek için Assist veya Pilot modunu etkinleştirin.'
-    : 'AI is dormant in Pure mode (0 threads, 0 RAM, 0 network sockets). Switch to Assist or Pilot to continue.';
+}> = ({ tl, busyPosture, onEnablePosture, onOpenSettings }) => {
+  const heading = tl('ai.pureDormantTitle', 'Pure Mode — AI is Dormant');
+  const description = tl(
+    'ai.pureDormantDesc',
+    'AI is dormant in Pure mode (0 threads, 0 RAM, 0 network sockets). Switch to Assist or Pilot to continue.'
+  );
 
   return (
     <div
@@ -875,10 +888,10 @@ const PureAiDormantState: React.FC<{
           <Bot className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
           <div className="min-w-0">
             <div className="text-caption font-semibold text-chrome">
-              {isTr ? 'Assist moduna geç' : 'Switch to Assist'}
+              {tl('ai.switchToAssist', 'Switch to Assist')}
             </div>
             <div className="text-micro text-chrome-muted leading-snug">
-              {isTr ? 'İsteğe bağlı sohbet ve özetleme' : 'On-demand chat & summaries'}
+              {tl('ai.switchToAssistDesc', 'On-demand chat & summaries')}
             </div>
           </div>
         </button>
@@ -893,10 +906,10 @@ const PureAiDormantState: React.FC<{
           <Cpu className="w-4 h-4 text-[var(--aether-tonal-indigo)] shrink-0" />
           <div className="min-w-0">
             <div className="text-caption font-semibold text-[var(--aether-tonal-indigo)]">
-              {isTr ? 'Pilot moduna geç' : 'Switch to Pilot'}
+              {tl('ai.switchToPilot', 'Switch to Pilot')}
             </div>
             <div className="text-micro text-chrome-muted leading-snug">
-              {isTr ? 'Sekme düzenleme, bellek ve yerel ajanlar' : 'Tab tidy, memory & local agents'}
+              {tl('ai.switchToPilotDesc', 'Tab tidy, memory & local agents')}
             </div>
           </div>
         </button>
@@ -908,7 +921,7 @@ const PureAiDormantState: React.FC<{
         className="btn-ghost px-3 py-1.5 rounded-ae-md inline-flex items-center gap-1.5 text-caption text-chrome-muted hover:text-chrome"
       >
         <Settings className="w-3.5 h-3.5 shrink-0" />
-        <span>{isTr ? 'AI Ayarlarını Aç' : 'Open AI Settings'}</span>
+        <span>{tl('ai.openAiSettings', 'Open AI Settings')}</span>
       </button>
     </div>
   );

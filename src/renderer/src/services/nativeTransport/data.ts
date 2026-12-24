@@ -14,16 +14,7 @@ import type {
   SiteBoostConfig,
 } from '@shared/types';
 import { normalizeBoostConfig } from '../boostUtils';
-import {
-  BOOSTS_STORAGE_KEY,
-  READING_LIST_KEY,
-  SESSIONS_STORAGE_KEY,
-  logTransportDebug,
-  normalizeOkResult,
-  readStorageJson,
-  writeStorageJson,
-  type NativeInvokeFn,
-} from './core';
+import { normalizeOkResult, type NativeInvokeFn } from './core';
 
 export type NativeDataDomain = Pick<
   AetherAPI,
@@ -88,44 +79,24 @@ export function createNativeDataDomain(invoke: NativeInvokeFn): NativeDataDomain
     },
     boosts: {
       list: async () => {
-        try {
-          const raw = await invoke<Record<string, Partial<SiteBoostConfig>>>(
-            IPC_INVOKE.BOOSTS_LIST
-          );
-          if (isRecord(raw)) {
-            const out: Record<string, SiteBoostConfig> = {};
-            for (const [origin, cfg] of Object.entries(raw)) {
-              out[origin] = normalizeBoostConfig(origin, cfg);
-            }
-            return out;
-          }
-        } catch (err) {
-          console.warn('[aetherClient] boosts.list failed, falling back to local cache:', err);
+        const raw = await invoke<Record<string, Partial<SiteBoostConfig>>>(
+          IPC_INVOKE.BOOSTS_LIST
+        );
+        if (!isRecord(raw)) {
+          throw new Error('Invalid boosts list response from native backend');
         }
-        return readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+        const out: Record<string, SiteBoostConfig> = {};
+        for (const [origin, cfg] of Object.entries(raw)) {
+          out[origin] = normalizeBoostConfig(origin, cfg);
+        }
+        return out;
       },
       save: async (origin: string, config: SiteBoostConfig) => {
         const normalized = normalizeBoostConfig(origin, config);
-        try {
-          await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized });
-          const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
-          local[origin] = normalized;
-          writeStorageJson(BOOSTS_STORAGE_KEY, local);
-        } catch (err) {
-          console.error('[aetherClient] boosts.save failed:', err);
-          throw err;
-        }
+        await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized });
       },
       delete: async (origin: string) => {
-        try {
-          await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin);
-          const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
-          delete local[origin];
-          writeStorageJson(BOOSTS_STORAGE_KEY, local);
-        } catch (err) {
-          console.error('[aetherClient] boosts.delete failed:', err);
-          throw err;
-        }
+        await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin);
       },
       apply: async (tabId: string, css: string) => {
         try {
@@ -147,14 +118,7 @@ export function createNativeDataDomain(invoke: NativeInvokeFn): NativeDataDomain
         ),
     },
     readingList: {
-      list: async () => {
-        try {
-          return await invoke<ReadingListItem[]>(IPC_INVOKE.READING_LIST_LIST);
-        } catch (err) {
-          logTransportDebug('readingList.list', err);
-          return readStorageJson<ReadingListItem[]>(READING_LIST_KEY, []);
-        }
-      },
+      list: () => invoke<ReadingListItem[]>(IPC_INVOKE.READING_LIST_LIST),
       add: async (item) => invoke<ReadingListItem>(IPC_INVOKE.READING_LIST_ADD, item),
       toggleRead: async (id) => {
         await invoke<void>(IPC_INVOKE.READING_LIST_TOGGLE_READ, id);
@@ -175,13 +139,11 @@ export function createNativeDataDomain(invoke: NativeInvokeFn): NativeDataDomain
     },
     sessions: {
       list: async () => {
-        try {
-          const res = await invoke<SessionSnapshot[]>(IPC_INVOKE.SESSIONS_LIST);
-          if (Array.isArray(res)) return res;
-        } catch (err) {
-          logTransportDebug('sessions.list', err);
+        const res = await invoke<SessionSnapshot[]>(IPC_INVOKE.SESSIONS_LIST);
+        if (!Array.isArray(res)) {
+          throw new Error('Invalid sessions list response from native backend');
         }
-        return readStorageJson<SessionSnapshot[]>(SESSIONS_STORAGE_KEY, []);
+        return res;
       },
       save: async (name, fallbackTabs) =>
         invoke<SessionSnapshot | null>(IPC_INVOKE.SESSIONS_SAVE, name, fallbackTabs),

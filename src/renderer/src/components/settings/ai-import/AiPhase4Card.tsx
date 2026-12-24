@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Clock, Database, Download, ExternalLink, Loader2,
-  Mic, MicOff, Pause, Play, Plus, RefreshCw, Search, Shield, ShieldOff, Trash2,
+  Mic, MicOff, Pause, Play, Plus, RefreshCw, Search, Shield, ShieldOff, Trash2, Upload,
 } from 'lucide-react';
 import type {
   RagQueryResult, ScheduledPilotTask,
@@ -31,6 +31,18 @@ const TASK_STATUS_STYLE: Record<ScheduledTaskStatus, [string, string, string]> =
   paused: ['tasks.statusPaused', 'Paused', 'bg-tonal-tile text-chrome-muted border border-[var(--aether-border)]'],
   idle: ['tasks.statusIdle', 'Idle', 'bg-tonal-tile text-chrome-secondary border border-[var(--aether-border)]'],
 };
+
+const MAX_WAV_BYTES = 10 * 1024 * 1024;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
 
 const INPUT_CLS = 'aether-input w-full px-2.5 py-1.5 text-caption';
 const SHIELD_BADGE_CLS =
@@ -69,11 +81,13 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
   const [voiceModelId, setVoiceModelId] = useState<string>('ggml-base.en.bin');
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [voiceBusy, setVoiceBusy] = useState<'idle' | 'download' | 'toggle'>('idle');
+  const [voiceBusy, setVoiceBusy] = useState<'idle' | 'download' | 'transcribe' | 'stop'>('idle');
+  const wavInputRef = useRef<HTMLInputElement>(null);
 
   // Bounded Scheduled Tasks
   const [tasks, setTasks] = useState<ScheduledPilotTask[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(false);
+  const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
   const [checkpointBanner, setCheckpointBanner] = useState<{ taskName: string; reason: string } | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
   const [taskName, setTaskName] = useState('');
@@ -250,26 +264,62 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
     } finally { setVoiceBusy('idle'); }
   };
 
-  const handleVoiceToggle = async () => {
-    if (voiceBusy !== 'idle') return;
-    const capturing = Boolean(voiceState?.capturing);
-    const fn = capturing ? api.voice?.stop : api.voice?.start;
-    if (typeof fn !== 'function') {
-      const msg = tl('voice.unavailable', 'Local Whisper voice backend is unavailable.');
-      setVoiceError(msg); showToast(msg, 'error'); return;
+  const handleVoiceWavSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || voiceBusy !== 'idle') return;
+    if (file.size > MAX_WAV_BYTES) {
+      const msg = tl('voice.wavReadFailed', 'Could not read the selected WAV file (max 10 MB).');
+      setVoiceError(msg);
+      showToast(msg, 'error');
+      return;
     }
-    setVoiceBusy('toggle'); setVoiceError(null);
+    if (typeof api.voice?.start !== 'function') {
+      const msg = tl('voice.unavailable', 'Local Whisper voice backend is unavailable.');
+      setVoiceError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setVoiceBusy('transcribe');
+    setVoiceError(null);
     try {
-      const res = capturing ? await api.voice!.stop() : await api.voice!.start({ modelId: voiceModelId });
+      const buf = await file.arrayBuffer();
+      const audioWavBase64 = arrayBufferToBase64(buf);
+      const res = await api.voice.start({ modelId: voiceModelId, audioWavBase64 });
       if (res?.state) setVoiceState(res.state);
       if (!res?.ok) {
         const msg = res?.error || tl('voice.startFailed', 'Local voice dictation could not start.');
-        setVoiceError(msg); showToast(msg, 'error');
+        setVoiceError(msg);
+        showToast(msg, 'error');
+      } else if (res.state?.lastTranscript) {
+        setVoiceTranscript(res.state.lastTranscript);
       }
     } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tl('voice.wavReadFailed', 'Could not read the selected WAV file.');
+      setVoiceError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setVoiceBusy('idle');
+    }
+  };
+
+  const handleVoiceStop = async () => {
+    if (voiceBusy !== 'idle' || typeof api.voice?.stop !== 'function') return;
+    setVoiceBusy('stop');
+    setVoiceError(null);
+    try {
+      const res = await api.voice.stop();
+      if (res?.state) setVoiceState(res.state);
+    } catch (err) {
       const msg = err instanceof Error ? err.message : tl('voice.startFailed', 'Local voice dictation could not start.');
-      setVoiceError(msg); showToast(msg, 'error');
-    } finally { setVoiceBusy('idle'); }
+      setVoiceError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setVoiceBusy('idle');
+    }
   };
 
   const handleTaskPauseToggle = async (task: ScheduledPilotTask) => {
@@ -290,6 +340,7 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
       if (!res?.ok) { showToast(res?.error || tl('tasks.deleteFailed', 'Failed to delete task.'), 'error'); return; }
       if (Array.isArray(res.tasks)) setTasks(res.tasks);
       else setTasks((prev) => prev.filter((item) => item.id !== id));
+      setConfirmDeleteTaskId(null);
       showToast(tl('tasks.deleted', 'Scheduled task deleted.'), 'info');
     } catch { showToast(tl('tasks.deleteFailed', 'Failed to delete task.'), 'error'); }
   };
@@ -428,15 +479,47 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
               {voiceBusy === 'download' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <Download aria-hidden="true" className="w-3.5 h-3.5 text-[var(--aether-tonal-teal)]" />}
               <span>{tl('voice.downloadModel', 'Download Model')}</span>
             </button>
-            <button type="button" aria-pressed={Boolean(voiceState?.capturing)} disabled={voiceBusy !== 'idle'} onClick={() => void handleVoiceToggle()} className={voiceState?.capturing ? 'aether-btn-danger' : 'aether-btn-primary'}>
-              {voiceState?.capturing ? <><MicOff aria-hidden="true" className="w-3.5 h-3.5" /><span>{tl('voice.stopDictation', 'Stop Dictation')}</span></> : <><Mic aria-hidden="true" className="w-3.5 h-3.5" /><span>{tl('voice.startDictation', 'Start Dictation')}</span></>}
+            <input
+              ref={wavInputRef}
+              type="file"
+              accept=".wav,audio/wav"
+              aria-label={tl('voice.pickWavFile', 'Transcribe Local WAV')}
+              onChange={(e) => void handleVoiceWavSelected(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={voiceBusy !== 'idle'}
+              onClick={() => wavInputRef.current?.click()}
+              className="aether-btn-primary"
+            >
+              {voiceBusy === 'transcribe' ? (
+                <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload aria-hidden="true" className="w-3.5 h-3.5" />
+              )}
+              <span>{tl('voice.pickWavFile', 'Transcribe Local WAV')}</span>
             </button>
+            {voiceState?.capturing && (
+              <button
+                type="button"
+                disabled={voiceBusy !== 'idle'}
+                onClick={() => void handleVoiceStop()}
+                className="aether-btn-danger"
+              >
+                <MicOff aria-hidden="true" className="w-3.5 h-3.5" />
+                <span>{tl('voice.stopDictation', 'Stop Dictation')}</span>
+              </button>
+            )}
           </div>
+          <p className="text-micro text-chrome-muted leading-snug">
+            {tl('voice.wavOnlyHint', 'Choose a local .wav file (processed locally, zero cloud upload). Live microphone capture is not yet available.')}
+          </p>
 
           {voiceError && <p role="alert" className="text-micro text-[var(--aether-danger-fg)]">{voiceError}</p>}
           {voiceTranscript && (
             <div className="px-3 py-2 rounded-ae-lg bg-tonal-tile border border-[var(--aether-border)] text-caption text-chrome-secondary">
-              <span className="font-mono text-micro text-chrome-muted mr-2">{tl('voice.transcriptPreview', 'Transcript')}:</span>
+              <span className="font-mono text-micro text-chrome-muted me-2">{tl('voice.transcriptPreview', 'Transcript')}:</span>
               <span>{voiceTranscript}</span>
             </div>
           )}
@@ -551,9 +634,29 @@ export const AiPhase4Card: React.FC<{ compact: boolean }> = ({ compact }) => {
                         {isPaused ? <Play aria-hidden="true" className="w-3 h-3" /> : <Pause aria-hidden="true" className="w-3 h-3" />}
                         <span>{isPaused ? tl('tasks.resume', 'Resume') : tl('tasks.pause', 'Pause')}</span>
                       </button>
-                      <button type="button" onClick={() => void handleTaskDelete(task.id)} aria-label={`${tl('tasks.delete', 'Delete')}: ${task.name}`} className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]">
-                        <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteTaskId === task.id ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleTaskDelete(task.id)}
+                            aria-label={`${tl('tasks.confirmDelete', 'Confirm delete')}: ${task.name}`}
+                            className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold hover:opacity-90"
+                          >
+                            {tl('common.delete', 'Delete')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTaskId(null)}
+                            className="px-2 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome"
+                          >
+                            {tl('common.cancel', 'Cancel')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button type="button" onClick={() => setConfirmDeleteTaskId(task.id)} aria-label={`${tl('tasks.delete', 'Delete')}: ${task.name}`} className="p-1.5 rounded-ae-md hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]">
+                          <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

@@ -436,12 +436,30 @@ export function createNativeSystemDomain(
     },
     pwa: {
       inspectManifest: (url: string) =>
-        invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, url),
-      installApp: (manifestUrlOrSummary: string | PwaManifestSummary, workspaceId?: string) =>
-        invoke<PwaManifestSummary>(IPC_INVOKE.PWA_INSTALL_APP, {
-          manifest: manifestUrlOrSummary,
-          workspaceId,
-        }),
+        invoke<PwaManifestSummary | null>(IPC_INVOKE.PWA_INSPECT_MANIFEST, { manifestUrl: url, url }),
+      installApp: async (
+        manifestUrlOrSummary: string | PwaManifestSummary,
+        workspaceId?: string
+      ) => {
+        const payload =
+          typeof manifestUrlOrSummary === 'string'
+            ? { startUrl: manifestUrlOrSummary, url: manifestUrlOrSummary, workspaceId }
+            : {
+                startUrl: manifestUrlOrSummary.startUrl,
+                url: manifestUrlOrSummary.startUrl,
+                manifestUrl: manifestUrlOrSummary.manifestUrl,
+                name: manifestUrlOrSummary.name,
+                workspaceId: workspaceId ?? manifestUrlOrSummary.workspaceId,
+              };
+        const raw = await invoke<PwaManifestSummary | { ok?: boolean; app?: PwaManifestSummary }>(
+          IPC_INVOKE.PWA_INSTALL_APP,
+          payload
+        );
+        if (isRecord(raw) && isRecord(raw.app)) {
+          return raw.app as unknown as PwaManifestSummary;
+        }
+        return raw as PwaManifestSummary;
+      },
       launchApp: async (appId: string) =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.PWA_LAUNCH_APP, { appId })),
       removeApp: async (appId: string) =>

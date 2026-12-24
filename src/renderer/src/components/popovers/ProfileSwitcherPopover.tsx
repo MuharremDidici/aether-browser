@@ -193,6 +193,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
   const [editEmoji, setEditEmoji] = useState<string>('');
 
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const startEdit = (profile: BrowserProfile) => {
     setCreating(false);
@@ -264,6 +265,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
       const ok = await deleteProfile(profile.id);
       if (ok) {
         showToast(t('profiles.deletedToast'), 'info');
+        setConfirmDeleteId(null);
         if (editingId === profile.id) {
           setEditingId(null);
         }
@@ -373,13 +375,33 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                   >
                     <Lock className="w-3.5 h-3.5" />
                   </button>
+                ) : confirmDeleteId === profile.id ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`${t('profiles.confirmDelete') === 'profiles.confirmDelete' ? 'Confirm delete' : t('profiles.confirmDelete')}: ${profile.name}`}
+                      onClick={() => void handleDelete(profile)}
+                      className="px-2 py-1 rounded-ae-md bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-micro font-semibold hover:opacity-90 disabled:opacity-50"
+                    >
+                      {t('common.delete')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-1.5 py-1 rounded-ae-md bg-[var(--aether-tonal-surface)] text-micro text-chrome"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
                     disabled={busy}
                     aria-label={`${t('profiles.delete')} ${profile.name}`}
                     title={t('profiles.delete')}
-                    onClick={() => void handleDelete(profile)}
+                    onClick={() => setConfirmDeleteId(profile.id)}
                     className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

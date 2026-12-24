@@ -72,7 +72,6 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
     onCaptureTab,
     onAddImageFiles,
     onRemoveAttachment,
-    lang,
     t,
     tl,
   }) => {
@@ -183,7 +182,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
       }
     };
 
-    const atTabButtonLabel = label('ai.attachTab', lang === 'tr' ? '@ Sekme' : '@ Tab');
+    const atTabButtonLabel = label('ai.attachTab', 'Attach tab');
     const atLimitReached = selectedContextTabIds.length >= AI_MAX_CONTEXT_TABS;
 
     return (

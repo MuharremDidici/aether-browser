@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { DEFAULT_SETTINGS, detectBrowserLanguage } from '@shared/constants';
-import type { ChromeStyleMode, ThemeMode } from '@shared/types';
+import type { ChromeStyleMode, StudioPaletteConfig, ThemeMode } from '@shared/types';
 import { App } from './App';
 import { loadLocale, normalizeLang } from './i18n/localeCache';
 import { getAetherAPI } from './services/aetherClient';
@@ -24,6 +24,7 @@ interface AetherBootPayload {
   micaBackdrop?: boolean;
   ecoMode?: string;
   chromeStyle?: ChromeStyleMode;
+  studioPalette?: StudioPaletteConfig;
   language?: string;
   isPrivate?: boolean;
 }
@@ -58,16 +59,16 @@ function applyInitialTheme(): void {
       typeof boot?.micaBackdrop === 'boolean'
         ? boot.micaBackdrop
         : localStorage.getItem('aether.micaBackdrop') === 'true';
-    applyThemeToDocument(
+    applyThemeToDocument({
       theme,
       accentId,
-      ecoReduced,
+      ecoReducedMotion: ecoReduced,
       customAccentHex,
       highContrast,
-      undefined,
-      boot?.isPrivate,
-      micaBackdrop
-    );
+      isPrivateMode: boot?.isPrivate,
+      micaBackdrop,
+      studioPalette: boot?.studioPalette,
+    });
   } catch {
     if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
       document.documentElement.classList.add('dark');

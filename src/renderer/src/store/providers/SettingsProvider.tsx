@@ -229,13 +229,37 @@ export const SettingsProvider: React.FC<
           : {}),
       };
       setSettings((curr) => normalizeShellSettings({ ...curr, ...patch }));
+      let settingsUpdated = false;
+      let updatedSettings: BrowserSettings | null = null;
       try {
         const updated = await api.settings.update(patch);
-        setSettings(normalizeShellSettings(updated));
-        await api.pilot?.setPosture(caps.aiPosture);
+        settingsUpdated = true;
+        updatedSettings = normalizeShellSettings(updated);
+        setSettings(updatedSettings);
+        if (api.pilot?.setPosture) {
+          await api.pilot.setPosture(caps.aiPosture);
+        }
       } catch (err) {
         console.warn('[useBrowserStore] Failed to apply persona preset:', err);
-        setSettings(prev);
+        if (settingsUpdated) {
+          const rollbackPatch: Partial<BrowserSettings> = {
+            personaPreset: prev.personaPreset,
+            aiPosture: prev.aiPosture,
+            chromeStyle: prev.chromeStyle,
+            tabLayout: prev.tabLayout,
+            featureCapabilitiesOverride: prev.featureCapabilitiesOverride,
+            ...(preset === 'gamer' ? { eco: prev.eco } : {}),
+            ...(preset === 'privacy' ? { shield: prev.shield } : {}),
+          };
+          try {
+            const reverted = await api.settings.update(rollbackPatch);
+            setSettings(normalizeShellSettings(reverted));
+          } catch {
+            if (updatedSettings) setSettings(updatedSettings);
+          }
+        } else {
+          setSettings(prev);
+        }
         onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
       }
     },
@@ -320,17 +344,16 @@ export const SettingsProvider: React.FC<
     ]);
     if (themeSig !== lastAppliedThemeSigRef.current) {
       lastAppliedThemeSigRef.current = themeSig;
-      applyThemeToDocument(
-        effectiveTheme,
-        effectiveAccentId,
-        ecoReduced,
-        effectiveCustomHex,
+      applyThemeToDocument({
+        theme: effectiveTheme,
+        accentId: effectiveAccentId,
+        ecoReducedMotion: ecoReduced,
+        customAccentHex: effectiveCustomHex,
         highContrast,
         workspaceTintHex,
-        privateModeOverride,
-        undefined,
-        settingStudioPalette
-      );
+        isPrivateMode: privateModeOverride,
+        studioPalette: settingStudioPalette,
+      });
       applyAetherModsToDocument(settingAetherMods, Boolean(settingSafeMode));
       applyLocaleDirectionToDocument(settingLanguage);
 
@@ -355,17 +378,16 @@ export const SettingsProvider: React.FC<
 
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemThemeChange = () => {
-      applyThemeToDocument(
-        'system',
-        effectiveAccentId,
-        ecoReduced,
-        effectiveCustomHex,
+      applyThemeToDocument({
+        theme: 'system',
+        accentId: effectiveAccentId,
+        ecoReducedMotion: ecoReduced,
+        customAccentHex: effectiveCustomHex,
         highContrast,
         workspaceTintHex,
-        privateModeOverride,
-        undefined,
-        settingStudioPalette
-      );
+        isPrivateMode: privateModeOverride,
+        studioPalette: settingStudioPalette,
+      });
     };
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', onSystemThemeChange);
@@ -396,7 +418,7 @@ export const SettingsProvider: React.FC<
   ]);
 
   const updateSiteBoost = useCallback(
-    async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
+    async (origin: string, config: SiteBoostConfig) => {
       boostsEpochRef.current += 1;
       const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
       boostOriginSeqRef.current.delete(origin);
@@ -453,13 +475,24 @@ export const SettingsProvider: React.FC<
         boostsRef.current = next;
         return next;
       });
+      let deleted = false;
       try {
         await api.boosts.delete(origin);
+        deleted = true;
         if (tabId) {
           await api.boosts.apply(tabId, '');
         }
       } catch (err) {
-        if (boostOriginSeqRef.current.get(origin) === originSeq && hadPrev && prevEntry) {
+        let restored = !deleted;
+        if (deleted && hadPrev && prevEntry) {
+          try {
+            await api.boosts.save(origin, prevEntry);
+            restored = true;
+          } catch (rollbackErr) {
+            console.warn('[useBrowserStore] Failed to roll back deleted site boost:', rollbackErr);
+          }
+        }
+        if (restored && boostOriginSeqRef.current.get(origin) === originSeq && hadPrev && prevEntry) {
           setBoosts((prev) => {
             const rolledBack = { ...prev, [origin]: prevEntry };
             boostsRef.current = rolledBack;

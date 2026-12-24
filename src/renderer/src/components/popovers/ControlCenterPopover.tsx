@@ -443,7 +443,7 @@ export const ControlCenterPopover: React.FC = () => {
               type="button"
               aria-pressed={shieldEnabled}
               onClick={() => void handleToggleShield()}
-              className="w-full p-2.5 pr-7 rounded-ae-lg text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
             >
               <Shield
                 className={`w-4 h-4 mb-1.5 ${
@@ -471,11 +471,11 @@ export const ControlCenterPopover: React.FC = () => {
               type="button"
               aria-label={`${t('shield.title')} - ${t('controlCenter.openDetails')}`}
               onClick={() => setActivePopover('shield')}
-              className={`absolute top-2 right-2 btn-ghost w-6 h-6 rounded-ae-md ${
+              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
                 shieldEnabled ? 'text-[var(--aether-tonal-on-teal-soft)]' : ''
               }`}
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
           </div>
 
@@ -490,7 +490,7 @@ export const ControlCenterPopover: React.FC = () => {
               type="button"
               aria-pressed={tunnelStatus.mode !== 'off'}
               onClick={() => void quickToggleTunnel()}
-              className="w-full p-2.5 pr-7 rounded-ae-lg text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
             >
               <GlobeLock
                 className={`w-4 h-4 mb-1.5 ${
@@ -522,11 +522,11 @@ export const ControlCenterPopover: React.FC = () => {
               type="button"
               aria-label={`${t('tunnel.title')} - ${t('controlCenter.openDetails')}`}
               onClick={() => setActivePopover('tunnel')}
-              className={`absolute top-2 right-2 btn-ghost w-6 h-6 rounded-ae-md ${
+              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
                 tunnelStatus.mode !== 'off' ? 'text-[var(--aether-tonal-on-indigo)]' : ''
               }`}
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
           </div>
 
@@ -540,7 +540,7 @@ export const ControlCenterPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleCycleEco()}
-              className="w-full p-2.5 pr-7 rounded-ae-lg text-left transition-[transform] active:scale-[0.985]"
+              className="w-full p-2.5 pe-7 rounded-ae-lg text-start transition-[transform] active:scale-[0.985]"
             >
               <Cpu
                 className={`w-4 h-4 mb-1.5 ${
@@ -573,50 +573,44 @@ export const ControlCenterPopover: React.FC = () => {
               type="button"
               aria-label={`${t('eco.title')} - ${t('controlCenter.openDetails')}`}
               onClick={() => setActivePopover('eco')}
-              className={`absolute top-2 right-2 btn-ghost w-6 h-6 rounded-ae-md ${
+              className={`absolute top-2 end-2 btn-ghost w-6 h-6 rounded-ae-md ${
                 settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
                   ? 'text-[var(--aether-tonal-on-teal-soft)]'
                   : ''
               }`}
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
           </div>
 
           <div
             className={`relative rounded-ae-lg shadow-ae-rest transition-colors ${
-              readerActive || splitViewShowing
+              readerActive
                 ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
                 : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
             }`}
           >
             <button
               type="button"
-              disabled={isInternal && !splitViewShowing}
+              disabled={isInternal}
               aria-pressed={readerActive}
               onClick={() => {
+                if (isInternal) return;
                 setActivePopover('none');
-                if (!isInternal) {
-                  void toggleReaderMode();
-                } else {
-                  const op = splitViewShowing
-                    ? api.splitView.disable()
-                    : api.splitView.enable(activeTab?.id);
-                  void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-                }
+                void toggleReaderMode();
               }}
-              className="w-full p-2.5 pr-7 rounded-ae-lg text-left transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
+              className="w-full p-2.5 rounded-ae-lg text-start transition-[transform] active:scale-[0.985] disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <BookOpen
                 className={`w-4 h-4 mb-1.5 ${
-                  readerActive || splitViewShowing
+                  readerActive
                     ? 'text-[var(--aether-tonal-on-indigo)]'
                     : 'text-chrome-muted'
                 }`}
               />
               <div
                 className={`text-caption font-semibold tracking-tight truncate ${
-                  readerActive || splitViewShowing
+                  readerActive
                     ? 'text-[var(--aether-tonal-on-indigo)]'
                     : 'text-chrome'
                 }`}
@@ -625,42 +619,58 @@ export const ControlCenterPopover: React.FC = () => {
               </div>
               <div
                 className={`text-micro truncate mt-0.5 ${
-                  readerActive || splitViewShowing
+                  readerActive
                     ? 'text-[var(--aether-tonal-on-indigo)]/85'
                     : 'text-chrome-muted'
                 }`}
               >
-                {readerActive
-                  ? t('common.active')
-                  : splitViewShowing
-                    ? t('controlCenter.quickSplit')
+                {isInternal
+                  ? trFallback('controlCenter.readerUnavailable', 'Web pages only')
+                  : readerActive
+                    ? t('common.active')
                     : t('common.disabled')}
               </div>
             </button>
-            <button
-              type="button"
-              aria-pressed={splitViewShowing}
-              aria-label={t('controlCenter.quickSplit')}
-              title={t('controlCenter.quickSplit')}
-              onClick={() => {
-                setActivePopover('none');
-                const op = splitViewShowing
-                  ? api.splitView.disable()
-                  : api.splitView.enable(activeTab?.id);
-                void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-              }}
-              className={`absolute top-2 right-2 w-6 h-6 rounded-ae-md inline-flex items-center justify-center transition-colors ${
-                splitViewShowing
-                  ? 'bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)]'
-                  : readerActive
-                    ? 'btn-ghost text-[var(--aether-tonal-on-indigo)]'
-                    : 'btn-ghost'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
+
+        {/* Dedicated Split View Toggle */}
+        <button
+          type="button"
+          aria-pressed={splitViewShowing}
+          onClick={() => {
+            setActivePopover('none');
+            const op = splitViewShowing
+              ? api.splitView.disable()
+              : api.splitView.enable(activeTab?.id);
+            void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+          }}
+          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors ${
+            splitViewShowing
+              ? 'bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)]'
+              : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0 text-caption font-semibold">
+            <Columns2
+              className={`w-4 h-4 shrink-0 ${
+                splitViewShowing
+                  ? 'text-[var(--aether-tonal-on-indigo)]'
+                  : 'text-[var(--aether-tonal-teal)]'
+              }`}
+            />
+            <span className="truncate">{t('toolbar.splitView')}</span>
+          </span>
+          <span
+            className={`text-micro font-medium shrink-0 ${
+              splitViewShowing
+                ? 'text-[var(--aether-tonal-on-indigo)]/85'
+                : 'text-chrome-muted'
+            }`}
+          >
+            {splitViewShowing ? t('common.active') : t('controlCenter.quickSplit')}
+          </span>
+        </button>
 
         {/* Live Media Strip — shown only when active/paused media exists */}
         {primaryMedia && (
@@ -768,7 +778,7 @@ export const ControlCenterPopover: React.FC = () => {
               void openInternalPage('vault');
             }
           }}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-left transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-start transition-colors"
         >
           <span className="flex items-center gap-2 min-w-0 text-caption font-medium text-chrome">
             <KeyRound className="w-4 h-4 text-[var(--aether-tonal-teal)] shrink-0" />
@@ -778,7 +788,7 @@ export const ControlCenterPopover: React.FC = () => {
                 : t('controlCenter.vaultOpen')}
             </span>
           </span>
-          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0 rtl:rotate-180" />
         </button>
       </div>
     </AnchoredPopover>

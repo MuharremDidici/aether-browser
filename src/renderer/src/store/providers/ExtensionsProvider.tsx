@@ -27,6 +27,7 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const [extensions, setExtensions] = useState<InstalledExtension[]>([]);
   const [extensionsLoading, setExtensionsLoading] = useState(false);
   const epochRef = useRef(0);
+  const loadingSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -77,6 +78,7 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
 
   const refreshExtensions = useCallback(async (): Promise<InstalledExtension[]> => {
     const reqEpoch = ++epochRef.current;
+    const loadSeq = ++loadingSeqRef.current;
     setExtensionsLoading(true);
     try {
       const manifest = await api.extensions.list();
@@ -88,16 +90,18 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
     } catch {
       return [];
     } finally {
-      if (mountedRef.current) setExtensionsLoading(false);
+      if (mountedRef.current && loadingSeqRef.current === loadSeq) {
+        setExtensionsLoading(false);
+      }
     }
   }, [api]);
 
   const installUnpackedExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const res = await api.extensions.installUnpacked(path);
-        if (res?.manifest && mountedRef.current) {
-          epochRef.current += 1;
+        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
           setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
         }
         return res;
@@ -116,9 +120,9 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const installArchiveExtension = useCallback(
     async (path?: string): Promise<ExtensionInstallResult | null> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const res = await api.extensions.installArchive(path);
-        if (res?.manifest && mountedRef.current) {
-          epochRef.current += 1;
+        if (res?.manifest && mountedRef.current && epochRef.current === reqEpoch) {
           setExtensions(Array.isArray(res.manifest.extensions) ? res.manifest.extensions : []);
         }
         return res;
@@ -137,9 +141,9 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const toggleExtension = useCallback(
     async (id: string, enabled: boolean): Promise<boolean> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const manifest = await api.extensions.toggle(id, enabled);
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
         }
         return true;
@@ -154,9 +158,9 @@ export const ExtensionsProvider: React.FC<{ api?: AetherAPI; children: React.Rea
   const removeExtension = useCallback(
     async (id: string): Promise<boolean> => {
       try {
+        const reqEpoch = ++epochRef.current;
         const manifest = await api.extensions.remove(id);
-        if (mountedRef.current) {
-          epochRef.current += 1;
+        if (mountedRef.current && epochRef.current === reqEpoch) {
           setExtensions(Array.isArray(manifest?.extensions) ? manifest.extensions : []);
         }
         return true;

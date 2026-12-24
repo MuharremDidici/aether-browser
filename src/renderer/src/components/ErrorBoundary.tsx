@@ -35,6 +35,21 @@ const FALLBACK_STRINGS: Record<string, { title: string; description: string; rel
     description: 'Ocurrió un error inesperado en la interfaz. Recarga para restaurar el navegador.',
     reload: 'Recargar interfaz',
   },
+  ar: {
+    title: 'حدث خطأ ما',
+    description: 'حدث خطأ غير متوقع في الواجهة. أعد التحميل لاستعادة إطار المتصفح.',
+    reload: 'إعادة تحميل الواجهة',
+  },
+  he: {
+    title: 'משהו השתבש',
+    description: 'אירעה שגיאה בלתי צפויה בממשק. טען מחדש כדי לשחזר את חלון הדפדפן.',
+    reload: 'טען ממשק מחדש',
+  },
+  fa: {
+    title: 'مشکلی پیش آمد',
+    description: 'خطای غیرمنتظره‌ای در رابط کاربری رخ داد. برای بازیابی مرورگر صفحه را دوباره بارگذاری کنید.',
+    reload: 'بارگذاری مجدد رابط',
+  },
   en: {
     title: 'Something went wrong',
     description: 'An unexpected interface error occurred. Reload to restore the browser chrome.',

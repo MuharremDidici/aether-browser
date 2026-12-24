@@ -731,14 +731,19 @@ export const TunnelPopover: React.FC = () => {
                         {t('tunnel.torEphemeralPrivate')}
                       </div>
                       <p className="text-micro text-chrome-muted leading-snug">
-                        {t('tunnel.torEphemeralPrivateDesc')}
+                        {trFallback(
+                          'tunnel.torEphemeralPrivateDesc',
+                          'Keep Tor tabs in isolated in-memory private sessions so regular site logins stay protected and are restored on exit'
+                        )}
                       </p>
                     </div>
                     <ToggleSwitch
                       size="sm"
                       ariaLabel={t('tunnel.torEphemeralPrivate')}
                       checked={Boolean(
-                        tunnelConfig.torEphemeralPrivate ?? extTunnelStatus.torEphemeralPrivate
+                        tunnelConfig.torEphemeralPrivate ??
+                          extTunnelStatus.torEphemeralPrivate ??
+                          true
                       )}
                       onChange={(v) => {
                         void updateTunnelConfig({ torEphemeralPrivate: v }).catch(() =>

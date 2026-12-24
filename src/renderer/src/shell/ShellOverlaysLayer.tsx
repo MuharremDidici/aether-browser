@@ -55,7 +55,21 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
     const api = useApi();
     const { workspaces } = useTabsCore();
     const { showToast } = useToast();
-    const { t, lang } = useI18n();
+    const { t } = useI18n();
+    const tl = useCallback(
+      (key: string, fallback: string, vars?: Record<string, string | number>) => {
+        const val = t(key, vars);
+        if (val === key) {
+          if (!vars) return fallback;
+          return Object.entries(vars).reduce(
+            (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+            fallback
+          );
+        }
+        return val;
+      },
+      [t]
+    );
     const [prompt, setPrompt] = useState<SpaceRoutePromptPayload | null>(null);
     const [busy, setBusy] = useState(false);
 
@@ -102,16 +116,15 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
       (targetWs ? getLocalizedWorkspaceName(targetWs, t) : prompt.targetWorkspaceId);
     const safeUrl = isSafeNavigationUrl(prompt.url) ? prompt.url : '';
     const displayHost = safeUrl ? getHostname(safeUrl) || safeUrl : prompt.url;
-    const isTr = lang === 'tr';
 
     return (
       <div
-        role="dialog"
+        role="region"
         aria-live="polite"
-        aria-label={isTr ? 'Space yönlendirme onayı' : 'Switch Space confirmation'}
+        aria-label={tl('spaces.routePromptAria', 'Switch Space confirmation')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in fixed bottom-12 right-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
+        className="aether-pop-in fixed bottom-12 end-4 z-modal w-[348px] max-w-[calc(100vw-24px)] rounded-ae-xl bg-[var(--aether-tonal-surface-low)] border border-[var(--aether-border)] shadow-ae-modal p-3.5 space-y-2.5"
       >
         <div className="flex items-start gap-2.5">
           <div className="w-7 h-7 rounded-ae-md bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center shrink-0 mt-0.5">
@@ -119,9 +132,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-caption font-semibold text-chrome leading-snug">
-              {isTr
-                ? `${targetName} alanına geçilsin mi?`
-                : `Open in ${targetName}?`}
+              {tl('spaces.routePromptTitle', `Open in ${targetName}?`, { name: targetName })}
             </p>
             <p className="text-micro text-chrome-muted mt-0.5 font-mono truncate">
               {displayHost}
@@ -144,7 +155,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             onClick={handleStayHere}
             className="aether-btn-secondary px-2.5 py-1 rounded-ae-md text-micro font-medium"
           >
-            {isTr ? 'Burada Kal' : 'Stay Here'}
+            {tl('spaces.routePromptStay', 'Stay Here')}
           </button>
           <button
             type="button"
@@ -152,7 +163,7 @@ const SpaceRoutePromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
             onClick={() => void handleSwitchSpace()}
             className="inline-flex items-center justify-center px-3 py-1 rounded-ae-md bg-[var(--aether-tonal-indigo)] text-[var(--aether-tonal-on-indigo)] text-micro font-semibold hover:opacity-95 disabled:opacity-50"
           >
-            {isTr ? 'Alana Geç' : 'Switch Space'}
+            {tl('spaces.routePromptSwitch', 'Switch Space')}
           </button>
         </div>
       </div>
@@ -265,7 +276,7 @@ export const ShellOverlaysLayer: React.FC<ShellOverlaysLayerProps> = React.memo(
           <div
             data-aether-cutout="true"
             data-cutout-interactive="true"
-            className="fixed top-3 right-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden"
+            className="fixed top-3 end-3 z-omnibox rounded-ae-xl border border-chrome-strong shadow-ae-modal overflow-hidden"
           >
             <Suspense fallback={null}>
               <FindBar />

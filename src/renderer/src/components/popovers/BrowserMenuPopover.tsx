@@ -12,6 +12,7 @@ import {
   Command,
   Copy,
   Download,
+  ExternalLink,
   EyeOff,
   FileDown,
   Globe,
@@ -40,6 +41,7 @@ import {
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import { ProfilesContext, TranslateStatesContext } from '../../store/contexts';
+import { useInstalledPwas } from '../../store/providers/OverlayProviders';
 import { deriveTranslateStatus } from '../../utils/translate';
 import {
   useApi,
@@ -73,7 +75,8 @@ export const BrowserMenuPopover: React.FC = () => {
   const profilesCtx = useContext(ProfilesContext);
   const translateStatesCtx = useContext(TranslateStatesContext);
   const activeProfile = profilesCtx?.activeProfile ?? null;
-  const { activeTab, activeTabId, openInternalPage, toggleReaderMode } = useTabsCore();
+  const { activeTab, activeTabId, activeWorkspaceId, openInternalPage, toggleReaderMode } = useTabsCore();
+  const installedPwas = useInstalledPwas();
   const {
     activePopover,
     setActivePopover,
@@ -112,6 +115,62 @@ export const BrowserMenuPopover: React.FC = () => {
   const close = () => setActivePopover('none');
   const zoom = activeTab?.zoomFactor ?? 1;
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
+  const isHttpPage = Boolean(activeTab && /^https?:\/\//i.test(activeTab.url));
+  const tl = (key: string, fallback: string, vars?: Record<string, string | number>) => {
+    const val = t(key, vars);
+    if (val === key) {
+      if (!vars) return fallback;
+      return Object.entries(vars).reduce(
+        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+        fallback
+      );
+    }
+    return val;
+  };
+  const handleInstallPwa = async () => {
+    if (!activeTab || !isHttpPage || !api.pwa?.installApp) return;
+    close();
+    try {
+      const origin = new URL(activeTab.url).origin;
+      const app = await api.pwa.installApp(
+        {
+          appId: '',
+          manifestUrl: `${origin}/manifest.webmanifest`,
+          startUrl: activeTab.url,
+          scope: `${origin}/`,
+          name: activeTab.title || origin,
+          display: 'standalone',
+          windowControlsOverlay: false,
+          workspaceId: activeWorkspaceId,
+        },
+        activeWorkspaceId
+      );
+      const installedName = app?.name || activeTab.title || origin;
+      showToast(
+        tl('pwa.installSuccess', `Installed "${installedName}" as an app`, {
+          name: installedName,
+        }),
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message ? err.message : t('common.actionFailed'),
+        'error'
+      );
+    }
+  };
+  const handleLaunchPwa = async (appId: string) => {
+    if (!api.pwa?.launchApp) return;
+    close();
+    try {
+      const res = await api.pwa.launchApp(appId);
+      if (!res?.ok) {
+        showToast(tl('pwa.launchFailed', 'Failed to launch app'), 'error');
+      }
+    } catch {
+      showToast(tl('pwa.launchFailed', 'Failed to launch app'), 'error');
+    }
+  };
   const activeTranslateState = activeTabId
     ? translateStatesCtx?.translateStates[activeTabId] ?? null
     : null;
@@ -466,6 +525,13 @@ export const BrowserMenuPopover: React.FC = () => {
               disabled={!isWebPage || !activeTabId}
               onClick={() => setActivePopover('boost')}
             />
+            {isHttpPage && Boolean(api.pwa?.installApp) && (
+              <MenuBtn
+                icon={<AppWindow className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+                label={t('pwa.installApp')}
+                onClick={() => void handleInstallPwa()}
+              />
+            )}
             <MenuBtn
               icon={<Camera className="w-4 h-4" />}
               label={t('screenshot.title')}
@@ -651,6 +717,21 @@ export const BrowserMenuPopover: React.FC = () => {
         </div>
 
         {/* Privacy & Chrome Toggles */}
+        {installedPwas.length > 0 && Boolean(api.pwa?.launchApp) && (
+          <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest">
+            <MenuSection label={tl('pwa.installedAppsTitle', 'Installed Apps')}>
+              {installedPwas.map((app) => (
+                <MenuBtn
+                  key={app.appId}
+                  icon={<ExternalLink className="w-4 h-4 text-[var(--aether-tonal-teal)]" />}
+                  label={app.name}
+                  badge={t('pwa.installedBadge')}
+                  onClick={() => void handleLaunchPwa(app.appId)}
+                />
+              ))}
+            </MenuSection>
+          </div>
+        )}
         <div className="p-1.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest space-y-0.5">
           <MenuBtn
             icon={<Bookmark className="w-4 h-4" />}

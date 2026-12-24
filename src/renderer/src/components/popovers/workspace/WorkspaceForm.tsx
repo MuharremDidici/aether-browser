@@ -20,14 +20,32 @@ export const WORKSPACE_ICONS = [
   'gamepad',
 ] as const;
 
-export const ROUTE_MODES: ReadonlyArray<{ id: WorkspaceRouteMode; label: string }> = [
-  { id: 'direct', label: 'Direct' },
-  { id: 'doh3-only', label: 'DoH3Only' },
-  { id: 'dpi-ech-bypass', label: 'DpiEchBypass' },
-  { id: 'tor', label: 'Tor' },
-  { id: 'wire-guard', label: 'WireGuard' },
-  { id: 'custom-proxy', label: 'CustomProxy' },
+export const ROUTE_MODES: ReadonlyArray<{
+  id: WorkspaceRouteMode;
+  labelKey: string;
+  fallbackLabel: string;
+  disabled?: boolean;
+}> = [
+  { id: 'direct', labelKey: 'spaces.routeDirect', fallbackLabel: 'Direct' },
+  { id: 'doh3-only', labelKey: 'spaces.routeDoh3', fallbackLabel: 'DoH3 Only' },
+  { id: 'dpi-ech-bypass', labelKey: 'spaces.routeDpiEch', fallbackLabel: 'DPI / ECH Bypass' },
+  { id: 'tor', labelKey: 'spaces.routeTor', fallbackLabel: 'Tor' },
+  {
+    id: 'wire-guard',
+    labelKey: 'spaces.routeWireGuardSoon',
+    fallbackLabel: 'WireGuard (Coming Soon)',
+    disabled: true,
+  },
+  { id: 'custom-proxy', labelKey: 'spaces.routeCustomProxy', fallbackLabel: 'Custom Proxy' },
 ];
+
+export function formatRouteModeLabel(
+  rm: (typeof ROUTE_MODES)[number],
+  t: (key: string) => string
+): string {
+  const val = t(rm.labelKey);
+  return val === rm.labelKey ? rm.fallbackLabel : val;
+}
 
 interface WorkspaceFormProps {
   mode: 'create' | 'edit';
@@ -173,8 +191,8 @@ export const WorkspaceForm: React.FC<WorkspaceFormProps> = ({
           className="aether-input w-full px-2.5 py-1.5 text-micro"
         >
           {ROUTE_MODES.map((rm) => (
-            <option key={rm.id} value={rm.id}>
-              {rm.label}
+            <option key={rm.id} value={rm.id} disabled={rm.disabled}>
+              {formatRouteModeLabel(rm, t)}
             </option>
           ))}
         </select>

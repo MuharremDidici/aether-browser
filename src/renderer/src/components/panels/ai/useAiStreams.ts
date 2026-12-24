@@ -6,7 +6,6 @@ import {
   AI_MAX_CONTEXT_TABS,
   applyChunkToMessages,
   capMessages,
-  isVitestMockFn,
   loadSavedMessages,
   normalizeChatHistoryForApi,
   persistNormalMessages,
@@ -368,8 +367,7 @@ export function useAiStreams({
       const canStream =
         typeof api.ai.chatStream === 'function' &&
         typeof api.on?.aiStreamChunk === 'function' &&
-        typeof api.on?.aiStreamDone === 'function' &&
-        !(isVitestMockFn(api.ai.chat) && !isVitestMockFn(api.ai.chatStream));
+        typeof api.on?.aiStreamDone === 'function';
 
       if (canStream) {
         streamMetaByRequestIdRef.current[requestId] = { sessionKey: targetSessionKey, seq, kind: 'chat' };
@@ -473,8 +471,7 @@ export function useAiStreams({
       const canStream =
         typeof api.ai.chatStream === 'function' &&
         typeof api.on?.aiStreamChunk === 'function' &&
-        typeof api.on?.aiStreamDone === 'function' &&
-        !(isVitestMockFn(api.ai.summarizeTab) && !isVitestMockFn(api.ai.chatStream));
+        typeof api.on?.aiStreamDone === 'function';
 
       if (canStream) {
         streamMetaByRequestIdRef.current[requestId] = {

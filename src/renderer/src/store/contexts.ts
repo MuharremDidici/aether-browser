@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import type React from 'react';
-import { APP_VERSION } from '@shared/constants';
+import { APP_VERSION, DEFAULT_TUNNEL_CONFIG } from '@shared/constants';
+export { DEFAULT_TUNNEL_CONFIG };
 import type {
   AppUpdateState,
   BrowserSettings,
@@ -11,7 +12,7 @@ import type {
   ThemeMode,
   Workspace,
 } from '@shared/types';
-import type { ShieldStats, TunnelConfig, TunnelStatus } from '@shared/security-types';
+import type { ShieldStats, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
 import type { AetherAPI } from '@shared/ipc';
 import type {
@@ -75,16 +76,6 @@ export const DEFAULT_APP_UPDATE_STATE: AppUpdateState = {
   totalBytes: 0,
   percent: 0,
   sha256Verified: false,
-};
-
-export const DEFAULT_TUNNEL_CONFIG: TunnelConfig = {
-  mode: 'off',
-  autoConnectOnStart: false,
-  dpiSplitSni: true,
-  dpiChunkSize: 2,
-  blockLanInTor: true,
-  torExitCountry: '',
-  customProxyUrl: '',
 };
 
 export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {

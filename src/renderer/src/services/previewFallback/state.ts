@@ -3,6 +3,7 @@ import {
   BOOKMARKS_BAR_FOLDER_ID,
   DEFAULT_SETTINGS,
   DEFAULT_SHIELD_CONFIG,
+  DEFAULT_TUNNEL_CONFIG,
   DEFAULT_WORKSPACES,
   INTERNAL_NEW_TAB_URL,
   SEARCH_ENGINES,
@@ -372,15 +373,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
   const workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
   const activeWorkspaceId = workspaces[0]?.id ?? 'ws-default';
   const shieldConfig: ShieldConfig = structuredClone(DEFAULT_SHIELD_CONFIG);
-  const tunnelConfig: TunnelConfig = {
-    mode: 'off',
-    autoConnectOnStart: false,
-    dpiSplitSni: true,
-    dpiChunkSize: 2,
-    blockLanInTor: true,
-    torExitCountry: '',
-    customProxyUrl: '',
-  };
+  const tunnelConfig: TunnelConfig = { ...DEFAULT_TUNNEL_CONFIG };
   const settings: BrowserSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
     tunnel: { ...tunnelConfig },
@@ -611,7 +604,7 @@ export function createInitialPreviewState(): PreviewFallbackState {
       onionSupported: true,
       firstPartyIsolation: true,
       torBridges: [],
-      torEphemeralPrivate: false,
+      torEphemeralPrivate: true,
       quicDirect: true,
     },
     shieldStats: {

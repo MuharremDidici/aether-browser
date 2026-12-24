@@ -205,6 +205,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       : settings.chromeStyle === 'classic'
         ? 'classic'
         : 'island';
+  const modalTopOffsetClass =
+    currentShell === 'classic'
+      ? 'top-[90px]'
+      : currentShell === 'spatial'
+        ? 'top-[44px]'
+        : settings.compactMode
+          ? 'top-[46px]'
+          : 'top-[52px]';
   const darkPreviewSwatches =
     THEME_DEFINITIONS.find((d) => d.id === 'dark')?.swatches ?? THEME_DEFINITIONS[0]!.swatches;
   const lightPreviewSwatches =
@@ -261,7 +269,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       subtitle={stepMeta.subtitle}
       closeLabel={t('onboarding.skip')}
       maxWidthClassName="max-w-xl"
-      overlayClassName="inset-x-0 bottom-0 top-[52px]"
+      overlayClassName={`inset-x-0 bottom-0 ${modalTopOffsetClass}`}
       scrim
       icon={
         <div className="w-8 h-8 rounded-ae-lg bg-[var(--aether-tonal-teal-soft)] text-[var(--aether-tonal-on-teal-soft)] flex items-center justify-center">

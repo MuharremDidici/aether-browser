@@ -173,9 +173,9 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
     async (card: VaultCardInput): Promise<VaultCardSummary | null> => {
       try {
         const saved = await api.vault.saveCard(card);
+        const reqEpoch = ++epochRef.current;
         const list = await api.vault.getCards().catch(() => null);
-        if (list && mountedRef.current) {
-          epochRef.current += 1;
+        if (list && mountedRef.current && epochRef.current === reqEpoch) {
           setVaultCards(list);
         }
         return saved;
@@ -195,9 +195,9 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
     async (id: string): Promise<boolean> => {
       try {
         const ok = await api.vault.deleteCard(id);
+        const reqEpoch = ++epochRef.current;
         const list = await api.vault.getCards().catch(() => null);
-        if (list && mountedRef.current) {
-          epochRef.current += 1;
+        if (list && mountedRef.current && epochRef.current === reqEpoch) {
           setVaultCards(list);
         }
         return ok;
@@ -213,9 +213,9 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
     async (address: VaultAddressInput): Promise<VaultAddress | null> => {
       try {
         const saved = await api.vault.saveAddress(address);
+        const reqEpoch = ++epochRef.current;
         const list = await api.vault.getAddresses().catch(() => null);
-        if (list && mountedRef.current) {
-          epochRef.current += 1;
+        if (list && mountedRef.current && epochRef.current === reqEpoch) {
           setVaultAddresses(list);
         }
         return saved;
@@ -235,9 +235,9 @@ export const VaultAutofillProvider: React.FC<{ api?: AetherAPI; children: React.
     async (id: string): Promise<boolean> => {
       try {
         const ok = await api.vault.deleteAddress(id);
+        const reqEpoch = ++epochRef.current;
         const list = await api.vault.getAddresses().catch(() => null);
-        if (list && mountedRef.current) {
-          epochRef.current += 1;
+        if (list && mountedRef.current && epochRef.current === reqEpoch) {
           setVaultAddresses(list);
         }
         return ok;

@@ -96,8 +96,10 @@ export const VisualTabSwitcher: React.FC = () => {
   const [groupingBusy, setGroupingBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const viewTablistRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const boardCardRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
 
@@ -131,6 +133,9 @@ export const VisualTabSwitcher: React.FC = () => {
 
   const filteredTabsRef = useRef(filteredTabs);
   filteredTabsRef.current = filteredTabs;
+  const boardOrderRef = useRef<Tab[]>([]);
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
 
   useFocusTrap(visualSwitcherOpen, dialogRef, {
     initialFocusRef: searchInputRef,
@@ -185,8 +190,15 @@ export const VisualTabSwitcher: React.FC = () => {
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
+    if (viewMode === 'board') {
+      const targetTab = boardOrderRef.current[selectedIdx];
+      if (targetTab) {
+        boardCardRefs.current.get(targetTab.id)?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
     cardRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [visualSwitcherOpen, selectedIdx]);
+  }, [visualSwitcherOpen, selectedIdx, viewMode]);
 
   const activateTabById = useCallback(
     async (tabId: string, workspaceId?: string) => {
@@ -205,32 +217,42 @@ export const VisualTabSwitcher: React.FC = () => {
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
-    const moveSelection = (nextIdx: number) => {
+    const moveSelection = (nextIdx: number, activeList: Tab[]) => {
       setSelectedIdx(nextIdx);
       if (document.activeElement !== searchInputRef.current) {
-        cardRefs.current[nextIdx]?.focus();
+        if (viewModeRef.current === 'board') {
+          const targetTab = activeList[nextIdx];
+          if (targetTab) boardCardRefs.current.get(targetTab.id)?.focus();
+        } else {
+          cardRefs.current[nextIdx]?.focus();
+        }
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      const currentTabs = filteredTabsRef.current;
-      if (currentTabs.length === 0) return;
+      const inViewTablist = Boolean(
+        viewTablistRef.current && viewTablistRef.current.contains(document.activeElement)
+      );
+      if (inViewTablist) return;
+      const activeList =
+        viewModeRef.current === 'board' ? boardOrderRef.current : filteredTabsRef.current;
+      if (activeList.length === 0) return;
       const inSearchInput = document.activeElement === searchInputRef.current;
       if (e.key === 'ArrowRight' && !inSearchInput) {
         e.preventDefault();
-        moveSelection((selectedIdx + 1) % currentTabs.length);
+        moveSelection((selectedIdx + 1) % activeList.length, activeList);
       } else if (e.key === 'ArrowLeft' && !inSearchInput) {
         e.preventDefault();
-        moveSelection((selectedIdx - 1 + currentTabs.length) % currentTabs.length);
+        moveSelection((selectedIdx - 1 + activeList.length) % activeList.length, activeList);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        const cols = getGridCols();
-        moveSelection(Math.min(currentTabs.length - 1, selectedIdx + (inSearchInput ? 1 : cols)));
+        const step = inSearchInput || viewModeRef.current === 'board' ? 1 : getGridCols();
+        moveSelection(Math.min(activeList.length - 1, selectedIdx + step), activeList);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        const cols = getGridCols();
-        moveSelection(Math.max(0, selectedIdx - (inSearchInput ? 1 : cols)));
+        const step = inSearchInput || viewModeRef.current === 'board' ? 1 : getGridCols();
+        moveSelection(Math.max(0, selectedIdx - step), activeList);
       } else if (e.key === 'Enter') {
-        const target = currentTabs[selectedIdx];
+        const target = activeList[selectedIdx];
         if (!target) return;
         const activeEl = document.activeElement;
         if (activeEl?.tagName === 'BUTTON' || activeEl?.getAttribute('role') === 'button') return;
@@ -308,6 +330,24 @@ export const VisualTabSwitcher: React.FC = () => {
     }
     return cols;
   }, [filteredTabs, tabGroups, workspaces, t]);
+
+  const orderedBoardTabs = useMemo(() => {
+    const out: Tab[] = [];
+    for (const col of boardColumns) {
+      const featured = col.tabs.find((item) => item.id === activeTabId) ?? col.tabs[0];
+      if (!featured) continue;
+      out.push(featured);
+      for (const item of col.tabs) {
+        if (item.id !== featured.id) out.push(item);
+      }
+    }
+    return out;
+  }, [boardColumns, activeTabId]);
+  boardOrderRef.current = orderedBoardTabs;
+  const boardTabIndexMap = useMemo(
+    () => new Map(orderedBoardTabs.map((tab, idx) => [tab.id, idx])),
+    [orderedBoardTabs]
+  );
 
   const handleAutoGroup = useCallback(async () => {
     if (groupingBusy) return;
@@ -411,14 +451,42 @@ export const VisualTabSwitcher: React.FC = () => {
 
           <div className="flex items-center gap-1.5 shrink-0">
             <div
+              ref={viewTablistRef}
               role="tablist"
               aria-label={t('tabsBoard.title')}
+              onKeyDown={(e) => {
+                if (
+                  e.key !== 'ArrowLeft' &&
+                  e.key !== 'ArrowRight' &&
+                  e.key !== 'Home' &&
+                  e.key !== 'End'
+                ) {
+                  return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                const nextMode: 'board' | 'grid' =
+                  e.key === 'Home'
+                    ? 'board'
+                    : e.key === 'End'
+                      ? 'grid'
+                      : viewMode === 'board'
+                        ? 'grid'
+                        : 'board';
+                setViewMode(nextMode);
+                e.currentTarget
+                  .querySelector<HTMLButtonElement>(`#aether-switcher-tab-${nextMode}`)
+                  ?.focus();
+              }}
               className="inline-flex items-center p-0.5 rounded-ae-md bg-tonal-surface border border-chrome"
             >
               <button
+                id="aether-switcher-tab-board"
                 type="button"
                 role="tab"
+                tabIndex={viewMode === 'board' ? 0 : -1}
                 aria-selected={viewMode === 'board'}
+                aria-controls="aether-switcher-tabpanel-board"
                 onClick={() => setViewMode('board')}
                 title={t('tabsBoard.viewBoard')}
                 className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
@@ -431,9 +499,12 @@ export const VisualTabSwitcher: React.FC = () => {
                 <span className="hidden lg:inline">{t('tabsBoard.viewBoard')}</span>
               </button>
               <button
+                id="aether-switcher-tab-grid"
                 type="button"
                 role="tab"
+                tabIndex={viewMode === 'grid' ? 0 : -1}
                 aria-selected={viewMode === 'grid'}
+                aria-controls="aether-switcher-tabpanel-grid"
                 onClick={() => setViewMode('grid')}
                 title={t('tabsBoard.viewGrid')}
                 className={`h-6 px-2 rounded-ae-sm text-micro font-medium inline-flex items-center gap-1 transition-colors duration-ae-micro ease-ae-out ${
@@ -556,7 +627,12 @@ export const VisualTabSwitcher: React.FC = () => {
         </div>
 
         {viewMode === 'board' ? (
-          <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+          <div
+            id="aether-switcher-tabpanel-board"
+            role="tabpanel"
+            aria-labelledby="aether-switcher-tab-board"
+            className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch"
+          >
             {boardColumns.length === 0 ? (
               <div className="col-span-full py-12 text-center text-body text-chrome-muted">
                 {t('switcher.noMatches')}
@@ -575,8 +651,9 @@ export const VisualTabSwitcher: React.FC = () => {
                     ? formatKB(featuredTab.memoryKB)
                     : null;
                 const selectedBoardTabId =
-                  filteredTabs[selectedIdx]?.id ?? activeTabId ?? filteredTabs[0]?.id ?? null;
+                  orderedBoardTabs[selectedIdx]?.id ?? activeTabId ?? orderedBoardTabs[0]?.id ?? null;
                 const featuredSelected = featuredTab.id === selectedBoardTabId;
+                const featuredBoardIdx = boardTabIndexMap.get(featuredTab.id) ?? 0;
                 return (
                   <article
                     key={col.id}
@@ -606,12 +683,16 @@ export const VisualTabSwitcher: React.FC = () => {
                       }`}
                     >
                       <button
+                        ref={(el) => {
+                          boardCardRefs.current.set(featuredTab.id, el);
+                        }}
                         type="button"
                         tabIndex={featuredSelected ? 0 : -1}
+                        onFocus={() => setSelectedIdx(featuredBoardIdx)}
                         onClick={() =>
                           void activateTabById(featuredTab.id, featuredTab.workspaceId)
                         }
-                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md space-y-2"
+                        className="w-full text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md space-y-2"
                       >
                         <SwitcherCardThumbnail
                           thumbnailUrl={featuredTab.thumbnailUrl}
@@ -746,10 +827,14 @@ export const VisualTabSwitcher: React.FC = () => {
                               } ${tab.isHibernated ? 'opacity-75' : ''}`}
                             >
                               <button
+                                ref={(el) => {
+                                  boardCardRefs.current.set(tab.id, el);
+                                }}
                                 type="button"
                                 tabIndex={rowSelected ? 0 : -1}
+                                onFocus={() => setSelectedIdx(boardTabIndexMap.get(tab.id) ?? 0)}
                                 onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                                className="flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-sm"
+                                className="flex items-center gap-2 min-w-0 flex-1 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-sm"
                               >
                                 <SiteFavicon
                                   url={tab.url}
@@ -795,6 +880,9 @@ export const VisualTabSwitcher: React.FC = () => {
         ) : (
         <div
           ref={gridRef}
+          id="aether-switcher-tabpanel-grid"
+          role="tabpanel"
+          aria-labelledby="aether-switcher-tab-grid"
           className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
         >
           {filteredTabs.length === 0 ? (
@@ -841,7 +929,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     type="button"
                     tabIndex={selected ? 0 : -1}
                     onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                    className="w-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md"
+                    className="w-full text-start cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-ae-md"
                   >
                     <div className="flex items-start gap-2.5 pt-0.5">
                       <SiteFavicon

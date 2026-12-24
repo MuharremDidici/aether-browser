@@ -71,25 +71,34 @@ function getTabIndexInOrder(orderedMatchingTabIds: string[], tabId: string): num
   return indexMap.get(tabId) ?? -1;
 }
 
-function is2DGridLayout(matching: TabCandidateRect[]): boolean {
-  const has2DCoords = matching.every(
-    (c) =>
-      typeof c.left === 'number' &&
-      typeof c.right === 'number' &&
-      typeof c.top === 'number' &&
-      typeof c.bottom === 'number'
-  );
+type TabCandidate2DRect = TabCandidateRect & {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+};
+
+function is2DGridRect(c: TabCandidateRect): c is TabCandidate2DRect {
   return (
-    has2DCoords &&
-    matching.length > 1 &&
-    matching.some((a, i) =>
-      matching.some(
-        (b, j) =>
-          i !== j &&
-          Math.abs((a.top! + a.bottom!) / 2 - (b.top! + b.bottom!) / 2) <
-            Math.min(a.bottom! - a.top!, b.bottom! - b.top!) * 0.5 &&
-          Math.abs((a.left! + a.right!) / 2 - (b.left! + b.right!) / 2) > 4
-      )
+    typeof c.left === 'number' &&
+    typeof c.right === 'number' &&
+    typeof c.top === 'number' &&
+    typeof c.bottom === 'number'
+  );
+}
+
+function is2DGridLayout(matching: TabCandidateRect[]): matching is TabCandidate2DRect[] {
+  if (matching.length <= 1 || !matching.every(is2DGridRect)) {
+    return false;
+  }
+  const rects = matching.filter(is2DGridRect);
+  return rects.some((a, i) =>
+    rects.some(
+      (b, j) =>
+        i !== j &&
+        Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) <
+          Math.min(a.bottom - a.top, b.bottom - b.top) * 0.5 &&
+        Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) > 4
     )
   );
 }
@@ -213,26 +222,21 @@ export function resolveTabDropTarget(params: {
 
   const draggedIdx = matching.findIndex((c) => c.tabId === draggedTabId);
 
-  // Detect 2D grid layout (e.g., Arc-style pinned Favorite tiles) when multiple items share a row
-  const is2DGrid =
-    typeof pointerX === 'number' &&
-    typeof pointerY === 'number' &&
-    is2DGridLayout(matching);
-
-  if (is2DGrid && typeof pointerX === 'number' && typeof pointerY === 'number') {
+  if (typeof pointerX === 'number' && typeof pointerY === 'number' && is2DGridLayout(matching)) {
     let chosenIdx = matching.findIndex(
       (c) =>
-        pointerX >= c.left! &&
-        pointerX <= c.right! &&
-        pointerY >= c.top! &&
-        pointerY <= c.bottom!
+        pointerX >= c.left &&
+        pointerX <= c.right &&
+        pointerY >= c.top &&
+        pointerY <= c.bottom
     );
     if (chosenIdx === -1) {
       let bestDist = Infinity;
       for (let i = 0; i < matching.length; i++) {
-        const c = matching[i]!;
-        const cx = (c.left! + c.right!) / 2;
-        const cy = (c.top! + c.bottom!) / 2;
+        const c = matching[i];
+        if (!c) continue;
+        const cx = (c.left + c.right) / 2;
+        const cy = (c.top + c.bottom) / 2;
         const d = Math.hypot(pointerX - cx, pointerY - cy);
         if (d < bestDist) {
           bestDist = d;
@@ -242,7 +246,7 @@ export function resolveTabDropTarget(params: {
     }
     const chosen = matching[chosenIdx];
     if (!chosen || chosen.tabId === draggedTabId) return null;
-    const cx = (chosen.left! + chosen.right!) / 2;
+    const cx = (chosen.left + chosen.right) / 2;
     const placeAfter = pointerX >= cx;
     if (draggedIdx !== -1) {
       if (chosenIdx === draggedIdx - 1 && placeAfter) return null;
@@ -253,8 +257,9 @@ export function resolveTabDropTarget(params: {
 
   let chosenIdx = matching.findIndex((c) => pointerPos >= c.start && pointerPos <= c.end);
   if (chosenIdx === -1) {
-    const firstMatch = matching[0]!;
-    const lastMatch = matching[matching.length - 1]!;
+    const firstMatch = matching[0];
+    const lastMatch = matching[matching.length - 1];
+    if (!firstMatch || !lastMatch) return null;
     if (pointerPos < firstMatch.start) {
       chosenIdx = 0;
     } else if (pointerPos > lastMatch.end) {
@@ -262,7 +267,8 @@ export function resolveTabDropTarget(params: {
     } else {
       let bestDist = Infinity;
       for (let i = 0; i < matching.length; i++) {
-        const item = matching[i]!;
+        const item = matching[i];
+        if (!item) continue;
         const mid = (item.start + item.end) / 2;
         const d = Math.abs(pointerPos - mid);
         if (d < bestDist) {
@@ -613,20 +619,23 @@ export function useTabDrag({
               : undefined;
             if (rawTargetCand?.groupId !== hoveredGroupId) {
               const pointerPos = orientation === 'horizontal' ? cx : cy;
-              const firstMember = groupMembers[0]!;
-              const lastMember = groupMembers[groupMembers.length - 1]!;
-              const firstMid = (firstMember.start + firstMember.end) / 2;
-              const lastMid = (lastMember.start + lastMember.end) / 2;
+              const firstMember = groupMembers[0];
+              const lastMember = groupMembers[groupMembers.length - 1];
               let snapped: TabDropTarget | null = null;
-              if (pointerPos <= firstMid) {
-                snapped = { targetTabId: firstMember.tabId, placeAfter: false };
-              } else if (pointerPos >= lastMid) {
-                snapped = { targetTabId: lastMember.tabId, placeAfter: true };
+              if (firstMember && lastMember) {
+                const firstMid = (firstMember.start + firstMember.end) / 2;
+                const lastMid = (lastMember.start + lastMember.end) / 2;
+                if (pointerPos <= firstMid) {
+                  snapped = { targetTabId: firstMember.tabId, placeAfter: false };
+                } else if (pointerPos >= lastMid) {
+                  snapped = { targetTabId: lastMember.tabId, placeAfter: true };
+                }
               }
               if (snapped && snapped.targetTabId === tab.id) {
                 snapped = null;
               } else if (snapped && draggedIndex !== -1) {
-                const si = matching.findIndex((c) => c.tabId === snapped!.targetTabId);
+                const snappedTargetId = snapped.targetTabId;
+                const si = matching.findIndex((c) => c.tabId === snappedTargetId);
                 if (
                   (si === draggedIndex - 1 && snapped.placeAfter) ||
                   (si === draggedIndex + 1 && !snapped.placeAfter)
@@ -640,7 +649,7 @@ export function useTabDrag({
         }
 
         const resolvedTargetCand = dropTarget
-          ? matching.find((c) => c.tabId === dropTarget!.targetTabId)
+          ? matching.find((c) => c.tabId === dropTarget.targetTabId)
           : undefined;
         lastTargetGroupId = resolvedTargetCand?.groupId ?? null;
         lastDirectUngroupedHit =
@@ -651,10 +660,7 @@ export function useTabDrag({
             (c) =>
               c.tabId !== tab.id &&
               !c.groupId &&
-              typeof c.left === 'number' &&
-              typeof c.right === 'number' &&
-              typeof c.top === 'number' &&
-              typeof c.bottom === 'number' &&
+              is2DGridRect(c) &&
               cx >= c.left &&
               cx <= c.right &&
               cy >= c.top &&

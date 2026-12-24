@@ -176,7 +176,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
     };
 
     const runShortcut = useCallback(
-      async (shortcutId: string) => {
+      async (shortcutId: string, source: 'chrome' | 'web' = 'chrome') => {
         const s = shellStateRef.current;
         const tr = tRef.current;
         const allTabs = tabsRef.current ?? [];
@@ -324,11 +324,11 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
                 if (s.glassDrawerOpen) setGlassDrawerOpen?.(false);
               } else if (s.isFullScreen && s.fullscreenChromeRevealed) {
                 onDismissFullscreenChromeRef.current?.();
-              } else if (s.currentPrompt) {
+              } else if (source !== 'web' && s.currentPrompt) {
                 await respondPermissionPrompt('deny', false);
-              } else if (s.sidebarPanel !== 'none') {
+              } else if (source !== 'web' && s.sidebarPanel !== 'none') {
                 setSidebarPanel('none');
-              } else if (s.sidebarAppOpen) {
+              } else if (source !== 'web' && s.sidebarAppOpen) {
                 await closeSidebarApp();
               } else if (currentActiveTab?.isLoading && s.activeTabId) {
                 await api.tabs.stop(s.activeTabId);
@@ -617,7 +617,7 @@ export const ShellShortcutController: React.FC<ShellShortcutControllerProps> = R
 
     useEffect(() => {
       const unsubIpc = api.on.shortcutTriggered((shortcutId) => {
-        void runShortcutRef.current(shortcutId);
+        void runShortcutRef.current(shortcutId, 'web');
       });
       const unsubOpenCmdPalette = api.on.openCommandPalette?.(() => {
         setCommandPaletteOpen(true);
