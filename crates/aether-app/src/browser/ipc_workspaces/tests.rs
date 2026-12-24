@@ -312,6 +312,41 @@ fn route_mode_validation_rejects_unknown_and_unimplemented_wireguard() {
 }
 
 #[test]
+fn workspace_update_route_mode_patch_validates_persists_and_rejects_wireguard() {
+    use super::handlers_lock_routing::parse_optional_route_mode_patch;
+    use aether_tunnel::WorkspaceRouteMode;
+
+    assert_eq!(parse_optional_route_mode_patch(&json!({})), Ok(None));
+    assert_eq!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": null })),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": "   " })),
+        Ok(None)
+    );
+    assert_eq!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": "tor" })),
+        Ok(Some(WorkspaceRouteMode::Tor))
+    );
+    assert_eq!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": "custom-proxy" })),
+        Ok(Some(WorkspaceRouteMode::CustomProxy))
+    );
+    assert_eq!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": "direct" })),
+        Ok(Some(WorkspaceRouteMode::Direct))
+    );
+    assert!(parse_optional_route_mode_patch(&json!({ "routeMode": 42 })).is_err());
+    assert!(
+        parse_optional_route_mode_patch(&json!({ "routeMode": "wire-guard" }))
+            .unwrap_err()
+            .contains("not implemented")
+    );
+    assert!(parse_optional_route_mode_patch(&json!({ "routeMode": "bogus" })).is_err());
+}
+
+#[test]
 fn biometric_auto_lock_seeds_lazily_and_locks_after_idle_minutes() {
     use super::handlers_lock_routing::collect_auto_lock_due_workspaces;
     use aether_core::models::Workspace;
@@ -336,10 +371,17 @@ fn biometric_auto_lock_seeds_lazily_and_locks_after_idle_minutes() {
     };
     let mut times = HashMap::new();
     // First observation seeds timer instead of locking immediately.
-    assert!(collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000).is_empty());
+    assert!(
+        collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000).is_empty()
+    );
     assert_eq!(times.get("ws-bio").copied(), Some(10_000));
     // Before 5 minutes, stays unlocked.
-    assert!(collect_auto_lock_due_workspaces(std::slice::from_ref(&ws), &mut times, 10_000 + 299_999).is_empty());
+    assert!(collect_auto_lock_due_workspaces(
+        std::slice::from_ref(&ws),
+        &mut times,
+        10_000 + 299_999
+    )
+    .is_empty());
     // At 5 minutes, marked due for lock.
     assert_eq!(
         collect_auto_lock_due_workspaces(&[ws], &mut times, 10_000 + 300_000),

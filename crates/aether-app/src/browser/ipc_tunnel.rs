@@ -79,8 +79,12 @@ pub(crate) fn parse_tunnel_config_update(
     Ok((parsed.sanitized(), mode_in_patch))
 }
 
-/// Parses and validates a `tunnel:set-workspace-lane` IPC payload into a `WorkspaceRoutePolicy`.
-pub(crate) fn parse_workspace_lane_arg(args: &[Value]) -> Result<WorkspaceRoutePolicy, String> {
+/// Parses and validates a `tunnel:set-workspace-lane` IPC payload into a `WorkspaceRoutePolicy`,
+/// optionally falling back to persisted `settings.tunnel.custom_proxy_url` for `custom-proxy`.
+pub(crate) fn parse_workspace_lane_arg_with_fallback(
+    args: &[Value],
+    fallback_custom_proxy_url: Option<&str>,
+) -> Result<WorkspaceRoutePolicy, String> {
     let obj = args
         .first()
         .and_then(|v| v.as_object())
@@ -118,6 +122,12 @@ pub(crate) fn parse_workspace_lane_arg(args: &[Value]) -> Result<WorkspaceRouteP
             Some(trimmed.to_string())
         };
     }
+    if mode == WorkspaceRouteMode::CustomProxy && policy.custom_proxy_url.is_none() {
+        policy.custom_proxy_url = fallback_custom_proxy_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+    }
     if let Some(country) = obj.get("torExitCountry").and_then(|v| v.as_str()) {
         let trimmed = country.trim();
         policy.tor_exit_country = if trimmed.is_empty() {
@@ -127,6 +137,12 @@ pub(crate) fn parse_workspace_lane_arg(args: &[Value]) -> Result<WorkspaceRouteP
         };
     }
     policy.sanitized()
+}
+
+/// Parses and validates a `tunnel:set-workspace-lane` IPC payload into a `WorkspaceRoutePolicy`.
+#[cfg(test)]
+pub(crate) fn parse_workspace_lane_arg(args: &[Value]) -> Result<WorkspaceRoutePolicy, String> {
+    parse_workspace_lane_arg_with_fallback(args, None)
 }
 
 pub(crate) fn parse_workspace_id_arg(args: &[Value]) -> Result<String, String> {
@@ -362,7 +378,15 @@ impl BrowserEngine {
                 let Some(ref tunnel) = self.tunnel else {
                     return Some(Err("Tunnel engine is unavailable".into()));
                 };
-                match parse_workspace_lane_arg(args).and_then(|pol| tunnel.set_workspace_lane(pol))
+                let fallback_custom_proxy = {
+                    let storage = self.storage_lock();
+                    storage.settings_ref().tunnel.custom_proxy_url.clone()
+                };
+                match parse_workspace_lane_arg_with_fallback(
+                    args,
+                    Some(fallback_custom_proxy.as_str()),
+                )
+                .and_then(|pol| tunnel.set_workspace_lane(pol))
                 {
                     Ok(policy) => {
                         let mut changed = false;
@@ -569,7 +593,10 @@ mod tests {
             cfg_val["onionSupported"],
             json!(aether_tunnel::is_onion_supported())
         );
-        assert_eq!(enrich_tunnel_status_json(&status)["quicDirect"], json!(true));
+        assert_eq!(
+            enrich_tunnel_status_json(&status)["quicDirect"],
+            json!(true)
+        );
         assert_eq!(
             enrich_tunnel_status_json(&status)["torEphemeralPrivate"],
             json!(true)
@@ -606,6 +633,42 @@ mod tests {
             custom.custom_proxy_url.as_deref(),
             Some("socks5h://proxy.example.net:1080")
         );
+
+        let custom_fallback = parse_workspace_lane_arg_with_fallback(
+            &[json!({
+                "workspaceId": "ws-dev",
+                "mode": "custom-proxy"
+            })],
+            Some("socks5h://fallback.example.net:1080"),
+        )
+        .unwrap();
+        assert_eq!(
+            custom_fallback.custom_proxy_url.as_deref(),
+            Some("socks5h://fallback.example.net:1080")
+        );
+
+        let custom_override = parse_workspace_lane_arg_with_fallback(
+            &[json!({
+                "workspaceId": "ws-dev",
+                "mode": "custom-proxy",
+                "customProxyUrl": "socks5h://explicit.example.net:1080"
+            })],
+            Some("socks5h://fallback.example.net:1080"),
+        )
+        .unwrap();
+        assert_eq!(
+            custom_override.custom_proxy_url.as_deref(),
+            Some("socks5h://explicit.example.net:1080")
+        );
+
+        assert!(parse_workspace_lane_arg_with_fallback(
+            &[json!({
+                "workspaceId": "ws-dev",
+                "mode": "custom-proxy"
+            })],
+            Some("   "),
+        )
+        .is_err());
 
         assert!(
             parse_workspace_lane_arg(&[json!({ "workspaceId": "a", "mode": "tor-bad" })]).is_err()

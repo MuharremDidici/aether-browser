@@ -515,7 +515,13 @@ impl BrowserEngine {
     #[cfg(feature = "cef")]
     #[allow(dead_code)]
     pub fn is_cef_backend_available(&self) -> bool {
-        aether_engine_cef::discover_cef_runtime(None).is_ok()
+        aether_engine_cef::discover_cef_runtime(
+            None,
+            None,
+            aether_engine_cef::DEFAULT_CEF_VERSION,
+            aether_engine_cef::current_cef_os_arch(),
+        )
+        .is_ok()
     }
 
     pub fn is_coalesced_dirty(&self) -> bool {

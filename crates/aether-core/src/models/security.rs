@@ -880,10 +880,9 @@ mod tests {
 
         let legacy = serde_json::from_str::<TunnelConfig>(r#"{"mode":"tor"}"#).unwrap();
         assert!(legacy.tor_ephemeral_private);
-        let opt_out = serde_json::from_str::<TunnelConfig>(
-            r#"{"mode":"tor","torEphemeralPrivate":false}"#,
-        )
-        .unwrap();
+        let opt_out =
+            serde_json::from_str::<TunnelConfig>(r#"{"mode":"tor","torEphemeralPrivate":false}"#)
+                .unwrap();
         assert!(!opt_out.tor_ephemeral_private);
 
         let parsed = serde_json::from_str::<TunnelConfig>(

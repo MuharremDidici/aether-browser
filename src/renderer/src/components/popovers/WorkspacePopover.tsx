@@ -130,7 +130,15 @@ export const WorkspacePopover: React.FC = () => {
     if (routeMode === 'direct') {
       await api.tunnel.removeWorkspaceLane?.(workspaceId);
     } else {
-      await api.tunnel.setWorkspaceLane?.({ workspaceId, mode: routeMode });
+      const customProxyUrl =
+        routeMode === 'custom-proxy'
+          ? settings.tunnel.customProxyUrl?.trim() || undefined
+          : undefined;
+      await api.tunnel.setWorkspaceLane?.({
+        workspaceId,
+        mode: routeMode,
+        ...(customProxyUrl ? { customProxyUrl } : {}),
+      });
     }
   };
 

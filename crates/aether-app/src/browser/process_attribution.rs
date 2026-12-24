@@ -219,7 +219,7 @@ pub(crate) fn is_chrome_ui_renderer(proc_info: &ProcessExtendedInfo) -> bool {
             .any(|u| crate::assets::is_allowed_chrome_uri(u))
 }
 
-/// Filters extended process infos from `chrome_webview` under the unified `direct_env`:
+/// Filters extended process infos from `chrome_webview` under the isolated `chrome_env`:
 /// keeps non-`Renderer` shared processes (`browser`, `gpu`, `utility`, `sandbox`, `plugin`)
 /// plus renderers whose `frame_urls` belong to the Chrome UI, NEVER excluding web tab renderers
 /// from Eco trimming.
@@ -502,7 +502,7 @@ impl super::BrowserEngine {
         }
 
         // Always query chrome_webview's extended infos even when 0 web tabs are open (or when
-        // all web tabs run in the Tunneled env) so direct_env roles stay populated.
+        // all web tabs run in the Tunneled env) so isolated chrome_env roles stay populated.
         if let Some(ref chrome_wv) = self.chrome.chrome_webview {
             let should_query = match crate::webview2_hooks::get_webview_env_key(&**chrome_wv) {
                 Some(env_key) => seen_envs.insert(env_key),

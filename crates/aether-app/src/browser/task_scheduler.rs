@@ -509,8 +509,9 @@ impl BrowserEngine {
                 // Zero tools actually run during headless scheduler ticks; never report Completed.
                 let decision = UnifiedPolicyDecision::PauseForCheckpoint {
                     tier: RiskTier::Tier1LowRisk,
-                    reason: "Headless background skill execution requires an active Aether Work session"
-                        .to_string(),
+                    reason:
+                        "Headless background skill execution requires an active Aether Work session"
+                            .to_string(),
                 };
                 let _ = rt
                     .scheduler

@@ -37,12 +37,12 @@ pub use ai_tools::{ai_chat_with_tools_cancellable, LlmTurnMessage, LlmTurnOutcom
 pub use ai_tools::{build_tool_request_body, parse_tool_response};
 pub use cache::clear_translation_cache;
 pub use image_download::download_image_to_dir;
-pub(crate) use net::{is_proxy_or_tor_active, SsrfSafePublicResolver};
+#[cfg(test)]
+pub use net::{active_proxy_is_tor, set_active_proxy_url, validate_loopback_socket_addrs};
 pub use net::{
     active_proxy_url, build_proxy_ureq_agent, is_forbidden_ssrf_ip, set_active_proxy_mode,
 };
-#[cfg(test)]
-pub use net::{active_proxy_is_tor, set_active_proxy_url, validate_loopback_socket_addrs};
+pub(crate) use net::{is_proxy_or_tor_active, SsrfSafePublicResolver};
 #[cfg(test)]
 pub use translate::{split_batch_translation, translate_single_scoped};
 pub use translate::{translate_batch_detailed, translate_batch_scoped, translate_single_detailed};

@@ -550,8 +550,8 @@ mod imp {
                 if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
                     let tab_id_fav = tab_id.clone();
                     let proxy_fav = proxy.clone();
-                    let fav_handler =
-                        FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+                    let fav_handler = FaviconChangedEventHandler::create(Box::new(
+                        move |sender, _args| {
                             let Some(sender) = sender else {
                                 return Ok(());
                             };
@@ -586,7 +586,8 @@ mod imp {
                             ));
                             let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
                             Ok(())
-                        }));
+                        },
+                    ));
                     let mut token = 0i64;
                     let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
                 }

@@ -288,8 +288,15 @@ pub async fn connect_via_upstream_ports(
     doh: &DohResolver,
     local_proxy_ports: &[u16],
 ) -> Result<UpstreamStream, String> {
-    connect_via_upstream_ports_with_policy(cfg, target_host, target_port, doh, local_proxy_ports, false)
-        .await
+    connect_via_upstream_ports_with_policy(
+        cfg,
+        target_host,
+        target_port,
+        doh,
+        local_proxy_ports,
+        false,
+    )
+    .await
 }
 
 pub async fn connect_via_upstream_ports_with_policy(

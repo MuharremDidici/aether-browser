@@ -273,7 +273,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
               aria-checked={active}
               disabled={switchingMode}
               onClick={() => void handleSelectTunnelMode(opt.id)}
-              className={`p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-left transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
+              className={`p-3.5 rounded-ae-lg bg-tonal-tile shadow-ae-rest text-start transition-[background-color,opacity] space-y-1 disabled:opacity-60 ${
                 active
                   ? 'ring-2 ring-[var(--aether-tonal-indigo)]'
                   : 'hover:bg-[var(--aether-tonal-surface)]'
@@ -447,7 +447,7 @@ export const TunnelPrivacyCard: React.FC<TunnelPrivacyCardProps> = ({
         </SettingRow>
 
         {tunnelConfig.dpiSplitSni && (
-          <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 pl-3 border-l-2 border-accent/40 text-caption">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 ps-3 border-s-2 border-accent/40 text-caption">
             <span className="text-chrome-secondary">
               {t('tunnel.sniChunkSize')}:{' '}
               <strong className="font-mono text-chrome tabular-nums">{chunkSizeDraft} B</strong>

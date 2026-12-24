@@ -367,7 +367,7 @@ export const AiComposer: React.FC<AiComposerProps> = React.memo(
                           e.preventDefault();
                         }}
                         onClick={() => handleSelectTabFromPicker(tab)}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-sm text-left transition-colors ${
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-ae-sm text-start transition-colors ${
                           isSelected
                             ? 'bg-tonal-teal-soft text-tonal-on-teal-soft'
                             : isHighlighted

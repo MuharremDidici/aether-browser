@@ -203,13 +203,11 @@ pub(crate) fn resolve_external_uri_action_with_fallback(
         return ExternalUriAction::Deny;
     };
     let top_trimmed = tab_top_url.trim();
-    if !top_trimmed.is_empty() {
-        let Some(top_origin) = canonical_permission_origin(top_trimmed) else {
-            return ExternalUriAction::Deny;
-        };
-        if top_origin != origin {
-            return ExternalUriAction::Deny;
-        }
+    let Some(top_origin) = canonical_permission_origin(top_trimmed) else {
+        return ExternalUriAction::Deny;
+    };
+    if top_origin != origin {
+        return ExternalUriAction::Deny;
     }
 
     match permissions

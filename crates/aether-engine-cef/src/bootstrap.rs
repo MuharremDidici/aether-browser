@@ -9,6 +9,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Default expected CEF runtime version used for external runtime discovery.
+pub const DEFAULT_CEF_VERSION: &str = "158.0.7";
+
 /// Maximum runtime archive file count and uncompressed byte budget (512 MB).
 pub const MAX_RUNTIME_FILES: usize = 8_192;
 pub const MAX_RUNTIME_UNCOMPRESSED_BYTES: usize = 512 * 1024 * 1024;

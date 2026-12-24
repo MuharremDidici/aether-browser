@@ -209,7 +209,9 @@ async fn proxy_auth_cold_start_missing_headers_never_lock_out_and_valid_clears_l
         mode: RwLock::new(TunnelMode::Off),
         config: RwLock::new(TunnelRuntimeConfig::default()),
         doh: Arc::new(DohResolver::new("cloudflare", "")),
-        tor: Arc::new(TorEngine::new(std::env::temp_dir().join("aether-proxy-auth-test-tor"))),
+        tor: Arc::new(TorEngine::new(
+            std::env::temp_dir().join("aether-proxy-auth-test-tor"),
+        )),
         lane_router: Arc::new(WorkspaceLaneRouter::new()),
         active_connections: AtomicU32::new(0),
         bytes_proxied: AtomicU64::new(0),

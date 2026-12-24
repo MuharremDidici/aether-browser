@@ -135,6 +135,18 @@ impl BrowserEngine {
                 } else {
                     None
                 };
+                let parsed_route_mode =
+                    match super::handlers_lock_routing::parse_optional_route_mode_patch(&patch) {
+                        Ok(mode) => mode,
+                        Err(e) => return Some(Err(e)),
+                    };
+                if target_is_private.is_some() {
+                    if let Some(mode) = parsed_route_mode {
+                        if let Err(e) = self.apply_workspace_route_mode_to_tunnel(&id, mode) {
+                            return Some(Err(e));
+                        }
+                    }
+                }
                 let updated = self
                     .tab_state
                     .workspaces
@@ -167,6 +179,9 @@ impl BrowserEngine {
                             w.external_agent_policy = "blocked".to_string();
                         } else if let Some(ref policy) = parsed_external_agent_policy {
                             w.external_agent_policy = policy.clone();
+                        }
+                        if let Some(mode) = parsed_route_mode {
+                            w.route_mode = mode.as_str().to_string();
                         }
                         if let Some(theme_val) = patch.get("themeOverride") {
                             w.theme_override = theme_val

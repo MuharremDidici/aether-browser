@@ -134,8 +134,7 @@ fn markdown_beacon_regex() -> &'static Regex {
 fn markdown_ref_image_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"!\[([^\]]*)\]\[[^\]]*\]")
-            .expect("valid markdown ref image regex")
+        Regex::new(r"!\[([^\]]*)\]\[[^\]]*\]").expect("valid markdown ref image regex")
     })
 }
 

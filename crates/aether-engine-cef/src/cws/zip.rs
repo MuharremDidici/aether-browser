@@ -42,8 +42,38 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, CwsError> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// Validates a relative archive entry path against zip-slip (`..`), absolute paths,
-/// Windows drive prefixes, NUL bytes, and empty segments.
+/// Windows drive prefixes, NUL bytes, empty segments, and Windows reserved/trailing-dot/space names.
 pub(crate) fn validate_zip_entry_path(raw: &str) -> Result<(PathBuf, bool), CwsError> {
     if raw.is_empty() {
         return Err(CwsError::InvalidArchive("empty ZIP entry path".into()));
@@ -85,6 +115,11 @@ pub(crate) fn validate_zip_entry_path(raw: &str) -> Result<(PathBuf, bool), CwsE
         if seg == ".." {
             return Err(CwsError::InvalidArchive(format!(
                 "zip-slip traversal ('..') rejected: {raw}"
+            )));
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') || is_windows_reserved_name(seg) {
+            return Err(CwsError::InvalidArchive(format!(
+                "reserved or invalid Windows filename in ZIP entry path rejected: {raw}"
             )));
         }
         rel.push(seg);

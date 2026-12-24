@@ -1,8 +1,8 @@
 //! Shared Direct/Tunneled WebView2 environment manager and spare-tab pool (`SharedTabEnvManager`).
 
 use super::config::{
-    env_custom_schemes, should_release_managed_env, ChromeWebViewSpec, ManagedEnvKind, TabEnvConfig,
-    TabWebViewSpec, CHROME_PROFILE_NAME, DEFAULT_ENV_SHUTDOWN_TIMEOUT,
+    env_custom_schemes, should_release_managed_env, ChromeWebViewSpec, ManagedEnvKind,
+    TabEnvConfig, TabWebViewSpec, CHROME_PROFILE_NAME, DEFAULT_ENV_SHUTDOWN_TIMEOUT,
 };
 use super::profile::{
     build_direct_env_args, build_tunneled_env_args, controller_profile_name_for_options,
@@ -144,6 +144,7 @@ impl SharedTabEnvManager {
         exited
     }
 
+    #[allow(dead_code)]
     pub fn invalidate_direct_env(&mut self) {
         if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
             self.spare = None;
@@ -151,6 +152,7 @@ impl SharedTabEnvManager {
         self.direct_env = None;
     }
 
+    #[allow(dead_code)]
     pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
         let direct_exited = self.direct_env.as_ref().is_some_and(managed_env_has_exited);
         if direct_exited {
@@ -248,7 +250,8 @@ impl SharedTabEnvManager {
             self.config.external_args.as_deref(),
         );
         let chrome_dir = self.storage_layout.chrome_ui_dir.clone();
-        let chrome_schemes = env_custom_schemes(ManagedEnvKind::Chrome, &self.config.custom_schemes);
+        let chrome_schemes =
+            env_custom_schemes(ManagedEnvKind::Chrome, &self.config.custom_schemes);
         let env = create_environment(
             &chrome_dir,
             args,
@@ -285,7 +288,8 @@ impl SharedTabEnvManager {
             .as_ref()
             .is_some_and(|(_, m)| m.user_data_dir == primary_dir);
 
-        let direct_schemes = env_custom_schemes(ManagedEnvKind::Direct, &self.config.custom_schemes);
+        let direct_schemes =
+            env_custom_schemes(ManagedEnvKind::Direct, &self.config.custom_schemes);
         let (chosen_dir, env) = if !primary_in_use_by_tunneled {
             match create_environment(
                 &primary_dir,
@@ -369,7 +373,8 @@ impl SharedTabEnvManager {
             .as_ref()
             .is_some_and(|m| m.user_data_dir == primary_dir);
 
-        let tunneled_schemes = env_custom_schemes(ManagedEnvKind::Tunneled, &self.config.custom_schemes);
+        let tunneled_schemes =
+            env_custom_schemes(ManagedEnvKind::Tunneled, &self.config.custom_schemes);
         let (chosen_dir, env) = if !primary_in_use_by_direct {
             match create_environment(
                 &primary_dir,

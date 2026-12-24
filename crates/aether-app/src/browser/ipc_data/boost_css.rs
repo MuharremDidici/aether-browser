@@ -758,21 +758,25 @@ mod tests {
             "body { background: -webkit-image-set('data:text/css,body{}' 1x); }"
         )
         .contains("data:text/css"));
-        assert!(!sanitize_boost_css("body { background: url(data:image/svg+xml,<svg/>); }")
-            .contains("svg+xml"));
+        assert!(
+            !sanitize_boost_css("body { background: url(data:image/svg+xml,<svg/>); }")
+                .contains("svg+xml")
+        );
         assert!(
             !sanitize_boost_css("body { background: url(data:text/plain;base64,AAAA); }")
                 .contains("data:text/plain")
         );
+        assert!(sanitize_boost_css(
+            "body { background: url(data:image/png;base64,iVBORw0KGgo=); }"
+        )
+        .contains("data:image/png;base64,iVBORw0KGgo="));
         assert!(
-            sanitize_boost_css("body { background: url(data:image/png;base64,iVBORw0KGgo=); }")
-                .contains("data:image/png;base64,iVBORw0KGgo=")
+            sanitize_boost_css("body { background: url(data:image/webp;base64,AA==); }")
+                .contains("data:image/webp")
         );
-        assert!(sanitize_boost_css("body { background: url(data:image/webp;base64,AA==); }")
-            .contains("data:image/webp"));
-        assert!(
-            sanitize_boost_css("body { background: image-set(\"data:image/gif;base64,AA==\" 1x); }")
-                .contains("data:image/gif")
-        );
+        assert!(sanitize_boost_css(
+            "body { background: image-set(\"data:image/gif;base64,AA==\" 1x); }"
+        )
+        .contains("data:image/gif"));
     }
 }

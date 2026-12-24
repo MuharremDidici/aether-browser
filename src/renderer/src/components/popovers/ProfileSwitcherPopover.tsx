@@ -320,7 +320,7 @@ export const ProfileSwitcherContent: React.FC<{ onClose?: () => void }> = ({ onC
                 disabled={busy}
                 aria-label={`${t('profiles.switch')}: ${profile.name}`}
                 onClick={() => void handleSwitch(profile)}
-                className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                className="flex-1 min-w-0 flex items-center gap-2.5 text-start rounded-ae-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
                 <span
                   className="w-8 h-8 rounded-full flex items-center justify-center text-caption font-semibold tracking-tight shrink-0 shadow-ae-rest"

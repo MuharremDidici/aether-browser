@@ -12,10 +12,10 @@ pub mod native_bridge;
 pub mod runtime;
 
 pub use bootstrap::{
-    compute_file_sha256, discover_cef_runtime, stage_and_extract_runtime_zip,
+    compute_file_sha256, current_cef_os_arch, discover_cef_runtime, stage_and_extract_runtime_zip,
     validate_archive_json, verify_bytes_sha256, verify_file_sha256, ArchiveMetadata,
     BootstrapAction, BootstrapError, CefRuntimeArtifactSpec, CefRuntimeDiscovery,
-    RuntimeBootstrapOrchestrator,
+    RuntimeBootstrapOrchestrator, DEFAULT_CEF_VERSION,
 };
 pub use cws::{
     build_cws_crx3_download_url, build_update_check_url, chromium_id_from_manifest_key,

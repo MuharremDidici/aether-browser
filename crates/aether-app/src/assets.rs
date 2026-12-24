@@ -877,13 +877,13 @@ mod tests {
         assert_eq!(resp.body().as_ref(), raw_png.as_slice());
 
         // Rejects private tabs, empty payloads, and non-image MIME types.
-        assert!(super::register_favicon_bytes_if_not_private(
-            "image/png",
-            raw_png.clone(),
-            true
-        )
-        .is_none());
-        assert!(super::register_favicon_bytes_if_not_private("image/png", raw_png, false).is_some());
+        assert!(
+            super::register_favicon_bytes_if_not_private("image/png", raw_png.clone(), true)
+                .is_none()
+        );
+        assert!(
+            super::register_favicon_bytes_if_not_private("image/png", raw_png, false).is_some()
+        );
         assert!(super::register_favicon_bytes("image/png", Vec::new()).is_none());
         assert!(super::register_favicon_bytes("text/html", vec![1, 2, 3]).is_none());
 

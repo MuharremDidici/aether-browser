@@ -175,11 +175,8 @@ fn selection_bridge_parser_validates_utf8_multibyte_request_id_and_langs() {
 
 #[test]
 fn selection_toolbar_rtl_locale_injects_direction_and_labels() {
-    let js = build_selection_mini_toolbar_js(
-        "tok-rtl",
-        "out-rtl",
-        &LocaleStrings::for_language("ar"),
-    );
+    let js =
+        build_selection_mini_toolbar_js("tok-rtl", "out-rtl", &LocaleStrings::for_language("ar"));
     assert!(js.contains("let uiDir = \"rtl\";"));
     assert!(js.contains("let uiLocale = \"ar\";"));
     assert!(js.contains("ترجمة"));

@@ -162,7 +162,10 @@ pub(crate) enum ProxyAuthCheck {
     Invalid,
 }
 
-pub(crate) fn check_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> ProxyAuthCheck {
+pub(crate) fn check_proxy_auth_header(
+    header_lines: &[&str],
+    expected_token: &str,
+) -> ProxyAuthCheck {
     let mut auth_value: Option<&str> = None;
     for line in header_lines {
         if let Some((name, val)) = line.split_once(':') {

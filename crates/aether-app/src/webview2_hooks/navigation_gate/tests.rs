@@ -187,15 +187,15 @@ fn is_chrome_scheme_uri_blocks_privileged_chrome_origins_and_wrappers() {
 #[test]
 fn external_navigation_passthrough_allows_safe_protocols_and_rejects_web_or_blocked() {
     assert!(should_passthrough_external_navigation(
-        "sslauncher://launch?token=abc"
-    ));
-    assert!(should_passthrough_external_navigation(
         "zoommtg://zoom.us/join?confno=123"
     ));
     assert!(should_passthrough_external_navigation(
         "mailto:user@example.com"
     ));
 
+    assert!(!should_passthrough_external_navigation(
+        "sslauncher://launch?token=abc"
+    ));
     assert!(!should_passthrough_external_navigation(
         "https://example.com"
     ));

@@ -401,7 +401,12 @@ async function handlePairCreate(request: Request, env: Env, nowMs: number): Prom
 
   const defaultTtl = parsePositiveInt(env.PAIR_TTL_SECS, DEFAULT_PAIR_TTL_SECS);
   const ttlSecs = Math.min(
-    Math.max(typeof body.ttlSecs === "number" ? Math.floor(body.ttlSecs) : defaultTtl, 10),
+    Math.max(
+      typeof body.ttlSecs === "number" && Number.isFinite(body.ttlSecs)
+        ? Math.floor(body.ttlSecs)
+        : defaultTtl,
+      10,
+    ),
     defaultTtl,
   );
   const maxAttempts = parsePositiveInt(env.PAIR_MAX_ATTEMPTS, DEFAULT_PAIR_MAX_ATTEMPTS);

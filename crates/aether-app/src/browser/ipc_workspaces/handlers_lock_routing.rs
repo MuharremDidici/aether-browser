@@ -29,6 +29,25 @@ pub(super) fn validate_workspace_route_mode(raw: &str) -> Result<WorkspaceRouteM
     Ok(mode)
 }
 
+pub(super) fn parse_optional_route_mode_patch(
+    patch: &Value,
+) -> Result<Option<WorkspaceRouteMode>, String> {
+    let Some(route_val) = patch.get("routeMode") else {
+        return Ok(None);
+    };
+    if route_val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw_mode) = route_val.as_str() else {
+        return Err("Invalid routeMode: expected string".to_string());
+    };
+    let trimmed = raw_mode.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    validate_workspace_route_mode(trimmed).map(Some)
+}
+
 pub(super) fn record_biometric_unlocked_at(ws_id: &str, now_ms: u64) {
     if let Ok(mut map) = BIOMETRIC_UNLOCK_TIMESTAMPS.lock() {
         map.insert(ws_id.to_string(), now_ms);
@@ -109,6 +128,30 @@ where
 }
 
 impl BrowserEngine {
+    pub(super) fn apply_workspace_route_mode_to_tunnel(
+        &self,
+        ws_id: &str,
+        mode: WorkspaceRouteMode,
+    ) -> Result<(), String> {
+        let Some(ref tunnel) = self.tunnel else {
+            return Ok(());
+        };
+        if mode == WorkspaceRouteMode::Direct {
+            let _ = tunnel.remove_workspace_lane(ws_id);
+            return Ok(());
+        }
+        let custom_proxy_url = {
+            let storage = self.storage_lock();
+            let raw = storage.settings_ref().tunnel.custom_proxy_url.trim();
+            (!raw.is_empty()).then(|| raw.to_string())
+        };
+        let mut policy = WorkspaceRoutePolicy::new(ws_id, mode)?;
+        if mode == WorkspaceRouteMode::CustomProxy {
+            policy.custom_proxy_url = custom_proxy_url;
+        }
+        tunnel.set_workspace_lane(policy).map(|_| ())
+    }
+
     pub(super) fn handle_ipc_workspaces_lock_routing(
         &mut self,
         channel: &str,
@@ -152,27 +195,10 @@ impl BrowserEngine {
                         if !self.tab_state.workspaces.iter().any(|w| w.id == ws_id) {
                             return Some(Err(format!("Workspace not found: {ws_id}")));
                         }
-                        let custom_proxy_url = {
-                            let storage = self.storage_lock();
-                            let raw = storage.settings_ref().tunnel.custom_proxy_url.trim();
-                            (!raw.is_empty()).then(|| raw.to_string())
-                        };
                         if let Some(mode) = route_mode {
-                            if let Some(ref tunnel) = self.tunnel {
-                                if mode == WorkspaceRouteMode::Direct {
-                                    let _ = tunnel.remove_workspace_lane(&ws_id);
-                                } else {
-                                    let mut policy = match WorkspaceRoutePolicy::new(&ws_id, mode) {
-                                        Ok(p) => p,
-                                        Err(e) => return Some(Err(e)),
-                                    };
-                                    if mode == WorkspaceRouteMode::CustomProxy {
-                                        policy.custom_proxy_url = custom_proxy_url;
-                                    }
-                                    if let Err(e) = tunnel.set_workspace_lane(policy) {
-                                        return Some(Err(e));
-                                    }
-                                }
+                            if let Err(e) = self.apply_workspace_route_mode_to_tunnel(&ws_id, mode)
+                            {
+                                return Some(Err(e));
                             }
                         }
                         let Some(ws) = self.tab_state.workspaces.iter_mut().find(|w| w.id == ws_id)

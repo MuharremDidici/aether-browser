@@ -748,7 +748,10 @@ async fn http_proto_rejects_oversized_lines_duplicate_cl_and_chunked_te() {
     let addr = handle.local_addr();
 
     // 1. Oversized request line (> 16 KiB) rejected with 431 before unbounded allocation
-    let mut big_line = format!("GET /{} HTTP/1.1\r\nHost: {addr}\r\n\r\n", "a".repeat(20_000));
+    let mut big_line = format!(
+        "GET /{} HTTP/1.1\r\nHost: {addr}\r\n\r\n",
+        "a".repeat(20_000)
+    );
     let too_long_line = raw_http_call(addr, big_line.as_bytes()).await;
     assert_eq!(too_long_line.status, 431);
     big_line.clear();
@@ -783,7 +786,10 @@ async fn http_proto_rejects_oversized_lines_duplicate_cl_and_chunked_te() {
     let bad_hdr_name = format!(
         "POST /v2/pair/create HTTP/1.1\r\nHost: {addr}\r\nContent-Length : 2\r\nConnection: close\r\n\r\n{{}}"
     );
-    assert_eq!(raw_http_call(addr, bad_hdr_name.as_bytes()).await.status, 400);
+    assert_eq!(
+        raw_http_call(addr, bad_hdr_name.as_bytes()).await.status,
+        400
+    );
 
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

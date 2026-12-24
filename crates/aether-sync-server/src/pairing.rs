@@ -118,10 +118,7 @@ fn verify_pair_room_and_code(
     let code_raw = match supplied_code.map(str::trim).filter(|s| !s.is_empty()) {
         Some(c) => c,
         None => {
-            return Err(json_error(
-                StatusCode::UNAUTHORIZED,
-                "missing pairing code",
-            ));
+            return Err(json_error(StatusCode::UNAUTHORIZED, "missing pairing code"));
         }
     };
 

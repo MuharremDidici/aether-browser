@@ -45,7 +45,7 @@ Aether eliminates Electron and Node.js completely. Its primary Windows 10/11 (`x
 
 ### Aether Tunnel & Per-Workspace Routing (`crates/aether-tunnel`)
 - **Modes:** `Off` (lazy 0-thread startup), `Doh` (fail-closed DoH with persistent TLS `DohConnPool`), `FastDpi` (TLS SNI splitting), `Tor` (embedded Arti Tor via `arti-client 0.49`, default feature `tor`, supporting pluggable transport bridges, exit country, circuit rotation, **`tor_ephemeral_private: true` default** protecting logins/cookies/autofill on Tor exit, and **`.onion` v3 strictly gated to Tor mode**), and `Proxy` (custom upstream proxy).
-- **Per-Workspace `WorkspaceLaneRouter`:** Wired end-to-end across `aether-tunnel` (`ProxySharedState`), `ipc_tunnel.rs`, and shared IPC contracts via `tunnel:get-workspace-lanes`, `tunnel:set-workspace-lane`, and `tunnel:remove-workspace-lane`. Routes workspace traffic according to `WorkspaceRouteMode` (`direct`, `doh3-only`, `dpi-ech-bypass`, `tor`, `wire-guard`, `custom-proxy`) with workspace-prefixed Tor first-party circuit isolation and single `Proxy-Authorization` lane extraction.
+- **Per-Workspace `WorkspaceLaneRouter`:** Wired end-to-end across `aether-tunnel` (`ProxySharedState`), `ipc_tunnel.rs`, and shared IPC contracts via `tunnel:get-workspace-lanes`, `tunnel:set-workspace-lane`, and `tunnel:remove-workspace-lane`. Routes workspace traffic according to `WorkspaceRouteMode` (`direct`, `doh3-only`, `dpi-ech-bypass`, `tor`, `custom-proxy`; `wire-guard` is unimplemented/rejected by `validate_workspace_route_mode` and disabled as "Coming Soon" in the UI) with workspace-prefixed Tor first-party circuit isolation and single `Proxy-Authorization` lane extraction.
 - **Hardening:** Constant-time `407` proxy authentication with failure rate limiting, `BasicAuthenticationRequested` gated on both `uri_matches_local_proxy` and `auth_realm`, `X-Aether-No-Lan: 1` clearnet DNS leak prevention, and strict SSRF/Teredo/short-octal-hex IPv4/cloud-metadata blocking.
 
 ### Pure-Rust Vault v4 & Windows Hello (`crates/aether-vault`, `vault_hello.rs`)
@@ -129,7 +129,7 @@ aether-browser/
 ├── fuzz/                                # 4 cargo-fuzz / libFuzzer targets (net_ssrf, omnibox, shield_threat, vault_envelope)
 ├── scripts/                             # ui-e2e-gate.ps1 & sign-release-ed25519.mjs
 ├── src/                                 # Shared TS/IPC contracts + React 19 + Vite 6 + Tailwind Chrome UI (8 locales)
-├── tests/                               # 64 Vitest test files (493 tests)
+├── tests/                               # 65 Vitest test files (498 passed, 2 build-audit skipped opt-in via test:build)
 └── docs/                                # PRD, Architecture, Security, Performance & milestone PRDs
 ```
 
@@ -146,11 +146,11 @@ aether-browser/
 pnpm install
 pnpm build:renderer
 
-# 2. Typecheck & run Vitest (64 files / 493 tests)
+# 2. Typecheck & run Vitest (65 files / 498 passed, 2 build-audit skipped opt-in via test:build)
 pnpm run typecheck
 pnpm test
 
-# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 888 passed, 2 ignored)
+# 3. Format, strict Clippy & Rust workspace tests (14 active crates; 914 passed, 2 ignored)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

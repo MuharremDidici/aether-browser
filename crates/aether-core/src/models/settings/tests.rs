@@ -408,6 +408,12 @@ fn safe_mode_and_feature_capabilities_override_round_trip_camel_case() {
     let round_trip = serde_json::to_value(&parsed).unwrap();
     assert_eq!(round_trip["personaPreset"], "ai-studio");
     assert_eq!(round_trip["safeMode"], true);
-    assert_eq!(round_trip["featureCapabilitiesOverride"]["glanceEnabled"], false);
-    assert_eq!(round_trip["featureCapabilitiesOverride"]["splitMaxPanes"], 3);
+    assert_eq!(
+        round_trip["featureCapabilitiesOverride"]["glanceEnabled"],
+        false
+    );
+    assert_eq!(
+        round_trip["featureCapabilitiesOverride"]["splitMaxPanes"],
+        3
+    );
 }

@@ -930,7 +930,11 @@ impl BrowserEngine {
             .map(String::from)
             .collect();
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
-            let _ = responder.send(Err((ERR_NOT_FOUND, format!("tab '{tab_id}' not found"), None)));
+            let _ = responder.send(Err((
+                ERR_NOT_FOUND,
+                format!("tab '{tab_id}' not found"),
+                None,
+            )));
             return;
         };
         if tab.is_private || locked.contains(tab.workspace_id.as_str()) {
@@ -987,8 +991,7 @@ impl BrowserEngine {
             let Some(core) = crate::webview2_hooks::AsWebViewRef::wv_core(wv) else {
                 let _ = responder.send(Err((
                     ERR_INTERNAL,
-                    "WebView2 CoreWebView2 unavailable; cannot verify AX action result"
-                        .to_string(),
+                    "WebView2 CoreWebView2 unavailable; cannot verify AX action result".to_string(),
                     None,
                 )));
                 return;
@@ -1217,44 +1220,46 @@ impl BrowserEngine {
                     let _ = tx.send(true);
                 }
                 let mut async_dispatched = false;
-                let exec_res = pending.deferred_mcp.and_then(|deferred| match deferred.command {
-                    DeferredMcpCommand::Click {
-                        tab_id,
-                        handle,
-                        dom_hash,
-                    } => {
-                        async_dispatched = true;
-                        self.execute_mcp_ax_action_async(
-                            &tab_id,
-                            &handle,
+                let exec_res = pending
+                    .deferred_mcp
+                    .and_then(|deferred| match deferred.command {
+                        DeferredMcpCommand::Click {
+                            tab_id,
+                            handle,
                             dom_hash,
-                            None,
-                            deferred.mcp_responder,
-                        );
-                        None
-                    }
-                    DeferredMcpCommand::Type {
-                        tab_id,
-                        handle,
-                        text,
-                        dom_hash,
-                    } => {
-                        async_dispatched = true;
-                        self.execute_mcp_ax_action_async(
-                            &tab_id,
-                            &handle,
+                        } => {
+                            async_dispatched = true;
+                            self.execute_mcp_ax_action_async(
+                                &tab_id,
+                                &handle,
+                                dom_hash,
+                                None,
+                                deferred.mcp_responder,
+                            );
+                            None
+                        }
+                        DeferredMcpCommand::Type {
+                            tab_id,
+                            handle,
+                            text,
                             dom_hash,
-                            Some(&text),
-                            deferred.mcp_responder,
-                        );
-                        None
-                    }
-                    other => {
-                        let res = self.execute_deferred_mcp_action(other, window);
-                        let _ = deferred.mcp_responder.send(res.clone());
-                        Some(res)
-                    }
-                });
+                        } => {
+                            async_dispatched = true;
+                            self.execute_mcp_ax_action_async(
+                                &tab_id,
+                                &handle,
+                                dom_hash,
+                                Some(&text),
+                                deferred.mcp_responder,
+                            );
+                            None
+                        }
+                        other => {
+                            let res = self.execute_deferred_mcp_action(other, window);
+                            let _ = deferred.mcp_responder.send(res.clone());
+                            Some(res)
+                        }
+                    });
                 self.emit(
                     "event:pilot-checkpoint",
                     self.active_pending_checkpoint_json(),

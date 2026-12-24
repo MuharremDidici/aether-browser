@@ -455,7 +455,14 @@ fn zip_rejects_windows_reserved_device_names_and_handles_offset_overflow() {
     assert!(super::archive::read_u32_le(&[0, 1, 2, 3], usize::MAX - 2).is_err());
 
     let dest = temp_test_dir("reserved_names");
-    for bad_name in ["CON", "sub/NUL.txt", "COM1.json", "lpt9", "trailing.", "space "] {
+    for bad_name in [
+        "CON",
+        "sub/NUL.txt",
+        "COM1.json",
+        "lpt9",
+        "trailing.",
+        "space ",
+    ] {
         let zip = build_test_zip(&[ZipEntrySpec {
             name: bad_name,
             data: b"x",

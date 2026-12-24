@@ -493,10 +493,9 @@ mod tests {
     use super::{
         active_reload_zoom_guard, arm_reload_zoom_guard, arm_reload_zoom_guard_with_ttl,
         clear_reload_zoom_guard, clear_tab_startup_health, is_transient_startup_error_code,
-        record_tab_webview_created, resolve_navigation_zoom,
-        should_ignore_transient_default_zoom, should_retry_transient_startup_error_at,
-        take_transient_startup_retry, TabStartupHealthState, MAX_TRANSIENT_STARTUP_RETRIES,
-        TRANSIENT_STARTUP_RETRY_WINDOW,
+        record_tab_webview_created, resolve_navigation_zoom, should_ignore_transient_default_zoom,
+        should_retry_transient_startup_error_at, take_transient_startup_retry,
+        TabStartupHealthState, MAX_TRANSIENT_STARTUP_RETRIES, TRANSIENT_STARTUP_RETRY_WINDOW,
     };
     use std::time::{Duration, Instant};
 
@@ -598,7 +597,9 @@ mod tests {
         ] {
             assert!(is_transient_startup_error_code(code));
         }
-        assert!(!is_transient_startup_error_code("ERR_CERT_AUTHORITY_INVALID"));
+        assert!(!is_transient_startup_error_code(
+            "ERR_CERT_AUTHORITY_INVALID"
+        ));
         assert!(!is_transient_startup_error_code("ERR_BLOCKED_BY_CLIENT"));
 
         let created_at = Instant::now();

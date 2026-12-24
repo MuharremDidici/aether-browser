@@ -241,7 +241,7 @@ impl WindowManagerState {
                 .runtime
                 .get_or_init_tab_env_manager(window_raw_hwnd(&bw.window), None);
             let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = mgr.invalidate_direct_env_if_exited();
+            let _ = mgr.invalidate_chrome_env_if_exited();
         }
 
         let mut rebuilt = build_chrome_webview_for_window(
@@ -257,14 +257,15 @@ impl WindowManagerState {
             },
         );
         if rebuilt.is_err() && self.runtime.has_tab_env_manager() {
-            // BrowserProcessExited (kind == 0) may have killed the shared direct_env before its
-            // async exit notification arrived; invalidate direct_env and retry once cleanly.
+            // BrowserProcessExited (kind == 0) may have killed the isolated chrome_env before its
+            // async exit notification arrived; invalidate chrome_env without disturbing direct_env
+            // web tabs and retry once cleanly.
             let env_mgr = self
                 .runtime
                 .get_or_init_tab_env_manager(window_raw_hwnd(&bw.window), None);
             {
                 let mut mgr = env_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                mgr.invalidate_direct_env();
+                mgr.invalidate_chrome_env();
             }
             rebuilt = build_chrome_webview_for_window(
                 &bw.window,

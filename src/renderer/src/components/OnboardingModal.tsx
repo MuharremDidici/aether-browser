@@ -377,7 +377,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       aria-pressed={active}
                       disabled={applyingPersona !== null}
                       onClick={() => void handleSelectPersona(preset.id)}
-                      className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
+                      className={`flex flex-col justify-between gap-1.5 p-2.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
                           : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -455,7 +455,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       type="button"
                       aria-pressed={active}
                       onClick={() => handleSelectTheme(th.id)}
-                      className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
+                      className={`flex flex-col gap-1.5 p-2 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
                         active
                           ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)]'
                           : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -518,7 +518,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSelectLayout(opt.id, opt.tabLayout)}
-                  className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-left transition-colors shadow-ae-rest ${
+                  className={`flex flex-col gap-2.5 p-3.5 rounded-ae-lg text-start transition-colors shadow-ae-rest ${
                     active
                       ? 'bg-tonal-tile ring-2 ring-[var(--aether-tonal-indigo)] text-chrome'
                       : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] text-chrome'

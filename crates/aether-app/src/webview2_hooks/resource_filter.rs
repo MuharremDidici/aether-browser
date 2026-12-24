@@ -427,9 +427,12 @@ fn resolve_cname_chain_via_doh(
         .ok()?;
     let mut wire_bytes = Vec::new();
     resp.into_reader()
-        .take(MAX_DOH_RESPONSE_BYTES)
+        .take(MAX_DOH_RESPONSE_BYTES.saturating_add(1))
         .read_to_end(&mut wire_bytes)
         .ok()?;
+    if wire_bytes.len() as u64 > MAX_DOH_RESPONSE_BYTES {
+        return None;
+    }
     Some(parse_dns_wire_cname_chain(&wire_bytes, tx_id, host))
 }
 
@@ -735,11 +738,12 @@ mod imp {
     use std::cell::RefCell;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
-        ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_2, ICoreWebView2_22,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
         COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     };
@@ -1037,15 +1041,19 @@ mod imp {
                 let _ = args.ResourceContext(&mut ctx);
                 let res_type = resource_context_to_str(ctx);
 
-                let send_204_blocked = |env_ref: &ICoreWebView2Environment,
-                                        args_ref: &ICoreWebView2WebResourceRequestedEventArgs| {
-                    let headers_h = HSTRING::from(build_blocked_204_headers());
-                    if let Ok(resp) =
-                        env_ref.CreateWebResourceResponse(None, 204, w!("No Content"), &headers_h)
-                    {
-                        let _ = args_ref.SetResponse(&resp);
-                    }
-                };
+                let send_204_blocked =
+                    |env_ref: &ICoreWebView2Environment,
+                     args_ref: &ICoreWebView2WebResourceRequestedEventArgs| {
+                        let headers_h = HSTRING::from(build_blocked_204_headers());
+                        if let Ok(resp) = env_ref.CreateWebResourceResponse(
+                            None,
+                            204,
+                            w!("No Content"),
+                            &headers_h,
+                        ) {
+                            let _ = args_ref.SetResponse(&resp);
+                        }
+                    };
 
                 if !shield_enabled {
                     if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {

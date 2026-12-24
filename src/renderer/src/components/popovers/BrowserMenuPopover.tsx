@@ -266,7 +266,7 @@ export const BrowserMenuPopover: React.FC = () => {
         <button
           type="button"
           onClick={() => handleOpenPage('profiles')}
-          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-left transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-ae-lg bg-tonal-tile hover:bg-[var(--aether-tonal-surface)] shadow-ae-rest text-start transition-colors"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span

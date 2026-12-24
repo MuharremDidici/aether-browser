@@ -18,8 +18,10 @@ impl BrowserEngine {
                     if !self.overlay_visible && !self.overlay_interactive {
                         self.focus_active_tab();
                     }
-                } else if should_emit_page_escape_for_chrome(self.html_fullscreen, self.f11_fullscreen)
-                {
+                } else if should_emit_page_escape_for_chrome(
+                    self.html_fullscreen,
+                    self.f11_fullscreen,
+                ) {
                     self.emit("event:shortcut-triggered", json!(shortcut_id));
                 }
             }
@@ -163,7 +165,7 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_emit_page_escape_for_chrome, shortcut_requires_chrome_focus};
+    use super::{shortcut_requires_chrome_focus, should_emit_page_escape_for_chrome};
 
     #[test]
     fn shortcut_requires_chrome_focus_distinguishes_ui_and_page_actions() {

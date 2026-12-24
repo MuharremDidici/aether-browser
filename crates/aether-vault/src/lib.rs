@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-pub use zeroize::Zeroizing;
 use zeroize::Zeroize;
+pub use zeroize::Zeroizing;
 
 use aether_core::models::VaultStatus;
 pub use aether_core::models::{

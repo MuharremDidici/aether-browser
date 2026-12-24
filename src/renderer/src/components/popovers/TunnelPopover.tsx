@@ -499,7 +499,7 @@ export const TunnelPopover: React.FC = () => {
                 onClick={() => {
                   void handleSelectMode(card.mode);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-left transition-colors disabled:opacity-60 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-ae-lg shadow-ae-rest text-start transition-colors disabled:opacity-60 ${
                   selected
                     ? card.activeClass
                     : 'bg-tonal-tile hover:bg-[var(--aether-tonal-surface)]'
@@ -540,7 +540,7 @@ export const TunnelPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => setProxyExpanded((v) => !v)}
-              className="flex items-center gap-2 min-w-0 text-left text-caption font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
+              className="flex items-center gap-2 min-w-0 text-start text-caption font-medium text-chrome hover:text-[var(--aether-tonal-indigo)] transition-colors"
             >
               <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
               <span className="truncate">{t('tunnel.modeProxy')}</span>
