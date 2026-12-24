@@ -1,7 +1,7 @@
 //! Shared Direct/Tunneled WebView2 environment manager and spare-tab pool (`SharedTabEnvManager`).
 
 use super::config::{
-    env_custom_schemes, should_release_managed_env, ChromeWebViewSpec, TabEnvConfig,
+    env_custom_schemes, should_release_managed_env, ChromeWebViewSpec, ManagedEnvKind, TabEnvConfig,
     TabWebViewSpec, CHROME_PROFILE_NAME, DEFAULT_ENV_SHUTDOWN_TIMEOUT,
 };
 use super::profile::{
@@ -30,14 +30,37 @@ struct SpareTabEntry {
     proxy_port: u16,
 }
 
-/// Manages ONE shared Direct `ICoreWebView2Environment`, ONE lazy Tunneled
-/// `ICoreWebView2Environment`, per-workspace profile isolation, and a single
-/// pre-warmed spare tab `AetherWebView`.
+fn managed_env_has_exited(managed: &ManagedEnv) -> bool {
+    if managed.exited.load(Ordering::Acquire) {
+        return true;
+    }
+    let pid = managed.browser_pid.load(Ordering::Acquire);
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: Opens a synchronize-only handle to probe whether `pid` has exited, then closes it.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return true;
+    };
+    // SAFETY: Non-blocking exit check on the handle opened above.
+    let done = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+    // SAFETY: Closes the temporary process handle opened above.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    done
+}
+
+/// Manages ONE isolated Chrome UI `ICoreWebView2Environment`, ONE shared Direct
+/// `ICoreWebView2Environment`, ONE lazy Tunneled `ICoreWebView2Environment`,
+/// per-workspace profile isolation, and a single pre-warmed spare tab `AetherWebView`.
 pub struct SharedTabEnvManager {
     config: TabEnvConfig,
     storage_layout: SharedTabStorageLayout,
+    chrome_env: Option<ManagedEnv>,
     direct_env: Option<ManagedEnv>,
     tunneled_env: Option<(u16, ManagedEnv)>,
+    live_chrome_controllers: Arc<AtomicUsize>,
     live_direct_controllers: Arc<AtomicUsize>,
     live_tunneled_controllers: Arc<AtomicUsize>,
     spare: Option<SpareTabEntry>,
@@ -49,8 +72,10 @@ impl SharedTabEnvManager {
         Self {
             config,
             storage_layout,
+            chrome_env: None,
             direct_env: None,
             tunneled_env: None,
+            live_chrome_controllers: Arc::new(AtomicUsize::new(0)),
             live_direct_controllers: Arc::new(AtomicUsize::new(0)),
             live_tunneled_controllers: Arc::new(AtomicUsize::new(0)),
             spare: None,
@@ -70,6 +95,11 @@ impl SharedTabEnvManager {
     }
 
     #[cfg(test)]
+    pub fn has_chrome_env(&self) -> bool {
+        self.chrome_env.is_some()
+    }
+
+    #[cfg(test)]
     pub fn has_direct_env(&self) -> bool {
         self.direct_env.is_some()
     }
@@ -81,6 +111,11 @@ impl SharedTabEnvManager {
 
     pub fn tunneled_proxy_port(&self) -> Option<u16> {
         self.tunneled_env.as_ref().map(|(port, _)| *port)
+    }
+
+    #[cfg(test)]
+    pub fn live_chrome_controller_count(&self) -> usize {
+        self.live_chrome_controllers.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -97,6 +132,18 @@ impl SharedTabEnvManager {
         self.spare = None;
     }
 
+    pub fn invalidate_chrome_env(&mut self) {
+        self.chrome_env = None;
+    }
+
+    pub fn invalidate_chrome_env_if_exited(&mut self) -> bool {
+        let exited = self.chrome_env.as_ref().is_some_and(managed_env_has_exited);
+        if exited {
+            self.invalidate_chrome_env();
+        }
+        exited
+    }
+
     pub fn invalidate_direct_env(&mut self) {
         if self.spare.as_ref().is_some_and(|s| !s.use_tunneled_env) {
             self.spare = None;
@@ -105,30 +152,12 @@ impl SharedTabEnvManager {
     }
 
     pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
-        let exited = self.direct_env.as_ref().is_some_and(|m| {
-            if m.exited.load(Ordering::Acquire) {
-                return true;
-            }
-            let pid = m.browser_pid.load(Ordering::Acquire);
-            if pid == 0 {
-                return false;
-            }
-            // SAFETY: Opens a synchronize-only handle to probe whether `pid` has exited, then closes it.
-            let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
-                return true;
-            };
-            // SAFETY: Non-blocking exit check on the handle opened above.
-            let done = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
-            // SAFETY: Closes the temporary process handle opened above.
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
-            done
-        });
-        if exited {
+        let direct_exited = self.direct_env.as_ref().is_some_and(managed_env_has_exited);
+        if direct_exited {
             self.invalidate_direct_env();
         }
-        exited
+        let chrome_exited = self.invalidate_chrome_env_if_exited();
+        direct_exited || chrome_exited
     }
 
     pub fn invalidate_tunneled_env(&mut self) {
@@ -136,6 +165,22 @@ impl SharedTabEnvManager {
             self.spare = None;
         }
         self.tunneled_env = None;
+    }
+
+    /// Releases the isolated Chrome UI WebView2 environment and, when no Chrome controllers
+    /// remain live on it, pumps Win32 messages until its browser process exits cleanly.
+    pub fn shutdown_chrome_env_and_wait(&mut self, timeout: Duration) -> bool {
+        if self.chrome_env.is_none() {
+            return true;
+        }
+        let live = self.live_chrome_controllers.load(Ordering::Acquire);
+        if !should_release_managed_env(true, live) {
+            return false;
+        }
+        let Some(managed) = self.chrome_env.take() else {
+            return true;
+        };
+        shutdown_managed_env_and_wait(managed, 0, timeout)
     }
 
     /// Releases the Direct WebView2 environment and, when no controllers remain live on it,
@@ -176,7 +221,7 @@ impl SharedTabEnvManager {
         shutdown_managed_env_and_wait(managed, 0, timeout)
     }
 
-    /// Gracefully releases all managed WebView2 environments (spare, direct, tunneled) and
+    /// Gracefully releases all managed WebView2 environments (spare, direct, tunneled, chrome) and
     /// waits up to `timeout` for their browser processes to flush SQLite cookie/storage WALs
     /// and exit cleanly before `tao` terminates the host process.
     pub fn shutdown_all_and_wait(&mut self, timeout: Duration) {
@@ -185,6 +230,34 @@ impl SharedTabEnvManager {
         let _ = self.shutdown_direct_env_and_wait(timeout);
         let remaining = timeout.saturating_sub(start.elapsed());
         let _ = self.shutdown_tunneled_env_and_wait(remaining);
+        let remaining = timeout.saturating_sub(start.elapsed());
+        let _ = self.shutdown_chrome_env_and_wait(remaining);
+    }
+
+    /// Lazily initializes and returns the isolated Chrome UI WebView2 environment.
+    /// Runs in `chrome_ui_dir` (`<data_root>/chrome-ui`) and exclusively registers
+    /// `aether-chrome://` custom schemes so privileged UI never shares a browser process
+    /// or locks `primary_user_data_dir` across Direct <-> Tunneled tab migrations.
+    pub fn ensure_chrome_env(&mut self) -> Result<ICoreWebView2Environment, String> {
+        if let Some(ref managed) = self.chrome_env {
+            return Ok(managed.env.clone());
+        }
+        let args = build_direct_env_args(
+            &self.config.shield_config,
+            self.config.hardware_acceleration,
+            self.config.external_args.as_deref(),
+        );
+        let chrome_dir = self.storage_layout.chrome_ui_dir.clone();
+        let chrome_schemes = env_custom_schemes(ManagedEnvKind::Chrome, &self.config.custom_schemes);
+        let env = create_environment(
+            &chrome_dir,
+            args,
+            self.config.enable_browser_extensions,
+            self.config.fluent_overlay_scrollbars,
+            chrome_schemes,
+        )?;
+        self.chrome_env = Some(ManagedEnv::new(env.clone(), chrome_dir));
+        Ok(env)
     }
 
     /// Lazily initializes and returns the single shared Direct WebView2 environment.
@@ -212,7 +285,7 @@ impl SharedTabEnvManager {
             .as_ref()
             .is_some_and(|(_, m)| m.user_data_dir == primary_dir);
 
-        let direct_schemes = env_custom_schemes(false, &self.config.custom_schemes);
+        let direct_schemes = env_custom_schemes(ManagedEnvKind::Direct, &self.config.custom_schemes);
         let (chosen_dir, env) = if !primary_in_use_by_tunneled {
             match create_environment(
                 &primary_dir,
@@ -296,7 +369,7 @@ impl SharedTabEnvManager {
             .as_ref()
             .is_some_and(|m| m.user_data_dir == primary_dir);
 
-        let tunneled_schemes = env_custom_schemes(true, &self.config.custom_schemes);
+        let tunneled_schemes = env_custom_schemes(ManagedEnvKind::Tunneled, &self.config.custom_schemes);
         let (chosen_dir, env) = if !primary_in_use_by_direct {
             match create_environment(
                 &primary_dir,
@@ -530,16 +603,17 @@ impl SharedTabEnvManager {
         Ok(awv)
     }
 
-    /// Creates the privileged Chrome UI [`AetherWebView`] inside `direct_env` using strict
-    /// `ICoreWebView2Environment10` profile isolation (`SetProfileName("aether-chrome")`,
+    /// Creates the privileged Chrome UI [`AetherWebView`] inside the isolated `chrome_env`
+    /// using strict `ICoreWebView2Environment10` profile isolation (`SetProfileName("aether-chrome")`,
     /// never falling back to default profile and never prefixed with `"ws-"`).
     pub fn create_chrome_webview(
         &mut self,
         parent_hwnd: HWND,
         spec: ChromeWebViewSpec,
     ) -> Result<AetherWebView, String> {
-        self.invalidate_direct_env_if_exited();
-        let env = self.ensure_direct_env()?;
+        self.invalidate_chrome_env_if_exited();
+        let reused_cached_env = self.chrome_env.is_some();
+        let env = self.ensure_chrome_env()?;
         let hwnd =
             create_tab_container_hwnd(parent_hwnd, spec.bounds, spec.visible, spec.z_order_bottom)?;
         let controller =
@@ -549,6 +623,11 @@ impl SharedTabEnvManager {
                     // SAFETY: Cleans up the unattached Chrome container HWND on the UI thread.
                     unsafe {
                         let _ = DestroyWindow(hwnd);
+                    }
+                    if reused_cached_env
+                        && self.live_chrome_controllers.load(Ordering::Acquire) == 0
+                    {
+                        self.invalidate_chrome_env();
                     }
                     return Err(e);
                 }
@@ -566,8 +645,10 @@ impl SharedTabEnvManager {
             }
         };
 
-        self.note_controller_created_on_env(false, &webview);
-        let controller_guard = self.acquire_controller_guard(false);
+        if let Some(ref managed) = self.chrome_env {
+            managed.note_controller_created(&webview);
+        }
+        let controller_guard = ControllerCounterGuard::acquire(&self.live_chrome_controllers);
 
         let awv = AetherWebView {
             id: "aether-chrome".to_string(),

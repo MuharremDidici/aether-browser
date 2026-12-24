@@ -11,11 +11,95 @@ use tao::window::Window;
 
 const RELOAD_ZOOM_GUARD_TTL: Duration = Duration::from_secs(15);
 const RELOAD_ZOOM_SETTLE_TTL: Duration = Duration::from_millis(450);
+const TRANSIENT_STARTUP_RETRY_WINDOW: Duration = Duration::from_secs(6);
+const MAX_TRANSIENT_STARTUP_RETRIES: u8 = 2;
+
+const TRANSIENT_STARTUP_ERROR_CODES: &[&str] = &[
+    "ERR_ADDRESS_UNREACHABLE",
+    "ERR_TIMED_OUT",
+    "ERR_CONNECTION_RESET",
+    "ERR_INTERNET_DISCONNECTED",
+    "ERR_CONNECTION_FAILED",
+    "ERR_NAME_NOT_RESOLVED",
+];
+
+#[derive(Debug, Clone, Copy)]
+struct TabStartupHealthState {
+    created_at: Instant,
+    transient_retries: u8,
+}
 
 static RELOAD_ZOOM_GUARDS: OnceLock<Mutex<HashMap<String, (f64, Instant)>>> = OnceLock::new();
+static TAB_STARTUP_HEALTH: OnceLock<Mutex<HashMap<String, TabStartupHealthState>>> =
+    OnceLock::new();
 
 fn reload_zoom_guards() -> &'static Mutex<HashMap<String, (f64, Instant)>> {
     RELOAD_ZOOM_GUARDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn tab_startup_health() -> &'static Mutex<HashMap<String, TabStartupHealthState>> {
+    TAB_STARTUP_HEALTH.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn record_tab_webview_created(tab_id: &str) {
+    let mut map = tab_startup_health()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.insert(
+        tab_id.to_string(),
+        TabStartupHealthState {
+            created_at: Instant::now(),
+            transient_retries: 0,
+        },
+    );
+}
+
+pub(super) fn clear_tab_startup_health(tab_id: &str) {
+    let mut map = tab_startup_health()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(tab_id);
+}
+
+pub(crate) fn is_transient_startup_error_code(code: &str) -> bool {
+    let upper = code.trim().to_ascii_uppercase();
+    TRANSIENT_STARTUP_ERROR_CODES.contains(&upper.as_str())
+}
+
+fn should_retry_transient_startup_error_at(
+    state: &mut TabStartupHealthState,
+    code: &str,
+    url: &str,
+    now: Instant,
+) -> bool {
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty()
+        || trimmed_url == "about:blank"
+        || trimmed_url.starts_with(INTERNAL_PROTOCOL)
+    {
+        return false;
+    }
+    if !is_transient_startup_error_code(code) {
+        return false;
+    }
+    if now.saturating_duration_since(state.created_at) > TRANSIENT_STARTUP_RETRY_WINDOW {
+        return false;
+    }
+    if state.transient_retries >= MAX_TRANSIENT_STARTUP_RETRIES {
+        return false;
+    }
+    state.transient_retries = state.transient_retries.saturating_add(1);
+    true
+}
+
+fn take_transient_startup_retry(tab_id: &str, code: &str, url: &str) -> bool {
+    let mut map = tab_startup_health()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(state) = map.get_mut(tab_id) else {
+        return false;
+    };
+    should_retry_transient_startup_error_at(state, code, url, Instant::now())
 }
 
 pub(super) fn normalize_zoom_factor(factor: f64) -> f64 {
@@ -227,6 +311,20 @@ impl BrowserEngine {
         code: String,
         window: &Window,
     ) {
+        if kind != "tunnel-connecting"
+            && kind != "webview-init"
+            && self.tab_state.tab_webviews.contains_key(&tab_id)
+            && take_transient_startup_retry(&tab_id, &code, &url)
+        {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_loading = true;
+            }
+            if let Some(wv) = self.tab_state.tab_webviews.get(&tab_id) {
+                let _ = wv.load_url(&url);
+            }
+            self.emit_tabs_now();
+            return;
+        }
         if self.tab_state.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             self.exit_html_fullscreen_if_active(window);
         }
@@ -394,9 +492,13 @@ impl BrowserEngine {
 mod tests {
     use super::{
         active_reload_zoom_guard, arm_reload_zoom_guard, arm_reload_zoom_guard_with_ttl,
-        clear_reload_zoom_guard, resolve_navigation_zoom, should_ignore_transient_default_zoom,
+        clear_reload_zoom_guard, clear_tab_startup_health, is_transient_startup_error_code,
+        record_tab_webview_created, resolve_navigation_zoom,
+        should_ignore_transient_default_zoom, should_retry_transient_startup_error_at,
+        take_transient_startup_retry, TabStartupHealthState, MAX_TRANSIENT_STARTUP_RETRIES,
+        TRANSIENT_STARTUP_RETRY_WINDOW,
     };
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn transient_default_zoom_is_ignored_when_loading_or_guarded() {
@@ -482,5 +584,83 @@ mod tests {
             resolve_navigation_zoom(true, true, 1.5, Some(1.3), true),
             1.0
         );
+    }
+
+    #[test]
+    fn transient_startup_error_retries_within_window_and_caps_at_two() {
+        for code in [
+            "ERR_ADDRESS_UNREACHABLE",
+            "ERR_TIMED_OUT",
+            "ERR_CONNECTION_RESET",
+            "ERR_INTERNET_DISCONNECTED",
+            "ERR_CONNECTION_FAILED",
+            "ERR_NAME_NOT_RESOLVED",
+        ] {
+            assert!(is_transient_startup_error_code(code));
+        }
+        assert!(!is_transient_startup_error_code("ERR_CERT_AUTHORITY_INVALID"));
+        assert!(!is_transient_startup_error_code("ERR_BLOCKED_BY_CLIENT"));
+
+        let created_at = Instant::now();
+        let mut state = TabStartupHealthState {
+            created_at,
+            transient_retries: 0,
+        };
+        let url = "https://example.com/";
+        assert!(should_retry_transient_startup_error_at(
+            &mut state,
+            "ERR_CONNECTION_RESET",
+            url,
+            created_at + Duration::from_millis(500),
+        ));
+        assert!(should_retry_transient_startup_error_at(
+            &mut state,
+            "ERR_NAME_NOT_RESOLVED",
+            url,
+            created_at + Duration::from_secs(2),
+        ));
+        assert_eq!(state.transient_retries, MAX_TRANSIENT_STARTUP_RETRIES);
+        assert!(!should_retry_transient_startup_error_at(
+            &mut state,
+            "ERR_TIMED_OUT",
+            url,
+            created_at + Duration::from_secs(3),
+        ));
+
+        let mut expired = TabStartupHealthState {
+            created_at,
+            transient_retries: 0,
+        };
+        assert!(!should_retry_transient_startup_error_at(
+            &mut expired,
+            "ERR_TIMED_OUT",
+            url,
+            created_at + TRANSIENT_STARTUP_RETRY_WINDOW + Duration::from_millis(1),
+        ));
+
+        let mut internal_state = TabStartupHealthState {
+            created_at,
+            transient_retries: 0,
+        };
+        assert!(!should_retry_transient_startup_error_at(
+            &mut internal_state,
+            "ERR_TIMED_OUT",
+            "aether://newtab",
+            created_at + Duration::from_millis(100),
+        ));
+
+        let tab_id = "test-startup-health-cleanup";
+        record_tab_webview_created(tab_id);
+        assert!(take_transient_startup_retry(
+            tab_id,
+            "ERR_ADDRESS_UNREACHABLE",
+            url
+        ));
+        clear_tab_startup_health(tab_id);
+        assert!(!take_transient_startup_retry(
+            tab_id,
+            "ERR_ADDRESS_UNREACHABLE",
+            url
+        ));
     }
 }

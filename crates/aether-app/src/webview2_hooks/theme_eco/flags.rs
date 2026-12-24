@@ -245,7 +245,7 @@ pub fn build_chromium_hardening_args(
 
         if let Some(tpl) = template {
             args.push(format!("--dns-over-https-templates={tpl}"));
-            args.push("--dns-over-https-mode=secure".to_string());
+            args.push("--dns-over-https-mode=automatic".to_string());
         }
     }
 

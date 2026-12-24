@@ -76,24 +76,32 @@ pub type ChromeProtocolHandler =
 pub type IpcMessageHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type IpcOriginVerifier = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Dedicated non-tab profile name for the privileged Chrome UI inside `direct_env`.
+/// Dedicated non-tab profile name for the privileged Chrome UI inside the isolated `chrome_env`.
 /// Never prefixed with `"ws-"` and never falls back to the user's `Default` profile.
 pub const CHROME_PROFILE_NAME: &str = "aether-chrome";
 
-/// Returns custom schemes to register on an environment: only the Direct environment
-/// receives `configured` (`aether-chrome`), while the Tunneled environment always gets `&[]`.
+/// Identifies which managed WebView2 environment is being initialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedEnvKind {
+    Chrome,
+    Direct,
+    Tunneled,
+}
+
+/// Returns custom schemes to register on an environment: only the isolated Chrome UI
+/// environment receives `configured` (`aether-chrome`), while Direct and Tunneled tab
+/// environments always get `&[]`.
 pub(crate) fn env_custom_schemes(
-    use_tunneled: bool,
+    kind: ManagedEnvKind,
     configured: &[CustomSchemeConfig],
 ) -> &[CustomSchemeConfig] {
-    if use_tunneled {
-        &[]
-    } else {
-        configured
+    match kind {
+        ManagedEnvKind::Chrome => configured,
+        ManagedEnvKind::Direct | ManagedEnvKind::Tunneled => &[],
     }
 }
 
-/// Privileged Chrome UI WebView2 creation specification inside `direct_env`.
+/// Privileged Chrome UI WebView2 creation specification inside the isolated `chrome_env`.
 pub struct ChromeWebViewSpec {
     pub bounds: (i32, i32, i32, i32),
     pub visible: bool,

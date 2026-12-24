@@ -155,38 +155,56 @@ fn decode_base64(input: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         .map(zeroize::Zeroizing::new)
 }
 
-pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyAuthCheck {
+    Valid,
+    Missing,
+    Invalid,
+}
+
+pub(crate) fn check_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> ProxyAuthCheck {
     let mut auth_value: Option<&str> = None;
     for line in header_lines {
         if let Some((name, val)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("proxy-authorization") {
                 if auth_value.is_some() {
-                    return false;
+                    return ProxyAuthCheck::Invalid;
                 }
                 auth_value = Some(val.trim());
             }
         }
     }
     let Some(raw) = auth_value else {
-        return false;
+        return ProxyAuthCheck::Missing;
     };
     let Some((scheme, b64)) = raw.split_once(char::is_whitespace) else {
-        return false;
+        return ProxyAuthCheck::Invalid;
     };
     if !scheme.eq_ignore_ascii_case("basic") {
-        return false;
+        return ProxyAuthCheck::Invalid;
     }
     let Some(decoded) = decode_base64(b64) else {
-        return false;
+        return ProxyAuthCheck::Invalid;
     };
     let expected = expected_token.as_bytes();
-    if expected.contains(&b':') {
-        return constant_time_eq(&decoded, expected);
-    }
-    let exact_match = constant_time_eq(&decoded, expected);
-    let pass_match = match decoded.iter().position(|&b| b == b':') {
-        Some(pos) => constant_time_eq(&decoded[pos + 1..], expected),
-        None => false,
+    let ok = if expected.contains(&b':') {
+        constant_time_eq(&decoded, expected)
+    } else {
+        let exact_match = constant_time_eq(&decoded, expected);
+        let pass_match = match decoded.iter().position(|&b| b == b':') {
+            Some(pos) => constant_time_eq(&decoded[pos + 1..], expected),
+            None => false,
+        };
+        exact_match | pass_match
     };
-    exact_match | pass_match
+    if ok {
+        ProxyAuthCheck::Valid
+    } else {
+        ProxyAuthCheck::Invalid
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> bool {
+    check_proxy_auth_header(header_lines, expected_token) == ProxyAuthCheck::Valid
 }

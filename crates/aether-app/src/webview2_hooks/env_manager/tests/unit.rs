@@ -5,8 +5,8 @@ use super::super::{
     build_direct_env_args, build_tunneled_env_args, controller_profile_name_for_options,
     env_custom_schemes, profile_name_for_tab, resolve_com_completion,
     resolve_shared_tab_storage_layout, sanitize_profile_name, should_release_managed_env,
-    ChromeWebViewSpec, CustomSchemeConfig, SharedTabEnvManager, TabEnvConfig, TabWebViewSpec,
-    CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
+    ChromeWebViewSpec, CustomSchemeConfig, ManagedEnvKind, SharedTabEnvManager, TabEnvConfig,
+    TabWebViewSpec, CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
 };
 use aether_core::models::ShieldConfig;
 use std::collections::HashSet;
@@ -108,6 +108,10 @@ fn shared_tab_storage_layout_preserves_v268_and_v300_profiles_non_destructively(
         layout_v2.primary_user_data_dir,
         app_v2.join("WebView2Profile")
     );
+    assert_eq!(layout_v2.chrome_ui_dir, data_root_v2.join("chrome-ui"));
+    assert_ne!(layout_v2.chrome_ui_dir, layout_v2.primary_user_data_dir);
+    assert_ne!(layout_v2.chrome_ui_dir, layout_v2.direct_fallback_dir);
+    assert_ne!(layout_v2.chrome_ui_dir, layout_v2.tunneled_fallback_dir);
     assert!(layout_v2.default_ws_uses_default_profile);
     assert_eq!(
         layout_v2.tunneled_fallback_dir,
@@ -176,6 +180,7 @@ fn shared_tab_storage_layout_preserves_v268_and_v300_profiles_non_destructively(
         ..TabEnvConfig::default()
     });
     assert_eq!(mgr1.storage_layout(), mgr2.storage_layout());
+    assert_eq!(mgr1.live_chrome_controller_count(), 0);
     assert_eq!(mgr1.live_direct_controller_count(), 0);
     assert_eq!(mgr1.live_tunneled_controller_count(), 0);
 
@@ -225,7 +230,7 @@ fn custom_protocol_uri_matching_blocks_host_spoofing() {
 }
 
 #[test]
-fn chrome_scheme_isolation_registers_only_on_direct_env_and_isolates_chrome_profile() {
+fn chrome_scheme_isolation_registers_only_on_chrome_env_and_isolates_chrome_profile() {
     let schemes = vec![CustomSchemeConfig {
         scheme_name: "aether-chrome".to_string(),
         treat_as_secure: true,
@@ -233,9 +238,13 @@ fn chrome_scheme_isolation_registers_only_on_direct_env_and_isolates_chrome_prof
         allowed_origins: Vec::new(),
     }];
 
-    // Direct env gets aether-chrome; Tunneled env NEVER registers custom schemes.
-    assert_eq!(env_custom_schemes(false, &schemes), schemes.as_slice());
-    assert!(env_custom_schemes(true, &schemes).is_empty());
+    // Only the isolated chrome_env gets aether-chrome; Direct & Tunneled tab envs NEVER register it.
+    assert_eq!(
+        env_custom_schemes(ManagedEnvKind::Chrome, &schemes),
+        schemes.as_slice()
+    );
+    assert!(env_custom_schemes(ManagedEnvKind::Direct, &schemes).is_empty());
+    assert!(env_custom_schemes(ManagedEnvKind::Tunneled, &schemes).is_empty());
 
     // Chrome UI profile name is strictly "aether-chrome", never prefixed with "ws-",
     // and never collides with workspace or default tab profiles.

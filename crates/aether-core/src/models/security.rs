@@ -34,7 +34,7 @@ pub struct TunnelConfig {
     pub custom_proxy_url: String,
     #[serde(default)]
     pub tor_bridges: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub tor_ephemeral_private: bool,
 }
 
@@ -49,7 +49,7 @@ impl Default for TunnelConfig {
             tor_exit_country: String::new(),
             custom_proxy_url: String::new(),
             tor_bridges: Vec::new(),
-            tor_ephemeral_private: false,
+            tor_ephemeral_private: true,
         }
     }
 }
@@ -875,7 +875,16 @@ mod tests {
         assert!(cfg.dpi_split_sni);
         assert_eq!(cfg.dpi_chunk_size, 2);
         assert!(cfg.block_lan_in_tor);
+        assert!(cfg.tor_ephemeral_private);
         assert_eq!(cfg.tor_exit_country, "");
+
+        let legacy = serde_json::from_str::<TunnelConfig>(r#"{"mode":"tor"}"#).unwrap();
+        assert!(legacy.tor_ephemeral_private);
+        let opt_out = serde_json::from_str::<TunnelConfig>(
+            r#"{"mode":"tor","torEphemeralPrivate":false}"#,
+        )
+        .unwrap();
+        assert!(!opt_out.tor_ephemeral_private);
 
         let parsed = serde_json::from_str::<TunnelConfig>(
             r#"{"mode":"TOR","autoConnectOnStart":true,"dpiSplitSni":false,"dpiChunkSize":99,"blockLanInTor":false,"torExitCountry":"ca"}"#,

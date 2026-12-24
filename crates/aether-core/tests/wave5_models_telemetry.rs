@@ -241,7 +241,7 @@ fn wave5_settings_tunnel_and_tab_fields_preserve_backward_compat() {
 
     let legacy_tunnel: TunnelConfig = serde_json::from_str(r#"{"mode":"tor"}"#).unwrap();
     assert!(legacy_tunnel.tor_bridges.is_empty());
-    assert!(!legacy_tunnel.tor_ephemeral_private);
+    assert!(legacy_tunnel.tor_ephemeral_private);
 
     let sanitized_tunnel = serde_json::from_str::<TunnelConfig>(
         r#"{

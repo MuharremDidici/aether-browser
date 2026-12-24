@@ -1,6 +1,7 @@
 //! Shared WebView2 environment & profile manager (`SharedTabEnvManager`) and `AetherWebView`.
 //!
 //! Collapses per-workspace `ICoreWebView2Environment` spawns into:
+//! - ONE isolated **Chrome UI Environment** (`chrome-ui`, registers `aether-chrome://` only)
 //! - ONE shared **Direct Environment** (`--enable-quic`, zero `--proxy-server`)
 //! - ONE lazy **Tunneled Environment** (created ONLY when tunnel mode != `Off` or Private Tor
 //!   is active, pointing `--proxy-server=http://127.0.0.1:<port>` with `--disable-quic`)
@@ -31,8 +32,8 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use config::{
-    env_custom_schemes, resolve_com_completion, should_release_managed_env, CHROME_PROFILE_NAME,
-    MAX_PUMP_MSGS_PER_SLICE,
+    env_custom_schemes, resolve_com_completion, should_release_managed_env, ManagedEnvKind,
+    CHROME_PROFILE_NAME, MAX_PUMP_MSGS_PER_SLICE,
 };
 pub use config::{
     ChromeWebViewSpec, CustomSchemeConfig, TabEnvConfig, TabWebViewSpec,

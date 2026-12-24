@@ -12,7 +12,7 @@ use crate::security::{
     is_cloud_metadata_target, is_lan_or_local_host, is_self_loop_target_ports,
     parse_connect_target, parse_http_proxy_target,
 };
-use crate::upstream::{connect_via_upstream_ports, parse_upstream_proxy_url};
+use crate::upstream::{connect_via_upstream_ports_with_policy, parse_upstream_proxy_url};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
 use super::connect::{connect_direct, connect_doh_or_direct, ConnectError, TunnelConnectErr};
@@ -251,24 +251,36 @@ pub(super) async fn connect_proxy_upstream(
         return Ok(None);
     }
     let latest_local_ports = state.bound_proxy_ports_snapshot();
-    let upstream = match connect_via_upstream_ports(
+    let upstream = match connect_via_upstream_ports_with_policy(
         &upstream_cfg,
         host,
         port,
         &state.doh,
         &latest_local_ports,
+        strict_no_lan,
     )
     .await
     {
         Ok(s) => s,
-        Err(_) => {
-            write_http_error(
-                client,
-                502,
-                "Bad Gateway",
-                "Upstream proxy connection failed",
-            )
-            .await?;
+        Err(err) => {
+            if err.contains("blocked by strict no-LAN policy") {
+                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                write_http_error(
+                    client,
+                    403,
+                    "Forbidden",
+                    "Upstream proxy blocked by strict no-LAN policy",
+                )
+                .await?;
+            } else {
+                write_http_error(
+                    client,
+                    502,
+                    "Bad Gateway",
+                    "Upstream proxy connection failed",
+                )
+                .await?;
+            }
             return Ok(None);
         }
     };

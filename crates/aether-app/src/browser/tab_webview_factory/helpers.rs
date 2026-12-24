@@ -30,10 +30,15 @@ pub(in crate::browser) fn tab_needs_env_migration(
     current_is_tunneled: bool,
     current_proxy_port: u16,
     current_is_private: bool,
+    tab_is_private: bool,
     force_private: bool,
     target: TunnelEnvTarget,
 ) -> bool {
-    if force_private && !current_is_private {
+    if target == TunnelEnvTarget::FailClosedWaiting {
+        return false;
+    }
+    let desired_private = tab_is_private || force_private;
+    if current_is_private != desired_private {
         return true;
     }
     match target {
@@ -43,6 +48,41 @@ pub(in crate::browser) fn tab_needs_env_migration(
         }
         TunnelEnvTarget::FailClosedWaiting => false,
     }
+}
+
+pub(in crate::browser) fn extract_tunnel_connecting_retry_url(tab_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(tab_url.trim()).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("aether")
+        || !parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("error"))
+    {
+        return None;
+    }
+    let mut kind = None;
+    let mut target = None;
+    for (k, v) in parsed.query_pairs() {
+        if k == "kind" {
+            kind = Some(v.into_owned());
+        } else if k == "url" {
+            target = Some(v.into_owned());
+        }
+    }
+    if kind.as_deref() != Some("tunnel-connecting") {
+        return None;
+    }
+    let target_url = target?.trim().to_string();
+    if target_url.is_empty()
+        || target_url == "about:blank"
+        || target_url.starts_with(INTERNAL_PROTOCOL)
+    {
+        return None;
+    }
+    let target_parsed = url::Url::parse(&target_url).ok()?;
+    if !matches!(target_parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(target_url)
 }
 
 pub(in crate::browser) fn window_raw_hwnd(window: &Window) -> isize {

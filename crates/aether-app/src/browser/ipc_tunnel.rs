@@ -477,6 +477,7 @@ mod tests {
         assert!(!updated.dpi_split_sni);
         assert_eq!(updated.dpi_chunk_size, 32);
         assert!(!updated.block_lan_in_tor);
+        assert!(updated.tor_ephemeral_private);
 
         let (doh_mode, doh_set) =
             parse_tunnel_config_update(&base, Some(&json!({ "mode": "doh" }))).unwrap();
@@ -568,7 +569,11 @@ mod tests {
             cfg_val["onionSupported"],
             json!(aether_tunnel::is_onion_supported())
         );
-        assert!(enrich_tunnel_status_json(&status)["quicDirect"] == json!(true));
+        assert_eq!(enrich_tunnel_status_json(&status)["quicDirect"], json!(true));
+        assert_eq!(
+            enrich_tunnel_status_json(&status)["torEphemeralPrivate"],
+            json!(true)
+        );
     }
 
     #[test]

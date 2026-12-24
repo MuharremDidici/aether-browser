@@ -188,6 +188,7 @@ impl BrowserEngine {
             cur_tunneled,
             self.sidebar.proxy_port,
             cur_private,
+            false,
             force_private,
             target,
         ) {

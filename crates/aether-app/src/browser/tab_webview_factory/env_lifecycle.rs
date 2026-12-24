@@ -3,8 +3,8 @@
 use super::super::ipc_tabs;
 use super::super::BrowserEngine;
 use super::helpers::{
-    resolve_tunnel_env_target, should_warm_spare_tab, tab_needs_env_migration, window_raw_hwnd,
-    TunnelEnvTarget,
+    extract_tunnel_connecting_retry_url, resolve_tunnel_env_target, should_warm_spare_tab,
+    tab_needs_env_migration, window_raw_hwnd, TunnelEnvTarget,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
@@ -170,10 +170,16 @@ impl BrowserEngine {
                 .get(&tid)
                 .copied()
                 .unwrap_or(0);
+            let tab_is_private = self
+                .tabs
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.is_private);
             if tab_needs_env_migration(
                 current_tunneled,
                 current_port,
                 current_private,
+                tab_is_private,
                 force_private,
                 target,
             ) {
@@ -189,6 +195,7 @@ impl BrowserEngine {
                 swv.is_tunneled(),
                 self.sidebar.proxy_port,
                 swv.is_private(),
+                false,
                 force_private,
                 target,
             )
@@ -249,12 +256,36 @@ impl BrowserEngine {
         }
 
         let mut migrated_any = false;
-        for tid in visible_to_recreate {
-            self.migrate_tab_webview_to_current_env(&tid, window);
+        for tid in &visible_to_recreate {
+            self.migrate_tab_webview_to_current_env(tid, window);
             migrated_any = true;
+        }
+        let tunnel_retry_tabs: Vec<(String, String)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if t.is_hibernated {
+                    return None;
+                }
+                extract_tunnel_connecting_retry_url(&t.url).map(|url| (t.id.clone(), url))
+            })
+            .collect();
+        let retried_any = !tunnel_retry_tabs.is_empty();
+        for (tid, retry_url) in tunnel_retry_tabs {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tid) {
+                tab.url = retry_url.clone();
+                tab.is_loading = true;
+            }
+            if visible_ids.contains(&tid) && !self.tab_state.tab_webviews.contains_key(&tid) {
+                self.ensure_tab_webview(&tid, &retry_url, window);
+                migrated_any = true;
+            }
         }
         if migrated_any {
             self.layout_webviews(window);
+        }
+        if retried_any {
+            self.emit_tabs_now();
         }
         if let Some((app_id, url, width)) = reopen_sidebar {
             let _ = self.handle_ipc_sidebar(
@@ -270,6 +301,7 @@ impl BrowserEngine {
 
     pub(in crate::browser) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
         ipc_tabs::clear_pending_history_tab(tab_id);
+        super::super::tab_health::clear_tab_startup_health(tab_id);
         self.tab_state.pending_suspend_tabs.remove(tab_id);
         self.tab_state.pending_env_migration_tabs.remove(tab_id);
         self.tab_state.tab_env_proxy_ports.remove(tab_id);

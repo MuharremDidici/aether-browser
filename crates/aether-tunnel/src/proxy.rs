@@ -26,7 +26,7 @@ use crate::security::{is_onion_host, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTE
 use crate::tor::{TorConnectError, TorEngine};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
-use self::auth::{verify_proxy_auth_header, write_proxy_auth_required};
+use self::auth::{check_proxy_auth_header, write_proxy_auth_required, ProxyAuthCheck};
 use self::connect::{connect_via_addrs, ConnectError};
 use self::handlers::{
     connect_doh_upstream, connect_off_upstream, connect_proxy_upstream, handle_connect,
@@ -215,13 +215,6 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
         .map(|addr| addr.ip())
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
-    if state.current_proxy_auth_token().is_some() {
-        if let Some(backoff) = state.check_auth_rate_limit(peer_ip) {
-            tokio::time::sleep(backoff).await;
-            return Ok(());
-        }
-    }
-
     let (head_bytes, leftover) = match read_http_head(&mut client).await {
         Ok(Some(res)) => res,
         Ok(None) => return Ok(()),
@@ -258,19 +251,33 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
     let header_lines = parsed.header_lines;
 
     if let Some(expected_token) = state.current_proxy_auth_token() {
-        if !verify_proxy_auth_header(&header_lines, &expected_token) {
-            let (should_close, backoff) = state.record_auth_failure(peer_ip);
-            if !backoff.is_zero() {
-                tokio::time::sleep(backoff).await;
+        match check_proxy_auth_header(&header_lines, &expected_token) {
+            ProxyAuthCheck::Valid => {
+                state.clear_auth_failures(peer_ip);
             }
-            if should_close {
+            ProxyAuthCheck::Missing => {
+                // Normal RFC 7235 cold-start 407 challenge; never increment failure count or lock out.
+                let realm = state.current_proxy_auth_realm();
+                write_proxy_auth_required(&mut client, realm.as_deref()).await?;
                 return Ok(());
             }
-            let realm = state.current_proxy_auth_realm();
-            write_proxy_auth_required(&mut client, realm.as_deref()).await?;
-            return Ok(());
+            ProxyAuthCheck::Invalid => {
+                if let Some(backoff) = state.check_auth_rate_limit(peer_ip) {
+                    tokio::time::sleep(backoff).await;
+                    return Ok(());
+                }
+                let (should_close, backoff) = state.record_auth_failure(peer_ip);
+                if !backoff.is_zero() {
+                    tokio::time::sleep(backoff).await;
+                }
+                if should_close {
+                    return Ok(());
+                }
+                let realm = state.current_proxy_auth_realm();
+                write_proxy_auth_required(&mut client, realm.as_deref()).await?;
+                return Ok(());
+            }
         }
-        state.clear_auth_failures(peer_ip);
     }
 
     let workspace_id = extract_workspace_from_headers(&header_lines);
@@ -623,13 +630,15 @@ mod win_sock_exclusive {
     }
 }
 
-/// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing.
-pub(crate) async fn connect_ips_happy_eyeballs_ports(
+/// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing,
+/// optionally blocking private/local IPs when `block_private_ips` is `true`.
+pub(crate) async fn connect_ips_happy_eyeballs_ports_with_policy(
     ips: &[IpAddr],
     port: u16,
     local_proxy_ports: &[u16],
+    block_private_ips: bool,
 ) -> std::io::Result<TcpStream> {
-    connect_via_addrs(ips, port, local_proxy_ports, false)
+    connect_via_addrs(ips, port, local_proxy_ports, block_private_ips)
         .await
         .map_err(|e| match e {
             ConnectError::Security(sec) => {

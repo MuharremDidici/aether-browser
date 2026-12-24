@@ -43,6 +43,7 @@ fn chromium_hardening_args_include_proxy_ech_and_strict_loopback_bypass() {
         .contains("--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>"));
     assert!(with_proxy.contains("--disable-quic"));
     assert!(!with_proxy.contains("--dns-over-https-mode=secure"));
+    assert!(!with_proxy.contains("--dns-over-https-mode=automatic"));
     assert!(!with_proxy.contains("127.0.0.1;"));
     assert!(with_proxy.contains("EncryptedClientHello"));
     assert!(with_proxy.contains("RemoveRedirectionBitmap"));
@@ -75,7 +76,8 @@ fn chromium_hardening_args_include_proxy_ech_and_strict_loopback_bypass() {
     };
     let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
     assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
-    assert!(google_args.contains("--dns-over-https-mode=secure"));
+    assert!(google_args.contains("--dns-over-https-mode=automatic"));
+    assert!(!google_args.contains("--dns-over-https-mode=secure"));
     assert!(google_args.contains("msSmartScreenProtection"));
     assert!(google_args.contains("StrictOriginIsolation"));
 }

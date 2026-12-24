@@ -11,6 +11,9 @@ pub struct SharedTabStorageLayout {
     /// Primary UserDataFolder shared across Direct and Tunneled modes so toggling tunnel
     /// modes or restarting with `autoConnectOnStart: false` never splits cookie jars.
     pub primary_user_data_dir: PathBuf,
+    /// Dedicated UserDataFolder for the privileged Chrome UI environment so `chrome_webview`
+    /// never locks `primary_user_data_dir` across Direct <-> Tunneled switches.
+    pub chrome_ui_dir: PathBuf,
     /// Deterministic fallback UserDataFolder if the primary UDF is temporarily held open by
     /// another window's Direct environment during a live multi-window switch.
     pub direct_fallback_dir: PathBuf,
@@ -53,6 +56,7 @@ fn resolve_app_data_dir_from_shared_tabs_root(data_root: &Path) -> Option<PathBu
 ///   live switch) — never embedding ephemeral proxy ports in folder names.
 pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLayout {
     let v3_direct_dir = data_root.join("direct");
+    let chrome_ui_dir = data_root.join("chrome-ui");
     let tunneled_fallback_dir = data_root.join("tunneled");
 
     if let Some(app_data_dir) = resolve_app_data_dir_from_shared_tabs_root(data_root) {
@@ -66,6 +70,7 @@ pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLa
         if v2_has_default || !v3_has_ws_default {
             return SharedTabStorageLayout {
                 primary_user_data_dir: v2_profile_dir,
+                chrome_ui_dir,
                 direct_fallback_dir: v3_direct_dir,
                 tunneled_fallback_dir,
                 default_ws_uses_default_profile: true,
@@ -74,6 +79,7 @@ pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLa
 
         return SharedTabStorageLayout {
             primary_user_data_dir: v3_direct_dir.clone(),
+            chrome_ui_dir,
             direct_fallback_dir: v3_direct_dir,
             tunneled_fallback_dir,
             default_ws_uses_default_profile: false,
@@ -88,6 +94,7 @@ pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLa
     if root_has_default && !v3_has_ws_default {
         SharedTabStorageLayout {
             primary_user_data_dir: data_root.to_path_buf(),
+            chrome_ui_dir,
             direct_fallback_dir: v3_direct_dir,
             tunneled_fallback_dir,
             default_ws_uses_default_profile: true,
@@ -95,6 +102,7 @@ pub fn resolve_shared_tab_storage_layout(data_root: &Path) -> SharedTabStorageLa
     } else {
         SharedTabStorageLayout {
             primary_user_data_dir: v3_direct_dir.clone(),
+            chrome_ui_dir,
             direct_fallback_dir: v3_direct_dir,
             tunneled_fallback_dir,
             default_ws_uses_default_profile: false,

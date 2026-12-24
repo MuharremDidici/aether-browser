@@ -13,10 +13,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::doh::{build_strict_tls_connector, DohResolver};
-use crate::proxy::connect_ips_happy_eyeballs_ports;
+use crate::proxy::connect_ips_happy_eyeballs_ports_with_policy;
 use crate::security::{
-    check_resolved_socket_addr_ports, is_lan_or_local_host, is_self_loop_target_ports,
-    is_valid_hostname,
+    check_resolved_socket_addr_ports, is_blocked_ip, is_lan_or_local_host,
+    is_self_loop_target_ports, is_valid_hostname,
 };
 
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(12);
@@ -288,6 +288,18 @@ pub async fn connect_via_upstream_ports(
     doh: &DohResolver,
     local_proxy_ports: &[u16],
 ) -> Result<UpstreamStream, String> {
+    connect_via_upstream_ports_with_policy(cfg, target_host, target_port, doh, local_proxy_ports, false)
+        .await
+}
+
+pub async fn connect_via_upstream_ports_with_policy(
+    cfg: &UpstreamProxyConfig,
+    target_host: &str,
+    target_port: u16,
+    doh: &DohResolver,
+    local_proxy_ports: &[u16],
+    block_private: bool,
+) -> Result<UpstreamStream, String> {
     if cfg.is_self_loop_ports(local_proxy_ports) {
         return Err("Upstream proxy cannot point to Aether's local proxy port".into());
     }
@@ -308,7 +320,7 @@ pub async fn connect_via_upstream_ports(
         return Err("Invalid tunnel target hostname".into());
     }
 
-    let tcp = connect_proxy_tcp(cfg, doh, local_proxy_ports).await?;
+    let tcp = connect_proxy_tcp(cfg, doh, local_proxy_ports, block_private).await?;
     let mut stream = match cfg.scheme {
         UpstreamProxyScheme::Https => {
             let connector = build_strict_tls_connector();
@@ -344,11 +356,17 @@ async fn connect_proxy_tcp(
     cfg: &UpstreamProxyConfig,
     doh: &DohResolver,
     local_proxy_ports: &[u16],
+    block_private: bool,
 ) -> Result<TcpStream, String> {
     if let Ok(ip) = cfg.host.parse::<IpAddr>() {
         let addr = SocketAddr::new(ip, cfg.port);
         check_resolved_socket_addr_ports(addr, local_proxy_ports)
             .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
+        if block_private && is_blocked_ip(ip) {
+            return Err(format!(
+                "Upstream proxy target blocked: private/local IP {ip} blocked by strict no-LAN policy"
+            ));
+        }
         let stream = tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| "Upstream proxy connect timeout".to_string())?
@@ -376,11 +394,23 @@ async fn connect_proxy_tcp(
         if ips.is_empty() {
             return Err("Resolution returned no IPs for upstream proxy".into());
         }
-        let stream = connect_ips_happy_eyeballs_ports(&ips, cfg.port, local_proxy_ports)
-            .await
-            .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+        let stream = connect_ips_happy_eyeballs_ports_with_policy(
+            &ips,
+            cfg.port,
+            local_proxy_ports,
+            block_private,
+        )
+        .await
+        .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
+    }
+
+    if block_private {
+        return Err(format!(
+            "Upstream proxy target blocked: private/local host {} blocked by strict no-LAN policy",
+            cfg.host
+        ));
     }
 
     let addrs: Vec<SocketAddr> = tokio::time::timeout(
@@ -398,6 +428,12 @@ async fn connect_proxy_tcp(
     for addr in addrs {
         check_resolved_socket_addr_ports(addr, local_proxy_ports)
             .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
+        if block_private && is_blocked_ip(addr.ip()) {
+            return Err(format!(
+                "Upstream proxy target blocked: private/local IP {} blocked by strict no-LAN policy",
+                addr.ip()
+            ));
+        }
         match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
@@ -898,6 +934,50 @@ mod tests {
             connect_via_upstream(&self_cfg, "example.com", 443, &doh, 47189)
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_no_lan_blocks_private_and_loopback_upstream_proxies() {
+        let doh = DohResolver::new("cloudflare", "");
+        for raw in [
+            "http://127.0.0.1:8080",
+            "socks5://192.168.1.10:1080",
+            "http://10.0.0.1:8080",
+            "http://localhost:8080",
+        ] {
+            let cfg = parse_upstream_proxy_url(raw).unwrap();
+            let Err(err) = connect_via_upstream_ports_with_policy(
+                &cfg,
+                "example.com",
+                443,
+                &doh,
+                &[47189],
+                true,
+            )
+            .await
+            else {
+                panic!("strict_no_lan must block private/local upstream proxy: {raw}");
+            };
+            assert!(
+                err.contains("blocked by strict no-LAN policy"),
+                "unexpected error for {raw}: {err}"
+            );
+        }
+
+        let resolved_err = crate::proxy::connect_ips_happy_eyeballs_ports_with_policy(
+            &["10.0.0.5".parse().unwrap()],
+            1080,
+            &[47189],
+            true,
+        )
+        .await
+        .expect_err("strict_no_lan must block resolved private IP");
+        assert!(
+            resolved_err
+                .to_string()
+                .contains("blocked by strict no-LAN policy"),
+            "unexpected resolved IP error: {resolved_err}"
         );
     }
 }

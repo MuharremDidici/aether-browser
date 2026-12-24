@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWrite;
 
-use super::auth::verify_proxy_auth_header;
+use super::auth::{check_proxy_auth_header, verify_proxy_auth_header, ProxyAuthCheck};
 use super::connect::{
     connect_via_addrs, interleave_happy_eyeballs_ips, resolve_host_ipv4_first,
     validate_resolved_ips, ConnectError,
@@ -169,6 +169,137 @@ fn proxy_auth_header_verifies_basic_token_in_constant_time() {
         ],
         "secret"
     ));
+
+    assert_eq!(
+        check_proxy_auth_header(&["Host: example.com"], "secret"),
+        ProxyAuthCheck::Missing
+    );
+    assert_eq!(
+        check_proxy_auth_header(&["Proxy-Authorization: Basic c2VjcmV0"], "secret"),
+        ProxyAuthCheck::Valid
+    );
+    assert_eq!(
+        check_proxy_auth_header(&["Proxy-Authorization: Basic d3Jvbmc="], "secret"),
+        ProxyAuthCheck::Invalid
+    );
+    assert_eq!(
+        check_proxy_auth_header(&["Proxy-Authorization: "], "secret"),
+        ProxyAuthCheck::Invalid
+    );
+}
+
+#[tokio::test]
+async fn proxy_auth_cold_start_missing_headers_never_lock_out_and_valid_clears_lockout() {
+    use super::start_loopback_proxy;
+    use super::ProxySharedState;
+    use crate::doh::DohResolver;
+    use crate::lanes::WorkspaceLaneRouter;
+    use crate::tor::TorEngine;
+    use crate::{TunnelMode, TunnelRuntimeConfig};
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64};
+    use std::sync::{Mutex, RwLock};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::watch;
+
+    let (mode_epoch_tx, _mode_epoch_rx) = watch::channel(0u64);
+    let state = Arc::new(ProxySharedState {
+        mode: RwLock::new(TunnelMode::Off),
+        config: RwLock::new(TunnelRuntimeConfig::default()),
+        doh: Arc::new(DohResolver::new("cloudflare", "")),
+        tor: Arc::new(TorEngine::new(std::env::temp_dir().join("aether-proxy-auth-test-tor"))),
+        lane_router: Arc::new(WorkspaceLaneRouter::new()),
+        active_connections: AtomicU32::new(0),
+        bytes_proxied: AtomicU64::new(0),
+        blocked_leaks: AtomicU64::new(0),
+        shutting_down: AtomicBool::new(false),
+        mode_epoch: AtomicU64::new(0),
+        mode_epoch_tx,
+        local_proxy_port: AtomicU16::new(0),
+        bound_proxy_ports: RwLock::new(Vec::new()),
+        proxy_auth_token: RwLock::new(Some("secret".to_string())),
+        proxy_auth_realm: RwLock::new(Some("Aether Test".to_string())),
+        proxy_config_error: RwLock::new(None),
+        auth_failures: Mutex::new(HashMap::new()),
+    });
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let port = start_loopback_proxy(Arc::clone(&state), shutdown_rx)
+        .await
+        .expect("start loopback proxy");
+    state.local_proxy_port.store(port, Ordering::Release);
+    state.add_bound_proxy_port(port);
+
+    // 1. 20 concurrent cold-start CONNECT requests with no Proxy-Authorization header.
+    let mut handles = Vec::new();
+    for _ in 0..20 {
+        handles.push(tokio::spawn(async move {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+                .await
+                .unwrap();
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        }));
+    }
+    for h in handles {
+        let resp = h.await.unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 407 Proxy Authentication Required"),
+            "expected 407 challenge, got: {resp}"
+        );
+    }
+    let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    assert!(
+        state.check_auth_rate_limit(localhost).is_none(),
+        "missing auth headers must never trigger rate-limit lockout"
+    );
+
+    // 2. Valid credentials succeed immediately (past auth; blocked as self-loop 403 proves auth passed).
+    let mut ok_sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let req = format!(
+        "CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nProxy-Authorization: Basic c2VjcmV0\r\n\r\n"
+    );
+    ok_sock.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = [0u8; 512];
+    let n = ok_sock.read(&mut buf).await.unwrap();
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "expected valid creds to pass 407 gate into policy check, got: {resp}"
+    );
+
+    // 3. Repeated invalid credentials STILL trigger lockout...
+    for _ in 0..6 {
+        let mut bad_sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        bad_sock
+            .write_all(
+                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic d3Jvbmc=\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut tmp = [0u8; 256];
+        let _ = bad_sock.read(&mut tmp).await;
+    }
+    assert!(
+        state.check_auth_rate_limit(localhost).is_some(),
+        "invalid credentials must still trigger lockout"
+    );
+
+    // 4. ...yet a request presenting the valid session token is NEVER dropped and clears lockout.
+    let mut rescue_sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    rescue_sock.write_all(req.as_bytes()).await.unwrap();
+    let n = rescue_sock.read(&mut buf).await.unwrap();
+    let rescue_resp = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        rescue_resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "expected valid creds to bypass and clear lockout, got: {rescue_resp}"
+    );
+    assert!(state.check_auth_rate_limit(localhost).is_none());
+
+    let _ = shutdown_tx.send(true);
 }
 
 #[tokio::test]

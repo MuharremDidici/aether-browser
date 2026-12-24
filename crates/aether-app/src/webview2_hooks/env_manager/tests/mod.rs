@@ -454,24 +454,30 @@ fn live_tunnel_switch_with_chrome_webview_does_not_deadlock() {
     let chrome_wv = mgr
         .create_chrome_webview(host, chrome_spec)
         .expect("create_chrome_webview");
-    assert!(mgr.has_direct_env());
-    assert_eq!(mgr.live_direct_controller_count(), 1);
+    assert!(mgr.has_chrome_env());
+    assert_eq!(mgr.live_chrome_controller_count(), 1);
+    assert!(!mgr.has_direct_env());
+    assert_eq!(mgr.live_direct_controller_count(), 0);
 
     let t_direct = mgr
         .create_tab_webview(host, TabWebViewSpec::new("t-direct", "ws-default"))
         .expect("create direct tab");
-    assert_eq!(mgr.live_direct_controller_count(), 2);
+    assert!(mgr.has_direct_env());
+    assert_eq!(mgr.live_direct_controller_count(), 1);
+    assert_eq!(mgr.live_chrome_controller_count(), 1);
 
-    // Close the direct tab while chrome_webview stays open on direct_env
+    // Close the direct tab while chrome_webview stays open on its isolated chrome_env
     t_direct.close();
     drop(t_direct);
-    assert_eq!(mgr.live_direct_controller_count(), 1);
+    assert_eq!(mgr.live_direct_controller_count(), 0);
+    assert_eq!(mgr.live_chrome_controller_count(), 1);
 
-    // Reconciling Direct -> Tunneled must NOT drop direct_env while chrome_webview is live
-    assert!(!mgr.shutdown_direct_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
-    assert!(mgr.has_direct_env());
+    // Reconciling Direct -> Tunneled cleanly releases direct_env while chrome_webview stays live
+    assert!(mgr.shutdown_direct_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
+    assert!(!mgr.has_direct_env());
+    assert!(mgr.has_chrome_env());
 
-    // Creating a tunneled tab must succeed without deadlocking
+    // Creating a tunneled tab succeeds cleanly on shared primary_user_data_dir without deadlocking
     let mut tun_spec = TabWebViewSpec::new("t-tunneled", "ws-default");
     tun_spec.use_tunneled_env = true;
     tun_spec.proxy_port = proxy_port;
@@ -480,26 +486,30 @@ fn live_tunnel_switch_with_chrome_webview_does_not_deadlock() {
         .expect("create tunneled tab while chrome_webview is live");
     assert!(t_tun.is_tunneled());
     assert!(mgr.has_tunneled_env());
-    assert!(mgr.has_direct_env());
+    assert!(!mgr.has_direct_env());
+    assert!(mgr.has_chrome_env());
     assert_eq!(mgr.live_tunneled_controller_count(), 1);
+    assert_eq!(mgr.live_chrome_controller_count(), 1);
 
     // Switch back Tunneled -> Direct
     t_tun.close();
     drop(t_tun);
     assert!(mgr.shutdown_tunneled_env_and_wait(DEFAULT_ENV_SHUTDOWN_TIMEOUT));
     assert!(!mgr.has_tunneled_env());
-    assert!(mgr.has_direct_env());
+    assert!(mgr.has_chrome_env());
 
     let t_direct_2 = mgr
         .create_tab_webview(host, TabWebViewSpec::new("t-direct-2", "ws-default"))
-        .expect("recreate direct tab on preserved direct_env");
+        .expect("recreate direct tab while chrome_webview stays isolated");
     assert!(!t_direct_2.is_tunneled());
+    assert!(mgr.has_direct_env());
     t_direct_2.close();
     drop(t_direct_2);
 
     chrome_wv.close();
     drop(chrome_wv);
     assert_eq!(mgr.live_direct_controller_count(), 0);
+    assert_eq!(mgr.live_chrome_controller_count(), 0);
     mgr.shutdown_all_and_wait(Duration::from_millis(2500));
     drop(listener);
 }

@@ -54,6 +54,9 @@ impl SharedTabEnvManager {
         }
         self.config = config;
     }
+    pub fn has_chrome_env(&self) -> bool {
+        false
+    }
     pub fn has_direct_env(&self) -> bool {
         false
     }
@@ -62,6 +65,9 @@ impl SharedTabEnvManager {
     }
     pub fn tunneled_proxy_port(&self) -> Option<u16> {
         None
+    }
+    pub fn live_chrome_controller_count(&self) -> usize {
+        0
     }
     pub fn live_direct_controller_count(&self) -> usize {
         0
@@ -73,11 +79,18 @@ impl SharedTabEnvManager {
         false
     }
     pub fn invalidate_spare(&mut self) {}
+    pub fn invalidate_chrome_env(&mut self) {}
+    pub fn invalidate_chrome_env_if_exited(&mut self) -> bool {
+        false
+    }
     pub fn invalidate_direct_env(&mut self) {}
     pub fn invalidate_direct_env_if_exited(&mut self) -> bool {
         false
     }
     pub fn invalidate_tunneled_env(&mut self) {}
+    pub fn shutdown_chrome_env_and_wait(&mut self, _timeout: Duration) -> bool {
+        true
+    }
     pub fn shutdown_direct_env_and_wait(&mut self, _timeout: Duration) -> bool {
         true
     }

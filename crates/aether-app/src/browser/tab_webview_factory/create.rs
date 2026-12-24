@@ -255,6 +255,7 @@ impl BrowserEngine {
                 self.tab_state
                     .tab_webviews
                     .insert(tab_id.to_string(), wrapped);
+                super::super::tab_health::record_tab_webview_created(tab_id);
                 self.tab_state
                     .tab_env_proxy_ports
                     .insert(tab_id.to_string(), active_port);
