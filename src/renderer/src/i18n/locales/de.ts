@@ -1926,6 +1926,7 @@ const de: TranslationDictionary = {
   "work.goalRequired": "Gib zuerst ein Forschungsziel ein.",
   "work.hidePreview": "Markdown ausblenden",
   "work.isolationLabel": "Isolierter Container",
+  "work.linkColumn": "Link",
   "work.loadError": "Aether Work konnte nicht geladen werden.",
   "work.lockedDescription": "Wechsle in den KI-Einstellungen zu Assist oder Pilot, um isolierte Recherche-Expeditionen auszuführen.",
   "work.lockedTitle": "Aether Work ist im Pure-Modus pausiert",

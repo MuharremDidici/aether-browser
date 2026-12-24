@@ -1,5 +1,5 @@
 use super::super::{escape_html, AsWebViewRef};
-use super::{PageTranslateApplyItem, PageTranslateExtractPayload};
+use super::{PageTranslateApplyItem, PageTranslateExtractPayload, WorkExtractedLink};
 use crate::events::UserEvent;
 use crate::translator::TranslateRenderMode;
 use serde_json::{json, Value};
@@ -808,6 +808,253 @@ pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
     }
 }
 
+/// Builds the Aether Work DOM extraction script returning `{ texts, links }`.
+/// Reuses the hidden/filter-sidebar exclusions and primary container targeting from
+/// [`build_ai_extract_dom_text_script`], while capturing verified `http(s)` anchor hrefs
+/// out-of-band with compact `[L#]` markers at link boundaries (and single-link card fallback
+/// for stretched-link product cards).
+pub(crate) fn build_work_extract_dom_script() -> &'static str {
+    r#"(() => {
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION','SVG','MATH','KBD','HEADER','NAV','FOOTER','ASIDE']);
+  const SKIP_SELECTOR = 'script,style,noscript,code,pre,textarea,input,select,option,svg,math,kbd,header,nav,footer,aside,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"],[aria-hidden="true"],[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
+  const CARD_SELECTOR = 'article,li,[class*="card" i],[class*="product" i],[data-id],[data-product-id]';
+  const MAX_NODES = 1200;
+  const MAX_TOTAL_CHARS = 24000;
+  const MAX_LINKS = 200;
+  const MAX_LABEL_CHARS = 220;
+  const hiddenCache = new WeakMap();
+  const cardHrefCache = new WeakMap();
+  const filterContainers = new WeakSet();
+  for (const el of document.querySelectorAll('form, aside, [class*="filter" i], [id*="filter" i]')) {
+    if (el.querySelector('h1, article')) continue;
+    const checks = el.querySelectorAll('input[type="checkbox"], input[type="radio"]').length;
+    if (checks >= 5 && (el.textContent || '').length < 12000) {
+      filterContainers.add(el);
+    }
+  }
+  const normalizePageUrl = (raw) => {
+    try {
+      const u = new URL(raw);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.host) return '';
+      if (u.hash && !u.hash.startsWith('#/') && !u.hash.startsWith('#!')) u.hash = '';
+      return u.href;
+    } catch (_) {
+      return '';
+    }
+  };
+  const pageUrl = normalizePageUrl(location.href);
+  const normalizeHref = (raw) => {
+    if (!raw) return null;
+    const trimmed = String(raw).trim();
+    if (!trimmed || trimmed === '#') return null;
+    try {
+      const u = new URL(trimmed, location.href);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.host) return null;
+      if (u.hash && !u.hash.startsWith('#/') && !u.hash.startsWith('#!')) u.hash = '';
+      const href = u.href;
+      if (href.length > 1024) return null;
+      if (pageUrl && href === pageUrl) return null;
+      return href;
+    } catch (_) {
+      return null;
+    }
+  };
+  const isHiddenOrFilter = (el, stopAt) => {
+    let cur = el;
+    const chain = [];
+    let blocked = false;
+    while (cur && cur !== stopAt && cur.nodeType === 1) {
+      if (filterContainers.has(cur)) {
+        blocked = true;
+        break;
+      }
+      if (hiddenCache.has(cur)) {
+        blocked = hiddenCache.get(cur);
+        break;
+      }
+      chain.push(cur);
+      if (cur.hidden || cur.getAttribute('aria-hidden') === 'true') {
+        blocked = true;
+        break;
+      }
+      const style = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+        blocked = true;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    for (let i = 0; i < chain.length; i++) {
+      hiddenCache.set(chain[i], blocked);
+    }
+    return blocked;
+  };
+  const findCardFallbackHref = (parent, root) => {
+    if (!parent || !parent.closest) return null;
+    const card = parent.closest(CARD_SELECTOR);
+    if (!card || card === root || (root && root.contains && !root.contains(card))) return null;
+    if ((card.textContent || '').length > 1500) return null;
+    if (cardHrefCache.has(card)) return cardHrefCache.get(card);
+    const unique = new Set();
+    const anchors = card.querySelectorAll('a[href]');
+    for (let i = 0; i < anchors.length; i++) {
+      const a = anchors[i];
+      if (isHiddenOrFilter(a, card)) continue;
+      const href = normalizeHref(a.getAttribute('href'));
+      if (!href) continue;
+      unique.add(href);
+      if (unique.size > 1) break;
+    }
+    const found = unique.size === 1 ? unique.values().next().value : null;
+    cardHrefCache.set(card, found);
+    return found;
+  };
+  const extractFrom = (root) => {
+    const texts = [];
+    const links = [];
+    const hrefToId = new Map();
+    const hrefToLink = new Map();
+    let totalChars = 0;
+    let last = '';
+    let lastHref = '';
+    if (!root) return { texts, links };
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode()) && texts.length < MAX_NODES && totalChars < MAX_TOTAL_CHARS) {
+      const parent = n.parentElement;
+      if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
+      if (parent.closest && parent.closest(SKIP_SELECTOR)) continue;
+      if (isHiddenOrFilter(parent, root)) continue;
+      const trimmed = (n.nodeValue || '').trim();
+      if (trimmed.length < 2 || !/[\p{L}\d]/u.test(trimmed)) continue;
+      const anchor = parent.closest ? parent.closest('a[href]') : null;
+      const href = anchor ? normalizeHref(anchor.getAttribute('href')) : findCardFallbackHref(parent, root);
+      const hrefKey = href || '';
+      if (trimmed === last && hrefKey === lastHref) continue;
+      last = trimmed;
+      let outText = trimmed;
+      if (href) {
+        let id = hrefToId.get(href);
+        let linkObj = hrefToLink.get(href);
+        if (!id && links.length < MAX_LINKS) {
+          id = 'L' + (links.length + 1);
+          linkObj = { id, url: href, label: '' };
+          hrefToId.set(href, id);
+          hrefToLink.set(href, linkObj);
+          links.push(linkObj);
+        }
+        if (id && linkObj) {
+          if (linkObj.label.length < MAX_LABEL_CHARS) {
+            const nextLabel = linkObj.label ? (linkObj.label + ' ' + trimmed) : trimmed;
+            linkObj.label = nextLabel.slice(0, MAX_LABEL_CHARS);
+          }
+          if (href !== lastHref) {
+            outText = '[' + id + '] ' + trimmed;
+          }
+          lastHref = href;
+        } else {
+          lastHref = '';
+        }
+      } else {
+        lastHref = '';
+      }
+      texts.push(outText);
+      totalChars += outText.length + 1;
+    }
+    return { texts, links };
+  };
+  const primary = document.querySelector('main, [role="main"], article, #content, #main');
+  if (primary) {
+    const primaryRes = extractFrom(primary);
+    if (primaryRes.texts.length >= 40) return primaryRes;
+  }
+  return extractFrom(document.body || document.documentElement);
+})()"#
+}
+
+/// Parses the JSON object returned by [`build_work_extract_dom_script`] into `(texts, links)`.
+pub(crate) fn parse_work_extract_payload(
+    raw: &str,
+) -> Option<(Vec<String>, Vec<WorkExtractedLink>)> {
+    #[derive(serde::Deserialize)]
+    struct RawWorkPayload {
+        #[serde(default)]
+        texts: Vec<String>,
+        #[serde(default)]
+        links: Vec<WorkExtractedLink>,
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "undefined" {
+        return None;
+    }
+    let val: Value = serde_json::from_str(trimmed).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    let parsed: RawWorkPayload = serde_json::from_value(val).ok()?;
+    Some((parsed.texts, parsed.links))
+}
+
+/// Extracts visible text lines and verified `http(s)` links for Aether Work expeditions.
+/// Fails closed unless `request_id` carries the `__aether_ai__:__aether_work__:` gate prefix.
+pub fn extract_work_dom_async<W: AsWebViewRef + ?Sized>(
+    webview: &W,
+    tab_id: String,
+    request_id: String,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    if !request_id.starts_with("__aether_ai__:__aether_work__:") {
+        let _ = proxy.send_event(UserEvent::WorkTabDomExtracted {
+            tab_id,
+            request_id,
+            texts: Vec::new(),
+            links: Vec::new(),
+        });
+        return;
+    }
+    let script = build_work_extract_dom_script();
+
+    // SAFETY: Executes Aether Work DOM text+link extraction on a live `ICoreWebView2` on the UI STA thread.
+    unsafe {
+        let Some(core) = webview.wv_core() else {
+            let _ = proxy.send_event(UserEvent::WorkTabDomExtracted {
+                tab_id,
+                request_id,
+                texts: Vec::new(),
+                links: Vec::new(),
+            });
+            return;
+        };
+        let script_h = HSTRING::from(script);
+        let err_tab_id = tab_id.clone();
+        let err_req_id = request_id.clone();
+        let err_proxy = proxy.clone();
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+            let (texts, links) = if hr.is_ok() {
+                parse_work_extract_payload(&raw).unwrap_or_default()
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let _ = proxy.send_event(UserEvent::WorkTabDomExtracted {
+                tab_id,
+                request_id,
+                texts,
+                links,
+            });
+            Ok(())
+        }));
+        if core.ExecuteScript(&script_h, &handler).is_err() {
+            let _ = err_proxy.send_event(UserEvent::WorkTabDomExtracted {
+                tab_id: err_tab_id,
+                request_id: err_req_id,
+                texts: Vec::new(),
+                links: Vec::new(),
+            });
+        }
+    }
+}
+
 /// XSS-safe Reader Mode extractor: extracts ONLY structured plain-text `{ tag, text }` blocks
 /// inside page JS and performs all HTML tag allowlisting + escaping in trusted Rust!
 pub fn extract_reader_content_async<W: AsWebViewRef + ?Sized>(
@@ -1054,5 +1301,42 @@ mod tests {
         assert!(!script.contains(r"/^[\d\s\p{P}\p{S}]+$/u"));
         assert!(script.contains("MAX_NODES = 1200"));
         assert!(script.contains("MAX_TOTAL_CHARS = 24000"));
+    }
+
+    #[test]
+    fn work_dom_extract_script_enforces_http_allowlist_card_fallback_and_has_no_xss_sinks() {
+        let script = build_work_extract_dom_script();
+        assert!(!script.contains("innerHTML"));
+        assert!(!script.contains("outerHTML"));
+        assert!(!script.contains("insertAdjacentHTML"));
+        assert!(!script.contains("document.write"));
+        assert!(!script.contains("DOMParser"));
+        assert!(!script.contains("window.__aether"));
+        assert!(script.contains("MAX_LINKS = 200"));
+        assert!(script.contains("u.protocol !== 'http:' && u.protocol !== 'https:'"));
+        assert!(script.contains("!u.hash.startsWith('#/') && !u.hash.startsWith('#!')"));
+        assert!(script.contains("findCardFallbackHref"));
+        assert!(script.contains("cardHrefCache"));
+        assert!(script.contains("unique.size === 1"));
+        assert!(script.contains("return { texts, links }"));
+    }
+
+    #[test]
+    fn parse_work_extract_payload_handles_valid_and_rejects_malformed_json() {
+        assert!(parse_work_extract_payload("null").is_none());
+        assert!(parse_work_extract_payload("undefined").is_none());
+        assert!(parse_work_extract_payload("").is_none());
+        assert!(parse_work_extract_payload("[]").is_none());
+        assert!(parse_work_extract_payload("{bad").is_none());
+
+        let (texts, links) = parse_work_extract_payload(
+            r#"{"texts":["[L1] Bebek Tulumu","149,80 TL"],"links":[{"id":"L1","url":"https://www.trendyol.com/p-1","label":"Bebek Tulumu 149,80 TL"}]}"#,
+        )
+        .expect("valid work payload");
+        assert_eq!(texts, vec!["[L1] Bebek Tulumu", "149,80 TL"]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].id, "L1");
+        assert_eq!(links[0].url, "https://www.trendyol.com/p-1");
+        assert_eq!(links[0].label, "Bebek Tulumu 149,80 TL");
     }
 }

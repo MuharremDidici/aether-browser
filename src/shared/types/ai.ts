@@ -268,6 +268,7 @@ export interface WorkComparisonCell {
 
 export interface WorkComparisonRow {
   entity: string;
+  url?: string;
   cells: WorkComparisonCell[];
 }
 

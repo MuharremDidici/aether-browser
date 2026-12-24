@@ -57,6 +57,15 @@ pub struct PageTranslateApplyItem {
     pub is_html: bool,
 }
 
+/// A verified `http(s)` anchor or single-link card target extracted for Aether Work.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WorkExtractedLink {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub label: String,
+}
+
 /// Extracts `(width, height)` from a PNG IHDR chunk (bytes 16..24).
 pub fn parse_png_dimensions(png_bytes: &[u8]) -> Option<(u32, u32)> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -131,7 +140,8 @@ pub use find::{find_in_page, stop_find};
 #[cfg(target_os = "windows")]
 pub use translate_reader::{
     apply_translated_chunk, extract_page_segments_async, extract_reader_content_async,
-    extract_translatable_nodes_async, restore_page_translation, set_page_translate_mode,
+    extract_translatable_nodes_async, extract_work_dom_async, restore_page_translation,
+    set_page_translate_mode,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -140,6 +150,6 @@ pub use stub::{
     capture_region_screenshot_raw_cdp, capture_screenshot_async_opt,
     capture_viewport_screenshot_raw_cdp, clear_origin_storage_cdp,
     clear_origin_storage_cdp_with_done, collect_garbage_cdp, extract_page_segments_async,
-    extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
-    print_to_pdf_async, restore_page_translation, set_page_translate_mode, stop_find,
+    extract_reader_content_async, extract_translatable_nodes_async, extract_work_dom_async,
+    find_in_page, print_to_pdf_async, restore_page_translation, set_page_translate_mode, stop_find,
 };

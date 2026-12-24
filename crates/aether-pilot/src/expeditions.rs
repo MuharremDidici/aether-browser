@@ -313,6 +313,9 @@ pub struct ComparisonCell {
 pub struct ComparisonRow {
     /// Comparison attribute/criterion label (e.g. `"Idle RAM"`, `"License"`).
     pub criterion: String,
+    /// Optional verified direct URL for the row's item/product.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Cell values matching `WorkCanvas.columns` order.
     pub cells: Vec<ComparisonCell>,
 }
@@ -360,12 +363,23 @@ impl WorkCanvas {
 
         for row in &self.rows {
             out.push_str("| ");
-            out.push_str(&row.criterion);
+            if let Some(url) = row.url.as_deref().filter(|u| !u.trim().is_empty()) {
+                out.push_str(&format!(
+                    "[{}]({})",
+                    escape_md_link_text(&row.criterion),
+                    escape_md_link_url(url)
+                ));
+            } else {
+                out.push_str(&row.criterion);
+            }
             out.push_str(" |");
             for cell in &row.cells {
                 out.push(' ');
                 out.push_str(&cell.value);
                 for citation in &cell.citations {
+                    if row.url.as_deref() == Some(citation.url.as_str()) {
+                        continue;
+                    }
                     out.push_str(&format!(
                         " [{}]({})",
                         escape_md_link_text(&citation.title),
@@ -416,10 +430,12 @@ impl WorkCanvasBuilder {
         Ok(self)
     }
 
-    /// Appends a row whose cell count must equal the declared column count.
-    pub fn add_row(
+    /// Appends a row whose cell count must equal the declared column count, with an optional
+    /// verified item/product URL.
+    pub fn add_row_with_url(
         &mut self,
         criterion: impl Into<String>,
+        url: Option<String>,
         cells: Vec<ComparisonCell>,
     ) -> Result<&mut Self, ExpeditionError> {
         if self.columns.is_empty() {
@@ -434,11 +450,22 @@ impl WorkCanvasBuilder {
                 self.columns.len()
             )));
         }
+        let cleaned_url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
         self.rows.push(ComparisonRow {
             criterion: criterion.into(),
+            url: cleaned_url,
             cells,
         });
         Ok(self)
+    }
+
+    /// Appends a row whose cell count must equal the declared column count.
+    pub fn add_row(
+        &mut self,
+        criterion: impl Into<String>,
+        cells: Vec<ComparisonCell>,
+    ) -> Result<&mut Self, ExpeditionError> {
+        self.add_row_with_url(criterion, None, cells)
     }
 
     /// Finalizes the [`WorkCanvas`].
@@ -508,5 +535,44 @@ mod tests {
             r"[Title\]\(https://evil.test/x\)](https://example.com/wiki/Foo_%28bar%29%5Dbaz)"
         ));
         assert!(!md.contains("](https://evil.test/x)"));
+    }
+
+    #[test]
+    fn work_canvas_row_url_renders_escaped_markdown_link_without_duplicating_citation() {
+        let mut builder = WorkCanvasBuilder::new("Products").unwrap();
+        builder.add_column("Price").unwrap();
+        let product_url = "https://shop.example/item_(1)]a";
+        let listing_url = "https://shop.example/list";
+        builder
+            .add_row_with_url(
+                "Widget](evil)",
+                Some(product_url.to_string()),
+                vec![ComparisonCell {
+                    value: "199 TL".to_string(),
+                    citations: vec![
+                        SourceCitation {
+                            tab_id: "tab-1".to_string(),
+                            url: product_url.to_string(),
+                            title: "Widget".to_string(),
+                            excerpt: "199 TL".to_string(),
+                        },
+                        SourceCitation {
+                            tab_id: "tab-1".to_string(),
+                            url: listing_url.to_string(),
+                            title: "Listing".to_string(),
+                            excerpt: "".to_string(),
+                        },
+                    ],
+                }],
+            )
+            .unwrap();
+        let md = builder.build().unwrap().to_markdown();
+        assert!(md.contains("[Widget\\]\\(evil\\)](https://shop.example/item_%281%29%5Da)"));
+        // The duplicate citation matching row.url is omitted, while distinct citations remain.
+        assert_eq!(
+            md.matches("https://shop.example/item_%281%29%5Da").count(),
+            1
+        );
+        assert!(md.contains("[Listing](https://shop.example/list)"));
     }
 }

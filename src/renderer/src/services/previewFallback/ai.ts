@@ -13,6 +13,7 @@ import type {
   WorkExpedition,
 } from '@shared/types';
 import { getHostname } from '../../utils/format';
+import { isSafeHttpUrl } from '../../utils/navigation';
 import type { ActiveAiStreamEntry, PreviewFallbackState } from './state';
 
 export type PreviewAiDomain = Pick<AetherAPI, 'ai' | 'pilot' | 'rag' | 'voice'>;
@@ -458,9 +459,15 @@ export function createAiDomain(state: PreviewFallbackState): PreviewAiDomain {
         }
         const header = `| Entity | ${canvas.columns.join(' | ')} |`;
         const sep = `| --- | ${canvas.columns.map(() => '---').join(' | ')} |`;
-        const rows = canvas.rows.map(
-          (r) => `| ${r.entity} | ${canvas.columns.map((_, i) => r.cells[i]?.value ?? '').join(' | ')} |`
-        );
+        const rows = canvas.rows.map((r) => {
+          const safeUrl = r.url ? isSafeHttpUrl(r.url) : null;
+          const escText = (s: string) =>
+            s.replace(/\]/g, '\\]').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+          const escUrl = (u: string) =>
+            u.replace(/\]/g, '%5D').replace(/\(/g, '%28').replace(/\)/g, '%29');
+          const entityCol = safeUrl ? `[${escText(r.entity)}](${escUrl(safeUrl)})` : r.entity;
+          return `| ${entityCol} | ${canvas.columns.map((_, i) => r.cells[i]?.value ?? '').join(' | ')} |`;
+        });
         return {
           ok: true,
           expeditionId: targetId,

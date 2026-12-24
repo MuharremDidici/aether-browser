@@ -400,6 +400,20 @@ fn handle_window_and_chrome_event(
                 bw.engine.on_work_tab_load_ready(&tab_id, Some(&token));
             }
         }
+        UserEvent::WorkTabDomExtracted {
+            tab_id,
+            request_id,
+            texts,
+            links,
+        } => {
+            let target_wid = find_ipc_or_tab_window(state, &request_id, &tab_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                let joined = texts.join("\n");
+                bw.engine
+                    .on_work_tab_extracted_with_links(&request_id, &tab_id, &joined, links);
+            }
+        }
         UserEvent::WorkExpeditionFinished {
             window_id,
             expedition_id,

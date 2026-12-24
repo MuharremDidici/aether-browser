@@ -1926,6 +1926,7 @@ const en: TranslationDictionary = {
   "work.goalRequired": "Enter a research goal first.",
   "work.hidePreview": "Hide Markdown",
   "work.isolationLabel": "Isolated container",
+  "work.linkColumn": "Link",
   "work.loadError": "Unable to load Aether Work canvas.",
   "work.lockedDescription": "Switch to Assist or Pilot posture in AI Settings to run isolated research expeditions and build comparison matrices.",
   "work.lockedTitle": "Aether Work is paused in Pure Mode",

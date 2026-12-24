@@ -1926,6 +1926,7 @@ const tr: TranslationDictionary = {
   "work.goalRequired": "Önce bir araştırma hedefi girin.",
   "work.hidePreview": "Markdown'u Gizle",
   "work.isolationLabel": "İzole kapsayıcı",
+  "work.linkColumn": "Bağlantı",
   "work.loadError": "Aether Work tuvali yüklenemedi.",
   "work.lockedDescription": "İzole araştırma görevleri çalıştırmak ve karşılaştırma matrisi oluşturmak için YZ Ayarları'ndan Assist veya Pilot moduna geçin.",
   "work.lockedTitle": "Aether Work, Pure Modda duraklatıldı",

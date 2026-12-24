@@ -1926,6 +1926,7 @@ const ar: TranslationDictionary = {
   "work.goalRequired": "أدخل هدف البحث أولاً.",
   "work.hidePreview": "إخفاء Markdown",
   "work.isolationLabel": "حاوية معزولة",
+  "work.linkColumn": "الرابط",
   "work.loadError": "تعذر تحميل لوحة Aether Work.",
   "work.lockedDescription": "انتقل إلى وضع Assist أو Pilot في إعدادات الذكاء الاصطناعي لتشغيل مهام بحث معزولة.",
   "work.lockedTitle": "Aether Work متوقف مؤقتًا في وضع Pure",

@@ -96,6 +96,19 @@ pub fn extract_translatable_nodes_async<W: AsWebViewRef + ?Sized>(
 ) {
     let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
 }
+pub fn extract_work_dom_async<W: AsWebViewRef + ?Sized>(
+    _webview: &W,
+    tab_id: String,
+    request_id: String,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    let _ = proxy.send_event(UserEvent::WorkTabDomExtracted {
+        tab_id,
+        request_id,
+        texts: Vec::new(),
+        links: Vec::new(),
+    });
+}
 #[allow(dead_code)]
 pub fn print_to_pdf_with_done<W: AsWebViewRef + ?Sized, F>(
     _webview: &W,

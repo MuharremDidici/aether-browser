@@ -585,4 +585,120 @@ describe('Faz 3: Aether Work, Pilot Skills, and Vision Attachments', () => {
     expect(lines).toBeLessThan(1000);
     expect(sparklesCount).toBe(2);
   });
+
+  it('renders clickable product Link column, opens new tabs for distinct product URLs, activates exact matches, and blocks unsafe row URLs', async () => {
+    const baseApi = createPreviewFallbackAPI();
+    const tabsActivate = vi.fn().mockResolvedValue(undefined);
+    const tabsCreate = vi.fn().mockResolvedValue({ id: 'tab-new' });
+    const productNewUrl = 'https://www.trendyol.com/little-life/bisiklet-yaka-p-123';
+    const productOpenUrl = 'https://www.trendyol.com/mini-ropa/geyik-tulum-p-456';
+    const listingUrl = 'https://www.trendyol.com/kiz-bebek-tulum';
+
+    const canvas: WorkCanvas = {
+      title: 'Kız Bebek Tulumları',
+      columns: ['Marka', 'Fiyat'],
+      rows: [
+        {
+          entity: 'Little Life - Bisiklet Yaka',
+          url: productNewUrl,
+          cells: [
+            {
+              value: 'Little Life',
+              citations: [
+                {
+                  tabId: 'tab-list',
+                  url: productNewUrl,
+                  title: 'Little Life - Bisiklet Yaka',
+                  quote: '149,80 TL',
+                },
+              ],
+            },
+            { value: '149,80 TL', citations: [] },
+          ],
+        },
+        {
+          entity: 'Mini Ropa - Geyik Nakışlı',
+          url: productOpenUrl,
+          cells: [
+            { value: 'Mini Ropa', citations: [] },
+            { value: '749,90 TL', citations: [] },
+          ],
+        },
+        {
+          entity: 'Unsafe Item',
+          url: 'javascript:alert(1)',
+          cells: [
+            { value: 'Evil', citations: [] },
+            { value: '0 TL', citations: [] },
+          ],
+        },
+      ],
+      createdAtUnix: 1_700_000_000,
+    };
+
+    const api: AetherAPI = {
+      ...baseApi,
+      tabs: { ...baseApi.tabs, activate: tabsActivate, create: tabsCreate },
+      pilot: {
+        ...baseApi.pilot!,
+        workCanvasGet: vi.fn().mockResolvedValue({
+          ok: true,
+          activeExpeditionId: 'exp-urls',
+          expeditions: [],
+          canvas,
+        }),
+      },
+    };
+
+    render(
+      <TestHarness
+        api={api}
+        tabs={[
+          makeTab('tab-list', 'Kız Bebek Tulum Modelleri', listingUrl),
+          makeTab('tab-mini', 'Mini Ropa Ürün', productOpenUrl),
+        ]}
+        activeTabId="tab-list"
+        settings={{ aiPosture: 'assist' }}
+      >
+        <WorkCanvasPage />
+      </TestHarness>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('work-row-link-0')).toBeTruthy();
+    });
+
+    // Dedicated Link column header is shown.
+    expect(screen.getByRole('columnheader', { name: 'Link' })).toBeTruthy();
+
+    // Product URL differing from the open listing tab opens in a new active tab.
+    fireEvent.click(screen.getByTestId('work-row-link-0'));
+    await waitFor(() => {
+      expect(tabsCreate).toHaveBeenCalledWith({ url: productNewUrl, activate: true });
+    });
+    expect(tabsActivate).not.toHaveBeenCalled();
+
+    // Clicking the entity name button also opens the product URL directly.
+    tabsCreate.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Little Life - Bisiklet Yaka/i }));
+    await waitFor(() => {
+      expect(tabsCreate).toHaveBeenCalledWith({ url: productNewUrl, activate: true });
+    });
+
+    // Product URL already open in a tab activates that exact tab instead of creating a duplicate.
+    tabsCreate.mockClear();
+    fireEvent.click(screen.getByTestId('work-row-link-1'));
+    await waitFor(() => {
+      expect(tabsActivate).toHaveBeenCalledWith('tab-mini');
+    });
+    expect(tabsCreate).not.toHaveBeenCalled();
+
+    // Duplicate citation chip matching row.url is omitted in column 0.
+    expect(screen.queryAllByRole('button', { name: /Little Life - Bisiklet Yaka/i })).toHaveLength(1);
+
+    // Unsafe javascript: row URL is never rendered as a clickable link or entity button.
+    expect(screen.queryByTestId('work-row-link-2')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Unsafe Item/i })).toBeNull();
+    expect(screen.getByText('Unsafe Item')).toBeTruthy();
+  });
 });

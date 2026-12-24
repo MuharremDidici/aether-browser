@@ -1926,6 +1926,7 @@ const fa: TranslationDictionary = {
   "work.goalRequired": "ابتدا هدف پژوهش را وارد کنید.",
   "work.hidePreview": "پنهان کردن Markdown",
   "work.isolationLabel": "کانتینر ایزوله",
+  "work.linkColumn": "پیوند",
   "work.loadError": "بارگذاری بوم Aether Work ناموفق بود.",
   "work.lockedDescription": "برای اجرای مأموریت‌های پژوهش ایزوله و ساخت ماتریس مقایسه، در تنظیمات هوش مصنوعی به حالت Assist یا Pilot بروید.",
   "work.lockedTitle": "Aether Work در حالت Pure متوقف است",

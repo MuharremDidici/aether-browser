@@ -1926,6 +1926,7 @@ const he: TranslationDictionary = {
   "work.goalRequired": "הזן תחילה מטרת מחקר.",
   "work.hidePreview": "הסתר Markdown",
   "work.isolationLabel": "מכולה מבודדת",
+  "work.linkColumn": "קישור",
   "work.loadError": "לא ניתן לטעון את לוח Aether Work.",
   "work.lockedDescription": "עבור למצב Assist או Pilot בהגדרות ה-AI כדי להריץ משימות מחקר מבודדות.",
   "work.lockedTitle": "Aether Work מושהה במצב Pure",

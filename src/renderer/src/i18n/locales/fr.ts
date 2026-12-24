@@ -1926,6 +1926,7 @@ const fr: TranslationDictionary = {
   "work.goalRequired": "Saisissez d'abord un objectif de recherche.",
   "work.hidePreview": "Masquer Markdown",
   "work.isolationLabel": "Conteneur isolé",
+  "work.linkColumn": "Lien",
   "work.loadError": "Impossible de charger le canevas Aether Work.",
   "work.lockedDescription": "Passez en mode Assist ou Pilot dans les paramètres IA pour lancer des expéditions isolées.",
   "work.lockedTitle": "Aether Work est en pause en mode Pure",

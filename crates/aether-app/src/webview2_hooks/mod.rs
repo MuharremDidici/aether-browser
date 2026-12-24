@@ -229,9 +229,9 @@ pub use capture::capture_tab_preview_png;
 pub use cdp::{
     apply_network_throttle_cdp, apply_translated_chunk, clear_origin_storage_cdp,
     clear_origin_storage_cdp_with_done, extract_page_segments_async, extract_reader_content_async,
-    extract_translatable_nodes_async, find_in_page, parse_png_dimensions, print_to_pdf_async,
-    restore_page_translation, set_page_translate_mode, stop_find, PageTranslateApplyItem,
-    PageTranslateExtractPayload, PageTranslateSegment,
+    extract_translatable_nodes_async, extract_work_dom_async, find_in_page, parse_png_dimensions,
+    print_to_pdf_async, restore_page_translation, set_page_translate_mode, stop_find,
+    PageTranslateApplyItem, PageTranslateExtractPayload, PageTranslateSegment, WorkExtractedLink,
 };
 pub use cutouts::{
     apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,

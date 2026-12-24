@@ -71,6 +71,37 @@ function isExpeditionActive(status: WorkExpeditionStatus): boolean {
   return status === 'pending' || status === 'running' || status === 'paused-checkpoint';
 }
 
+function normalizeComparableUrl(raw: string): string | null {
+  const safe = isSafeHttpUrl(raw);
+  if (!safe) return null;
+  try {
+    const u = new URL(safe);
+    const path = u.pathname === '/' ? '' : u.pathname;
+    const hash =
+      u.hash && (u.hash.startsWith('#/') || u.hash.startsWith('#!')) ? u.hash : '';
+    return `${u.origin}${path}${u.search}${hash}`;
+  } catch {
+    return null;
+  }
+}
+
+function urlsMatch(a: string, b: string): boolean {
+  const na = normalizeComparableUrl(a);
+  const nb = normalizeComparableUrl(b);
+  return Boolean(na && nb && na === nb);
+}
+
+function formatCompactUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.replace(/^www\./i, '');
+    const path = u.pathname === '/' ? '' : u.pathname;
+    return `${host}${path}` || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
@@ -311,14 +342,17 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
     }
   };
 
-  const handleOpenCitation = useCallback(
-    async (citation: WorkSourceCitation) => {
-      const safeUrl = isSafeHttpUrl(citation.url);
+  const handleOpenUrl = useCallback(
+    async (rawUrl: string, preferredTabId?: string) => {
+      const safeUrl = isSafeHttpUrl(rawUrl);
       if (!safeUrl) {
         showToast(tl('work.citationInvalidUrl', 'Blocked unsafe citation URL.'), 'error');
         return;
       }
-      const existing = tabs.find((tab) => tab.id === citation.tabId);
+      const preferredMatch = preferredTabId
+        ? tabs.find((tab) => tab.id === preferredTabId && urlsMatch(tab.url, safeUrl))
+        : undefined;
+      const existing = preferredMatch ?? tabs.find((tab) => urlsMatch(tab.url, safeUrl));
       try {
         if (existing) {
           await api.tabs.activate(existing.id);
@@ -330,6 +364,11 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       }
     },
     [api, tabs, showToast, tl]
+  );
+
+  const handleOpenCitation = useCallback(
+    (citation: WorkSourceCitation) => handleOpenUrl(citation.url, citation.tabId),
+    [handleOpenUrl]
   );
 
   if (settings.aiPosture === 'pure') {
@@ -373,6 +412,9 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
       ? activeExpedition.containerId
       : `ws-pilot-${activeExpedition.id}`
     : null;
+  const hasAnyRowUrl = Boolean(
+    canvas?.rows.some((row) => Boolean(row.url && isSafeHttpUrl(row.url)))
+  );
 
   return (
     <div
@@ -644,51 +686,102 @@ export const WorkCanvasPage: React.FC<{ compact?: boolean }> = ({ compact = fals
                           {col}
                         </th>
                       ))}
+                      {hasAnyRowUrl && (
+                        <th className="py-2 pl-3 font-semibold text-[11px] uppercase tracking-wider text-chrome-muted whitespace-nowrap">
+                          {tl('work.linkColumn', 'Link')}
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
-                    {canvas.rows.map((row, rowIdx) => (
-                      <tr
-                        key={`${row.entity}-${rowIdx}`}
-                        className="border-b border-[var(--aether-border)]/70 last:border-b-0 align-top"
-                      >
-                        <td className="py-2.5 pr-3 font-semibold text-chrome whitespace-nowrap">
-                          {row.entity}
-                        </td>
-                        {canvas.columns.map((col, colIdx) => {
-                          const cell = row.cells[colIdx];
-                          return (
-                            <td key={col} className="py-2.5 px-3 text-chrome-secondary min-w-[160px]">
-                              <div className="space-y-1.5">
-                                <div className="break-words">{cell?.value || '—'}</div>
-                                {cell?.citations && cell.citations.length > 0 && (
-                                  <div className="flex flex-wrap gap-1">
-                                    {cell.citations.map((citation, cIdx) => {
-                                      const safe = isSafeHttpUrl(citation.url);
-                                      return (
-                                        <button
-                                          key={`${citation.tabId}-${citation.url}-${cIdx}`}
-                                          type="button"
-                                          disabled={!safe}
-                                          title={citation.quote || citation.url}
-                                          onClick={() => void handleOpenCitation(citation)}
-                                          className="inline-flex items-center gap-1 max-w-[200px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] text-[11px] text-chrome-secondary transition-colors disabled:opacity-45"
-                                        >
-                                          <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
-                                          <span className="truncate">
-                                            {citation.title?.trim() || getHostname(citation.url)}
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
+                    {canvas.rows.map((row, rowIdx) => {
+                      const safeRowUrl = row.url ? isSafeHttpUrl(row.url) : null;
+                      const rowQuote =
+                        row.cells
+                          .flatMap((c) => c.citations)
+                          .find((c) => safeRowUrl && urlsMatch(c.url, safeRowUrl) && c.quote?.trim())
+                          ?.quote?.trim() || '';
+                      return (
+                        <tr
+                          key={`${row.entity}-${rowIdx}`}
+                          className="border-b border-[var(--aether-border)]/70 last:border-b-0 align-top"
+                        >
+                          <td className="py-2.5 pr-3 font-semibold text-chrome max-w-[280px]">
+                            {safeRowUrl ? (
+                              <button
+                                type="button"
+                                title={safeRowUrl}
+                                onClick={() => void handleOpenUrl(safeRowUrl)}
+                                className="group inline-flex items-start gap-1.5 text-left text-chrome hover:text-[var(--aether-tonal-indigo)] hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-sm"
+                              >
+                                <span className="break-words">{row.entity}</span>
+                                <ExternalLink
+                                  aria-hidden="true"
+                                  className="w-3 h-3 shrink-0 mt-0.5 opacity-60 group-hover:opacity-100"
+                                />
+                              </button>
+                            ) : (
+                              <span className="break-words">{row.entity}</span>
+                            )}
+                          </td>
+                          {canvas.columns.map((col, colIdx) => {
+                            const cell = row.cells[colIdx];
+                            const visibleCitations =
+                              cell?.citations?.filter(
+                                (citation) =>
+                                  !(colIdx === 0 && safeRowUrl && urlsMatch(citation.url, safeRowUrl))
+                              ) ?? [];
+                            return (
+                              <td key={col} className="py-2.5 px-3 text-chrome-secondary min-w-[160px]">
+                                <div className="space-y-1.5">
+                                  <div className="break-words">{cell?.value || '—'}</div>
+                                  {visibleCitations.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {visibleCitations.map((citation, cIdx) => {
+                                        const safe = isSafeHttpUrl(citation.url);
+                                        return (
+                                          <button
+                                            key={`${citation.tabId}-${citation.url}-${cIdx}`}
+                                            type="button"
+                                            disabled={!safe}
+                                            title={citation.quote || citation.url}
+                                            onClick={() => void handleOpenCitation(citation)}
+                                            className="inline-flex items-center gap-1 max-w-[200px] px-1.5 py-0.5 rounded-full bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] text-[11px] text-chrome-secondary transition-colors disabled:opacity-45"
+                                          >
+                                            <ExternalLink aria-hidden="true" className="w-2.5 h-2.5 shrink-0" />
+                                            <span className="truncate">
+                                              {citation.title?.trim() || getHostname(citation.url)}
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          })}
+                          {hasAnyRowUrl && (
+                            <td className="py-2.5 pl-3 whitespace-nowrap">
+                              {safeRowUrl ? (
+                                <button
+                                  type="button"
+                                  data-testid={`work-row-link-${rowIdx}`}
+                                  title={rowQuote ? `${rowQuote}\n${safeRowUrl}` : safeRowUrl}
+                                  onClick={() => void handleOpenUrl(safeRowUrl)}
+                                  className="inline-flex items-center gap-1 max-w-[220px] px-2 py-1 rounded-full bg-[var(--aether-tonal-surface)] hover:bg-[var(--aether-tonal-teal-soft)] hover:text-[var(--aether-tonal-on-teal-soft)] border border-[var(--aether-border)] font-mono text-[11px] text-chrome-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                                >
+                                  <ExternalLink aria-hidden="true" className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">{formatCompactUrl(safeRowUrl)}</span>
+                                </button>
+                              ) : (
+                                <span className="text-chrome-muted">—</span>
+                              )}
                             </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

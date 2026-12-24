@@ -382,6 +382,12 @@ pub enum UserEvent {
         tab_id: String,
         token: String,
     },
+    WorkTabDomExtracted {
+        tab_id: String,
+        request_id: String,
+        texts: Vec<String>,
+        links: Vec<crate::webview2_hooks::WorkExtractedLink>,
+    },
     WorkExpeditionFinished {
         window_id: Option<WindowId>,
         expedition_id: String,

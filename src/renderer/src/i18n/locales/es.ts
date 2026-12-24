@@ -1926,6 +1926,7 @@ const es: TranslationDictionary = {
   "work.goalRequired": "Introduce primero un objetivo de investigación.",
   "work.hidePreview": "Ocultar Markdown",
   "work.isolationLabel": "Contenedor aislado",
+  "work.linkColumn": "Enlace",
   "work.loadError": "No se pudo cargar el lienzo Aether Work.",
   "work.lockedDescription": "Cambia a Assist o Pilot en Ajustes de IA para ejecutar expediciones aisladas y matrices comparativas.",
   "work.lockedTitle": "Aether Work está en pausa en modo Pure",
